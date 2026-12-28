@@ -1,0 +1,5190 @@
+{
+  "textures": [
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_01\\shrub_01_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_01\\shrub_01_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_01\\shrub_01_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_02\\shrub_02_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_02\\shrub_02_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_02\\shrub_02_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_03\\shrub_03_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_03\\shrub_03_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\shrub_03\\shrub_03_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\fern_02\\fern_02_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\fern_02\\fern_02_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\fern_02\\fern_02_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\nettle_plant\\nettle_plant_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\nettle_plant\\nettle_plant_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\nettle_plant\\nettle_plant_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_medium_02\\grass_medium_02_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_medium_02\\grass_medium_02_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_medium_02\\grass_medium_02_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_bermuda_01\\grass_bermuda_01_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_bermuda_01\\grass_bermuda_01_nor_gl_1k.jpg",
+      "kind": "N_GL"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_bermuda_01\\grass_bermuda_01_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_dry_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\grass_medium_02\\maps\\grass_medium_02_dry_diff_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_brown_02\\bark_brown_02_Diffuse_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_brown_02\\bark_brown_02_nor_dx_1k.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_brown_02\\bark_brown_02_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_brown_02\\bark_brown_02_Displacement_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\pine_bark\\pine_bark_Diffuse_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\pine_bark\\pine_bark_nor_dx_1k.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\pine_bark\\pine_bark_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\pine_bark\\pine_bark_Displacement_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_willow_02\\bark_willow_02_Diffuse_1k.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_willow_02\\bark_willow_02_nor_dx_1k.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_willow_02\\bark_willow_02_arm_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\bark_willow_02\\bark_willow_02_Displacement_1k.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark012\\Bark012_Color.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark012\\Bark012_NormalDX.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Bark012_ARM.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark012\\Bark012_Displacement.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark014\\Bark014_Color.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark014\\Bark014_NormalDX.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Bark014_ARM.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Bark014\\Bark014_Displacement.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Wood095\\Wood095_Color.jpg",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Wood095\\Wood095_NormalDX.jpg",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Wood095_ARM.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Raw\\Textures\\Wood095\\Wood095_Displacement.jpg",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Fir_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Fir_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Spruce_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Spruce_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Pine_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Pine_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Birch_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Birch_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Oak_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Oak_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Leaves/T_Leaf_Beech_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_Leaf_Beech_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_VegFlatNormal.png",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/common/T_VegWhite",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_VegWhite.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/common/T_VegArmDefault",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_VegArmDefault.png",
+      "kind": "DATA"
+    }
+  ],
+  "materials": {
+    "/Game/Materials/Vegetation/M_ExoTreeBark": {
+      "kind": "master",
+      "blend": "OPAQUE",
+      "two_sided": false,
+      "shading": "DEFAULT_LIT",
+      "stats": {
+        "vertex_instructions": 212,
+        "pixel_instructions": 285,
+        "samplers": 5,
+        "pixel_samples": 5,
+        "vertex_samples": 3
+      },
+      "compiled": true,
+      "compile_errors": []
+    },
+    "/Game/Materials/Vegetation/M_ExoTreeFoliage": {
+      "kind": "master",
+      "blend": "MASKED",
+      "two_sided": true,
+      "shading": "TWO_SIDED_FOLIAGE",
+      "stats": {
+        "vertex_instructions": 230,
+        "pixel_instructions": 284,
+        "samplers": 4,
+        "pixel_samples": 3,
+        "vertex_samples": 3
+      },
+      "compiled": true,
+      "compile_errors": []
+    },
+    "/Game/Materials/Vegetation/M_ExoGrass": {
+      "kind": "master",
+      "blend": "MASKED",
+      "two_sided": true,
+      "shading": "TWO_SIDED_FOLIAGE",
+      "stats": {
+        "vertex_instructions": 246,
+        "pixel_instructions": 306,
+        "samplers": 4,
+        "pixel_samples": 3,
+        "vertex_samples": 3
+      },
+      "compiled": true,
+      "compile_errors": []
+    }
+  },
+  "instances": {
+    "/Game/Materials/Vegetation/MI_Bark_spruce": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 3.8,
+        "HeightCm": 2400.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.15,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.2,
+        "BarkDetailStrength": 0.9,
+        "BarkDetailScale": 3.5,
+        "BarkRelief": 0.6,
+        "BarkInstanceVariation": 0.16,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.66,
+          0.63,
+          0.6
+        ],
+        "BarkTileUV": [
+          2.0,
+          14.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_fir": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 3.4,
+        "HeightCm": 1700.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.85,
+        "BarkNormalStrength": 1.2,
+        "BarkDetailStrength": 0.85,
+        "BarkDetailScale": 3.5,
+        "BarkRelief": 0.55,
+        "BarkInstanceVariation": 0.16,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.88,
+          0.84,
+          0.8
+        ],
+        "BarkTileUV": [
+          2.0,
+          12.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_D",
+        "NormalTex": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_N",
+        "ARMTex": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/ACG/Bark014/T_Bark014_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_pine": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 3.8,
+        "HeightCm": 2000.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.05,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.25,
+        "BarkDetailStrength": 0.95,
+        "BarkDetailScale": 3.5,
+        "BarkRelief": 0.65,
+        "BarkInstanceVariation": 0.18,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          0.86,
+          0.72
+        ],
+        "BarkTileUV": [
+          2.0,
+          14.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/PH/pine_bark/T_pine_bark_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_birch": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 2.6,
+        "HeightCm": 1250.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.1,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.05,
+        "BarkDetailStrength": 0.6,
+        "BarkDetailScale": 4.0,
+        "BarkRelief": 0.35,
+        "BarkInstanceVariation": 0.14,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.06,
+          1.05,
+          1.0
+        ],
+        "BarkTileUV": [
+          2.0,
+          10.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/PH/bark_willow_02/T_bark_willow_02_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_oak": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 4.5,
+        "HeightCm": 1550.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.05,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.3,
+        "BarkDetailStrength": 1.0,
+        "BarkDetailScale": 3.0,
+        "BarkRelief": 0.72,
+        "BarkInstanceVariation": 0.16,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.82,
+          0.78,
+          0.72
+        ],
+        "BarkTileUV": [
+          2.5,
+          12.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_D",
+        "NormalTex": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_N",
+        "ARMTex": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/ACG/Bark012/T_Bark012_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_beech": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 3.8,
+        "HeightCm": 1700.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.1,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.1,
+        "BarkDetailStrength": 0.65,
+        "BarkDetailScale": 3.5,
+        "BarkRelief": 0.42,
+        "BarkInstanceVariation": 0.15,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.96,
+          0.94,
+          0.9
+        ],
+        "BarkTileUV": [
+          2.0,
+          12.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_shrub": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 1.5,
+        "HeightCm": 100.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.05,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.1,
+        "BarkDetailStrength": 0.8,
+        "BarkDetailScale": 2.5,
+        "BarkRelief": 0.5,
+        "BarkInstanceVariation": 0.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.72,
+          0.64,
+          0.54
+        ],
+        "BarkTileUV": [
+          1.0,
+          1.5
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/PH/bark_brown_02/T_bark_brown_02_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_CutWood": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 0.0,
+        "HeightCm": 100.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 0.9,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.3,
+        "AOStrength": 0.4,
+        "BarkNormalStrength": 1.0,
+        "BarkDetailStrength": 0.5,
+        "BarkDetailScale": 4.0,
+        "BarkRelief": 0.3,
+        "BarkInstanceVariation": 0.05,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          0.9,
+          0.72
+        ],
+        "BarkTileUV": [
+          1.5,
+          1.5
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_D",
+        "NormalTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_N",
+        "ARMTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_VegetationDebris": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 0.0,
+        "HeightCm": 100.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.05,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.7,
+        "BarkNormalStrength": 1.0,
+        "BarkDetailStrength": 0.65,
+        "BarkDetailScale": 3.0,
+        "BarkRelief": 0.45,
+        "BarkInstanceVariation": 0.1,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.66,
+          0.53,
+          0.38
+        ],
+        "BarkTileUV": [
+          2.5,
+          2.5
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_D",
+        "NormalTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_N",
+        "ARMTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/ACG/Wood095/T_Wood095_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_spruce": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 14.0,
+        "HeightCm": 2400.0,
+        "FlutterAmplitudeCm": 1.7,
+        "FlutterFrequency": 2.8,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.82,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.75,
+        "SubsurfaceStrength": 0.55,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.12,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.9,
+          0.96,
+          0.94
+        ],
+        "SubsurfaceTint": [
+          0.85,
+          1.05,
+          0.55
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Spruce_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_fir": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 13.0,
+        "HeightCm": 1700.0,
+        "FlutterAmplitudeCm": 1.7,
+        "FlutterFrequency": 2.8,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.82,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.75,
+        "SubsurfaceStrength": 0.6,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.12,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.95,
+          1.0,
+          0.92
+        ],
+        "SubsurfaceTint": [
+          0.9,
+          1.08,
+          0.5
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Fir_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_pine": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 15.0,
+        "HeightCm": 2000.0,
+        "FlutterAmplitudeCm": 1.9,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.82,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.75,
+        "SubsurfaceStrength": 0.6,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.12,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.95,
+          1.0,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          0.92,
+          1.06,
+          0.48
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Pine_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_birch": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 18.0,
+        "HeightCm": 1250.0,
+        "FlutterAmplitudeCm": 1.9,
+        "FlutterFrequency": 3.4,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.72,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.65,
+        "SubsurfaceStrength": 0.85,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.22,
+        "TopLightBoost": 0.18,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          1.02,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          1.05,
+          1.12,
+          0.35
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Birch_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_oak": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 19.0,
+        "HeightCm": 1550.0,
+        "FlutterAmplitudeCm": 2.0,
+        "FlutterFrequency": 3.8,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.68,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.75,
+        "SubsurfaceStrength": 0.8,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.22,
+        "TopLightBoost": 0.16,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.94,
+          0.98,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          1.0,
+          1.1,
+          0.4
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Oak_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_beech": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 18.0,
+        "HeightCm": 1700.0,
+        "FlutterAmplitudeCm": 2.0,
+        "FlutterFrequency": 3.6,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 0.68,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.75,
+        "SubsurfaceStrength": 0.85,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.22,
+        "TopLightBoost": 0.16,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.96,
+          1.0,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          1.02,
+          1.12,
+          0.38
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Leaves/T_Leaf_Beech_D",
+        "NormalTex": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
+        "ARMTex": "/Game/Textures/Vegetation/common/T_VegArmDefault"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_low": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 7.0,
+        "HeightCm": 50.0,
+        "FlutterAmplitudeCm": 1.3,
+        "FlutterFrequency": 3.2,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          1.02,
+          0.92
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/shrub_03/T_shrub_03_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_low_1": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 6.0,
+        "HeightCm": 42.0,
+        "FlutterAmplitudeCm": 1.2,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.96,
+          1.02,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/fern_02/T_fern_02_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_thicket": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 9.0,
+        "HeightCm": 120.0,
+        "FlutterAmplitudeCm": 1.4,
+        "FlutterFrequency": 3.2,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.96,
+          1.0,
+          0.9
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_tall": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 11.0,
+        "HeightCm": 175.0,
+        "FlutterAmplitudeCm": 1.5,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.92,
+          0.98,
+          0.86
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/shrub_02/T_shrub_02_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_broad": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 7.0,
+        "HeightCm": 40.0,
+        "FlutterAmplitudeCm": 1.3,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          1.0,
+          0.95
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/shrub_01/T_shrub_01_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_shrub_broad_1": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 8.0,
+        "HeightCm": 56.0,
+        "FlutterAmplitudeCm": 1.3,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.95,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.15,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.92,
+          1.0,
+          0.88
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/nettle_plant/T_nettle_plant_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_grass_meadow": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrass",
+      "scalars": {
+        "BendAmplitudeCm": 19.0,
+        "HeightCm": 48.0,
+        "FlutterAmplitudeCm": 2.0,
+        "FlutterFrequency": 3.6,
+        "VariationStrength": 0.25,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.9,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55,
+        "AOStrength": 0.8,
+        "SubsurfaceStrength": 0.95,
+        "InstanceVariation": 0.2,
+        "RootDarkening": 0.45,
+        "TipWarmth": 0.35,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 1100.0,
+        "WindFadeEndCm": 3400.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.68,
+          1.15,
+          0.78
+        ],
+        "SubsurfaceTint": [
+          1.0,
+          1.08,
+          0.42
+        ],
+        "GrassUVTiling": [
+          1.0,
+          1.0
+        ],
+        "GrassUVOffset": [
+          0.0,
+          0.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_grass_tall": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrass",
+      "scalars": {
+        "BendAmplitudeCm": 26.0,
+        "HeightCm": 105.0,
+        "FlutterAmplitudeCm": 2.2,
+        "FlutterFrequency": 3.4,
+        "VariationStrength": 0.2,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 0.85,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55,
+        "AOStrength": 0.8,
+        "SubsurfaceStrength": 0.9,
+        "InstanceVariation": 0.2,
+        "RootDarkening": 0.45,
+        "TipWarmth": 0.4,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 1100.0,
+        "WindFadeEndCm": 3400.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.52,
+          0.82,
+          0.46
+        ],
+        "SubsurfaceTint": [
+          1.0,
+          1.06,
+          0.4
+        ],
+        "GrassUVTiling": [
+          1.0,
+          1.0
+        ],
+        "GrassUVOffset": [
+          0.0,
+          0.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_grass_dry": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrass",
+      "scalars": {
+        "BendAmplitudeCm": 20.0,
+        "HeightCm": 64.0,
+        "FlutterAmplitudeCm": 2.0,
+        "FlutterFrequency": 3.6,
+        "VariationStrength": 0.22,
+        "OpacityMaskStrength": 0.0,
+        "RoughnessScale": 1.05,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55,
+        "AOStrength": 0.8,
+        "SubsurfaceStrength": 0.8,
+        "InstanceVariation": 0.18,
+        "RootDarkening": 0.38,
+        "TipWarmth": 0.3,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.0,
+        "WindFadeStartCm": 1100.0,
+        "WindFadeEndCm": 3400.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.95,
+          1.05,
+          0.68
+        ],
+        "SubsurfaceTint": [
+          1.05,
+          1.0,
+          0.5
+        ],
+        "GrassUVTiling": [
+          1.0,
+          1.0
+        ],
+        "GrassUVOffset": [
+          0.0,
+          0.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_dry_D",
+        "NormalTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_N",
+        "ARMTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_ARM"
+      }
+    }
+  },
+  "meshes": {
+    "SM_Tree_spruce_0": {
+      "asset": "SM_Tree_spruce_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_spruce_0.SM_Tree_spruce_0",
+      "kind": "tree",
+      "species": "spruce",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_spruce_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.44,
+      "bounds_cm": {
+        "min": [
+          -502.77,
+          -475.54,
+          -0.44
+        ],
+        "max": [
+          482.54,
+          464.96,
+          2535.8
+        ],
+        "size": [
+          985.3,
+          940.5,
+          2536.2
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_spruce"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_spruce"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "a8f57cb2e5ea0f51e21ddad0e1f0fa2952fb3f43",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 2535.8,
+        "triangles_total": 24438,
+        "triangles": {
+          "Bark": 9035,
+          "Foliage": 15403
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 24438
+    },
+    "SM_Tree_spruce_1": {
+      "asset": "SM_Tree_spruce_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_spruce_1.SM_Tree_spruce_1",
+      "kind": "tree",
+      "species": "spruce",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_spruce_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.32,
+      "bounds_cm": {
+        "min": [
+          -487.71,
+          -482.34,
+          -0.32
+        ],
+        "max": [
+          485.71,
+          477.07,
+          2712.35
+        ],
+        "size": [
+          973.4,
+          959.4,
+          2712.7
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_spruce"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_spruce"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "0b3fa92ae4eddd9047dfaaf0b8889b5c1f267d75",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 2712.3,
+        "triangles_total": 25391,
+        "triangles": {
+          "Bark": 8805,
+          "Foliage": 16586
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 25391
+    },
+    "SM_Tree_spruce_lod": {
+      "asset": "SM_Tree_spruce_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_spruce_lod.SM_Tree_spruce_lod",
+      "kind": "tree",
+      "species": "spruce",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_spruce_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 0.62,
+      "bounds_cm": {
+        "min": [
+          -520.46,
+          -483.52,
+          -0.62
+        ],
+        "max": [
+          503.09,
+          454.33,
+          2550.0
+        ],
+        "size": [
+          1023.6,
+          937.8,
+          2550.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_spruce"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_spruce"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "2c1d0b1ebd31102e1452c2a9c8ac1c2a30f098c8",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 2550.0,
+        "triangles_total": 2726,
+        "triangles": {
+          "Bark": 446,
+          "Foliage": 2280
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2726
+    },
+    "SM_Tree_fir_0": {
+      "asset": "SM_Tree_fir_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_fir_0.SM_Tree_fir_0",
+      "kind": "tree",
+      "species": "fir",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_fir_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.31,
+      "bounds_cm": {
+        "min": [
+          -420.77,
+          -433.74,
+          -0.31
+        ],
+        "max": [
+          437.71,
+          460.29,
+          1774.64
+        ],
+        "size": [
+          858.5,
+          894.0,
+          1774.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_fir"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_fir"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "6ba823ee9b8d94ca4b2cd544bc7a9247429698a2",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1774.6,
+        "triangles_total": 24164,
+        "triangles": {
+          "Bark": 9232,
+          "Foliage": 14932
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 24164
+    },
+    "SM_Tree_fir_1": {
+      "asset": "SM_Tree_fir_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_fir_1.SM_Tree_fir_1",
+      "kind": "tree",
+      "species": "fir",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_fir_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.34,
+      "bounds_cm": {
+        "min": [
+          -408.38,
+          -429.09,
+          -0.34
+        ],
+        "max": [
+          498.02,
+          457.88,
+          1873.76
+        ],
+        "size": [
+          906.4,
+          887.0,
+          1874.1
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_fir"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_fir"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "57a1a72086a64e3ea09033d172167869995f1a9a",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1873.8,
+        "triangles_total": 25368,
+        "triangles": {
+          "Bark": 9189,
+          "Foliage": 16179
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 25368
+    },
+    "SM_Tree_fir_lod": {
+      "asset": "SM_Tree_fir_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_fir_lod.SM_Tree_fir_lod",
+      "kind": "tree",
+      "species": "fir",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_fir_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 0.48,
+      "bounds_cm": {
+        "min": [
+          -429.44,
+          -458.68,
+          -0.48
+        ],
+        "max": [
+          434.87,
+          404.63,
+          1750.0
+        ],
+        "size": [
+          864.3,
+          863.3,
+          1750.5
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_fir"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_fir"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "59fcd9a95d8a3e150d2e17917b44701dabaa57f4",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1750.0,
+        "triangles_total": 2726,
+        "triangles": {
+          "Bark": 446,
+          "Foliage": 2280
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2726
+    },
+    "SM_Tree_pine_0": {
+      "asset": "SM_Tree_pine_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_pine_0.SM_Tree_pine_0",
+      "kind": "tree",
+      "species": "pine",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_pine_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 1.49,
+      "bounds_cm": {
+        "min": [
+          -514.81,
+          -527.37,
+          -1.49
+        ],
+        "max": [
+          494.1,
+          473.49,
+          1980.42
+        ],
+        "size": [
+          1008.9,
+          1000.9,
+          1981.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_pine"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_pine"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "ba38f4e365603e990178cc571b3ca8b3ffe58908",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1980.4,
+        "triangles_total": 24325,
+        "triangles": {
+          "Bark": 9419,
+          "Foliage": 14906
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 24325
+    },
+    "SM_Tree_pine_1": {
+      "asset": "SM_Tree_pine_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_pine_1.SM_Tree_pine_1",
+      "kind": "tree",
+      "species": "pine",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_pine_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 1.79,
+      "bounds_cm": {
+        "min": [
+          -703.42,
+          -616.9,
+          -1.79
+        ],
+        "max": [
+          555.88,
+          661.6,
+          2213.77
+        ],
+        "size": [
+          1259.3,
+          1278.5,
+          2215.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_pine"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_pine"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "e9af8a2e9a3fc2778a2b3ae535e46dde89eec7db",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 2213.8,
+        "triangles_total": 25930,
+        "triangles": {
+          "Bark": 9899,
+          "Foliage": 16031
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 25930
+    },
+    "SM_Tree_pine_lod": {
+      "asset": "SM_Tree_pine_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_pine_lod.SM_Tree_pine_lod",
+      "kind": "tree",
+      "species": "pine",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_pine_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 0.59,
+      "bounds_cm": {
+        "min": [
+          -732.25,
+          -652.62,
+          -0.59
+        ],
+        "max": [
+          569.76,
+          772.09,
+          2000.0
+        ],
+        "size": [
+          1302.0,
+          1424.7,
+          2000.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_pine"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_pine"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "9ae02234c15310e2a55d2d5e55ed31df6d861248",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 2000.0,
+        "triangles_total": 2442,
+        "triangles": {
+          "Bark": 426,
+          "Foliage": 2016
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2442
+    },
+    "SM_Tree_birch_0": {
+      "asset": "SM_Tree_birch_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_birch_0.SM_Tree_birch_0",
+      "kind": "tree",
+      "species": "birch",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_birch_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.18,
+      "bounds_cm": {
+        "min": [
+          -269.88,
+          -260.84,
+          -0.18
+        ],
+        "max": [
+          284.25,
+          286.06,
+          1205.62
+        ],
+        "size": [
+          554.1,
+          546.9,
+          1205.8
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_birch"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_birch"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 17314,
+      "nanite_vertices": 22465,
+      "source_sha1": "2c0dd810baaed216a8c27fd7080b6d796bf5b9ba",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1205.6,
+        "triangles_total": 17314,
+        "triangles": {
+          "Bark": 9314,
+          "Foliage": 8000
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 8878
+    },
+    "SM_Tree_birch_1": {
+      "asset": "SM_Tree_birch_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_birch_1.SM_Tree_birch_1",
+      "kind": "tree",
+      "species": "birch",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_birch_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.18,
+      "bounds_cm": {
+        "min": [
+          -301.09,
+          -304.26,
+          -0.18
+        ],
+        "max": [
+          317.16,
+          294.84,
+          1378.65
+        ],
+        "size": [
+          618.3,
+          599.1,
+          1378.8
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_birch"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_birch"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 20591,
+      "nanite_vertices": 26861,
+      "source_sha1": "de8c505f4b3f2983173a66fb9014afcd70a4d0be",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1378.7,
+        "triangles_total": 20591,
+        "triangles": {
+          "Bark": 10991,
+          "Foliage": 9600
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 10501
+    },
+    "SM_Tree_birch_lod": {
+      "asset": "SM_Tree_birch_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_birch_lod.SM_Tree_birch_lod",
+      "kind": "tree",
+      "species": "birch",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_birch_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 0.12,
+      "bounds_cm": {
+        "min": [
+          -335.0,
+          -310.78,
+          -0.12
+        ],
+        "max": [
+          303.19,
+          282.87,
+          1220.0
+        ],
+        "size": [
+          638.2,
+          593.6,
+          1220.1
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_birch"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_birch"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 2538,
+      "nanite_vertices": 4577,
+      "source_sha1": "f2bd205f0a217ed929d4a14d7ebbc9c49516e6c3",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1220.0,
+        "triangles_total": 2538,
+        "triangles": {
+          "Bark": 366,
+          "Foliage": 2172
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2480
+    },
+    "SM_Tree_oak_0": {
+      "asset": "SM_Tree_oak_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_oak_0.SM_Tree_oak_0",
+      "kind": "tree",
+      "species": "oak",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_oak_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 1.2,
+      "bounds_cm": {
+        "min": [
+          -659.45,
+          -662.97,
+          -1.2
+        ],
+        "max": [
+          704.96,
+          696.14,
+          1457.95
+        ],
+        "size": [
+          1364.4,
+          1359.1,
+          1459.2
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_oak"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_oak"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 20975,
+      "nanite_vertices": 27990,
+      "source_sha1": "8fbac6108f72221d9e67ea368c1186404bff7ff0",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1458.0,
+        "triangles_total": 20975,
+        "triangles": {
+          "Bark": 10575,
+          "Foliage": 10400
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 11147
+    },
+    "SM_Tree_oak_1": {
+      "asset": "SM_Tree_oak_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_oak_1.SM_Tree_oak_1",
+      "kind": "tree",
+      "species": "oak",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_oak_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.81,
+      "bounds_cm": {
+        "min": [
+          -736.3,
+          -765.23,
+          -0.81
+        ],
+        "max": [
+          775.25,
+          723.77,
+          1604.86
+        ],
+        "size": [
+          1511.6,
+          1489.0,
+          1605.7
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_oak"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_oak"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 23558,
+      "nanite_vertices": 33167,
+      "source_sha1": "a50a16386fb44e10fd43755dc5fdef4dcb5b9245",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1604.9,
+        "triangles_total": 23558,
+        "triangles": {
+          "Bark": 10558,
+          "Foliage": 13000
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 13763
+    },
+    "SM_Tree_oak_lod": {
+      "asset": "SM_Tree_oak_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_oak_lod.SM_Tree_oak_lod",
+      "kind": "tree",
+      "species": "oak",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_oak_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 1.1,
+      "bounds_cm": {
+        "min": [
+          -608.63,
+          -737.88,
+          -1.1
+        ],
+        "max": [
+          706.95,
+          660.75,
+          1460.0
+        ],
+        "size": [
+          1315.6,
+          1398.6,
+          1461.1
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_oak"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_oak"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 2762,
+      "nanite_vertices": 4998,
+      "source_sha1": "aec09144af0bdec5661df79551a449e154b7ec3e",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1460.0,
+        "triangles_total": 2762,
+        "triangles": {
+          "Bark": 386,
+          "Foliage": 2376
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2686
+    },
+    "SM_Tree_beech_0": {
+      "asset": "SM_Tree_beech_0",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_beech_0.SM_Tree_beech_0",
+      "kind": "tree",
+      "species": "beech",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Tree_beech_0.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.66,
+      "bounds_cm": {
+        "min": [
+          -463.08,
+          -481.5,
+          -0.66
+        ],
+        "max": [
+          470.8,
+          469.26,
+          1620.96
+        ],
+        "size": [
+          933.9,
+          950.8,
+          1621.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_beech"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_beech"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 21477,
+      "nanite_vertices": 27797,
+      "source_sha1": "925360eeed6fbce0ad1d7c2de0392767a5cfbd19",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1621.0,
+        "triangles_total": 21477,
+        "triangles": {
+          "Bark": 11477,
+          "Foliage": 10000
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 10837
+    },
+    "SM_Tree_beech_1": {
+      "asset": "SM_Tree_beech_1",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_beech_1.SM_Tree_beech_1",
+      "kind": "tree",
+      "species": "beech",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Tree_beech_1.gltf",
+      "source_origin": "Poly Haven CC0 leaf/bark textures on Agent I procedural glTF (procedural)",
+      "ground_offset_cm": 0.25,
+      "bounds_cm": {
+        "min": [
+          -538.32,
+          -537.2,
+          -0.25
+        ],
+        "max": [
+          537.74,
+          554.74,
+          1825.69
+        ],
+        "size": [
+          1076.1,
+          1091.9,
+          1825.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_beech"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_beech"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 24256,
+      "nanite_vertices": 32871,
+      "source_sha1": "a7eac32ee7bf4c6b009c80e145101e20ca620734",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1825.7,
+        "triangles_total": 24256,
+        "triangles": {
+          "Bark": 11856,
+          "Foliage": 12400
+        },
+        "category": "tree_detailed"
+      },
+      "triangles_ue": 13143
+    },
+    "SM_Tree_beech_lod": {
+      "asset": "SM_Tree_beech_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Tree_beech_lod.SM_Tree_beech_lod",
+      "kind": "tree",
+      "species": "beech",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Tree_beech_lod.gltf",
+      "source_origin": "Agent I procedural low-LOD glTF",
+      "ground_offset_cm": 0.88,
+      "bounds_cm": {
+        "min": [
+          -550.83,
+          -494.24,
+          -0.88
+        ],
+        "max": [
+          495.27,
+          550.17,
+          1640.0
+        ],
+        "size": [
+          1046.1,
+          1044.4,
+          1640.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Bark",
+          "mi": "/Game/Materials/Vegetation/MI_Bark_beech"
+        },
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_beech"
+        }
+      ],
+      "nanite_was_enabled": true,
+      "nanite_requested": true,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": true,
+      "nanite_valid_data": true,
+      "nanite_triangles": 2762,
+      "nanite_vertices": 4998,
+      "source_sha1": "5dfbc696ee932d9780d29e2d85b3ddebc7c271c3",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 1640.0,
+        "triangles_total": 2762,
+        "triangles": {
+          "Bark": 386,
+          "Foliage": 2376
+        },
+        "category": "tree_lod"
+      },
+      "triangles_ue": 2708
+    },
+    "SM_Shrub_shrub_low_0": {
+      "asset": "SM_Shrub_shrub_low_0",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_low_0.SM_Shrub_shrub_low_0",
+      "kind": "shrub",
+      "species": "shrub_low",
+      "variant": 0,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_low_0.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -38.66,
+          -29.57,
+          0.0
+        ],
+        "max": [
+          38.66,
+          29.57,
+          50.35
+        ],
+        "size": [
+          77.3,
+          59.1,
+          50.3
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_low"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "59e9550fe899279e7bfd33fd50b8099b76038611",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_low_1": {
+      "asset": "SM_Shrub_shrub_low_1",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_low_1.SM_Shrub_shrub_low_1",
+      "kind": "shrub",
+      "species": "shrub_low",
+      "variant": 1,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_low_1.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -54.7,
+          -55.1,
+          0.0
+        ],
+        "max": [
+          54.7,
+          55.1,
+          40.63
+        ],
+        "size": [
+          109.4,
+          110.2,
+          40.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_low_1"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "6e9a7e6b149f82ca7b6a80f32f670edbfb8e2dcf",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_low_lod": {
+      "asset": "SM_Shrub_shrub_low_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_low_lod.SM_Shrub_shrub_low_lod",
+      "kind": "shrub",
+      "species": "shrub_low",
+      "variant": 0,
+      "low": true,
+      "source": "Prepared/SM_Shrub_shrub_low_lod.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared low LOD, decimated)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -38.35,
+          -29.21,
+          0.0
+        ],
+        "max": [
+          38.17,
+          28.97,
+          48.91
+        ],
+        "size": [
+          76.5,
+          58.2,
+          48.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_low"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "4bb39013bff5b0f66eb08331750d953f4fe0960b",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_thicket_0": {
+      "asset": "SM_Shrub_shrub_thicket_0",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_thicket_0.SM_Shrub_shrub_thicket_0",
+      "kind": "shrub",
+      "species": "shrub_thicket",
+      "variant": 0,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_thicket_0.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": -0.68,
+      "bounds_cm": {
+        "min": [
+          -68.43,
+          -68.64,
+          0.68
+        ],
+        "max": [
+          68.33,
+          67.38,
+          118.59
+        ],
+        "size": [
+          136.8,
+          136.0,
+          117.9
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_thicket"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "159e87c5223ab98b60b990e419db0d9d4045c2f9",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_thicket_1": {
+      "asset": "SM_Shrub_shrub_thicket_1",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_thicket_1.SM_Shrub_shrub_thicket_1",
+      "kind": "shrub",
+      "species": "shrub_thicket",
+      "variant": 1,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_thicket_1.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -108.13,
+          -73.18,
+          0.0
+        ],
+        "max": [
+          108.23,
+          73.22,
+          115.27
+        ],
+        "size": [
+          216.4,
+          146.4,
+          115.3
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_thicket"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "09395feb076e188147267313f821fcfed3ee93a2",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_thicket_lod": {
+      "asset": "SM_Shrub_shrub_thicket_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_thicket_lod.SM_Shrub_shrub_thicket_lod",
+      "kind": "shrub",
+      "species": "shrub_thicket",
+      "variant": 0,
+      "low": true,
+      "source": "Prepared/SM_Shrub_shrub_thicket_lod.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared low LOD, decimated)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -65.83,
+          -68.71,
+          0.0
+        ],
+        "max": [
+          65.02,
+          68.3,
+          116.63
+        ],
+        "size": [
+          130.8,
+          137.0,
+          116.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_thicket"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "6ce4290c848845873a865d2d7d1769381f531f4f",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_tall_0": {
+      "asset": "SM_Shrub_shrub_tall_0",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_tall_0.SM_Shrub_shrub_tall_0",
+      "kind": "shrub",
+      "species": "shrub_tall",
+      "variant": 0,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_tall_0.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": -0.85,
+      "bounds_cm": {
+        "min": [
+          -81.24,
+          -66.91,
+          0.85
+        ],
+        "max": [
+          80.75,
+          65.27,
+          179.26
+        ],
+        "size": [
+          162.0,
+          132.2,
+          178.4
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "4b471080b0f4797b337cefc90aeb00cc54dbb2cb",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_tall_1": {
+      "asset": "SM_Shrub_shrub_tall_1",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_tall_1.SM_Shrub_shrub_tall_1",
+      "kind": "shrub",
+      "species": "shrub_tall",
+      "variant": 1,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_tall_1.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -86.42,
+          -65.73,
+          0.0
+        ],
+        "max": [
+          85.21,
+          66.32,
+          167.29
+        ],
+        "size": [
+          171.6,
+          132.1,
+          167.3
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "abef7ae3bc63516ef1fe4af1e875649426b353e3",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_tall_lod": {
+      "asset": "SM_Shrub_shrub_tall_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_tall_lod.SM_Shrub_shrub_tall_lod",
+      "kind": "shrub",
+      "species": "shrub_tall",
+      "variant": 0,
+      "low": true,
+      "source": "Prepared/SM_Shrub_shrub_tall_lod.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared low LOD, decimated)",
+      "ground_offset_cm": -1.86,
+      "bounds_cm": {
+        "min": [
+          -79.07,
+          -66.51,
+          1.86
+        ],
+        "max": [
+          81.08,
+          56.87,
+          173.19
+        ],
+        "size": [
+          160.1,
+          123.4,
+          171.3
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "271ec6b7ab1d9a558c4740be6b11a7aedab6d5eb",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_broad_0": {
+      "asset": "SM_Shrub_shrub_broad_0",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_broad_0.SM_Shrub_shrub_broad_0",
+      "kind": "shrub",
+      "species": "shrub_broad",
+      "variant": 0,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_broad_0.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -92.96,
+          -92.85,
+          0.0
+        ],
+        "max": [
+          92.85,
+          92.96,
+          28.03
+        ],
+        "size": [
+          185.8,
+          185.8,
+          28.0
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_broad"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "873b2b35cdd5b3eac589ee4bb260c51746c435f1",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_broad_1": {
+      "asset": "SM_Shrub_shrub_broad_1",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_broad_1.SM_Shrub_shrub_broad_1",
+      "kind": "shrub",
+      "species": "shrub_broad",
+      "variant": 1,
+      "low": false,
+      "source": "Prepared/SM_Shrub_shrub_broad_1.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared: merged clump + vertex colors)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -28.8,
+          -25.36,
+          0.0
+        ],
+        "max": [
+          29.06,
+          25.51,
+          55.47
+        ],
+        "size": [
+          57.9,
+          50.9,
+          55.5
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_broad_1"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "96169c2ef5c3782dddf48e761a44828913b7ae67",
+      "reused_import": true
+    },
+    "SM_Shrub_shrub_broad_lod": {
+      "asset": "SM_Shrub_shrub_broad_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Shrub_shrub_broad_lod.SM_Shrub_shrub_broad_lod",
+      "kind": "shrub",
+      "species": "shrub_broad",
+      "variant": 0,
+      "low": true,
+      "source": "Prepared/SM_Shrub_shrub_broad_lod.glb",
+      "source_origin": "Poly Haven CC0 scan (prepared low LOD, decimated)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -92.41,
+          -7.19,
+          0.0
+        ],
+        "max": [
+          92.78,
+          7.53,
+          27.11
+        ],
+        "size": [
+          185.2,
+          14.7,
+          27.1
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Foliage_shrub_broad"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "b398049df76eeb0b1308bf14fc639d0b124a39fb",
+      "reused_import": true
+    },
+    "SM_Grass_grass_meadow_0": {
+      "asset": "SM_Grass_grass_meadow_0",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_0.SM_Grass_grass_meadow_0",
+      "kind": "grass",
+      "species": "grass_meadow",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_meadow_0.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -19.58,
+          -19.8,
+          -0.01
+        ],
+        "max": [
+          25.0,
+          25.66,
+          42.0
+        ],
+        "size": [
+          44.6,
+          45.5,
+          42.0
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "0de9af1c0f5c36b1db95294c7be93c86e6862ec2",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 42.0,
+        "triangles_total": 119,
+        "triangles": {
+          "Foliage": 119
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 119
+    },
+    "SM_Grass_grass_meadow_1": {
+      "asset": "SM_Grass_grass_meadow_1",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_1.SM_Grass_grass_meadow_1",
+      "kind": "grass",
+      "species": "grass_meadow",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_meadow_1.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -28.46,
+          -16.57,
+          -0.01
+        ],
+        "max": [
+          18.06,
+          16.86,
+          48.0
+        ],
+        "size": [
+          46.5,
+          33.4,
+          48.0
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "c6fd047df1463ea17a8bb4e04fea30a3b6d538b6",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 48.0,
+        "triangles_total": 146,
+        "triangles": {
+          "Foliage": 146
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 146
+    },
+    "SM_Grass_grass_meadow_lod": {
+      "asset": "SM_Grass_grass_meadow_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_lod.SM_Grass_grass_meadow_lod",
+      "kind": "grass",
+      "species": "grass_meadow",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Grass_grass_meadow_lod.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF low LOD (Generated/)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -13.21,
+          -14.87,
+          -0.0
+        ],
+        "max": [
+          11.47,
+          15.26,
+          42.0
+        ],
+        "size": [
+          24.7,
+          30.1,
+          42.0
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "4f02d7744e24267ed270de98680290be85e95282",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 42.0,
+        "triangles_total": 30,
+        "triangles": {
+          "Foliage": 30
+        },
+        "category": "grass_lod"
+      },
+      "triangles_ue": 30
+    },
+    "SM_Grass_grass_tall_0": {
+      "asset": "SM_Grass_grass_tall_0",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0",
+      "kind": "grass",
+      "species": "grass_tall",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_tall_0.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -33.53,
+          -19.7,
+          -0.01
+        ],
+        "max": [
+          30.18,
+          23.13,
+          94.57
+        ],
+        "size": [
+          63.7,
+          42.8,
+          94.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "2030418e29c8d64b9e77ca5c3345825d108bae7c",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 94.6,
+        "triangles_total": 139,
+        "triangles": {
+          "Foliage": 139
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 139
+    },
+    "SM_Grass_grass_tall_1": {
+      "asset": "SM_Grass_grass_tall_1",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1",
+      "kind": "grass",
+      "species": "grass_tall",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_tall_1.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -38.49,
+          -23.78,
+          -0.01
+        ],
+        "max": [
+          32.81,
+          32.23,
+          103.66
+        ],
+        "size": [
+          71.3,
+          56.0,
+          103.7
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "c5b9713cd493d6b0dc2ea4d7d424092d5a6bf569",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 103.7,
+        "triangles_total": 173,
+        "triangles": {
+          "Foliage": 173
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 173
+    },
+    "SM_Grass_grass_tall_lod": {
+      "asset": "SM_Grass_grass_tall_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod",
+      "kind": "grass",
+      "species": "grass_tall",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Grass_grass_tall_lod.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF low LOD (Generated/)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -20.31,
+          -21.83,
+          -0.02
+        ],
+        "max": [
+          26.88,
+          31.06,
+          95.17
+        ],
+        "size": [
+          47.2,
+          52.9,
+          95.2
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "640e97e60d040f53920a187f4e98b2b975d8ea58",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 95.2,
+        "triangles_total": 34,
+        "triangles": {
+          "Foliage": 34
+        },
+        "category": "grass_lod"
+      },
+      "triangles_ue": 34
+    },
+    "SM_Grass_grass_dry_0": {
+      "asset": "SM_Grass_grass_dry_0",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0",
+      "kind": "grass",
+      "species": "grass_dry",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_dry_0.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -15.29,
+          -16.06,
+          -0.0
+        ],
+        "max": [
+          16.58,
+          14.67,
+          51.47
+        ],
+        "size": [
+          31.9,
+          30.7,
+          51.5
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "7faf3f4b2257ac1c983b37975cacff44300c93ff",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 51.5,
+        "triangles_total": 86,
+        "triangles": {
+          "Foliage": 86
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 86
+    },
+    "SM_Grass_grass_dry_1": {
+      "asset": "SM_Grass_grass_dry_1",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1",
+      "kind": "grass",
+      "species": "grass_dry",
+      "variant": 1,
+      "low": false,
+      "source": "Generated/SM_Grass_grass_dry_1.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF (Generated/; vertex-colour masks + blade UVs)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -16.69,
+          -17.33,
+          -0.0
+        ],
+        "max": [
+          20.55,
+          25.8,
+          68.7
+        ],
+        "size": [
+          37.2,
+          43.1,
+          68.7
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "b734717491982776db94621006d03a02447d9a46",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 68.7,
+        "triangles_total": 115,
+        "triangles": {
+          "Foliage": 115
+        },
+        "category": "grass_detailed"
+      },
+      "triangles_ue": 115
+    },
+    "SM_Grass_grass_dry_lod": {
+      "asset": "SM_Grass_grass_dry_lod",
+      "path": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod",
+      "kind": "grass",
+      "species": "grass_dry",
+      "variant": 0,
+      "low": true,
+      "source": "Generated/SM_Grass_grass_dry_lod.gltf",
+      "source_origin": "Agent I procedural CC0 grass clump glTF low LOD (Generated/)",
+      "ground_offset_cm": 0.0,
+      "bounds_cm": {
+        "min": [
+          -17.48,
+          -13.79,
+          -0.0
+        ],
+        "max": [
+          15.07,
+          9.54,
+          51.63
+        ],
+        "size": [
+          32.5,
+          23.3,
+          51.6
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Foliage",
+          "mi": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "e0d38d39478ca368f08e6c7d621936b03a50237a",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 51.6,
+        "triangles_total": 39,
+        "triangles": {
+          "Foliage": 39
+        },
+        "category": "grass_lod"
+      },
+      "triangles_ue": 39
+    },
+    "SM_Axe": {
+      "asset": "SM_Axe",
+      "path": "/Game/Meshes/Vegetation/SM_Axe.SM_Axe",
+      "kind": "axe",
+      "species": "axe",
+      "variant": 0,
+      "low": false,
+      "source": "Generated/SM_Axe.gltf",
+      "source_origin": "Agent I procedural glTF; Handle -> MI_CutWood, AxeHead -> MI_iron",
+      "ground_offset_cm": 37.53,
+      "bounds_cm": {
+        "min": [
+          -2.75,
+          -5.34,
+          -37.53
+        ],
+        "max": [
+          2.61,
+          16.2,
+          40.2
+        ],
+        "size": [
+          5.4,
+          21.5,
+          77.7
+        ]
+      },
+      "slots": [
+        {
+          "slot": "Handle",
+          "mi": "/Game/Materials/Vegetation/MI_CutWood"
+        },
+        {
+          "slot": "AxeHead",
+          "mi": "/Game/Materials/MI_iron"
+        }
+      ],
+      "nanite_was_enabled": false,
+      "nanite_requested": false,
+      "nanite_mode": "unchanged",
+      "nanite_enabled": false,
+      "source_sha1": "33d9ca4e11c67979c9e5fa56150665ab6c64d8d1",
+      "reused_import": true,
+      "generated_manifest": {
+        "height_cm_ue": 77.7,
+        "triangles_total": 408,
+        "triangles": {
+          "Handle": 216,
+          "AxeHead": 192
+        },
+        "category": "axe"
+      },
+      "triangles_ue": 408
+    }
+  },
+  "sounds": [
+    {
+      "name": "S_Chop_Break_1",
+      "path": "/Game/Audio/Vegetation/S_Chop_Break_1.S_Chop_Break_1",
+      "wav": "S_Chop_Break_1.wav",
+      "duration_s": 0.6200000047683716
+    },
+    {
+      "name": "S_Chop_Break_2",
+      "path": "/Game/Audio/Vegetation/S_Chop_Break_2.S_Chop_Break_2",
+      "wav": "S_Chop_Break_2.wav",
+      "duration_s": 0.6200000047683716
+    },
+    {
+      "name": "S_Chop_Wood_1",
+      "path": "/Game/Audio/Vegetation/S_Chop_Wood_1.S_Chop_Wood_1",
+      "wav": "S_Chop_Wood_1.wav",
+      "duration_s": 0.6632199287414551
+    },
+    {
+      "name": "S_Chop_Wood_2",
+      "path": "/Game/Audio/Vegetation/S_Chop_Wood_2.S_Chop_Wood_2",
+      "wav": "S_Chop_Wood_2.wav",
+      "duration_s": 0.5915646553039551
+    },
+    {
+      "name": "S_Chop_Wood_3",
+      "path": "/Game/Audio/Vegetation/S_Chop_Wood_3.S_Chop_Wood_3",
+      "wav": "S_Chop_Wood_3.wav",
+      "duration_s": 0.575736939907074
+    },
+    {
+      "name": "S_LeavesRustle_1",
+      "path": "/Game/Audio/Vegetation/S_LeavesRustle_1.S_LeavesRustle_1",
+      "wav": "S_LeavesRustle_1.wav",
+      "duration_s": 1.6256916522979736
+    },
+    {
+      "name": "S_LeavesRustle_2",
+      "path": "/Game/Audio/Vegetation/S_LeavesRustle_2.S_LeavesRustle_2",
+      "wav": "S_LeavesRustle_2.wav",
+      "duration_s": 1.5972789525985718
+    },
+    {
+      "name": "S_ShrubBreak_1",
+      "path": "/Game/Audio/Vegetation/S_ShrubBreak_1.S_ShrubBreak_1",
+      "wav": "S_ShrubBreak_1.wav",
+      "duration_s": 0.46000000834465027
+    },
+    {
+      "name": "S_ShrubBreak_2",
+      "path": "/Game/Audio/Vegetation/S_ShrubBreak_2.S_ShrubBreak_2",
+      "wav": "S_ShrubBreak_2.wav",
+      "duration_s": 0.46000000834465027
+    },
+    {
+      "name": "S_TreeCreak_1",
+      "path": "/Game/Audio/Vegetation/S_TreeCreak_1.S_TreeCreak_1",
+      "wav": "S_TreeCreak_1.wav",
+      "duration_s": 1.7710204124450684
+    },
+    {
+      "name": "S_TreeCreak_2",
+      "path": "/Game/Audio/Vegetation/S_TreeCreak_2.S_TreeCreak_2",
+      "wav": "S_TreeCreak_2.wav",
+      "duration_s": 1.7215646505355835
+    },
+    {
+      "name": "S_TreeFall_1",
+      "path": "/Game/Audio/Vegetation/S_TreeFall_1.S_TreeFall_1",
+      "wav": "S_TreeFall_1.wav",
+      "duration_s": 1.8287074565887451
+    },
+    {
+      "name": "S_TreeFall_2",
+      "path": "/Game/Audio/Vegetation/S_TreeFall_2.S_TreeFall_2",
+      "wav": "S_TreeFall_2.wav",
+      "duration_s": 1.9012925624847412
+    },
+    {
+      "name": "S_TreeImpact_1",
+      "path": "/Game/Audio/Vegetation/S_TreeImpact_1.S_TreeImpact_1",
+      "wav": "S_TreeImpact_1.wav",
+      "duration_s": 1.0384126901626587
+    },
+    {
+      "name": "S_TreeImpact_2",
+      "path": "/Game/Audio/Vegetation/S_TreeImpact_2.S_TreeImpact_2",
+      "wav": "S_TreeImpact_2.wav",
+      "duration_s": 1.0943083763122559
+    }
+  ],
+  "warnings": [],
+  "renderer": true,
+  "material_flags": {
+    "M_ExoTreeBark": {
+      "used_with_nanite": true,
+      "always_evaluate_world_position_offset": true,
+      "max_world_position_offset_displacement": true
+    },
+    "M_ExoTreeFoliage": {
+      "used_with_nanite": true,
+      "always_evaluate_world_position_offset": true,
+      "max_world_position_offset_displacement": true
+    },
+    "M_ExoGrass": {
+      "used_with_nanite": false,
+      "always_evaluate_world_position_offset": true,
+      "max_world_position_offset_displacement": true
+    }
+  },
+  "generated_manifest": {
+    "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
+    "revision": 3,
+    "vertex_color_contract": {
+      "tree_shrub": {
+        "R": "sway weight 0 at base -> 1 at top / branch tips",
+        "G": "flutter weight 0 on trunk -> ~1 on leaves/needles/cards",
+        "B": "ambient occlusion 0.55..1.0",
+        "A": "1"
+      },
+      "grass": {
+        "R": "height / bend weight 0 at root -> 1 at tip (HLSL_GRASS_WPO tip weight)",
+        "G": "per-blade variation / flutter phase 0.06..0.94, stratified across blades (M_ExoGrass colour variation)",
+        "B": "blade shade / AO + colour variation: darker at root (0.64..0.90) -> brighter at tip (0.86..1.0) (M_ExoGrass AO / AO-albedo)",
+        "A": "1"
+      },
+      "axe": {
+        "R": "0",
+        "G": "0",
+        "B": "shading/AO factor 0.72..1.0",
+        "A": "1"
+      }
+    },
+    "grass_uv_regions": {
+      "grass_meadow": {
+        "texture": "T_grass_bermuda_01_D",
+        "source": "Raw/grass_bermuda_01/grass_bermuda_01_diff_1k.jpg",
+        "u0": 0.1055,
+        "v0": 0.5225,
+        "u1": 0.1211,
+        "v1": 0.5381,
+        "patch_px": [
+          108,
+          535,
+          16
+        ],
+        "mean_srgb": [
+          0.486,
+          0.509,
+          0.293
+        ],
+        "min_luminance": 0.1,
+        "opaque": true
+      },
+      "grass_tall": {
+        "texture": "T_grass_medium_02_D",
+        "source": "Raw/grass_medium_02/grass_medium_02_diff_1k.jpg",
+        "u0": 0.9131,
+        "v0": 0.5547,
+        "u1": 0.9443,
+        "v1": 0.5859,
+        "patch_px": [
+          935,
+          568,
+          32
+        ],
+        "mean_srgb": [
+          0.556,
+          0.61,
+          0.387
+        ],
+        "min_luminance": 0.38,
+        "opaque": true
+      },
+      "grass_dry": {
+        "texture": "T_grass_medium_02_dry_D",
+        "source": "Raw/grass_medium_02/maps/grass_medium_02_dry_diff_1k.jpg",
+        "u0": 0.9131,
+        "v0": 0.5527,
+        "u1": 0.9443,
+        "v1": 0.584,
+        "patch_px": [
+          935,
+          566,
+          32
+        ],
+        "mean_srgb": [
+          0.707,
+          0.593,
+          0.474
+        ],
+        "min_luminance": 0.42,
+        "opaque": true
+      }
+    },
+    "species": {
+      "spruce": {
+        "kind": "tree",
+        "world_height_cm": [
+          1700,
+          3200
+        ],
+        "world_radius_cm": [
+          30,
+          55
+        ],
+        "nominal_height_m": 25.358,
+        "nominal_height_cm_ue": 2535.8,
+        "suggested_scale_range": [
+          0.67,
+          1.262
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_spruce_0.gltf",
+            "asset": "SM_Tree_spruce_0",
+            "triangles": 24438,
+            "height_cm_ue": 2535.8,
+            "scale_range": [
+              0.67,
+              1.262
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_spruce_1.gltf",
+            "asset": "SM_Tree_spruce_1",
+            "triangles": 25391,
+            "height_cm_ue": 2712.3,
+            "scale_range": [
+              0.627,
+              1.18
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_spruce_2.gltf",
+            "asset": "SM_Tree_spruce_2",
+            "triangles": 23244,
+            "height_cm_ue": 2480.1,
+            "scale_range": [
+              0.685,
+              1.29
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_spruce_lod.gltf",
+            "asset": "SM_Tree_spruce_lod",
+            "triangles": 2726,
+            "height_cm_ue": 2550.0
+          }
+        ]
+      },
+      "fir": {
+        "kind": "tree",
+        "world_height_cm": [
+          1200,
+          2300
+        ],
+        "world_radius_cm": [
+          26,
+          46
+        ],
+        "nominal_height_m": 17.746,
+        "nominal_height_cm_ue": 1774.6,
+        "suggested_scale_range": [
+          0.676,
+          1.296
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_fir_0.gltf",
+            "asset": "SM_Tree_fir_0",
+            "triangles": 24164,
+            "height_cm_ue": 1774.6,
+            "scale_range": [
+              0.676,
+              1.296
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_fir_1.gltf",
+            "asset": "SM_Tree_fir_1",
+            "triangles": 25368,
+            "height_cm_ue": 1873.8,
+            "scale_range": [
+              0.64,
+              1.227
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_fir_2.gltf",
+            "asset": "SM_Tree_fir_2",
+            "triangles": 22930,
+            "height_cm_ue": 1643.3,
+            "scale_range": [
+              0.73,
+              1.4
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_fir_lod.gltf",
+            "asset": "SM_Tree_fir_lod",
+            "triangles": 2726,
+            "height_cm_ue": 1750.0
+          }
+        ]
+      },
+      "pine": {
+        "kind": "tree",
+        "world_height_cm": [
+          1300,
+          2600
+        ],
+        "world_radius_cm": [
+          28,
+          50
+        ],
+        "nominal_height_m": 19.804,
+        "nominal_height_cm_ue": 1980.4,
+        "suggested_scale_range": [
+          0.656,
+          1.313
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_pine_0.gltf",
+            "asset": "SM_Tree_pine_0",
+            "triangles": 24325,
+            "height_cm_ue": 1980.4,
+            "scale_range": [
+              0.656,
+              1.313
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_pine_1.gltf",
+            "asset": "SM_Tree_pine_1",
+            "triangles": 25930,
+            "height_cm_ue": 2213.8,
+            "scale_range": [
+              0.587,
+              1.174
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_pine_2.gltf",
+            "asset": "SM_Tree_pine_2",
+            "triangles": 22177,
+            "height_cm_ue": 1795.6,
+            "scale_range": [
+              0.724,
+              1.448
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_pine_lod.gltf",
+            "asset": "SM_Tree_pine_lod",
+            "triangles": 2442,
+            "height_cm_ue": 2000.0
+          }
+        ]
+      },
+      "birch": {
+        "kind": "tree",
+        "world_height_cm": [
+          900,
+          1600
+        ],
+        "world_radius_cm": [
+          16,
+          28
+        ],
+        "nominal_height_m": 12.056,
+        "nominal_height_cm_ue": 1205.6,
+        "suggested_scale_range": [
+          0.747,
+          1.327
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_birch_0.gltf",
+            "asset": "SM_Tree_birch_0",
+            "triangles": 17314,
+            "height_cm_ue": 1205.6,
+            "scale_range": [
+              0.747,
+              1.327
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_birch_1.gltf",
+            "asset": "SM_Tree_birch_1",
+            "triangles": 20591,
+            "height_cm_ue": 1378.7,
+            "scale_range": [
+              0.653,
+              1.161
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_birch_2.gltf",
+            "asset": "SM_Tree_birch_2",
+            "triangles": 16458,
+            "height_cm_ue": 1110.6,
+            "scale_range": [
+              0.81,
+              1.441
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_birch_lod.gltf",
+            "asset": "SM_Tree_birch_lod",
+            "triangles": 2538,
+            "height_cm_ue": 1220.0
+          }
+        ]
+      },
+      "oak": {
+        "kind": "tree",
+        "world_height_cm": [
+          1100,
+          1900
+        ],
+        "world_radius_cm": [
+          40,
+          75
+        ],
+        "nominal_height_m": 14.58,
+        "nominal_height_cm_ue": 1458.0,
+        "suggested_scale_range": [
+          0.754,
+          1.303
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_oak_0.gltf",
+            "asset": "SM_Tree_oak_0",
+            "triangles": 20975,
+            "height_cm_ue": 1458.0,
+            "scale_range": [
+              0.754,
+              1.303
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_oak_1.gltf",
+            "asset": "SM_Tree_oak_1",
+            "triangles": 23558,
+            "height_cm_ue": 1604.9,
+            "scale_range": [
+              0.685,
+              1.184
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_oak_2.gltf",
+            "asset": "SM_Tree_oak_2",
+            "triangles": 19574,
+            "height_cm_ue": 1312.0,
+            "scale_range": [
+              0.838,
+              1.448
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_oak_lod.gltf",
+            "asset": "SM_Tree_oak_lod",
+            "triangles": 2762,
+            "height_cm_ue": 1460.0
+          }
+        ]
+      },
+      "beech": {
+        "kind": "tree",
+        "world_height_cm": [
+          1200,
+          2100
+        ],
+        "world_radius_cm": [
+          30,
+          55
+        ],
+        "nominal_height_m": 16.21,
+        "nominal_height_cm_ue": 1621.0,
+        "suggested_scale_range": [
+          0.74,
+          1.295
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Tree_beech_0.gltf",
+            "asset": "SM_Tree_beech_0",
+            "triangles": 21477,
+            "height_cm_ue": 1621.0,
+            "scale_range": [
+              0.74,
+              1.296
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Tree_beech_1.gltf",
+            "asset": "SM_Tree_beech_1",
+            "triangles": 24256,
+            "height_cm_ue": 1825.7,
+            "scale_range": [
+              0.657,
+              1.15
+            ]
+          },
+          {
+            "variant": 2,
+            "file": "SM_Tree_beech_2.gltf",
+            "asset": "SM_Tree_beech_2",
+            "triangles": 20981,
+            "height_cm_ue": 1458.4,
+            "scale_range": [
+              0.823,
+              1.44
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Tree_beech_lod.gltf",
+            "asset": "SM_Tree_beech_lod",
+            "triangles": 2762,
+            "height_cm_ue": 1640.0
+          }
+        ]
+      },
+      "shrub_low": {
+        "kind": "shrub",
+        "world_height_cm": [
+          45,
+          90
+        ],
+        "world_radius_cm": [
+          45,
+          75
+        ],
+        "nominal_height_m": 0.62,
+        "nominal_height_cm_ue": 62.0,
+        "suggested_scale_range": [
+          0.726,
+          1.452
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Shrub_shrub_low_0.gltf",
+            "asset": "SM_Shrub_shrub_low_0",
+            "triangles": 3519,
+            "height_cm_ue": 62.0,
+            "scale_range": [
+              0.726,
+              1.452
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Shrub_shrub_low_1.gltf",
+            "asset": "SM_Shrub_shrub_low_1",
+            "triangles": 4579,
+            "height_cm_ue": 70.0,
+            "scale_range": [
+              0.643,
+              1.286
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Shrub_shrub_low_lod.gltf",
+            "asset": "SM_Shrub_shrub_low_lod",
+            "triangles": 176,
+            "height_cm_ue": 62.0
+          }
+        ]
+      },
+      "shrub_thicket": {
+        "kind": "shrub",
+        "world_height_cm": [
+          80,
+          140
+        ],
+        "world_radius_cm": [
+          70,
+          110
+        ],
+        "nominal_height_m": 1.1,
+        "nominal_height_cm_ue": 110.0,
+        "suggested_scale_range": [
+          0.727,
+          1.273
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Shrub_shrub_thicket_0.gltf",
+            "asset": "SM_Shrub_shrub_thicket_0",
+            "triangles": 4568,
+            "height_cm_ue": 110.0,
+            "scale_range": [
+              0.727,
+              1.273
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Shrub_shrub_thicket_1.gltf",
+            "asset": "SM_Shrub_shrub_thicket_1",
+            "triangles": 4876,
+            "height_cm_ue": 124.0,
+            "scale_range": [
+              0.645,
+              1.129
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Shrub_shrub_thicket_lod.gltf",
+            "asset": "SM_Shrub_shrub_thicket_lod",
+            "triangles": 288,
+            "height_cm_ue": 110.0
+          }
+        ]
+      },
+      "shrub_tall": {
+        "kind": "shrub",
+        "world_height_cm": [
+          140,
+          220
+        ],
+        "world_radius_cm": [
+          55,
+          90
+        ],
+        "nominal_height_m": 1.8,
+        "nominal_height_cm_ue": 180.0,
+        "suggested_scale_range": [
+          0.778,
+          1.222
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Shrub_shrub_tall_0.gltf",
+            "asset": "SM_Shrub_shrub_tall_0",
+            "triangles": 3275,
+            "height_cm_ue": 180.0,
+            "scale_range": [
+              0.778,
+              1.222
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Shrub_shrub_tall_1.gltf",
+            "asset": "SM_Shrub_shrub_tall_1",
+            "triangles": 3645,
+            "height_cm_ue": 198.0,
+            "scale_range": [
+              0.707,
+              1.111
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Shrub_shrub_tall_lod.gltf",
+            "asset": "SM_Shrub_shrub_tall_lod",
+            "triangles": 230,
+            "height_cm_ue": 180.0
+          }
+        ]
+      },
+      "shrub_broad": {
+        "kind": "shrub",
+        "world_height_cm": [
+          90,
+          160
+        ],
+        "world_radius_cm": [
+          90,
+          130
+        ],
+        "nominal_height_m": 1.22,
+        "nominal_height_cm_ue": 122.0,
+        "suggested_scale_range": [
+          0.738,
+          1.311
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Shrub_shrub_broad_0.gltf",
+            "asset": "SM_Shrub_shrub_broad_0",
+            "triangles": 2071,
+            "height_cm_ue": 122.0,
+            "scale_range": [
+              0.738,
+              1.311
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Shrub_shrub_broad_1.gltf",
+            "asset": "SM_Shrub_shrub_broad_1",
+            "triangles": 2503,
+            "height_cm_ue": 136.0,
+            "scale_range": [
+              0.662,
+              1.176
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Shrub_shrub_broad_lod.gltf",
+            "asset": "SM_Shrub_shrub_broad_lod",
+            "triangles": 194,
+            "height_cm_ue": 122.0
+          }
+        ]
+      },
+      "grass_meadow": {
+        "kind": "grass",
+        "world_height_cm": [
+          25,
+          55
+        ],
+        "world_radius_cm": [
+          20,
+          35
+        ],
+        "nominal_height_m": 0.48,
+        "nominal_height_cm_ue": 48.0,
+        "suggested_scale_range": [
+          0.521,
+          1.146
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Grass_grass_meadow_0.gltf",
+            "asset": "SM_Grass_grass_meadow_0",
+            "triangles": 119,
+            "height_cm_ue": 42.0,
+            "scale_range": [
+              0.595,
+              1.31
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Grass_grass_meadow_1.gltf",
+            "asset": "SM_Grass_grass_meadow_1",
+            "triangles": 146,
+            "height_cm_ue": 48.0,
+            "scale_range": [
+              0.521,
+              1.146
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Grass_grass_meadow_lod.gltf",
+            "asset": "SM_Grass_grass_meadow_lod",
+            "triangles": 30,
+            "height_cm_ue": 42.0
+          }
+        ]
+      },
+      "grass_tall": {
+        "kind": "grass",
+        "world_height_cm": [
+          60,
+          120
+        ],
+        "world_radius_cm": [
+          22,
+          35
+        ],
+        "nominal_height_m": 1.037,
+        "nominal_height_cm_ue": 103.7,
+        "suggested_scale_range": [
+          0.579,
+          1.157
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Grass_grass_tall_0.gltf",
+            "asset": "SM_Grass_grass_tall_0",
+            "triangles": 139,
+            "height_cm_ue": 94.6,
+            "scale_range": [
+              0.634,
+              1.269
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Grass_grass_tall_1.gltf",
+            "asset": "SM_Grass_grass_tall_1",
+            "triangles": 173,
+            "height_cm_ue": 103.7,
+            "scale_range": [
+              0.579,
+              1.158
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Grass_grass_tall_lod.gltf",
+            "asset": "SM_Grass_grass_tall_lod",
+            "triangles": 34,
+            "height_cm_ue": 95.2
+          }
+        ]
+      },
+      "grass_dry": {
+        "kind": "grass",
+        "world_height_cm": [
+          30,
+          70
+        ],
+        "world_radius_cm": [
+          20,
+          35
+        ],
+        "nominal_height_m": 0.687,
+        "nominal_height_cm_ue": 68.7,
+        "suggested_scale_range": [
+          0.437,
+          1.019
+        ],
+        "detailed": [
+          {
+            "variant": 0,
+            "file": "SM_Grass_grass_dry_0.gltf",
+            "asset": "SM_Grass_grass_dry_0",
+            "triangles": 86,
+            "height_cm_ue": 51.5,
+            "scale_range": [
+              0.583,
+              1.36
+            ]
+          },
+          {
+            "variant": 1,
+            "file": "SM_Grass_grass_dry_1.gltf",
+            "asset": "SM_Grass_grass_dry_1",
+            "triangles": 115,
+            "height_cm_ue": 68.7,
+            "scale_range": [
+              0.437,
+              1.019
+            ]
+          }
+        ],
+        "low": [
+          {
+            "file": "SM_Grass_grass_dry_lod.gltf",
+            "asset": "SM_Grass_grass_dry_lod",
+            "triangles": 39,
+            "height_cm_ue": 51.6
+          }
+        ]
+      }
+    },
+    "notes": [
+      "Agent 6 imports each .gltf into /Game/Meshes/Vegetation/<asset> and builds materials from the vertex colour masks.",
+      "render_manifest_snippet can be merged/written to Content/Vegetation/render_manifest.json if the CC0 assets are not used for a species.",
+      "Low LOD foliage (rev 3) uses 3D volumetric puffs: 6 cards on 6 differently oriented planes (3 orthogonal + 3 diagonal of a uniform random SO(3) rotation) = 12 tris per puff, UV 0..1 full tile, vertex normals = 68% puff-outward + 32% crown-outward; outer-shell puffs are brighter, interior filler puffs darker (AO in vertex colour B).",
+      "Detailed foliage (rev 3): broadleaf leaf quads are 40-42% paired into crossed 3D rosettes (second quad rolled 55-95 deg around the leaf axis), vertex normals blended 58% crown-outward; conifer needles are 0.50 outward-normal blended with 30% rolled companion needles.",
+      "Grass clumps are procedural (Stage 2.5): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight.",
+      "Tree gameplay/chop note: visual trunk radius at 120/140/160 cm is recorded per tree asset in generation.trunk_r_cm_120/140/160 (Bark mesh is a clean closed tube above the low root flare)."
+    ]
+  },
+  "manifest_mapping": {
+    "trees.spruce": {
+      "nominal_cm": 2535.8,
+      "entries": [
+        {
+          "mesh": "SM_Hemlock_E",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_E",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            488.2,
+            497.4,
+            2345.0
+          ],
+          "measured_min_z_cm": -0.47,
+          "nominal_cm": 2535.8,
+          "scale": 1.081,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Hemlock_B",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_B",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            641.8,
+            618.7,
+            2129.3
+          ],
+          "measured_min_z_cm": -237.97,
+          "nominal_cm": 2535.8,
+          "scale": 1.191,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_B_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_B_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_B_Snow"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Hemlock_E",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_E",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            488.2,
+            497.4,
+            2345.0
+          ],
+          "measured_min_z_cm": -0.47,
+          "nominal_cm": 2535.8,
+          "scale": 1.081,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_E_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "trees.fir": {
+      "nominal_cm": 1774.6,
+      "entries": [
+        {
+          "mesh": "SM_Hemlock_A",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_A",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            760.4,
+            737.2,
+            1926.3
+          ],
+          "measured_min_z_cm": -0.11,
+          "nominal_cm": 1774.6,
+          "scale": 0.921,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Hemlock_C",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_C",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            451.2,
+            444.6,
+            1494.6
+          ],
+          "measured_min_z_cm": -0.17,
+          "nominal_cm": 1774.6,
+          "scale": 1.187,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_C_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_C_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_C_Snow"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Hemlock_A",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_A",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            760.4,
+            737.2,
+            1926.3
+          ],
+          "measured_min_z_cm": -0.11,
+          "nominal_cm": 1774.6,
+          "scale": 0.921,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_A_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "trees.pine": {
+      "nominal_cm": 1980.4,
+      "entries": [
+        {
+          "mesh": "SM_Hemlock_F",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_F",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            558.6,
+            545.1,
+            1924.8
+          ],
+          "measured_min_z_cm": -0.27,
+          "nominal_cm": 1980.4,
+          "scale": 1.029,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Hemlock_D",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_D",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            313.9,
+            298.0,
+            884.4
+          ],
+          "measured_min_z_cm": -0.17,
+          "nominal_cm": 1980.4,
+          "scale": 2.239,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_D_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_D_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_D_Snow"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Hemlock_F",
+          "asset": "/Game/Frostscape/Meshes/SM_Hemlock_F",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            558.6,
+            545.1,
+            1924.8
+          ],
+          "measured_min_z_cm": -0.27,
+          "nominal_cm": 1980.4,
+          "scale": 1.029,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Leaves"
+            },
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Hemlock_F_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "shrubs.shrub_low": {
+      "nominal_cm": 62.0,
+      "entries": [
+        {
+          "mesh": "SM_Fern_A",
+          "asset": "/Game/Frostscape/Meshes/SM_Fern_A",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            127.4,
+            118.6,
+            54.9
+          ],
+          "measured_min_z_cm": -3.36,
+          "nominal_cm": 62.0,
+          "scale": 1.13,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_A_Snow"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_A"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Fern_B",
+          "asset": "/Game/Frostscape/Meshes/SM_Fern_B",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            121.4,
+            108.9,
+            58.4
+          ],
+          "measured_min_z_cm": -2.83,
+          "nominal_cm": 62.0,
+          "scale": 1.061,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_B_Snow"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_B"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Fern_C",
+          "asset": "/Game/Frostscape/Meshes/SM_Fern_C",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            111.6,
+            125.4,
+            50.3
+          ],
+          "measured_min_z_cm": -2.63,
+          "nominal_cm": 62.0,
+          "scale": 1.233,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_C"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Fern_C_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "shrubs.shrub_thicket": {
+      "nominal_cm": 110.0,
+      "entries": [
+        {
+          "mesh": "SM_Bush_A",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_A",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            268.6,
+            277.1,
+            178.1
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 110.0,
+          "scale": 0.618,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Bush_C",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_C",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            285.8,
+            309.4,
+            172.7
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 110.0,
+          "scale": 0.637,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Snow"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Leaves"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Bush_A",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_A",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            268.6,
+            277.1,
+            178.1
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 110.0,
+          "scale": 0.618,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_A_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "shrubs.shrub_tall": {
+      "nominal_cm": 180.0,
+      "entries": [
+        {
+          "mesh": "SM_Bush_B",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_B",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            284.4,
+            298.0,
+            167.0
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 180.0,
+          "scale": 1.078,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Bush_D",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_D",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            295.1,
+            320.6,
+            191.5
+          ],
+          "measured_min_z_cm": -16.99,
+          "nominal_cm": 180.0,
+          "scale": 0.94,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Snow"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Bush_B",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_B",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            284.4,
+            298.0,
+            167.0
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 180.0,
+          "scale": 1.078,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_B_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    },
+    "shrubs.shrub_broad": {
+      "nominal_cm": 122.0,
+      "entries": [
+        {
+          "mesh": "SM_Bush_D",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_D",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            295.1,
+            320.6,
+            191.5
+          ],
+          "measured_min_z_cm": -16.99,
+          "nominal_cm": 122.0,
+          "scale": 0.637,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Snow"
+            }
+          ],
+          "role": "detailed[0]"
+        },
+        {
+          "mesh": "SM_Bush_C",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_C",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            285.8,
+            309.4,
+            172.7
+          ],
+          "measured_min_z_cm": -2.06,
+          "nominal_cm": 122.0,
+          "scale": 0.706,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Bark"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Snow"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_C_Leaves"
+            }
+          ],
+          "role": "detailed[1]"
+        },
+        {
+          "mesh": "SM_Bush_D",
+          "asset": "/Game/Frostscape/Meshes/SM_Bush_D",
+          "source": "Frostscape (native)",
+          "size_cm": [
+            295.1,
+            320.6,
+            191.5
+          ],
+          "measured_min_z_cm": -16.99,
+          "nominal_cm": 122.0,
+          "scale": 0.637,
+          "ground_offset_cm": 0.0,
+          "slots": [
+            {
+              "slot": "Bark",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Bark"
+            },
+            {
+              "slot": "Leafs",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Leaves"
+            },
+            {
+              "slot": "Snow",
+              "mi": "/Game/Frostscape/Materials/MI_Bushes_D_Snow"
+            }
+          ],
+          "role": "low[0]"
+        }
+      ]
+    }
+  },
+  "manifest_procedural_grass": {
+    "SM_Grass_grass_meadow_0": [
+      {
+        "role": "detailed[0]",
+        "nominal_cm": 48.0,
+        "height_cm": 42.0,
+        "scale": 1.143,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+      }
+    ],
+    "SM_Grass_grass_meadow_1": [
+      {
+        "role": "detailed[1]",
+        "nominal_cm": 48.0,
+        "height_cm": 48.0,
+        "scale": 1.0,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+      }
+    ],
+    "SM_Grass_grass_meadow_lod": [
+      {
+        "role": "low[0]",
+        "nominal_cm": 48.0,
+        "height_cm": 42.0,
+        "scale": 1.143,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_meadow"
+      }
+    ],
+    "SM_Grass_grass_tall_0": [
+      {
+        "role": "detailed[0]",
+        "nominal_cm": 103.7,
+        "height_cm": 94.6,
+        "scale": 1.096,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+      }
+    ],
+    "SM_Grass_grass_tall_1": [
+      {
+        "role": "detailed[1]",
+        "nominal_cm": 103.7,
+        "height_cm": 103.7,
+        "scale": 1.0,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+      }
+    ],
+    "SM_Grass_grass_tall_lod": [
+      {
+        "role": "low[0]",
+        "nominal_cm": 103.7,
+        "height_cm": 95.2,
+        "scale": 1.089,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
+      }
+    ],
+    "SM_Grass_grass_dry_0": [
+      {
+        "role": "detailed[0]",
+        "nominal_cm": 68.7,
+        "height_cm": 51.5,
+        "scale": 1.334,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+      }
+    ],
+    "SM_Grass_grass_dry_1": [
+      {
+        "role": "detailed[1]",
+        "nominal_cm": 68.7,
+        "height_cm": 68.7,
+        "scale": 1.0,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+      }
+    ],
+    "SM_Grass_grass_dry_lod": [
+      {
+        "role": "low[0]",
+        "nominal_cm": 68.7,
+        "height_cm": 51.6,
+        "scale": 1.331,
+        "ground_offset_cm": 0.0,
+        "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
+      }
+    ]
+  },
+  "manifest": {
+    "path": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\Content\\Vegetation\\render_manifest.json",
+    "content": {
+      "version": 1,
+      "trees": {
+        "spruce": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_E.SM_Hemlock_E",
+              "ground_offset_cm": 0.0,
+              "scale": 1.081
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_B.SM_Hemlock_B",
+              "ground_offset_cm": 0.0,
+              "scale": 1.191
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_E.SM_Hemlock_E",
+              "ground_offset_cm": 0.0,
+              "scale": 1.081
+            }
+          ]
+        },
+        "fir": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_A.SM_Hemlock_A",
+              "ground_offset_cm": 0.0,
+              "scale": 0.921
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_C.SM_Hemlock_C",
+              "ground_offset_cm": 0.0,
+              "scale": 1.187
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_A.SM_Hemlock_A",
+              "ground_offset_cm": 0.0,
+              "scale": 0.921
+            }
+          ]
+        },
+        "pine": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_F.SM_Hemlock_F",
+              "ground_offset_cm": 0.0,
+              "scale": 1.029
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_D.SM_Hemlock_D",
+              "ground_offset_cm": 0.0,
+              "scale": 2.239
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_F.SM_Hemlock_F",
+              "ground_offset_cm": 0.0,
+              "scale": 1.029
+            }
+          ]
+        },
+        "birch": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_0.SM_Tree_birch_0",
+              "ground_offset_cm": 0.18
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_1.SM_Tree_birch_1",
+              "ground_offset_cm": 0.18
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_lod.SM_Tree_birch_lod",
+              "ground_offset_cm": 0.12
+            }
+          ]
+        },
+        "oak": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_0.SM_Tree_oak_0",
+              "ground_offset_cm": 1.2
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_1.SM_Tree_oak_1",
+              "ground_offset_cm": 0.81
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_lod.SM_Tree_oak_lod",
+              "ground_offset_cm": 1.1
+            }
+          ]
+        },
+        "beech": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_0.SM_Tree_beech_0",
+              "ground_offset_cm": 0.66
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_1.SM_Tree_beech_1",
+              "ground_offset_cm": 0.25
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_lod.SM_Tree_beech_lod",
+              "ground_offset_cm": 0.88
+            }
+          ]
+        }
+      },
+      "shrubs": {
+        "shrub_low": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Fern_A.SM_Fern_A",
+              "ground_offset_cm": 0.0,
+              "scale": 1.13
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Fern_B.SM_Fern_B",
+              "ground_offset_cm": 0.0,
+              "scale": 1.061
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Fern_C.SM_Fern_C",
+              "ground_offset_cm": 0.0,
+              "scale": 1.233
+            }
+          ]
+        },
+        "shrub_thicket": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_A.SM_Bush_A",
+              "ground_offset_cm": 0.0,
+              "scale": 0.618
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_C.SM_Bush_C",
+              "ground_offset_cm": 0.0,
+              "scale": 0.637
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_A.SM_Bush_A",
+              "ground_offset_cm": 0.0,
+              "scale": 0.618
+            }
+          ]
+        },
+        "shrub_tall": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_B.SM_Bush_B",
+              "ground_offset_cm": 0.0,
+              "scale": 1.078
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+              "ground_offset_cm": 0.0,
+              "scale": 0.94
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_B.SM_Bush_B",
+              "ground_offset_cm": 0.0,
+              "scale": 1.078
+            }
+          ]
+        },
+        "shrub_broad": {
+          "detailed": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+              "ground_offset_cm": 0.0,
+              "scale": 0.637
+            },
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_C.SM_Bush_C",
+              "ground_offset_cm": 0.0,
+              "scale": 0.706
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+              "ground_offset_cm": 0.0,
+              "scale": 0.637
+            }
+          ]
+        }
+      },
+      "grass": {
+        "grass_meadow": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_0.SM_Grass_grass_meadow_0",
+              "ground_offset_cm": 0.0,
+              "scale": 1.143
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_1.SM_Grass_grass_meadow_1",
+              "ground_offset_cm": 0.0,
+              "scale": 1.0
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_lod.SM_Grass_grass_meadow_lod",
+              "ground_offset_cm": 0.0,
+              "scale": 1.143
+            }
+          ]
+        },
+        "grass_tall": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0",
+              "ground_offset_cm": 0.0,
+              "scale": 1.096
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1",
+              "ground_offset_cm": 0.0,
+              "scale": 1.0
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod",
+              "ground_offset_cm": 0.0,
+              "scale": 1.089
+            }
+          ]
+        },
+        "grass_dry": {
+          "detailed": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0",
+              "ground_offset_cm": 0.0,
+              "scale": 1.334
+            },
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1",
+              "ground_offset_cm": 0.0,
+              "scale": 1.0
+            }
+          ],
+          "low": [
+            {
+              "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod",
+              "ground_offset_cm": 0.0,
+              "scale": 1.331
+            }
+          ]
+        }
+      }
+    }
+  },
+  "errors": [],
+  "elapsed_s": 22.9
+}

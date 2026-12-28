@@ -1,0 +1,210 @@
+# ExoWorld — Архитектура
+
+> Этап 1: процедурный разрушаемый SDF-мир, геология и руды, копание, локальная физика, сохранение и сетевая основа.
+>
+> Этап 2: процедурная растительность (деревья, кустарники, трава), ветер (WPO), рубка топором, падение и поваленные деревья, потеря опоры после копания, сохранение v4 и сетевая синхронизация событий растительности. Детали — в [VEGETATION_ARCHITECTURE.md](VEGETATION_ARCHITECTURE.md), [TREES.md](TREES.md), [TREE_CUTTING.md](TREE_CUTTING.md), [WIND_ANIMATION.md](WIND_ANIMATION.md), [GRASS_AND_SHRUBS.md](GRASS_AND_SHRUBS.md), [VEGETATION_PERSISTENCE.md](VEGETATION_PERSISTENCE.md), [VEGETATION_NETWORKING.md](VEGETATION_NETWORKING.md), [STAGE_2_PERFORMANCE.md](STAGE_2_PERFORMANCE.md), [STAGE_2_ASSET_SOURCES.md](STAGE_2_ASSET_SOURCES.md).
+>
+> Этап 2.5 (визуальная и экологическая доводка): общая детерминированная маска зелени `ExoTurfField` (зелёный turf-слой земли + плотность травы/кустов), 4K-растительность Frostscape (Hemlock, папоротники, кусты, трава) как основной источник + процедурные лиственные с густыми кронами, объёмные материалы (parallax/cavity, two-sided foliage), заметные вырубки на стволе, плавное падение с посадкой в грунт. Детали — [GROUND_AND_VOLUME.md](GROUND_AND_VOLUME.md), [VEGETATION_DENSITY.md](VEGETATION_DENSITY.md), [STAGE_2_5_PLAN.md](STAGE_2_5_PLAN.md), [STAGE_2_ASSET_SOURCES.md](STAGE_2_ASSET_SOURCES.md).
+>
+> Этап 3 (ExoWorld Water Engine): детерминированная гидрология (реки/ручьи/озёра/водопады, врезка русел в SDF), локальная разреженная 3D-симуляция воды с сохранением массы и активными регионами, взаимодействие с копанием/тоннелями/барьерами (дамбами), реалистичный рендер воды (преломление, отражения, пена, водопады, подводный пост-процесс, туман `BP_FogArea` у озёр), плавучесть/плавание, сохранение v5 (`w_*.exow`) и сетевая синхронизация `FExoWaterEvent`. Детали — [STAGE_3_AUDIT.md](STAGE_3_AUDIT.md), [WATER_ARCHITECTURE.md](WATER_ARCHITECTURE.md), [WATER_SIMULATION.md](WATER_SIMULATION.md), [HYDROLOGY.md](HYDROLOGY.md), [RIVERS_AND_LAKES.md](RIVERS_AND_LAKES.md), [WATER_RENDERING.md](WATER_RENDERING.md), [WATER_TERRAIN_INTERACTION.md](WATER_TERRAIN_INTERACTION.md), [WATER_PHYSICS.md](WATER_PHYSICS.md), [WATER_PERSISTENCE.md](WATER_PERSISTENCE.md), [WATER_NETWORKING.md](WATER_NETWORKING.md), [STAGE_3_PERFORMANCE.md](STAGE_3_PERFORMANCE.md), [STAGE_3_ASSET_SOURCES.md](STAGE_3_ASSET_SOURCES.md).
+
+## 1. Цели и принципы
+
+- **Бесконечный детерминированный мир.** Форма, материалы и руды зависят только от `World Seed` и координат. Порядок загрузки чанков не влияет на результат.
+- **Изменяемая геометрия — собственный runtime-конвейер.** SDF-сэмплы → Surface Nets (Dual Contouring class) → `UProceduralMeshComponent`. Nanite для воксельного мира не используется (он не поддерживает runtime-деформацию); Nanite оставлен для статичных high-poly объектов следующих этапов.
+- **Один источник истины — сервер.** Клиент присылает намерение (`FExoDigOp`), сервер проверяет и применяет, клиенты получают компактные подтверждённые операции и перестраивают геометрию локально из того же Seed. Геометрия чанков по сети не передаётся.
+- **Модульность.** Один runtime-модуль `ExoWorld`, внутри — логические каталоги с однонаправленными зависимостями. Критические системы на C++, Blueprints/Data Assets используются для параметров и расширения.
+
+## 2. Структура кода
+
+```
+Source/ExoWorld/
+  Core/          ExoTypes.h (enum'ы, FExoDigOp, ключи чанков), ExoWorldSettings, лог-категории
+  WorldGen/      ExoNoise, ExoWorldGenerator — география, эрозионные прокси, пещеры, SDF; ExoTurfField.h (общая маска зелени/сухости/клочков)
+  Geology/       ExoMaterialTypes, ExoMaterialDataAsset, ExoMaterialRegistry, ExoGeologyModel
+  Voxel/         ExoVoxelData, ExoVoxelOps, ExoChunkMesher, ExoChunkMeshComponent
+  World/         UExoChunkSubsystem (стриминг, LOD, правки, сохранение), AExoChunkActor, AExoWorldManager (сеть/авторитет)
+  Mining/        ExoMiningTools (профили инструмента, валидация), ExoStabilitySolver (обвалы)
+  Physics/       AExoDebrisField (пул Chaos-фрагментов)
+  Character/     AExoPlayerCharacter (режимы Axe/Mining), AExoPlayerController (RPC копания и растительности), AExoHUD (debug view 8)
+  Gameplay/      AExoGameMode (bootstrap, URL-параметры, спавн)
+  Rendering/     AExoWorldEnvironment (Lumen-совместимое освещение, атмосфера, постобработка)
+  Vegetation/    ExoVegetationTypes/Species/Generator (детерминированная генерация в фоновом чанк-джобе),
+                 ExoVegetationSubsystem (рантайм-посредник), ExoVegetationWorldActor (HISM-визуалы),
+                 ExoTreeActor (повреждённые/падающие/поваленные деревья), ExoWindSubsystem (ветер + MPC),
+                 ExoVegetationRenderLibrary (render_manifest.json), ExoVegetationEffects (частицы/звук)
+  Networking/    ExoNetTypes, ExoDeltaBatcher, ExoNetSyncTracker, ExoVegEvents, ExoVegBatcher, ExoVegSyncTracker, ExoWaterBatcher
+  Persistence/   FExoWorldPersistence (v5: дельты чанков + события растительности + водные дельты w_*.exow)
+  Water/         ExoWaterTypes, ExoHydrology (детерминированная гидрология + врезка русел),
+                 ExoWaterSimulation (+ExoWaterSimCore) — UExoWaterSubsystem: разреженная 3D-симуляция,
+                 ExoWaterRenderer (AExoWaterWorldActor: меш поверхности/водопадов из ячеек),
+                 ExoWaterAtmosphere (туман BP_FogArea у озёр/водопадов), ExoWaterPhysics (плавучесть/сопротивление)
+  Tests/         UExoSelfTestCommandlet (headless-проверки)
+```
+
+Зависимости направлены «сверху вниз»:
+
+```
+Character / Gameplay / Rendering
+            │
+        World (Subsystem, Manager) ─────── Vegetation (Subsystem, Generator, WorldActor, TreeActor, Wind)
+       ┌────┼───────────────┬───────────────┐        │
+   WorldGen  Mining       Physics       Persistence / Networking
+       │      │                               (ExoVegBatcher, ExoVegEvents)
+   Geology  Voxel ── Core (ExoTypes, Settings, Log) ◄── VegetationTypes
+```
+
+`Vegetation/ExoVegetationGenerator` не зависит от UObject-мира и вызывается из фонового воркера `FExoChunkBuildTask` (как и `FExoWorldGenerator`). `UVegetationSubsystem` — единственный рантайм-посредник между чанками, менеджером, персонажем и HUD; он не хранит собственных копий SDF, а спрашивает `UExoChunkSubsystem`.
+
+`Core/ExoTypes.h` не зависит ни от чего, кроме `CoreMinimal`, поэтому его типы (`FExoDigOp`, `EExoMaterial`, `FExoChunkKey`) свободно используются всеми подсистемами, сохраняются и реплицируются.
+
+## 3. Координаты, единицы и детерминизм
+
+| Понятие | Значение |
+|---|---|
+| Мировые координаты | сантиметры (`FVector`, double precision / Large World Coordinates) |
+| Ячейка SDF по умолчанию | 100 см (1 м), настраивается `ChunkCells` (кратно 8) и `VoxelSizeCm` |
+| Чанк по умолчанию | 32×32×32 ячейки = 32 м; степень детализации 0..3 (шаг 1/2/4/8) |
+| SDF | `int16`, 256 единиц на метр; **положительный = воздух, отрицательный = твердь** |
+| Сетка сэмплов | `(Cells + 3)^3`: собственные углы чанка + 1 ghost-слой с каждой стороны |
+| Индексация | sample `i` ↔ локальная координата `(i − 1) * VoxelSizeCm`; `i ∈ [1..Cells+1]` — углы чанка |
+| Сид | `uint32`; все шумы и хэши выводятся из него; никакого общего мутабельного состояния |
+
+Слой ghost-сэмплов — ключ к бесшовности: соседние чанки вычисляют граничную плоскость одной и той же глобальной функцией, а `FExoVoxelOps::ApplyDigOp` обновляет ghost-сэмплы соседей. Поэтому вершины Surface Nets на границе бит-в-бит совпадают у обоих чанков.
+
+## 4. Поток данных
+
+### 4.1 Генерация чанка
+
+1. `AExoWorldManager::InitializeWorld` (сервер/standalone) или репликация seed (клиент) вызывают `UExoChunkSubsystem::InitializeWorld`.
+2. `PrimeArea` синхронно строит ближайшие 3×3 колонки вокруг точки спавна, чтобы персонаж не провалился.
+3. Далее `Tick` подсистемы раз в ~0.15 с пересчитывает `DesiredChunks` вокруг фокуса стриминга (камера/пешка), выгружает ненужные чанки и ставит в очередь:
+   - **генерацию** отсутствующих чанков (LOD по расстоянию);
+   - **remesh** загруженных чанков при смене LOD.
+4. Задачи выполняются в фоне (`FAsyncTask` / пул потоков): `GenerateChunk` → применение операций из оверлея и с диска → `FExoChunkMesher::Build`. Game Thread только ставит задачи, забирает готовые результаты и применяет меши/коллизии (не более `MaxChunkBuildJobs` параллельно).
+5. Результат применяется к `AExoChunkActor` → `UExoChunkMeshComponent::ApplyMesh`: по одной секции PMC на материал, коллизия готовится одним проходом.
+
+Устаревшие результаты отбрасываются: у чанка есть `Serial`, который увеличивается при правках; задача, запущенная до правки или до смены LOD, не применяется. Для генерирующих задач дополнительно сравнивается число операций в снимке и в оверлее.
+
+### 4.2 Копание
+
+```
+LMB (Character, локальный игрок)
+  → trace по ECC_WorldStatic (только чанки), прогресс по твёрдости материала
+  → FExoMiningTools::MakeDigOp
+  → AExoPlayerController::RequestDig
+       authority (standalone/listen host) → Manager::AuthoritativeApplyDig
+       client → Server_RequestDig (Reliable, WithValidation)
+  → Manager: валидация радиуса/длины/дистанции/рейт-лимита, выдача Sequence
+  → Subsystem::ApplyDigOp: для всех задетых чанков (включая ghost-соседей)
+        ApplyDigOp(Data) + запись в OverlayOps + пометка dirty
+        синхронный remesh затронутых чанков (LOD0, коллизия)
+  → Subsystem::EvaluateStability (connectivity + roof span)
+        возможные collapse-операции с следующими Sequence, тем же путём
+  → AExoDebrisField: детерминированные Chaos-фрагменты (пул)
+  → Manager::Tick (20 Гц): рассылка FExoDeltaBatch через PC->Client_ReceiveDeltaBatch
+  → клиент: PC дедуплицирует по Sequence → Manager::ApplyClientBatch
+        → Subsystem::ApplyRemoteBatch (единичный remesh на чанк за батч) + косметические фрагменты
+```
+
+Клиент **не** меняет SDF до подтверждения сервера. Повторное применение операции идемпотентно (SDF только растёт в сторону воздуха).
+
+### 4.3 Синхронизация после подключения
+
+1. Клиент получает `ReplicatedSeed`, инициализирует локальный генератор и подсистему в режиме `bAuthoritative=false`.
+2. `AExoPlayerController::Tick` после готовности мира вызывает `Server_RequestWorldSync(LastReceivedSequence)` и `Server_RequestVegSync(LastReceivedVegSequence)`.
+3. Сервер находит в `OpLog` первый индекс с `Sequence > LastReceivedSequence`, ставит игрока в очередь и в темпе `MaxBatchesPerFlushPerPlayer` шлёт батчи через `Client_ReceiveDeltaBatch`; догнав хвост, отправляет `Client_ReceiveSyncInfo`.
+4. Для растительности сервер параллельно ведёт отдельный журнал `VegEventLog` (`FExoVegEvent`, собственная монотонная `VegSequence`): находит первый индекс с `Sequence > LastReceivedVegSequence`, шлёт `FExoVegEventBatch` (≤ 12 событий, ≤ 1100 байт, `FExoVegBatcher`) через `Client_ReceiveVegEventBatch` и завершает `Client_ReceiveVegSyncInfo`. Журнал восстанавливается из `v_*.exov` после рестарта сервера.
+5. Если клиент отстал/потерял состояние, он повторяет запрос; RPC Reliable + упорядоченность гарантируют доставку, а номера последовательностей защищают от повторов.
+
+### 4.4 Растительность (Stage 2)
+
+```
+Фоновый чанк-джоб (FExoChunkBuildTask, после GenerateChunk + ApplyDigOp):
+  → FExoVegetationGenerator::GenerateChunk(Coord, Terrain, WorldGen, Params, OutVeg)
+      быстрый отсев по колонкам SDF → кэш климата на мировой решётке 4 м →
+      биом (ClassifyBiome) → сетки 6 м (деревья) / 3 м (кусты) / 0.75 м (трава) →
+      привязка к верхней поверхности SDF, уклон, материал, зазоры → FExo*Spawn с 64-битным ID
+  → Game Thread: UVegetationSubsystem::OnChunkReady(Coord, Terrain, VegData)
+      → AExoVegetationWorldActor::Add{Tree,Shrub,Grass}Visuals (HISM, detailed + low)
+      → деревья с модификациями (damage/felled baseline) → AExoTreeActor
+
+Рубка (Character, режим Axe, ЛКМ):
+  → VTrace из камеры → FExoAxeTarget (дерево/куст) через UVegetationSubsystem::TraceAxeTarget
+  → AExoPlayerController::RequestAxeHit
+       authority → Manager::AuthoritativeAxeHit (рейт-лимит, дистанция, clamp урона)
+       client    → Server_RequestAxeHit (Reliable, WithValidation) → Manager::AuthoritativeAxeHit
+  → UVegetationSubsystem::AuthoritativeAxeHit: урон, выемка, стадия, событие Damage
+  → при 0 HP: StartFellingServer → HISM-инстанс удаляется, AExoTreeActor::BeginFalling
+       (кинематическое падение вокруг основания + детерминированное приземление на рельеф)
+  → OnSettled → событие Settled с финальной трансформацией → AExoTreeActor::SnapFelled
+  → Manager::SubmitVegetationEvents: VegSequence, VegEventLog, оверлей по чанкам, dirty set,
+       рассылка батчей клиентам, сохранение v_*.exov
+
+Копание (Manager::AuthoritativeApplyDig → Subsystem::ApplyDigOp):
+  → UVegetationSubsystem::OnTerrainEditedAuthoritative(ops): проверка 9 точек опоры дерева
+       (центр + 8 по радиусу 2.2×ствола) и 5 точек куста; ≤ 4 опор → Fell(SupportLost), ≤ 6 → Unstable
+
+Ветер:
+  UExoWindSubsystem (WorldSubsystem, тик 20 Гц) — детерминированная функция (Seed, Time):
+  направление, сила, порывы → MPC_ExoWind (WindDir, WindStrength, Gust, WindTime, PlayerPos,
+  PlayerPushRadius, PlayerPushStrength) → WPO материалов листвы/травы + приминание у игрока
+```
+
+## 5. Ключевые контракты
+
+| Контракт | Где | Примечание |
+|---|---|---|
+| `FExoDigOp` | `Core/ExoTypes.h` | Единица правки мира: центр, ось, радиус, длина, профиль (Sphere/Capsule/Directional), seed, sequence, флаг обвала. Используется копанием, обвалами, сетью и сохранением. |
+| `FExoChunkData` | `Voxel/ExoVoxelData.h` | Плотные SDF+material сэмплы. `SampleSdfCm`, `GetMaterialAtWorldCm`. |
+| `FExoMeshBuffers` | `Voxel/ExoMeshTypes.h` | Секции по `EExoMaterial`; вершины/индексы/нормали/цвета/касательные. |
+| `FExoMaterialDef` / `UExoMaterialDataAsset` | `Geology/` | Все свойства материала; встроенные значения + переопределение Data Asset'ами. |
+| `FExoWorldPersistence` | `Persistence/` | `Open`, `LoadChunkOps`, `SaveChunkOps`, `Load/Save/Delete/ListSavedVegChunks`; манифест v4 (чтение v1–v3 сохранено), `c_x_y_z.exod` не изменился, события растительности — в `v_x_y_z.exov`. |
+| `FExoDeltaBatch` | `Networking/ExoNetTypes.h` | Упаковка подтверждённых операций для RPC. |
+| `FExoVegEvent` / `FExoVegEventBatch` | `Networking/ExoVegEvents.h` | Событие растительности (Id, ChunkCoord, Sequence, Type, Cause, Health, Hit*, FallYaw, финальная трансформация) и его батч; `FExoVegBatcher` режет журнал на ≤ 12 событий / ≤ 1100 байт. |
+| `FExoSpeciesDef` | `Vegetation/ExoVegetationSpecies.h` | Таблица 13 видов: HP, прочность, варианты, высота/радиус, масштаб урона топором, sway/flutter, вес плотности. |
+| `UVegetationSubsystem` | `Vegetation/ExoVegetationSubsystem.h` | Рантайм-посредник: загрузка/выгрузка чанков, HISM-визуалы, `AExoTreeActor`, применение событий (baseline/live/client), `AuthoritativeAxeHit`, `OnTerrainEditedAuthoritative`, `TraceAxeTarget`, `GetStats`. |
+| `AExoVegetationWorldActor` | `Vegetation/ExoVegetationWorldActor.h` | Один актор на мир: HISM-компоненты по видам/вариантам/LOD, дистанции LOD, swap-remove handle-таблица. |
+| `AExoTreeActor` | `Vegetation/ExoTreeActor.h` | Актор модифицированного дерева: `InitStanding`, `ApplyDamageVisual`, `BeginFalling`, `SnapFelled`, коллизия ствола/поваленного ствола. |
+| `UExoWindSubsystem` | `Vegetation/ExoWindSubsystem.h` | Глобальный ветер (20 Гц), `MPC_ExoWind`, `ExoWind` console, `SetWindOverride/ClearWindOverride`. |
+| `UExoChunkSubsystem` | `World/ExoChunkSubsystem.h` | Публичный фасад мира для персонажа, HUD, менеджера. |
+| `AExoWorldManager` | `World/ExoWorldManager.h` | Авторитет, последовательности, журнал операций и журнал растительности, сеть, обвалы, сохранение. |
+
+## 6. Настройки и профили качества
+
+`UExoWorldSettings` (`Config=Game, DefaultConfig`, секция `[/Script/ExoWorld.ExoWorldSettings]` в `DefaultGame.ini`):
+
+- `WorldSeed`, `ChunkCells`, `VoxelSizeCm`, `MinChunkY/MaxChunkY`;
+- `ViewRadiusChunks`, `LOD0Radius..LOD2Radius`, `MaxChunkBuildJobs`, `MaxChunkApplyPerTick`, `SubSurfaceDepthMeters`;
+- `InteractRangeCm`, `MaxActiveFragments`, `FragmentLifetimeSeconds`;
+- `SaveSlot`, `bAutoLoadSave`, `bAutoSave`, `AutoSaveIntervalSeconds`;
+- `Quality` (Low/Medium/High/Ultra; влияет на радиус обзора), `InstabilityRadiusCells`, `bEnableCollapses`.
+
+URL-параметры: `?Seed=123&SaveSlot=MySlot&ResetSave=1`; командная строка: `-Seed=`, `-SaveSlot=`, `-ResetSave`.
+
+## 7. Рендеринг
+
+- Lumen GI/отражения, Virtual Shadow Maps, SkyAtmosphere, Directional Light + SkyLight (real-time capture), Exponential Height Fog (volumetric), Post Process — настраиваются в `DefaultEngine.ini` и `AExoWorldEnvironment`.
+- Материалы мира — PBR-инстансы `MI_<material>` с трипланарной проекцией и вершинными данными (AO, вариация).
+- Динамические меши — `UProceduralMeshComponent` (не Nanite). LOD>0 получают «юбки» (skirt) вдоль границ для маскировки T-стыков между уровнями.
+- LOD0: полная детализация (в профиле High весь пузырь обзора радиусом 6 чанков); LOD1/2/3: облегчённые меши с юбками для больших радиусов.
+- Коллизия отделена от рендер-LOD: complex-коллизия готовится для колец 3×3 чанков вокруг фокусного чанка (`CollisionRadiusChunks=1`); при пересечении границы чанка кольцо пересобирается в фоне. Чанки, построенные до старта физической сцены, перевариваются в первом тике `AExoWorldManager` (`RefreshAllChunkCollision`).
+- **Растительность** рендерится одним `AExoVegetationWorldActor`: HISM-компоненты на (вид, вариант, LOD) — типично 36–45 компонентов, до ~64; один инстанс несёт detailed- и low-меш с дистанциями отсечения (деревья 95/220 м, кусты 55/140 м, трава 28/75 м; Low/Medium/Ultra — свои пресеты). Никаких акторов на травинку/лист; физических тел у HISM нет (NoCollision, `bDisableCollision`). Повреждённые/падающие/поваленные деревья — отдельные `AExoTreeActor` (≤ 1 на модифицированное дерево). Источники мешей (Stage 2.5): хвойные — Frostscape `SM_Hemlock_A..F`, кусты — `SM_Fern_*`/`SM_Bush_*`, трава — `SM_Grass_A/B` (Nanite/родные материалы Frostscape, 4K, Pivot Painter 2.0 ветер); лиственные (birch/oak/beech) — процедурные glTF `Generated/SM_Tree_*` с густыми кронами, LOD ~1586 тр. и нашими материалами `M_ExoTreeBark/M_ExoTreeFoliage`; произвольный масштаб меша задаётся полем `scale` в `Content/Vegetation/render_manifest.json`.
+- **Земля и объём**: `ExoTurfField` (pure C++, детерминированная функция Seed/позиция/склон/материал) даёт `{Green, Dry, Clump}`. Мешер пишет `UV1 = (Green, Dry)` на поверхностные вершины (только Soil/Sand, с учётом склона/высоты); `M_ExoMaster` смешивает базовый PBR-слой с 4K-газоном Frostscape `T_GroundGrass_*` (BaseColor/Normal/ORM) по `UV1.x`, подмешивает сухую солому по `UV1.y`, добавляет world-space parallax по height-картам (`T_*_D`, до 7–9 см), cavity-затемнение/шероховатость и усиленный нормаль (27 сэмплов на пиксель). Тот же `Green` умножает плотность травы/кустов в генераторе: коричневый грунт (`Green→0`) почти без травы, зелёная земля (`Green→1`) — плотный покров.
+- **Ветер**: `UExoWindSubsystem` (20 Гц) — детерминированная функция (Seed, Time) → `MPC_ExoWind` (наши материалы: `WindDir/WindStrength/Gust/WindTime/PlayerPos/PlayerPush*`) и, при наличии пака, `MPC_GlobalWind` Frostscape (`Wind Direction/Wind Strength/Wind Speed/Wind Noise/Wind Tiling`), `MPC_Season.WinterAmount=0`.
+
+## 8. Сеть и сохранение
+
+Подробности: [NETWORKING.md](NETWORKING.md), [VOXEL_ENGINE.md](VOXEL_ENGINE.md), [PHYSICS.md](PHYSICS.md), [GEOLOGY.md](GEOLOGY.md), [WORLD_GENERATION.md](WORLD_GENERATION.md), [ROADMAP.md](ROADMAP.md), [WATER_ARCHITECTURE.md](WATER_ARCHITECTURE.md), [WATER_PERSISTENCE.md](WATER_PERSISTENCE.md), [WATER_NETWORKING.md](WATER_NETWORKING.md).
+
+- Dedicated Server target: `Source/ExoWorldServer.Target.cs`.
+- `AExoWorldManager` реплицируется (`bAlwaysRelevant`), хранит seed, журналы операций рельефа (`OpLog`), событий растительности (`VegEventLog`) и воды (`WaterEventLog`) с независимыми последовательностями.
+- Сохранение — только сервером: `Saved/WorldSaves/<slot>/world.exom` (манифест v5: счётчики чанков рельефа/растительности/воды) + `c_x_y_z.exod` (рельеф, формат v3) + `v_x_y_z.exov` (события растительности) + `w_x_y_z.exow` (водные дельты: изменённые ячейки и барьеры, записи по 20 байт); автосоздание при изменении, автосохранение по таймеру, запись при выходе. Клиенты в сети на диск не пишут. Менеджер передаёт в подсистему растительности только упорядоченные `FExoVegEvent`; восстановленный из `v_*.exov` журнал проигрывается как baseline (`ApplyBaselineVegEvent`) без анимаций. Водные дельты восстанавливаются в `UExoWaterSubsystem` (`RebuildDeltasFromPersistence`), журнал воды пересобирается из сохранённых дельт.
+- **Вода (Stage 3)**: `UExoWaterSubsystem` — независимая от рендера подсистема мира: базовая гидрология `ExoHydrology` (тайлы 256 м, D8 flow accumulation + priority-flood, врезка русел через `CarveSdfCm` в `GenerateChunk`), разреженные 3D-ячейки 1 м (объём cm³), активные области вокруг фокуса (радиус 2 × 32 м) + правки, консервативный парный поток по 6 соседям (dead-band, релаксация, спящие регионы), граничные условия-резервуары по базовой гидрологии, журнал массы (initial + inflow − outflow − current). События `FExoWaterEvent` (дельты ячеек/барьеров, уровни, дамбы, регионы) → `FExoWaterBatcher` → RPC `Server_RequestWaterSync`, `Client_ReceiveWaterEventBatch`, `Client_ReceiveWaterSyncInfo`. `ExoChunkSubsystem` уведомляет воду о чанках и правках (`OnChunkReady/Unloading`, `OnTerrainEdited(Authoritative)`), мешер пишет `UV2=(Wetness, Submersion)`, `M_ExoMaster` затемняет/снижает шероховатость мокрых поверхностей. `AExoWaterWorldActor` строит поверхность/водопады из ячеек (PMC по чанкам), `AExoWaterAtmosphere` ставит `BP_FogArea` у озёр/водопадов, `ExoWorldEnvironment` делает подводный пост-процесс; `ExoWaterPhysics` — плавучесть/сопротивление, Chaos-фрагменты и плавание персонажа.
+
+## 9. Расширяемость (этапы 3–4)
+
+- **Вода (Stage 3)**: SDF-полости уже поддерживают произвольные формы; гидрология добавляется как отдельная полевая подсистема, читающая SDF-запросы и пишущая операции/события.
+- **Ресурсы/инвентарь/строительство (Stage 4)**: материалы уже имеют `MiningTime`, `FragmentsPerDig`, `Density`, `ImpactSound`; `FExoDigOp` расширяем полями (Add/Replace) с повышением версии сохранения; инвентарь — надстройка над событиями добычи. Для растительности предусмотрены хуки `LogCreated` (брёвна при распиле) и `TreeDestroyed` (полное удаление) в `EVegEventType`/`ExoVegEvents.h`; распил брёвен и дроп ресурсов в Stage 2 не реализованы.
+- **Новые материалы**: добавить `EExoMaterial` в конец enum, встроенное описание в `ExoMaterialRegistry.cpp`, при необходимости `UExoMaterialDataAsset` и PBR-инстанс `MI_<key>`.
+- **Новые виды растений**: добавить значение в `EVegetationSpecies` до `Count`, строку в таблицу `ExoVegetationSpecies.cpp`, запись в `render_manifest.json` (или следовать соглашению об именах `SM_<Tree|Shrub|Grass>_<key>_<i>` / `_lod`) и веса в генератор.

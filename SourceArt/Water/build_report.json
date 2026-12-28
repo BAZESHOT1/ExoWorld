@@ -1,0 +1,187 @@
+{
+  "textures": [
+    {
+      "path": "/Game/Water/Textures/T_WaterNormal_A",
+      "source": "SourceArt\\Water\\T_WaterNormal_A.png",
+      "kind": "N_DX",
+      "size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "path": "/Game/Water/Textures/T_WaterNormal_B",
+      "source": "SourceArt\\Water\\T_WaterNormal_B.png",
+      "kind": "N_DX",
+      "size": [
+        512,
+        512
+      ]
+    },
+    {
+      "path": "/Game/Water/Textures/T_WaterFoam",
+      "source": "SourceArt\\Water\\T_WaterFoam.png",
+      "kind": "DATA_RGBA",
+      "size": [
+        1024,
+        1024
+      ]
+    },
+    {
+      "path": "/Game/Water/Textures/T_WaterDetail",
+      "source": "SourceArt\\Water\\T_WaterDetail.png",
+      "kind": "DATA_RGB",
+      "size": [
+        512,
+        512
+      ]
+    }
+  ],
+  "material": {
+    "path": "/Game/Water/M_ExoWater",
+    "settings": {
+      "translucency_lighting_mode": "<TranslucencyLightingMode.TLM_SURFACE: 4>",
+      "refraction_method": "<RefractionMode.RM_INDEX_OF_REFRACTION: 0>"
+    },
+    "compile_errors": [],
+    "stats": {
+      "vertex_instructions": 353,
+      "pixel_instructions": 1562,
+      "samplers": 11,
+      "pixel_texture_samples": 8,
+      "vertex_texture_samples": 3
+    },
+    "compiled": true
+  },
+  "instances": {
+    "/Game/Water/MI_Water_Lake": {
+      "parent": "/Game/Water/M_ExoWater",
+      "scalars": {
+        "WaveScale": 0.045,
+        "WaveSpeedA": 0.05,
+        "WaveSpeedB": 0.08,
+        "SpeedScale": 0.6,
+        "FlowStrength": 0.35,
+        "NormalStrength": 0.55,
+        "NormalStrengthB": 0.34,
+        "SecondLayerStrength": 1.0,
+        "WaveDistort": 0.035,
+        "DetailScale": 0.05,
+        "SparkleStrength": 0.15,
+        "AbsorptionDepth": 4.0,
+        "BaseOpacity": 0.74,
+        "FoamStrength": 0.55,
+        "FoamScale": 0.32,
+        "FoamEdgeStrength": 1.0,
+        "FlowFoamThreshold": 0.58,
+        "FoamRoughness": 0.5,
+        "Roughness": 0.115,
+        "Specular": 0.32,
+        "RefractionStrength": 1.33,
+        "DepthFadeDistance": 16.0,
+        "FoamEmissive": 0.0
+      },
+      "vectors": {
+        "TintShallow": [
+          0.02,
+          0.18,
+          0.19
+        ],
+        "TintDeep": [
+          0.004,
+          0.03,
+          0.055
+        ]
+      }
+    },
+    "/Game/Water/MI_Water_River": {
+      "parent": "/Game/Water/M_ExoWater",
+      "scalars": {
+        "WaveScale": 0.1,
+        "WaveSpeedA": 0.1,
+        "WaveSpeedB": 0.15,
+        "SpeedScale": 1.0,
+        "FlowStrength": 1.15,
+        "NormalStrength": 0.78,
+        "NormalStrengthB": 0.48,
+        "SecondLayerStrength": 1.0,
+        "WaveDistort": 0.04,
+        "DetailScale": 0.08,
+        "SparkleStrength": 0.2,
+        "AbsorptionDepth": 1.1,
+        "BaseOpacity": 0.84,
+        "FoamStrength": 0.7,
+        "FoamScale": 0.6,
+        "FoamEdgeStrength": 1.0,
+        "FlowFoamThreshold": 0.64,
+        "FoamRoughness": 0.5,
+        "Roughness": 0.14,
+        "Specular": 0.32,
+        "RefractionStrength": 1.33,
+        "DepthFadeDistance": 12.0,
+        "FoamEmissive": 0.0
+      },
+      "vectors": {
+        "TintShallow": [
+          0.03,
+          0.19,
+          0.165
+        ],
+        "TintDeep": [
+          0.007,
+          0.045,
+          0.04
+        ]
+      }
+    },
+    "/Game/Water/MI_Water_Waterfall": {
+      "parent": "/Game/Water/M_ExoWater",
+      "scalars": {
+        "WaveScale": 0.12,
+        "WaveSpeedA": 0.35,
+        "WaveSpeedB": 0.5,
+        "SpeedScale": 1.0,
+        "FlowStrength": 1.2,
+        "NormalStrength": 0.95,
+        "NormalStrengthB": 0.65,
+        "SecondLayerStrength": 1.0,
+        "WaveDistort": 0.05,
+        "DetailScale": 0.1,
+        "SparkleStrength": 0.25,
+        "AbsorptionDepth": 0.9,
+        "BaseOpacity": 0.8,
+        "FoamStrength": 0.85,
+        "FoamScale": 0.85,
+        "FoamEdgeStrength": 1.0,
+        "FlowFoamThreshold": 0.45,
+        "FoamRoughness": 0.5,
+        "Roughness": 0.22,
+        "Specular": 0.28,
+        "RefractionStrength": 1.33,
+        "DepthFadeDistance": 10.0,
+        "FoamEmissive": 0.0
+      },
+      "vectors": {
+        "TintShallow": [
+          0.16,
+          0.27,
+          0.28
+        ],
+        "TintDeep": [
+          0.05,
+          0.09,
+          0.11
+        ]
+      }
+    }
+  },
+  "warnings": [],
+  "texture_sources": {
+    "/Game/Water/Textures/T_WaterNormal_A": "SourceArt/Water/T_WaterNormal_A.png (original procedural CC0)",
+    "/Game/Water/Textures/T_WaterNormal_B": "SourceArt/Water/T_WaterNormal_B.png (original procedural CC0)",
+    "/Game/Water/Textures/T_WaterFoam": "SourceArt/Water/T_WaterFoam.png (original procedural CC0)",
+    "/Game/Water/Textures/T_WaterDetail": "SourceArt/Water/T_WaterDetail.png (original procedural CC0)"
+  },
+  "seconds": 2.27,
+  "errors": []
+}

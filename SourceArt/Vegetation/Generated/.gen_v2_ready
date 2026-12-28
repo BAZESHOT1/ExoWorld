@@ -1,0 +1,11 @@
+{
+  "ready": true,
+  "stage": "2.5",
+  "revision": 2,
+  "assets": 46,
+  "files": 46,
+  "total_triangles": 426659,
+  "total_mb": 39.81,
+  "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
+  "generated_at": "2026-12-28 02:02:12"
+}

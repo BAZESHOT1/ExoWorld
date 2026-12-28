@@ -1,0 +1,12 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+DECLARE_LOG_CATEGORY_EXTERN(LogExoWorld, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoGen, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoVoxel, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoGeo, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoMining, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoNet, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoSave, Log, All);
+DECLARE_LOG_CATEGORY_EXTERN(LogExoRender, Log, All);

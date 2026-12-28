@@ -1,0 +1,273 @@
+{
+  "version": 1,
+  "trees": {
+    "spruce": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_E.SM_Hemlock_E",
+          "ground_offset_cm": 0.0,
+          "scale": 1.081
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_B.SM_Hemlock_B",
+          "ground_offset_cm": 0.0,
+          "scale": 1.191
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_E.SM_Hemlock_E",
+          "ground_offset_cm": 0.0,
+          "scale": 1.081
+        }
+      ]
+    },
+    "fir": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_A.SM_Hemlock_A",
+          "ground_offset_cm": 0.0,
+          "scale": 0.921
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_C.SM_Hemlock_C",
+          "ground_offset_cm": 0.0,
+          "scale": 1.187
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_A.SM_Hemlock_A",
+          "ground_offset_cm": 0.0,
+          "scale": 0.921
+        }
+      ]
+    },
+    "pine": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_F.SM_Hemlock_F",
+          "ground_offset_cm": 0.0,
+          "scale": 1.029
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_D.SM_Hemlock_D",
+          "ground_offset_cm": 0.0,
+          "scale": 2.239
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Hemlock_F.SM_Hemlock_F",
+          "ground_offset_cm": 0.0,
+          "scale": 1.029
+        }
+      ]
+    },
+    "birch": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_0.SM_Tree_birch_0",
+          "ground_offset_cm": 0.18
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_1.SM_Tree_birch_1",
+          "ground_offset_cm": 0.18
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_birch_lod.SM_Tree_birch_lod",
+          "ground_offset_cm": 0.12
+        }
+      ]
+    },
+    "oak": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_0.SM_Tree_oak_0",
+          "ground_offset_cm": 1.2
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_1.SM_Tree_oak_1",
+          "ground_offset_cm": 0.81
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_oak_lod.SM_Tree_oak_lod",
+          "ground_offset_cm": 1.1
+        }
+      ]
+    },
+    "beech": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_0.SM_Tree_beech_0",
+          "ground_offset_cm": 0.66
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_1.SM_Tree_beech_1",
+          "ground_offset_cm": 0.25
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Tree_beech_lod.SM_Tree_beech_lod",
+          "ground_offset_cm": 0.88
+        }
+      ]
+    }
+  },
+  "shrubs": {
+    "shrub_low": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Fern_A.SM_Fern_A",
+          "ground_offset_cm": 0.0,
+          "scale": 1.13
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Fern_B.SM_Fern_B",
+          "ground_offset_cm": 0.0,
+          "scale": 1.061
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Fern_C.SM_Fern_C",
+          "ground_offset_cm": 0.0,
+          "scale": 1.233
+        }
+      ]
+    },
+    "shrub_thicket": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_A.SM_Bush_A",
+          "ground_offset_cm": 0.0,
+          "scale": 0.618
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_C.SM_Bush_C",
+          "ground_offset_cm": 0.0,
+          "scale": 0.637
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_A.SM_Bush_A",
+          "ground_offset_cm": 0.0,
+          "scale": 0.618
+        }
+      ]
+    },
+    "shrub_tall": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_B.SM_Bush_B",
+          "ground_offset_cm": 0.0,
+          "scale": 1.078
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+          "ground_offset_cm": 0.0,
+          "scale": 0.94
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_B.SM_Bush_B",
+          "ground_offset_cm": 0.0,
+          "scale": 1.078
+        }
+      ]
+    },
+    "shrub_broad": {
+      "detailed": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+          "ground_offset_cm": 0.0,
+          "scale": 0.637
+        },
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_C.SM_Bush_C",
+          "ground_offset_cm": 0.0,
+          "scale": 0.706
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Frostscape/Meshes/SM_Bush_D.SM_Bush_D",
+          "ground_offset_cm": 0.0,
+          "scale": 0.637
+        }
+      ]
+    }
+  },
+  "grass": {
+    "grass_meadow": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_0.SM_Grass_grass_meadow_0",
+          "ground_offset_cm": 0.0,
+          "scale": 1.143
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_1.SM_Grass_grass_meadow_1",
+          "ground_offset_cm": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_meadow_lod.SM_Grass_grass_meadow_lod",
+          "ground_offset_cm": 0.0,
+          "scale": 1.143
+        }
+      ]
+    },
+    "grass_tall": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0",
+          "ground_offset_cm": 0.0,
+          "scale": 1.096
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1",
+          "ground_offset_cm": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod",
+          "ground_offset_cm": 0.0,
+          "scale": 1.089
+        }
+      ]
+    },
+    "grass_dry": {
+      "detailed": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0",
+          "ground_offset_cm": 0.0,
+          "scale": 1.334
+        },
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1",
+          "ground_offset_cm": 0.0,
+          "scale": 1.0
+        }
+      ],
+      "low": [
+        {
+          "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod",
+          "ground_offset_cm": 0.0,
+          "scale": 1.331
+        }
+      ]
+    }
+  }
+}

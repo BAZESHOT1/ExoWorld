@@ -1,0 +1,2076 @@
+#include "Character/ExoPlayerController.h"
+
+#include "Character/ExoPlayerCharacter.h"
+#include "Core/ExoLog.h"
+#include "Core/ExoWorldSettings.h"
+#include "Gameplay/ExoGameMode.h"
+#include "Mining/ExoMiningTools.h"
+#include "Physics/ExoDebrisField.h"
+#include "Rendering/ExoWorldEnvironment.h"
+#include "Vegetation/ExoVegetationSpecies.h"
+#include "Vegetation/ExoVegetationSubsystem.h"
+#include "Vegetation/ExoWindSubsystem.h"
+#include "Water/ExoHydrology.h"
+#include "Water/ExoWaterSimulation.h"
+#include "Water/ExoWaterTypes.h"
+#include "World/ExoChunkActor.h"
+#include "World/ExoChunkSubsystem.h"
+#include "World/ExoWorldManager.h"
+
+#include "Camera/PlayerCameraManager.h"
+#include "Components/InputComponent.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerState.h"
+#include "UnrealClient.h"
+
+#include <type_traits>
+
+namespace
+{
+	constexpr float GToastDefaultDuration = 3.0f;
+	constexpr double GSyncRetryIntervalSeconds = 1.25;
+	constexpr double GSyncStallSeconds = 3.0;
+
+	/**
+	 * Detection idiom for AExoDebrisField::SpawnWaterProbe(Location, Density, SizeCm), which Agent A6
+	 * adds to the debris field in parallel. Calling through this keeps the water console command
+	 * compiling whether or not the method has landed yet, and it is used automatically once present.
+	 */
+	template <typename T, typename = void>
+	struct THasSpawnWaterProbe : std::false_type {};
+
+	template <typename T>
+	struct THasSpawnWaterProbe<T, std::void_t<decltype(std::declval<T&>().SpawnWaterProbe(
+		std::declval<const FVector&>(), std::declval<float>(), std::declval<float>()))>> : std::true_type {};
+
+	template <typename T>
+	bool TrySpawnWaterProbeImpl(T* Debris, const FVector& LocationCm, float Density, float SizeCm, std::true_type)
+	{
+		Debris->SpawnWaterProbe(LocationCm, Density, SizeCm);
+		return true;
+	}
+
+	template <typename T>
+	bool TrySpawnWaterProbeImpl(T* /*Debris*/, const FVector& /*LocationCm*/, float /*Density*/, float /*SizeCm*/, std::false_type)
+	{
+		return false;
+	}
+
+	template <typename T>
+	bool TrySpawnWaterProbe(T* Debris, const FVector& LocationCm, float Density, float SizeCm)
+	{
+		return TrySpawnWaterProbeImpl(Debris, LocationCm, Density, SizeCm, THasSpawnWaterProbe<T>());
+	}
+}
+
+AExoPlayerController::AExoPlayerController()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = true;
+	PrimaryActorTick.bTickEvenWhenPaused = false;
+	bShowMouseCursor = false;
+	bMenuOpen = false;
+	bDebugVisible = false;
+	bHudHidden = false;
+	DebugView = EExoDebugView::Off;
+}
+
+void AExoPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (IsLocalController())
+	{
+		bMenuOpen = false;
+		bShowMouseCursor = false;
+		ApplyMenuInputMode();
+
+		// Network clients (and any map without the rig) get the same outdoor lighting as the host.
+		if (GetWorld() && GetWorld()->GetNetMode() != NM_DedicatedServer)
+		{
+			AExoWorldEnvironment::EnsureForWorld(GetWorld());
+		}
+	}
+}
+
+void AExoPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	Super::EndPlay(EndPlayReason);
+}
+
+void AExoPlayerController::SetupInputComponent()
+{
+	Super::SetupInputComponent();
+	if (!InputComponent)
+	{
+		return;
+	}
+
+	InputComponent->BindAction(TEXT("ToggleMenu"), IE_Pressed, this, &AExoPlayerController::HandleToggleMenu);
+	InputComponent->BindAction(TEXT("ToggleDebug"), IE_Pressed, this, &AExoPlayerController::HandleToggleDebug);
+	InputComponent->BindAction(TEXT("ToggleHUD"), IE_Pressed, this, &AExoPlayerController::HandleToggleHud);
+	InputComponent->BindAction(TEXT("QuickSave"), IE_Pressed, this, &AExoPlayerController::HandleQuickSave);
+	InputComponent->BindAction(TEXT("Screenshot"), IE_Pressed, this, &AExoPlayerController::HandleScreenshot);
+	// F4 cycles the chunk debug view. It has no action mapping in DefaultInput.ini, so bind the key directly.
+	InputComponent->BindKey(EKeys::F4, IE_Pressed, this, &AExoPlayerController::HandleToggleDebugViewKey);
+}
+
+// ============================================================================ Tick
+
+void AExoPlayerController::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	UpdatePing(DeltaSeconds);
+
+	if (ToastTimeRemaining > 0.0f)
+	{
+		ToastTimeRemaining = FMath::Max(0.0f, ToastTimeRemaining - DeltaSeconds);
+		if (ToastTimeRemaining <= 0.0f)
+		{
+			ToastText.Reset();
+		}
+	}
+
+	if (IsLocalController() || HasAuthority())
+	{
+		UpdateWorldSync(DeltaSeconds);
+		UpdateVegSync(DeltaSeconds);
+		UpdateWaterSync(DeltaSeconds);
+		if (HasAuthority())
+		{
+			TickAxeTest();
+		}
+	}
+}
+
+AExoWorldManager* AExoPlayerController::GetWorldManager() const
+{
+	return GetWorld() ? AExoWorldManager::Find(GetWorld()) : nullptr;
+}
+
+void AExoPlayerController::UpdatePing(float DeltaSeconds)
+{
+	float NewPing = 0.0f;
+	if (PlayerState)
+	{
+		// Despite the name, APlayerState::GetPingInMilliseconds() returns seconds in UE5
+		// (ExactPing is accumulated from the net driver's round-trip values, CompressedPing * 4 is seconds too).
+		const float Raw = PlayerState->GetPingInMilliseconds();
+		NewPing = FMath::IsFinite(Raw) ? FMath::Clamp(Raw, 0.0f, 5.0f) : 0.0f;
+	}
+
+	if (PlayerState)
+	{
+		const float Delta = FMath::Abs(NewPing - PingSeconds);
+		// Exponential smoothing; jitter only moves on real changes.
+		JitterSeconds = FMath::Lerp(JitterSeconds, Delta, FMath::Clamp(DeltaSeconds * 1.5f, 0.0f, 1.0f));
+	}
+	PingSeconds = NewPing;
+}
+
+void AExoPlayerController::UpdateWorldSync(float DeltaSeconds)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoChunkSubsystem* Subsystem = GetWorld() ? GetWorld()->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	if (!Manager || !Subsystem)
+	{
+		return;
+	}
+	if (!Manager->IsWorldReady() || !Subsystem->IsWorldInitialized())
+	{
+		return;
+	}
+
+	const uint32 Seed = Manager->GetWorldSeed();
+	if (Seed != ObservedWorldSeed)
+	{
+		ResetSyncState(Seed, true);
+	}
+
+	// The host / standalone never needs to sync with itself.
+	if (HasAuthority())
+	{
+		return;
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	const bool bComplete = IsSyncComplete();
+	if (bSyncInfoReceived && !bComplete && !SyncTracker.HasPendingGap())
+	{
+		// Sync info arrived ahead of the backlog (should not happen with ordered reliable RPCs, but a
+		// re-request with the current frontier is cheap and repairs the state).
+		SyncTracker.RequestResync();
+	}
+
+	if (!bSyncRequested)
+	{
+		bSyncRequested = true;
+		LastSyncRequestTimeSeconds = Now;
+		LastSyncProgressTimeSeconds = Now;
+		Server_RequestWorldSync(LastReceivedSequence);
+		UE_LOG(LogExoNet, Log, TEXT("Client requesting world sync from sequence %u (seed %u)."), LastReceivedSequence, Seed);
+		return;
+	}
+
+	if (bComplete)
+	{
+		return;
+	}
+
+	// Retry when the tracker detected a missing sequence range (gap), or when the backlog stalled.
+	// Throttled so a misbehaving server never receives a request storm.
+	const bool bStalled = (Now - LastSyncProgressTimeSeconds) > GSyncStallSeconds;
+	const bool bGap = SyncTracker.NeedsResync() && SyncTracker.HasPendingGap();
+	if ((bStalled || bGap) && (Now - LastSyncRequestTimeSeconds) > GSyncRetryIntervalSeconds)
+	{
+		LastSyncRequestTimeSeconds = Now;
+		LastSyncProgressTimeSeconds = Now;
+		SyncTracker.ClearNeedsResync();
+		Server_RequestWorldSync(LastReceivedSequence);
+		UE_LOG(LogExoNet, Verbose, TEXT("Client re-requesting world sync from sequence %u (gap=%d stalled=%d)."), LastReceivedSequence, bGap ? 1 : 0, bStalled ? 1 : 0);
+	}
+}
+
+void AExoPlayerController::ResetSyncState(uint32 NewSeed, bool bPinTracker)
+{
+	ObservedWorldSeed = NewSeed;
+	LastReceivedSequence = 0;
+	LatestServerSequence = 0;
+	TotalServerOps = 0;
+	BatchesReceived = 0;
+	OpsReceived = 0;
+	bSyncRequested = false;
+	bSyncComplete = false;
+	bSyncInfoReceived = false;
+	LastBatchTimeSeconds = -1.0;
+	LastSyncRequestTimeSeconds = -1.0;
+	LastSyncProgressTimeSeconds = -1.0;
+	if (bPinTracker)
+	{
+		SyncTracker.Reset(NewSeed, 0);
+	}
+	else
+	{
+		SyncTracker.Reset();
+	}
+	// A new world seed invalidates the vegetation event stream as well.
+	ResetVegSyncState(NewSeed);
+}
+
+// ============================================================================ Vegetation sync (Stage 2)
+
+void AExoPlayerController::ResetVegSyncState(uint32 NewSeed)
+{
+	ObservedVegSeed = NewSeed;
+	LastReceivedVegSequence = 0;
+	LatestVegSequence = 0;
+	TotalVegEvents = 0;
+	VegEventsReceived = 0;
+	VegBatchesReceived = 0;
+	bVegSyncRequested = false;
+	bVegSyncComplete = false;
+	bVegSyncInfoReceived = false;
+	LastVegSyncRequestTimeSeconds = -1.0;
+	LastVegSyncProgressTimeSeconds = -1.0;
+	// A new world / seed invalidates the water event stream as well.
+	ResetWaterSyncState(NewSeed);
+}
+
+// ============================================================================ Water sync (Stage 3)
+
+void AExoPlayerController::ResetWaterSyncState(uint32 NewSeed)
+{
+	ObservedWaterSeed = NewSeed;
+	LastReceivedWaterSequence = 0;
+	LatestWaterSequence = 0;
+	TotalWaterEvents = 0;
+	WaterEventsReceived = 0;
+	WaterBatchesReceived = 0;
+	bWaterSyncRequested = false;
+	bWaterSyncComplete = false;
+	bWaterSyncInfoReceived = false;
+	LastWaterSyncRequestTimeSeconds = -1.0;
+	LastWaterSyncProgressTimeSeconds = -1.0;
+}
+
+void AExoPlayerController::UpdateWaterSync(float DeltaSeconds)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	if (!Manager || !World || !Water || !Manager->IsWorldReady() || !Water->IsWorldInitialized())
+	{
+		return;
+	}
+
+	const uint32 Seed = Manager->GetWorldSeed();
+	if (Seed != ObservedWaterSeed)
+	{
+		ResetWaterSyncState(Seed);
+	}
+
+	// Host / standalone owns the authoritative water state: nothing to request.
+	if (HasAuthority())
+	{
+		bWaterSyncComplete = true;
+		return;
+	}
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	// Water events are only requested once the vegetation sync has completed, so confirmed water
+	// cells/barriers never arrive on top of terrain or vegetation that has not been synced yet.
+	if (!bWaterSyncRequested)
+	{
+		if (!IsVegSyncComplete())
+		{
+			return;
+		}
+		const double Now = World->GetTimeSeconds();
+		bWaterSyncRequested = true;
+		LastWaterSyncRequestTimeSeconds = Now;
+		LastWaterSyncProgressTimeSeconds = Now;
+		Server_RequestWaterSync(LastReceivedWaterSequence);
+		UE_LOG(LogExoNet, Log, TEXT("Client requesting water sync from sequence %u (seed %u)."), LastReceivedWaterSequence, Seed);
+		return;
+	}
+
+	if (bWaterSyncComplete)
+	{
+		return;
+	}
+
+	// The server flushes the backlog in bounded batches. Retry only when nothing arrived for a while
+	// (e.g. the request or the sync summary was lost) so a slow backlog never causes a request storm.
+	const double Now = World->GetTimeSeconds();
+	const bool bStalled = (Now - LastWaterSyncProgressTimeSeconds) > GSyncStallSeconds;
+	if (bStalled && (Now - LastWaterSyncRequestTimeSeconds) > GSyncRetryIntervalSeconds)
+	{
+		LastWaterSyncRequestTimeSeconds = Now;
+		LastWaterSyncProgressTimeSeconds = Now;
+		Server_RequestWaterSync(LastReceivedWaterSequence);
+		UE_LOG(LogExoNet, Verbose, TEXT("Client re-requesting water sync from sequence %u (stalled)."), LastReceivedWaterSequence);
+	}
+}
+
+void AExoPlayerController::UpdateVegSync(float DeltaSeconds)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	if (!Manager || !World || !Veg || !Manager->IsWorldReady() || !Veg->IsWorldInitialized())
+	{
+		return;
+	}
+
+	const uint32 Seed = Manager->GetWorldSeed();
+	if (Seed != ObservedVegSeed)
+	{
+		ResetVegSyncState(Seed);
+	}
+
+	// Host / standalone owns the authoritative vegetation state: nothing to request.
+	if (HasAuthority())
+	{
+		bVegSyncComplete = true;
+		return;
+	}
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	// Vegetation events are only requested once the terrain delta sync has completed, so the
+	// client never rebuilds plants on top of not-yet-applied terrain edits.
+	if (!bVegSyncRequested)
+	{
+		if (!IsSyncComplete())
+		{
+			return;
+		}
+		const double Now = World->GetTimeSeconds();
+		bVegSyncRequested = true;
+		LastVegSyncRequestTimeSeconds = Now;
+		LastVegSyncProgressTimeSeconds = Now;
+		Server_RequestVegSync(LastReceivedVegSequence);
+		UE_LOG(LogExoNet, Log, TEXT("Client requesting vegetation sync from sequence %u (seed %u)."), LastReceivedVegSequence, Seed);
+		return;
+	}
+
+	if (bVegSyncComplete)
+	{
+		return;
+	}
+
+	// The server flushes the backlog in bounded batches. Retry only when nothing arrived for a while
+	// (e.g. the request or the sync summary was lost) so a slow backlog never causes a request storm.
+	const double Now = World->GetTimeSeconds();
+	const bool bStalled = (Now - LastVegSyncProgressTimeSeconds) > GSyncStallSeconds;
+	if (bStalled && (Now - LastVegSyncRequestTimeSeconds) > GSyncRetryIntervalSeconds)
+	{
+		LastVegSyncRequestTimeSeconds = Now;
+		LastVegSyncProgressTimeSeconds = Now;
+		Server_RequestVegSync(LastReceivedVegSequence);
+		UE_LOG(LogExoNet, Verbose, TEXT("Client re-requesting vegetation sync from sequence %u (stalled)."), LastReceivedVegSequence);
+	}
+}
+
+// ============================================================================ Networking RPCs
+
+void AExoPlayerController::RequestDig(const FExoDigOp& Op)
+{
+	if (HasAuthority())
+	{
+		if (AExoWorldManager* Manager = GetWorldManager())
+		{
+			Manager->AuthoritativeApplyDig(Op, this);
+		}
+		return;
+	}
+
+	Server_RequestDig(Op);
+}
+
+void AExoPlayerController::Server_RequestDig_Implementation(const FExoDigOp& Op)
+{
+	// Server side: the manager owns validation, rate limiting, stability, debris and persistence.
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->AuthoritativeApplyDig(Op, this);
+	}
+}
+
+bool AExoPlayerController::Server_RequestDig_Validate(const FExoDigOp& Op)
+{
+	// Basic sanity only (runs on both ends). Authoritative clamping and range checks happen in the manager.
+	if (Op.Center.ContainsNaN() || Op.Axis.ContainsNaN())
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(Op.RadiusCm) || !FMath::IsFinite(Op.LengthCm))
+	{
+		return false;
+	}
+	if (Op.RadiusCm < 1.0f || Op.RadiusCm > 300.0f)
+	{
+		return false;
+	}
+	if (Op.LengthCm < 0.0f || Op.LengthCm > 640.0f)
+	{
+		return false;
+	}
+	if (Op.Profile > 2)
+	{
+		return false;
+	}
+	if (Op.Axis.SizeSquared() < 0.25f)
+	{
+		return false;
+	}
+	// Clients may only request regular tool digs; collapses are authored by the server.
+	if (Op.bCollapse)
+	{
+		return false;
+	}
+	return true;
+}
+
+void AExoPlayerController::Server_RequestWorldSync_Implementation(uint32 ClientLastSequence)
+{
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->HandleSyncRequest(this, ClientLastSequence);
+	}
+}
+
+bool AExoPlayerController::Server_RequestWorldSync_Validate(uint32 ClientLastSequence)
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveDeltaBatch_Implementation(const FExoDeltaBatch& Batch)
+{
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!World || !Manager || !Manager->IsWorldReady())
+	{
+		UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveDeltaBatch ignored: world not ready (%d ops)."), Batch.Ops.Num());
+		return;
+	}
+
+	const uint32 ManagerSeed = Manager->GetWorldSeed();
+	if (Batch.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveDeltaBatch: seed mismatch (batch %u, local %u), ignoring %d ops."), Batch.WorldSeed, ManagerSeed, Batch.Ops.Num());
+		return;
+	}
+
+	if (ObservedWorldSeed != ManagerSeed)
+	{
+		ResetSyncState(ManagerSeed, true);
+	}
+
+	if (Batch.Ops.Num() == 0)
+	{
+		return;
+	}
+
+	++BatchesReceived;
+	LastBatchTimeSeconds = World->GetTimeSeconds();
+
+	// Dedupe by sequence, tolerate out-of-order batches and detect gaps (see FExoNetSyncTracker).
+	TArray<FExoDigOp> NewOps;
+	if (!SyncTracker.AcceptBatch(Batch, NewOps) || NewOps.Num() == 0)
+	{
+		return;
+	}
+
+	FExoDeltaBatch Filtered;
+	Filtered.WorldSeed = Batch.WorldSeed;
+	Filtered.Ops = MoveTemp(NewOps);
+	Filtered.FirstSequence = Filtered.Ops[0].Sequence;
+	Filtered.LastSequence = Filtered.Ops.Last().Sequence;
+	Filtered.bSyncBatch = Batch.bSyncBatch;
+	Filtered.BatchIndex = Batch.BatchIndex;
+	Filtered.BatchCount = Batch.BatchCount;
+
+	const uint32 FrontierBefore = LastReceivedSequence;
+	LastReceivedSequence = SyncTracker.GetLastAppliedSequence();
+	if (Filtered.LastSequence > 0)
+	{
+		LatestServerSequence = FMath::Max(LatestServerSequence, Filtered.LastSequence);
+	}
+	OpsReceived += Filtered.Ops.Num();
+
+	if (LastReceivedSequence != FrontierBefore || OpsReceived > 0)
+	{
+		LastSyncProgressTimeSeconds = World->GetTimeSeconds();
+	}
+
+	Manager->ApplyClientBatch(Filtered);
+
+	if (bSyncInfoReceived && LastReceivedSequence >= LatestServerSequence)
+	{
+		bSyncComplete = true;
+		if (!SyncTracker.HasPendingGap())
+		{
+			SyncTracker.ClearNeedsResync();
+		}
+	}
+
+	UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveDeltaBatch: %d new ops applied (frontier %u -> %u, server latest %u, batches %d, ops %d, sync=%d)."),
+		Filtered.Ops.Num(), FrontierBefore, LastReceivedSequence, LatestServerSequence, BatchesReceived, OpsReceived, bSyncComplete ? 1 : 0);
+}
+
+void AExoPlayerController::Client_ReceiveSyncInfo_Implementation(const FExoWorldSyncInfo& Info)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	const uint32 ManagerSeed = Manager ? Manager->GetWorldSeed() : 0;
+	if (!Manager || !Manager->IsWorldReady() || Info.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveSyncInfo ignored: seed mismatch (info %u, local %u) or world not ready."), Info.WorldSeed, ManagerSeed);
+		return;
+	}
+
+	if (ObservedWorldSeed != ManagerSeed)
+	{
+		ResetSyncState(ManagerSeed, true);
+	}
+
+	LatestServerSequence = FMath::Max(LatestServerSequence, Info.LatestSequence);
+	TotalServerOps = Info.TotalOps;
+	bSyncInfoReceived = true;
+	if (!SyncTracker.HasPendingGap())
+	{
+		SyncTracker.ClearNeedsResync();
+	}
+	bSyncComplete = (LastReceivedSequence >= Info.LatestSequence);
+	if (GetWorld())
+	{
+		LastSyncProgressTimeSeconds = GetWorld()->GetTimeSeconds();
+	}
+
+	UE_LOG(LogExoNet, Log, TEXT("Client_ReceiveSyncInfo: seed=%u latestSeq=%u totalOps=%d truncated=%d | local frontier=%u -> %s"),
+		Info.WorldSeed, Info.LatestSequence, Info.TotalOps, Info.bDeltaLogTruncated ? 1 : 0, LastReceivedSequence,
+		bSyncComplete ? TEXT("SYNCED") : TEXT("PENDING"));
+}
+
+// ============================================================================ Vegetation RPCs (Stage 2)
+
+void AExoPlayerController::RequestAxeHit(uint64 TargetId, EVegTargetKind TargetKind, const FVector& HitPoint, const FVector& HitDirection, float Damage, uint8 Seed)
+{
+	if (HasAuthority())
+	{
+		if (AExoWorldManager* Manager = GetWorldManager())
+		{
+			Manager->AuthoritativeAxeHit(TargetId, TargetKind, HitPoint, HitDirection, Damage, Seed, this);
+		}
+		return;
+	}
+	Server_RequestAxeHit(TargetId, TargetKind, FVector_NetQuantize(HitPoint), FVector_NetQuantizeNormal(HitDirection), Damage, Seed);
+}
+
+void AExoPlayerController::Server_RequestAxeHit_Implementation(uint64 TargetId, EVegTargetKind TargetKind, FVector_NetQuantize HitPoint, FVector_NetQuantizeNormal HitDirection, float Damage, uint8 Seed)
+{
+	// Server side: the world manager validates range / rate, applies the damage through the
+	// vegetation subsystem and queues the resulting event(s) for logging, persistence and broadcast.
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->AuthoritativeAxeHit(TargetId, TargetKind, FVector(HitPoint), FVector(HitDirection), Damage, Seed, this);
+	}
+}
+
+bool AExoPlayerController::Server_RequestAxeHit_Validate(uint64 TargetId, EVegTargetKind TargetKind, FVector_NetQuantize HitPoint, FVector_NetQuantizeNormal HitDirection, float Damage, uint8 Seed)
+{
+	if (TargetId == 0)
+	{
+		return false;
+	}
+	if (static_cast<uint8>(TargetKind) > static_cast<uint8>(EVegTargetKind::Shrub))
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(Damage) || Damage < 1.0f || Damage > 100.0f)
+	{
+		return false;
+	}
+	if (HitPoint.ContainsNaN() || HitDirection.ContainsNaN())
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(HitPoint.X) || !FMath::IsFinite(HitPoint.Y) || !FMath::IsFinite(HitPoint.Z)
+		|| !FMath::IsFinite(HitDirection.X) || !FMath::IsFinite(HitDirection.Y) || !FMath::IsFinite(HitDirection.Z))
+	{
+		return false;
+	}
+	if (FVector(HitDirection).SizeSquared() < 0.25f)
+	{
+		return false; // degenerate aim direction
+	}
+	return true;
+}
+
+void AExoPlayerController::Server_RequestVegSync_Implementation(uint32 LastVegSequence)
+{
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->HandleVegSyncRequest(this, LastVegSequence);
+	}
+}
+
+bool AExoPlayerController::Server_RequestVegSync_Validate(uint32 LastVegSequence)
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveVegEventBatch_Implementation(const FExoVegEventBatch& Batch)
+{
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!World || !Manager || !Manager->IsWorldReady())
+	{
+		UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveVegEventBatch ignored: world not ready (%d events)."), Batch.Events.Num());
+		return;
+	}
+
+	const uint32 ManagerSeed = Manager->GetWorldSeed();
+	if (Batch.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveVegEventBatch: seed mismatch (batch %u, local %u), ignoring %d events."), Batch.WorldSeed, ManagerSeed, Batch.Events.Num());
+		return;
+	}
+	if (ObservedVegSeed != ManagerSeed)
+	{
+		ResetVegSyncState(ManagerSeed);
+	}
+	if (Batch.Events.Num() == 0)
+	{
+		return;
+	}
+	++VegBatchesReceived;
+
+	// Ordered reliable RPCs: events with Sequence <= frontier are duplicates (overlapping sync /
+	// live batches) and are dropped. Unsequenced events (Sequence == 0) always pass.
+	FExoVegEventBatch Filtered;
+	Filtered.WorldSeed = Batch.WorldSeed;
+	Filtered.bSyncBatch = Batch.bSyncBatch;
+	Filtered.BatchIndex = Batch.BatchIndex;
+	Filtered.BatchCount = Batch.BatchCount;
+	Filtered.Events.Reserve(Batch.Events.Num());
+
+	uint32 HighestFilteredSequence = 0;
+	for (const FExoVegEvent& Event : Batch.Events)
+	{
+		if (Event.Sequence == 0 || Event.Sequence > LastReceivedVegSequence)
+		{
+			Filtered.Events.Add(Event);
+			HighestFilteredSequence = FMath::Max(HighestFilteredSequence, Event.Sequence);
+		}
+	}
+
+	// Frontier known on the server: header last sequence plus every accepted event.
+	LatestVegSequence = FMath::Max(LatestVegSequence, FMath::Max(Batch.LastSequence, HighestFilteredSequence));
+
+	if (Filtered.Events.Num() == 0)
+	{
+		if (bVegSyncInfoReceived && LastReceivedVegSequence >= LatestVegSequence)
+		{
+			bVegSyncComplete = true;
+		}
+		return;
+	}
+
+	LastReceivedVegSequence = FMath::Max(LastReceivedVegSequence, HighestFilteredSequence);
+	Filtered.FirstSequence = Filtered.Events[0].Sequence;
+	Filtered.LastSequence = HighestFilteredSequence > 0 ? HighestFilteredSequence : Filtered.Events.Last().Sequence;
+	VegEventsReceived += Filtered.Events.Num();
+	LastVegSyncProgressTimeSeconds = World->GetTimeSeconds();
+
+	Manager->ApplyClientVegBatch(Filtered);
+
+	// Live events may push the frontier beyond the sync summary; completion is re-evaluated here.
+	if (bVegSyncInfoReceived && LastReceivedVegSequence >= LatestVegSequence)
+	{
+		bVegSyncComplete = true;
+	}
+
+	UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveVegEventBatch: %d/%d new events applied (frontier %u, latest %u, batches %d, events %d, sync=%d)."),
+		Filtered.Events.Num(), Batch.Events.Num(), LastReceivedVegSequence, LatestVegSequence, VegBatchesReceived, VegEventsReceived, bVegSyncComplete ? 1 : 0);
+}
+
+void AExoPlayerController::Client_ReceiveVegSyncInfo_Implementation(const FExoVegSyncInfo& Info)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	const uint32 ManagerSeed = Manager ? Manager->GetWorldSeed() : 0;
+	if (!Manager || !Manager->IsWorldReady() || Info.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveVegSyncInfo ignored: seed mismatch (info %u, local %u) or world not ready."), Info.WorldSeed, ManagerSeed);
+		return;
+	}
+	if (ObservedVegSeed != ManagerSeed)
+	{
+		ResetVegSyncState(ManagerSeed);
+	}
+
+	LatestVegSequence = FMath::Max(LatestVegSequence, Info.LatestSequence);
+	TotalVegEvents = Info.TotalEvents;
+	bVegSyncInfoReceived = true;
+	bVegSyncComplete = (LastReceivedVegSequence >= Info.LatestSequence);
+	if (UWorld* World = GetWorld())
+	{
+		LastVegSyncProgressTimeSeconds = World->GetTimeSeconds();
+	}
+
+	UE_LOG(LogExoNet, Log, TEXT("Client_ReceiveVegSyncInfo: seed=%u latestSeq=%u totalEvents=%d truncated=%d | local frontier=%u -> %s"),
+		Info.WorldSeed, Info.LatestSequence, Info.TotalEvents, Info.bTruncated ? 1 : 0, LastReceivedVegSequence, bVegSyncComplete ? TEXT("SYNCED") : TEXT("PENDING"));
+}
+
+// ============================================================================ Water RPCs (Stage 3)
+
+void AExoPlayerController::Server_RequestWaterSync_Implementation(uint32 LastWaterSequence)
+{
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->HandleWaterSyncRequest(this, LastWaterSequence);
+	}
+}
+
+bool AExoPlayerController::Server_RequestWaterSync_Validate(uint32 LastWaterSequence)
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveWaterEventBatch_Implementation(const FExoWaterEventBatch& Batch)
+{
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!World || !Manager || !Manager->IsWorldReady())
+	{
+		UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveWaterEventBatch ignored: world not ready (%d events)."), Batch.Events.Num());
+		return;
+	}
+
+	const uint32 ManagerSeed = Manager->GetWorldSeed();
+	if (Batch.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveWaterEventBatch: seed mismatch (batch %u, local %u), ignoring %d events."), Batch.WorldSeed, ManagerSeed, Batch.Events.Num());
+		return;
+	}
+	if (ObservedWaterSeed != ManagerSeed)
+	{
+		ResetWaterSyncState(ManagerSeed);
+	}
+	if (Batch.Events.Num() == 0)
+	{
+		return;
+	}
+	++WaterBatchesReceived;
+
+	// Ordered reliable RPCs: events with Sequence <= frontier are duplicates (overlapping sync /
+	// live batches) and are dropped. Unsequenced events (Sequence == 0) always pass.
+	FExoWaterEventBatch Filtered;
+	Filtered.WorldSeed = Batch.WorldSeed;
+	Filtered.bSyncBatch = Batch.bSyncBatch;
+	Filtered.BatchIndex = Batch.BatchIndex;
+	Filtered.BatchCount = Batch.BatchCount;
+	Filtered.Events.Reserve(Batch.Events.Num());
+
+	uint32 HighestFilteredSequence = 0;
+	for (const FExoWaterEvent& Event : Batch.Events)
+	{
+		if (Event.Sequence == 0 || Event.Sequence > LastReceivedWaterSequence)
+		{
+			Filtered.Events.Add(Event);
+			HighestFilteredSequence = FMath::Max(HighestFilteredSequence, Event.Sequence);
+		}
+	}
+
+	// Frontier known on the server: header last sequence plus every accepted event.
+	LatestWaterSequence = FMath::Max(LatestWaterSequence, FMath::Max(Batch.LastSequence, HighestFilteredSequence));
+
+	if (Filtered.Events.Num() == 0)
+	{
+		if (bWaterSyncInfoReceived && LastReceivedWaterSequence >= LatestWaterSequence)
+		{
+			bWaterSyncComplete = true;
+		}
+		return;
+	}
+
+	LastReceivedWaterSequence = FMath::Max(LastReceivedWaterSequence, HighestFilteredSequence);
+	Filtered.FirstSequence = Filtered.Events[0].Sequence;
+	Filtered.LastSequence = HighestFilteredSequence > 0 ? HighestFilteredSequence : Filtered.Events.Last().Sequence;
+	WaterEventsReceived += Filtered.Events.Num();
+	LastWaterSyncProgressTimeSeconds = World->GetTimeSeconds();
+
+	Manager->ApplyClientWaterBatch(Filtered);
+
+	// Live events may push the frontier beyond the sync summary; completion is re-evaluated here.
+	if (bWaterSyncInfoReceived && LastReceivedWaterSequence >= LatestWaterSequence)
+	{
+		bWaterSyncComplete = true;
+	}
+
+	UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveWaterEventBatch: %d/%d new events applied (frontier %u, latest %u, batches %d, events %d, sync=%d)."),
+		Filtered.Events.Num(), Batch.Events.Num(), LastReceivedWaterSequence, LatestWaterSequence, WaterBatchesReceived, WaterEventsReceived, bWaterSyncComplete ? 1 : 0);
+}
+
+void AExoPlayerController::Client_ReceiveWaterSyncInfo_Implementation(const FExoWaterSyncInfo& Info)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	const uint32 ManagerSeed = Manager ? Manager->GetWorldSeed() : 0;
+	if (!Manager || !Manager->IsWorldReady() || Info.WorldSeed != ManagerSeed)
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveWaterSyncInfo ignored: seed mismatch (info %u, local %u) or world not ready."), Info.WorldSeed, ManagerSeed);
+		return;
+	}
+	if (ObservedWaterSeed != ManagerSeed)
+	{
+		ResetWaterSyncState(ManagerSeed);
+	}
+
+	LatestWaterSequence = FMath::Max(LatestWaterSequence, Info.LatestSequence);
+	TotalWaterEvents = Info.TotalEvents;
+	bWaterSyncInfoReceived = true;
+	bWaterSyncComplete = (LastReceivedWaterSequence >= Info.LatestSequence);
+	if (UWorld* World = GetWorld())
+	{
+		LastWaterSyncProgressTimeSeconds = World->GetTimeSeconds();
+	}
+
+	UE_LOG(LogExoNet, Log, TEXT("Client_ReceiveWaterSyncInfo: seed=%u latestSeq=%u totalEvents=%d truncated=%d | local frontier=%u -> %s"),
+		Info.WorldSeed, Info.LatestSequence, Info.TotalEvents, Info.bTruncated ? 1 : 0, LastReceivedWaterSequence, bWaterSyncComplete ? TEXT("SYNCED") : TEXT("PENDING"));
+}
+
+bool AExoPlayerController::IsSyncComplete() const
+{
+	if (HasAuthority())
+	{
+		return true;
+	}
+	return bSyncInfoReceived && LastReceivedSequence >= LatestServerSequence;
+}
+
+bool AExoPlayerController::IsWaitingForSync() const
+{
+	return !HasAuthority() && !IsSyncComplete();
+}
+
+float AExoPlayerController::GetLastBatchAgeSeconds() const
+{
+	if (LastBatchTimeSeconds < 0.0 || !GetWorld())
+	{
+		return -1.0f;
+	}
+	return static_cast<float>(FMath::Max(0.0, GetWorld()->GetTimeSeconds() - LastBatchTimeSeconds));
+}
+
+// ============================================================================ UI state
+
+void AExoPlayerController::ApplyMenuInputMode()
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	if (bMenuOpen)
+	{
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		SetInputMode(Mode);
+		bShowMouseCursor = true;
+	}
+	else
+	{
+		FInputModeGameOnly Mode;
+		Mode.SetConsumeCaptureMouseDown(false);
+		SetInputMode(Mode);
+		bShowMouseCursor = false;
+	}
+}
+
+void AExoPlayerController::SetMenuOpen(bool bOpen)
+{
+	if (bMenuOpen == bOpen)
+	{
+		ApplyMenuInputMode();
+		return;
+	}
+
+	bMenuOpen = bOpen;
+	if (IsLocalController())
+	{
+		// Opening or closing the menu drops any held mouse/key so mining and movement stop cleanly.
+		FlushPressedKeys();
+		ApplyMenuInputMode();
+	}
+}
+
+void AExoPlayerController::SetDebugOverlayVisible(bool bVisible)
+{
+	bDebugVisible = bVisible;
+	if (IsLocalController())
+	{
+		ShowToast(bDebugVisible ? TEXT("Debug overlay ON (F3)") : TEXT("Debug overlay OFF"), 1.5f);
+	}
+}
+
+void AExoPlayerController::SetDebugView(EExoDebugView InView)
+{
+	DebugView = InView;
+	if (IsLocalController())
+	{
+		ShowToast(FString::Printf(TEXT("Debug view: %s"), *GetDebugViewName(DebugView)), 1.75f);
+	}
+}
+
+void AExoPlayerController::CycleDebugView()
+{
+	const int32 Count = static_cast<int32>(EExoDebugView::Water) + 1;
+	const int32 Next = (static_cast<int32>(DebugView) + 1) % Count;
+	SetDebugView(static_cast<EExoDebugView>(Next));
+}
+
+FString AExoPlayerController::GetDebugViewName(EExoDebugView View)
+{
+	switch (View)
+	{
+	case EExoDebugView::Off:          return TEXT("Off");
+	case EExoDebugView::ChunkBounds:  return TEXT("Chunk Bounds");
+	case EExoDebugView::LOD:          return TEXT("LOD");
+	case EExoDebugView::MaterialProbe:return TEXT("Material Probe");
+	case EExoDebugView::SdfProbe:     return TEXT("SDF Probe");
+	case EExoDebugView::Collision:    return TEXT("Collision");
+	case EExoDebugView::Instability:  return TEXT("Instability");
+	case EExoDebugView::OreProbe:     return TEXT("Ore Probe");
+	case EExoDebugView::Vegetation:   return TEXT("Vegetation");
+	case EExoDebugView::Water:        return TEXT("Water");
+	default:                         return TEXT("Unknown");
+	}
+}
+
+void AExoPlayerController::ShowToast(const FString& Message, float DurationSeconds)
+{
+	ToastText = Message;
+	ToastDuration = FMath::Max(0.1f, DurationSeconds);
+	ToastTimeRemaining = ToastDuration;
+}
+
+void AExoPlayerController::ClearToast()
+{
+	ToastText.Reset();
+	ToastTimeRemaining = 0.0f;
+}
+
+// ============================================================================ Input handlers
+
+void AExoPlayerController::HandleToggleMenu()
+{
+	SetMenuOpen(!bMenuOpen);
+}
+
+void AExoPlayerController::HandleToggleDebug()
+{
+	SetDebugOverlayVisible(!bDebugVisible);
+}
+
+void AExoPlayerController::HandleToggleHud()
+{
+	bHudHidden = !bHudHidden;
+}
+
+void AExoPlayerController::HandleToggleDebugViewKey()
+{
+	CycleDebugView();
+}
+
+void AExoPlayerController::HandleQuickSave()
+{
+	if (!HasAuthority())
+	{
+		ShowToast(TEXT("Quick save is only available on the host"), GToastDefaultDuration);
+		return;
+	}
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->SaveNow();
+		const FString Slot = Manager->GetSaveSlot();
+		ShowToast(FString::Printf(TEXT("World saved to slot '%s'"), *Slot), GToastDefaultDuration);
+		UE_LOG(LogExoSave, Log, TEXT("Quick save requested by %s (slot %s)."), *GetName(), *Slot);
+	}
+	else
+	{
+		ShowToast(TEXT("Quick save failed: world manager missing"), GToastDefaultDuration);
+	}
+}
+
+void AExoPlayerController::HandleScreenshot()
+{
+	FScreenshotRequest::RequestScreenshot(false);
+	ShowToast(TEXT("Screenshot saved to Saved/Screenshots"), 2.0f);
+}
+
+// ============================================================================ Console commands
+
+void AExoPlayerController::PrintMessage(const FString& Message, bool bToast, bool bWarning)
+{
+	if (bWarning)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("%s"), *Message);
+	}
+	else
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("%s"), *Message);
+	}
+	if (bToast && IsLocalController())
+	{
+		ShowToast(Message, GToastDefaultDuration);
+	}
+}
+
+void AExoPlayerController::RegenerateFromConsole(int32 Seed, bool bResetSave)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoSeed/ExoResetWorld: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!Manager)
+	{
+		PrintMessage(TEXT("ExoSeed/ExoResetWorld: world manager is not available."), true, true);
+		return;
+	}
+
+	const uint32 NewSeed = static_cast<uint32>(FMath::Max(Seed, 0));
+	if (Manager->RegenerateWorld(NewSeed, bResetSave))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("World regenerated from console: seed=%u resetSave=%d."), NewSeed, bResetSave ? 1 : 0);
+		HandleWorldRegenerated();
+		ShowToast(FString::Printf(TEXT("World regenerated: seed %u%s"), NewSeed, bResetSave ? TEXT(" (save reset)") : TEXT("")), GToastDefaultDuration);
+	}
+	else
+	{
+		PrintMessage(TEXT("World regeneration failed (Stage 1 supports it in standalone only)."), true, true);
+	}
+}
+
+void AExoPlayerController::HandleWorldRegenerated()
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoChunkSubsystem* Subsystem = GetWorld() ? GetWorld()->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	const uint32 Seed = Manager ? Manager->GetWorldSeed() : 0;
+
+	ResetSyncState(Seed, true);
+	ClearToast();
+
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	APawn* LocalPawn = GetPawn();
+	if (!LocalPawn && Manager)
+	{
+		// No pawn yet (rare): nothing to move, the game mode spawns the next one at the new spawn.
+		return;
+	}
+
+	// FindSpawnPointCm() is already ~120-140 cm above the ground; add a small safety margin.
+	FVector Spawn = Manager ? Manager->GetSpawnPointCm() : FVector(0.0, 0.0, 300.0);
+	Spawn.Z += 20.0;
+
+	FRotator FaceRotation(0.0f, 0.0f, 0.0f);
+	if (Subsystem && Subsystem->IsWorldInitialized())
+	{
+		FaceRotation.Yaw = AExoGameMode::ComputeVistaYaw(Subsystem, Spawn);
+	}
+	TeleportLocalPawnTo(Spawn, &FaceRotation);
+}
+
+void AExoPlayerController::TeleportLocalPawnTo(const FVector& LocationCm, const FRotator* FaceRotation)
+{
+	APawn* LocalPawn = GetPawn();
+	if (!LocalPawn)
+	{
+		return;
+	}
+
+	if (ACharacter* LocalCharacter = Cast<ACharacter>(LocalPawn))
+	{
+		if (UCharacterMovementComponent* Move = LocalCharacter->GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+	}
+	if (AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(LocalPawn))
+	{
+		ExoChar->NotifyTeleported();
+	}
+
+	LocalPawn->SetActorLocation(LocationCm, false, nullptr, ETeleportType::TeleportPhysics);
+	if (FaceRotation)
+	{
+		// The camera follows the control rotation (bUsePawnControlRotation), so this re-aims the view.
+		SetControlRotation(*FaceRotation);
+		LocalPawn->SetActorRotation(FRotator(0.0f, FaceRotation->Yaw, 0.0f));
+	}
+}
+
+void AExoPlayerController::ExoSeed(int32 Seed)
+{
+	RegenerateFromConsole(Seed, false);
+}
+
+void AExoPlayerController::ExoResetWorld(int32 Seed)
+{
+	RegenerateFromConsole(Seed, true);
+}
+
+void AExoPlayerController::ExoSave()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoSave: server only (quick save F5 works on the host)."), true, true);
+		return;
+	}
+	if (AExoWorldManager* Manager = GetWorldManager())
+	{
+		Manager->SaveNow();
+		PrintMessage(TEXT("ExoSave: dirty chunk deltas flushed to disk."), true, false);
+	}
+	else
+	{
+		PrintMessage(TEXT("ExoSave: world manager is not available."), true, true);
+	}
+}
+
+void AExoPlayerController::ExoDig(float Radius)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoDig: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = GetWorldManager();
+	APawn* LocalPawn = GetPawn();
+	if (!World || !Manager || !LocalPawn)
+	{
+		PrintMessage(TEXT("ExoDig: world manager or local pawn is not available."), true, true);
+		return;
+	}
+
+	FVector ViewLocation = FVector::ZeroVector;
+	FVector Direction = FVector::ForwardVector;
+	if (const AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(LocalPawn))
+	{
+		// Use the character camera helpers (camera location + current control-rotation forward).
+		ViewLocation = ExoChar->GetCameraLocation();
+		Direction = ExoChar->GetCameraForward();
+	}
+	else
+	{
+		FRotator ViewRotation = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLocation, ViewRotation);
+		Direction = ViewRotation.Vector();
+	}
+
+	// Long debug trace so the command also works when aiming at a distant cliff.
+	constexpr float DebugTraceDistanceCm = 30000.0f;
+	FHitResult Hit;
+	FCollisionQueryParams Params(FName(TEXT("ExoDebugDig")), false);
+	const bool bHit = World->LineTraceSingleByObjectType(
+		Hit, ViewLocation, ViewLocation + Direction * DebugTraceDistanceCm, FCollisionObjectQueryParams(ECC_WorldStatic), Params);
+	if (!bHit)
+	{
+		PrintMessage(TEXT("ExoDig: no world-static surface in front of the camera."), true, true);
+		return;
+	}
+
+	const float ClampedRadius = FMath::Clamp(Radius, 50.0f, 300.0f);
+	// Sink the sphere centre into the surface so most of the carve is buried. Larger spheres sit the
+	// full 100 cm in; smaller ones stay shallower so the blast still breaks the surface.
+	const float InsetCm = FMath::Min(100.0f, ClampedRadius * 0.7f);
+
+	FExoDigOp Op;
+	Op.Center = FVector_NetQuantize(Hit.ImpactPoint - Hit.ImpactNormal * InsetCm);
+	Op.Axis = FVector_NetQuantizeNormal(-Hit.ImpactNormal);
+	Op.RadiusCm = ClampedRadius;
+	Op.LengthCm = 0.0f;
+	Op.Profile = static_cast<uint8>(EExoDigProfile::Sphere);
+	Op.Seed = static_cast<uint8>(FMath::RandRange(0, 255));
+	Op.Sequence = 0;
+	Op.bCollapse = false;
+
+	// Requester == nullptr: an explicit debug blast, not subject to the player's short tool range.
+	Manager->AuthoritativeApplyDig(Op, nullptr);
+	PrintMessage(FString::Printf(TEXT("ExoDig: sphere r=%.0f at (%.0f, %.0f, %.0f)."), ClampedRadius, Op.Center.X, Op.Center.Y, Op.Center.Z), true, false);
+}
+
+void AExoPlayerController::ExoTool(int32 Index)
+{
+	AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(GetPawn());
+	if (!ExoChar)
+	{
+		PrintMessage(TEXT("ExoTool: no local ExoWorld character."), true, true);
+		return;
+	}
+	if (Index < 0 || Index >= FExoMiningTools::NumTools())
+	{
+		PrintMessage(FString::Printf(TEXT("ExoTool: invalid index %d (valid 0..%d)."), Index, FExoMiningTools::NumTools() - 1), true, true);
+		return;
+	}
+	ExoChar->SetToolIndex(Index);
+	PrintMessage(FString::Printf(TEXT("Tool %d: %s"), Index, *FExoMiningTools::GetName(Index)), true, false);
+}
+
+void AExoPlayerController::ExoDebugView(int32 View)
+{
+	const int32 MaxView = static_cast<int32>(EExoDebugView::Water);
+	const int32 Clamped = FMath::Clamp(View, 0, MaxView);
+	SetDebugView(static_cast<EExoDebugView>(Clamped));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoDebugView: %d (%s)."), Clamped, *GetDebugViewName(DebugView));
+}
+
+void AExoPlayerController::ExoTeleport(float X, float Y)
+{
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Subsystem = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	if (!Subsystem || !Subsystem->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoTeleport: world is not initialized yet."), true, true);
+		return;
+	}
+	if (!GetPawn())
+	{
+		PrintMessage(TEXT("ExoTeleport: no local pawn to teleport."), true, true);
+		return;
+	}
+	if (!FMath::IsFinite(X) || !FMath::IsFinite(Y))
+	{
+		PrintMessage(TEXT("ExoTeleport: X and Y must be finite numbers."), true, true);
+		return;
+	}
+
+	// World is Z-up: horizontal coordinates are (X, Y); terrain height is returned along Z.
+	// GetTerrainHeightCm(XCm, ZCm) takes the two horizontal ground coordinates, i.e. world X and world Y.
+	const float GroundZ = Subsystem->GetTerrainHeightCm(X, Y);
+	const FVector Target(X, Y, static_cast<double>(GroundZ) + 140.0);
+	TeleportLocalPawnTo(Target, nullptr);
+	PrintMessage(FString::Printf(TEXT("ExoTeleport: (%.0f, %.0f, %.0f) [terrain height %.0f + 140]."), Target.X, Target.Y, Target.Z, GroundZ), true, false);
+}
+
+// ============================================================================ Vegetation debug exec commands (Stage 2)
+
+void AExoPlayerController::ExoWind(float DirectionDegrees, float Strength)
+{
+	if (!FMath::IsFinite(DirectionDegrees) || !FMath::IsFinite(Strength))
+	{
+		PrintMessage(TEXT("ExoWind: direction and strength must be finite numbers."), true, true);
+		return;
+	}
+	UExoWindSubsystem* Wind = UExoWindSubsystem::Get(this);
+	if (!Wind)
+	{
+		PrintMessage(TEXT("ExoWind: wind subsystem is not available."), true, true);
+		return;
+	}
+	if (Strength < 0.0f)
+	{
+		Wind->ClearWindOverride();
+		PrintMessage(TEXT("ExoWind: override cleared (natural wind restored)."), true, false);
+		return;
+	}
+	const float Direction = FRotator::NormalizeAxis(DirectionDegrees);
+	const float ClampedStrength = FMath::Clamp(Strength, 0.0f, 1.5f);
+	Wind->SetWindOverride(Direction, ClampedStrength);
+	PrintMessage(FString::Printf(TEXT("ExoWind: override dir %.0f deg, strength %.2f (0..1.5)."), Direction, ClampedStrength), true, false);
+}
+
+void AExoPlayerController::ExoVegDensity(float TreeScale, float ShrubScale, float GrassScale)
+{
+	if (!FMath::IsFinite(TreeScale) || !FMath::IsFinite(ShrubScale) || !FMath::IsFinite(GrassScale))
+	{
+		PrintMessage(TEXT("ExoVegDensity: scales must be finite numbers."), true, true);
+		return;
+	}
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	if (!Veg || !Veg->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoVegDensity: vegetation subsystem is not initialized."), true, true);
+		return;
+	}
+	const float Tree = FMath::Clamp(TreeScale, 0.0f, 1.0f);
+	const float Shrub = FMath::Clamp(ShrubScale, 0.0f, 1.0f);
+	const float Grass = FMath::Clamp(GrassScale, 0.0f, 1.0f);
+	Veg->SetDensityScales(Tree, Shrub, Grass);
+	PrintMessage(FString::Printf(TEXT("ExoVegDensity: tree %.2f, shrub %.2f, grass %.2f."), Tree, Shrub, Grass), true, false);
+}
+
+void AExoPlayerController::ExoFellNearest(float FallYawDegrees)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoFellNearest: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	if (!FMath::IsFinite(FallYawDegrees))
+	{
+		PrintMessage(TEXT("ExoFellNearest: fall yaw must be a finite number."), true, true);
+		return;
+	}
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	APawn* LocalPawn = GetPawn();
+	if (!Veg || !Veg->IsWorldInitialized() || !LocalPawn)
+	{
+		PrintMessage(TEXT("ExoFellNearest: vegetation subsystem or local pawn is not ready."), true, true);
+		return;
+	}
+
+	FVector ViewLocation = LocalPawn->GetActorLocation();
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	GetPlayerViewPoint(ViewLocation, ViewRotation);
+
+	constexpr float SearchRadiusCm = 4000.0f;
+	FExoAxeTarget Nearest;
+	if (!Veg->FindNearestTree(ViewLocation, SearchRadiusCm, Nearest) || !Nearest.bHit)
+	{
+		PrintMessage(TEXT("ExoFellNearest: no standing tree within 40 m."), true, true);
+		return;
+	}
+
+	// Default (-9999 sentinel): tip the tree away from the viewer; otherwise use the requested yaw.
+	const bool bAutoYaw = FallYawDegrees < -9000.0f;
+	const float FallYaw = bAutoYaw ? FRotator::NormalizeAxis(ViewRotation.Yaw + 180.0f) : FRotator::NormalizeAxis(FallYawDegrees);
+	const EVegetationSpecies SpeciesEnum = static_cast<EVegetationSpecies>(FMath::Clamp<int32>(static_cast<int32>(Nearest.Species), 0, static_cast<int32>(EVegetationSpecies::Count) - 1));
+
+	if (Veg->DebugFellTree(Nearest.Id, FallYaw, EVegRemovalCause::Debug))
+	{
+		PrintMessage(FString::Printf(TEXT("ExoFellNearest: felling %s #%06x (%.1f m away) toward yaw %.0f deg."),
+			*FExoVegetationSpeciesRegistry::GetDisplayName(SpeciesEnum), static_cast<uint32>(Nearest.Id & 0xFFFFFFu), Nearest.DistanceCm * 0.01f, FallYaw), true, false);
+	}
+	else
+	{
+		PrintMessage(FString::Printf(TEXT("ExoFellNearest: tree #%06x could not be felled (already falling/felled/removed)."), static_cast<uint32>(Nearest.Id & 0xFFFFFFu)), true, true);
+	}
+}
+
+void AExoPlayerController::ExoVegInfo()
+{
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	if (!Veg || !Veg->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoVegInfo: vegetation subsystem is not initialized."), true, true);
+		return;
+	}
+	const FExoVegetationStats S = Veg->GetStats();
+	PrintMessage(FString::Printf(TEXT("ExoVegInfo: seed=%u %s chunks=%d gen(last/avg)=%.1f/%.1f ms"), S.Seed, S.bAuthoritative ? TEXT("server") : TEXT("client"), S.LoadedChunks, S.LastVegGenMs, S.AvgVegGenMs), false, false);
+	PrintMessage(FString::Printf(TEXT("  trees: generated=%d standing=%d damaged=%d felled=%d | shrubs: generated=%d present=%d removed=%d | grass: generated=%d visible=%d"), S.TreesGenerated, S.TreesStanding, S.TreesDamaged, S.TreesFelled, S.ShrubsGenerated, S.ShrubsPresent, S.ShrubsRemoved, S.GrassGenerated, S.GrassVisibleInstances), false, false);
+	PrintMessage(FString::Printf(TEXT("  actors: treeActors=%d falling=%d pendingFell=%d | modified=%d | HISM comps=%d visual instances=%d"), S.ActiveTreeActors, S.ActiveFallingActors, S.PendingFellEvents, S.ModifiedPlants, S.HismComponents, S.VisualInstances), false, false);
+	PrintMessage(FString::Printf(TEXT("  density: tree=%.2f shrub=%.2f grass=%.2f | wind: dir=%.0f deg strength=%.2f"), S.TreeDensityScale, S.ShrubDensityScale, S.GrassDensityScale, S.WindDirectionDegrees, S.WindStrength), false, false);
+	ShowToast(FString::Printf(TEXT("Veg: trees %d standing / %d damaged / %d felled | shrubs %d | grass %d | actors %d | modified %d"),
+		S.TreesStanding, S.TreesDamaged, S.TreesFelled, S.ShrubsPresent, S.GrassVisibleInstances, S.ActiveTreeActors, S.ModifiedPlants), GToastDefaultDuration);
+}
+
+void AExoPlayerController::ExoAxeTest()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoAxeTest: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	UWorld* World = GetWorld();
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	if (!World || !Veg || !Veg->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoAxeTest: vegetation subsystem is not ready."), true, true);
+		return;
+	}
+	if (bAxeTestActive)
+	{
+		bAxeTestActive = false;
+		AxeTestTreeId = 0;
+		PrintMessage(TEXT("ExoAxeTest: cancelled."), true, false);
+		return;
+	}
+	bAxeTestActive = true;
+	AxeTestTreeId = 0;
+	AxeTestHits = 0;
+	AxeTestStartTime = World->GetTimeSeconds();
+	AxeTestDeadline = AxeTestStartTime + 30.0;
+	AxeTestNextHitTime = AxeTestStartTime + 0.5;
+	PrintMessage(TEXT("ExoAxeTest: searching for the nearest tree within 150 m (waiting for chunks if needed)..."), true, false);
+}
+
+void AExoPlayerController::TickAxeTest()
+{
+	if (!bAxeTestActive)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	APawn* LocalPawn = GetPawn();
+	auto Fail = [this](const FString& Reason)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoAxeTest: FAIL %s"), *Reason);
+		PrintMessage(FString::Printf(TEXT("ExoAxeTest: FAIL - %s"), *Reason), true, true);
+		bAxeTestActive = false;
+		AxeTestTreeId = 0;
+	};
+	if (!World || !Veg || !Veg->IsWorldInitialized() || !LocalPawn)
+	{
+		Fail(TEXT("world, pawn or vegetation subsystem became unavailable"));
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	if (Now > AxeTestDeadline)
+	{
+		Fail(FString::Printf(TEXT("timeout after %d hit(s) (tree id #%06x)"), AxeTestHits, static_cast<uint32>(AxeTestTreeId & 0xFFFFFFu)));
+		return;
+	}
+
+	FVector ViewLocation = LocalPawn->GetActorLocation();
+	FRotator ViewRotation = FRotator::ZeroRotator;
+	GetPlayerViewPoint(ViewLocation, ViewRotation);
+
+	// ---- 1) Pick the nearest standing tree, teleport in front of it and start hammering.
+	if (AxeTestTreeId == 0)
+	{
+		FExoAxeTarget Nearest;
+		if (!Veg->FindNearestTree(ViewLocation, 15000.0f, Nearest) || !Nearest.bHit)
+		{
+			return; // chunks still streaming in: keep polling until the deadline
+		}
+		FExoPlantInfo Info;
+		if (!Veg->GetPlantInfo(Nearest.Id, Info) || Info.State == EVegetationState::Felled || Info.State == EVegetationState::Falling || Info.State == EVegetationState::Removed)
+		{
+			return;
+		}
+		// Stand 170 cm from the trunk surface on the side the viewer is currently on, facing the tree.
+		FVector Side = ViewLocation - Info.BasePositionCm;
+		Side.Z = 0.0;
+		if (!Side.Normalize())
+		{
+			Side = FRotator(0.0f, ViewRotation.Yaw, 0.0f).Vector();
+		}
+		const FVector Stand = Info.BasePositionCm + Side * (Info.TrunkRadiusCm + 170.0f) + FVector(0.0, 0.0, 135.0);
+		const FVector ToTree = FVector(Info.BasePositionCm.X - Stand.X, Info.BasePositionCm.Y - Stand.Y, 0.0).GetSafeNormal();
+		const FRotator FaceRotation(0.0f, ToTree.Rotation().Yaw, 0.0f);
+		TeleportLocalPawnTo(Stand, &FaceRotation);
+
+		AxeTestTreeId = Nearest.Id;
+		AxeTestNextHitTime = Now + 0.55;
+		const EVegetationSpecies SpeciesEnum = static_cast<EVegetationSpecies>(FMath::Clamp(static_cast<int32>(Info.Species), 0, static_cast<int32>(EVegetationSpecies::Count) - 1));
+		UE_LOG(LogExoWorld, Log, TEXT("ExoAxeTest: target %s #%06x hp %.0f/%.0f height %.0f cm, radius %.0f cm, standing %.0f cm in front of it."),
+			*FExoVegetationSpeciesRegistry::GetKey(SpeciesEnum), static_cast<uint32>(Info.Id & 0xFFFFFFu), Info.Health, Info.MaxHealth, Info.HeightCm, Info.TrunkRadiusCm, Info.TrunkRadiusCm + 170.0f);
+		return;
+	}
+
+	// ---- 2) Track the chosen tree.
+	FExoPlantInfo Info;
+	if (!Veg->GetPlantInfo(AxeTestTreeId, Info))
+	{
+		Fail(TEXT("target tree unloaded before it fell"));
+		return;
+	}
+	if (Info.State == EVegetationState::Felled && Info.bFelledSettled)
+	{
+		const EVegetationSpecies SpeciesEnum = static_cast<EVegetationSpecies>(FMath::Clamp(static_cast<int32>(Info.Species), 0, static_cast<int32>(EVegetationSpecies::Count) - 1));
+		UE_LOG(LogExoWorld, Log, TEXT("ExoAxeTest: PASS tree #%06x (%s) felled after %d hit(s) in %.2f s; final=(%.1f, %.1f, %.1f) fallYaw %.1f."),
+			static_cast<uint32>(Info.Id & 0xFFFFFFu), *FExoVegetationSpeciesRegistry::GetKey(SpeciesEnum), AxeTestHits, static_cast<float>(Now - AxeTestStartTime),
+			Info.CurrentPositionCm.X, Info.CurrentPositionCm.Y, Info.CurrentPositionCm.Z, Info.FallYawDegrees);
+		PrintMessage(FString::Printf(TEXT("ExoAxeTest: PASS - tree felled & settled after %d axe hit(s) in %.1f s."), AxeTestHits, static_cast<float>(Now - AxeTestStartTime)), true, false);
+		bAxeTestActive = false;
+		AxeTestTreeId = 0;
+		return;
+	}
+	if (Info.State == EVegetationState::Falling || Info.State == EVegetationState::Felled)
+	{
+		return; // waiting for the fall animation to settle (OnSettled -> Settled event)
+	}
+	if (Now < AxeTestNextHitTime)
+	{
+		return;
+	}
+
+	// ---- 3) Send one real axe hit request through the normal controller entry point.
+	FVector ToTree = Info.BasePositionCm - LocalPawn->GetActorLocation();
+	ToTree.Z = 0.0;
+	if (!ToTree.Normalize())
+	{
+		ToTree = FRotator(0.0f, ViewRotation.Yaw, 0.0f).Vector();
+	}
+	const float HitZ = FMath::Clamp(105.0f, 45.0f, FMath::Max(50.0f, Info.HeightCm - 120.0f));
+	// The visible axe cut faces the attacker, so the hit point must lie on the NEAR side of the trunk
+	// (the trace in real gameplay hits the near surface; before this fix the synthetic hit point sat
+	// on the far side and the notch was built facing away from the camera).
+	const FVector HitPoint = Info.BasePositionCm - ToTree * FMath::Max(Info.TrunkRadiusCm * 0.85f, 8.0f) + FVector(0.0, 0.0, HitZ);
+	++AxeTestHits;
+	const uint8 Seed = static_cast<uint8>(((AxeTestHits * 37 + 11) & 0xFF) | 1);
+	const FVector Eye = LocalPawn->GetActorLocation() + FVector(0.0, 0.0, 60.0);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoAxeTest: hit %d -> tree #%06x hp %.0f, hit=(%.0f, %.0f, %.0f), eye=(%.0f, %.0f, %.0f), dist %.0f cm."),
+		AxeTestHits, static_cast<uint32>(AxeTestTreeId & 0xFFFFFFu), Info.Health, HitPoint.X, HitPoint.Y, HitPoint.Z, Eye.X, Eye.Y, Eye.Z, FVector::Dist(Eye, HitPoint));
+	RequestAxeHit(AxeTestTreeId, EVegTargetKind::Tree, HitPoint, ToTree, 25.0f, Seed);
+	AxeTestNextHitTime = Now + 0.70; // swing 0.52 s + cooldown 0.12 s + margin
+}
+
+// ============================================================================ Water debug exec commands (Stage 3)
+
+bool AExoPlayerController::ResolveAimPointCm(float MaxTraceCm, float ForwardFallbackCm, bool bAllowForwardFallback, FVector& OutAimCm) const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+	FVector ViewLocation = FVector::ZeroVector;
+	FVector Direction = FVector::ForwardVector;
+	if (const AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		ViewLocation = ExoChar->GetCameraLocation();
+		Direction = ExoChar->GetCameraForward();
+	}
+	else
+	{
+		FRotator ViewRotation = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLocation, ViewRotation);
+		Direction = ViewRotation.Vector();
+	}
+
+	FHitResult Hit;
+	FCollisionQueryParams Params(FName(TEXT("ExoWaterDebugAim")), false);
+	if (World->LineTraceSingleByObjectType(Hit, ViewLocation, ViewLocation + Direction * MaxTraceCm, FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+	{
+		OutAimCm = Hit.ImpactPoint;
+		return true;
+	}
+	if (bAllowForwardFallback)
+	{
+		OutAimCm = ViewLocation + Direction * ForwardFallbackCm;
+		return true;
+	}
+	return false;
+}
+
+void AExoPlayerController::ExoWaterInfo()
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterInfo: water subsystem is not initialized."), true, true);
+		return;
+	}
+	const FExoWaterStats S = Water->GetStats();
+	const FExoWaterMassLedger M = S.Mass;
+	AExoWorldManager* Manager = GetWorldManager();
+	PrintMessage(FString::Printf(TEXT("ExoWaterInfo: seed=%u %s regions=%d activeCells=%d waterCells=%d barriers=%d waterfalls=%d pending=%d sim(last/avg)=%.2f/%.2f ms steps=%d ticks=%llu"),
+		S.Seed, S.bAuthoritative ? TEXT("server") : TEXT("client"), S.ActiveRegions, S.ActiveCells, S.WaterCells, S.BarrierCells, S.Waterfalls, S.PendingEvents,
+		S.LastSimMs, S.AvgSimMs, S.SimStepsLastTick, static_cast<unsigned long long>(S.TickCount)), false, false);
+	PrintMessage(FString::Printf(TEXT("  mass: current=%.2f m3 initial=%.2f inflow=%.3f outflow=%.3f boundary=%.3f/%.3f debug=%.3f/%.3f error=%.4f m3 (%.1f cm3)"),
+		M.CurrentVolumeCm3 / 1.0e6, M.InitialVolumeCm3 / 1.0e6, M.InflowCm3 / 1.0e6, M.OutflowCm3 / 1.0e6,
+		M.BoundaryInflowCm3 / 1.0e6, M.BoundaryOutflowCm3 / 1.0e6, M.DebugInjectedCm3 / 1.0e6, M.DebugRemovedCm3 / 1.0e6, M.ErrorCm3 / 1.0e6, M.ErrorCm3), false, false);
+	PrintMessage(FString::Printf(TEXT("  journal(host): events=%d latestSeq=%u dirtyChunks=%d savedWaterChunks=%d"),
+		Manager ? Manager->GetWaterLogCount() : 0, Manager ? Manager->GetServerWaterSequence() : 0u, Manager ? Manager->GetDirtyWaterKeyCount() : 0, S.SavedChunkDeltas), false, false);
+	ShowToast(FString::Printf(TEXT("Water: %d cells (%d active, %d regions) | %d barriers | mass %.1f m3 | err %.4f m3 | sim %.2f ms"),
+		S.WaterCells, S.ActiveCells, S.ActiveRegions, S.BarrierCells, M.CurrentVolumeCm3 / 1.0e6, M.ErrorCm3 / 1.0e6, S.LastSimMs), GToastDefaultDuration);
+}
+
+void AExoPlayerController::ExoWaterFill()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterFill: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterFill: water subsystem is not initialized."), true, true);
+		return;
+	}
+	FVector Aim = FVector::ZeroVector;
+	if (!ResolveAimPointCm(30000.0f, 400.0f, true, Aim))
+	{
+		PrintMessage(TEXT("ExoWaterFill: could not resolve an aim point."), true, true);
+		return;
+	}
+	constexpr float RadiusCm = 250.0f;
+	constexpr float VolumeCm3 = 2000000.0f;
+	const float Added = Water->InjectWater(Aim, RadiusCm, VolumeCm3);
+	PrintMessage(FString::Printf(TEXT("ExoWaterFill: injected %.0f cm3 (requested %.0f) in r=%.0f cm at (%.0f, %.0f, %.0f)."),
+		Added, VolumeCm3, RadiusCm, Aim.X, Aim.Y, Aim.Z), true, false);
+}
+
+void AExoPlayerController::ExoWaterDrain()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterDrain: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterDrain: water subsystem is not initialized."), true, true);
+		return;
+	}
+	FVector Aim = FVector::ZeroVector;
+	if (!ResolveAimPointCm(30000.0f, 400.0f, true, Aim))
+	{
+		PrintMessage(TEXT("ExoWaterDrain: could not resolve an aim point."), true, true);
+		return;
+	}
+	constexpr float RadiusCm = 250.0f;
+	const float Removed = Water->DrainWater(Aim, RadiusCm);
+	PrintMessage(FString::Printf(TEXT("ExoWaterDrain: removed %.0f cm3 in r=%.0f cm at (%.0f, %.0f, %.0f)."),
+		Removed, RadiusCm, Aim.X, Aim.Y, Aim.Z), true, false);
+}
+
+void AExoPlayerController::ExoWaterDam(float Radius)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterDam: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterDam: water subsystem is not initialized."), true, true);
+		return;
+	}
+	if (!FMath::IsFinite(Radius))
+	{
+		PrintMessage(TEXT("ExoWaterDam: radius must be a finite number."), true, true);
+		return;
+	}
+	Radius = FMath::Clamp(Radius, 50.0f, 800.0f);
+	FVector Aim = FVector::ZeroVector;
+	if (!ResolveAimPointCm(30000.0f, 400.0f, true, Aim))
+	{
+		PrintMessage(TEXT("ExoWaterDam: could not resolve an aim point."), true, true);
+		return;
+	}
+	const int32 Changed = Water->AddBarrier(Aim, Radius, 0);
+	PrintMessage(FString::Printf(TEXT("ExoWaterDam: %d barrier cell(s) added (r=%.0f cm) around (%.0f, %.0f, %.0f)."),
+		Changed, Radius, Aim.X, Aim.Y, Aim.Z), true, Changed == 0);
+}
+
+void AExoPlayerController::ExoWaterUndam(float Radius)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterUndam: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterUndam: water subsystem is not initialized."), true, true);
+		return;
+	}
+	if (!FMath::IsFinite(Radius))
+	{
+		PrintMessage(TEXT("ExoWaterUndam: radius must be a finite number."), true, true);
+		return;
+	}
+	Radius = FMath::Clamp(Radius, 50.0f, 800.0f);
+	FVector Aim = FVector::ZeroVector;
+	if (!ResolveAimPointCm(30000.0f, 400.0f, true, Aim))
+	{
+		PrintMessage(TEXT("ExoWaterUndam: could not resolve an aim point."), true, true);
+		return;
+	}
+	const int32 Changed = Water->RemoveBarrier(Aim, Radius);
+	PrintMessage(FString::Printf(TEXT("ExoWaterUndam: %d barrier cell(s) removed (r=%.0f cm) around (%.0f, %.0f, %.0f)."),
+		Changed, Radius, Aim.X, Aim.Y, Aim.Z), true, false);
+}
+
+void AExoPlayerController::ExoWaterGravity(int32 Enabled)
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterGravity: water subsystem is not initialized."), true, true);
+		return;
+	}
+	const bool bEnabled = Enabled != 0;
+	Water->SetGravityEnabled(bEnabled);
+	PrintMessage(FString::Printf(TEXT("ExoWaterGravity: gravity %s (local simulation setting)."), bEnabled ? TEXT("ON") : TEXT("OFF")), true, false);
+}
+
+void AExoPlayerController::ExoWaterSpeed(float Scale)
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterSpeed: water subsystem is not initialized."), true, true);
+		return;
+	}
+	if (!FMath::IsFinite(Scale))
+	{
+		PrintMessage(TEXT("ExoWaterSpeed: scale must be a finite number."), true, true);
+		return;
+	}
+	const float Clamped = FMath::Clamp(Scale, 0.05f, 8.0f);
+	Water->SetSpeedScale(Clamped);
+	PrintMessage(FString::Printf(TEXT("ExoWaterSpeed: simulation speed scale %.2f (clamped 0.05..8.0; local simulation setting)."), Clamped), true, false);
+}
+
+void AExoPlayerController::ExoWaterMass()
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterMass: water subsystem is not initialized."), true, true);
+		return;
+	}
+	const FExoWaterMassLedger M = Water->GetMassLedger();
+	const bool bConserved = Water->IsMassConserved(100.0);
+	PrintMessage(FString::Printf(TEXT("ExoWaterMass: current=%.4f m3 initial=%.4f inflow=%.4f outflow=%.4f boundaryIn=%.4f boundaryOut=%.4f debugIn=%.4f debugOut=%.4f | error=%.4f m3 (%.1f cm3) -> %s"),
+		M.CurrentVolumeCm3 / 1.0e6, M.InitialVolumeCm3 / 1.0e6, M.InflowCm3 / 1.0e6, M.OutflowCm3 / 1.0e6,
+		M.BoundaryInflowCm3 / 1.0e6, M.BoundaryOutflowCm3 / 1.0e6, M.DebugInjectedCm3 / 1.0e6, M.DebugRemovedCm3 / 1.0e6,
+		M.ErrorCm3 / 1.0e6, M.ErrorCm3, bConserved ? TEXT("CONSERVED") : TEXT("DRIFT")), true, !bConserved);
+}
+
+void AExoPlayerController::ExoWaterForce()
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterForce: water subsystem is not initialized."), true, true);
+		return;
+	}
+	Water->ForceSimulateSteps(20);
+	const FExoWaterStats S = Water->GetStats();
+	PrintMessage(FString::Printf(TEXT("ExoWaterForce: ran 20 step(s); last sim %.2f ms, steps/tick %d, pending events %d."),
+		S.LastSimMs, S.SimStepsLastTick, S.PendingEvents), true, false);
+}
+
+void AExoPlayerController::ExoWaterProbe(float DensityKgM3)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterProbe: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoWaterProbe: water subsystem is not initialized."), true, true);
+		return;
+	}
+	AExoWorldManager* Manager = GetWorldManager();
+	AExoDebrisField* Debris = Manager ? Manager->GetDebrisField() : nullptr;
+	if (!Debris)
+	{
+		PrintMessage(TEXT("ExoWaterProbe: debris field is not available."), true, true);
+		return;
+	}
+	FVector Aim = FVector::ZeroVector;
+	if (!ResolveAimPointCm(30000.0f, 350.0f, true, Aim))
+	{
+		PrintMessage(TEXT("ExoWaterProbe: could not resolve an aim point."), true, true);
+		return;
+	}
+	// AExoDebrisField::SpawnWaterProbe takes density in kg/m^3 (water ~ 1000); 0.05..20 would be a
+	// relative density, so clamp to a physically sensible absolute range instead.
+	const float ClampedDensity = FMath::IsFinite(DensityKgM3) ? FMath::Clamp(DensityKgM3, 1.0f, 30000.0f) : 1000.0f;
+	constexpr float ProbeSizeCm = 40.0f;
+	if (TrySpawnWaterProbe(Debris, Aim, ClampedDensity, ProbeSizeCm))
+	{
+		PrintMessage(FString::Printf(TEXT("ExoWaterProbe: spawned probe at (%.0f, %.0f, %.0f), density %.0f kg/m3, size %.0f cm."),
+			Aim.X, Aim.Y, Aim.Z, ClampedDensity, ProbeSizeCm), true, false);
+	}
+	else
+	{
+		PrintMessage(TEXT("ExoWaterProbe: AExoDebrisField::SpawnWaterProbe is not available in this build (probe skipped)."), true, true);
+	}
+}
+
+void AExoPlayerController::ExoWaterTest()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoWaterTest: server/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!Water || !Water->IsWorldInitialized() || !Manager || !Manager->IsWorldReady())
+	{
+		PrintMessage(TEXT("ExoWaterTest: water subsystem or world manager is not ready yet."), true, true);
+		return;
+	}
+	const FExoWaterStats S = Water->GetStats();
+	const FExoWaterMassLedger M = S.Mass;
+	const bool bConserved = Water->IsMassConserved(100.0);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoWaterTest: DIAGNOSTIC seed=%u authoritative=%d regions=%d activeCells=%d waterCells=%d barriers=%d waterfalls=%d pending=%d sim=%.2f/%.2f ms massCurrent=%.2f m3 massError=%.4f m3 conserved=%d savedChunks=%d journal=%d/%u dirtyChunks=%d"),
+		S.Seed, S.bAuthoritative ? 1 : 0, S.ActiveRegions, S.ActiveCells, S.WaterCells, S.BarrierCells, S.Waterfalls, S.PendingEvents,
+		S.LastSimMs, S.AvgSimMs, M.CurrentVolumeCm3 / 1.0e6, M.ErrorCm3 / 1.0e6, bConserved ? 1 : 0,
+		S.SavedChunkDeltas, Manager->GetWaterLogCount(), Manager->GetServerWaterSequence(), Manager->GetDirtyWaterKeyCount());
+	UE_LOG(LogExoWorld, Log, TEXT("ExoWaterTest: scripted QA sequence (host): 1) ExoWaterLake / ExoWaterRiver to reach baseline water; 2) ExoWaterDam 200 then ExoWaterInfo (barriers > 0); 3) ExoWaterFill then ExoWaterForce; 4) ExoWaterMass (error within 100 cm3); 5) ExoWaterGravity 0/1 and ExoWaterSpeed 2; 6) ExoWaterDrain then ExoWaterForce; 7) ExoWaterUndam 200; 8) ExoSave and verify w_*.exow files; 9) late-join a client and check WaterNet SYNCED + matching ExoWaterInfo counts. The automated headless scenario belongs to the self-test/integrator."));
+	PrintMessage(FString::Printf(TEXT("ExoWaterTest: diagnostic logged (%d cells, %d active, %d regions, %d barriers, mass err %.4f m3, conserved=%d)."),
+		S.WaterCells, S.ActiveCells, S.ActiveRegions, S.BarrierCells, M.ErrorCm3 / 1.0e6, bConserved ? 1 : 0), true, !bConserved);
+}
+
+void AExoPlayerController::ExoWaterLake()
+{
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Subsystem = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	AExoWorldManager* Manager = GetWorldManager();
+	APawn* LocalPawn = GetPawn();
+	if (!Subsystem || !Subsystem->IsWorldInitialized() || !Manager)
+	{
+		PrintMessage(TEXT("ExoWaterLake: world is not initialized yet."), true, true);
+		return;
+	}
+	if (!LocalPawn)
+	{
+		PrintMessage(TEXT("ExoWaterLake: no local pawn to teleport."), true, true);
+		return;
+	}
+
+	const uint32 Seed = Manager->GetWorldSeed();
+	const FVector PlayerLoc = LocalPawn->GetActorLocation();
+	auto CollectLakesInRadius = [Seed, &PlayerLoc](float HalfExtentCm, TArray<ExoHydrology::FDebugLake>& OutLakes)
+	{
+		const FBox2D Box(FVector2D(PlayerLoc.X - HalfExtentCm, PlayerLoc.Y - HalfExtentCm), FVector2D(PlayerLoc.X + HalfExtentCm, PlayerLoc.Y + HalfExtentCm));
+		ExoHydrology::CollectLakesInBox(Seed, Box, OutLakes);
+	};
+
+	TArray<ExoHydrology::FDebugLake> Lakes;
+	CollectLakesInRadius(25600.0f, Lakes); // 256 m
+	if (Lakes.Num() == 0)
+	{
+		CollectLakesInRadius(76800.0f, Lakes); // 768 m fallback
+	}
+	if (Lakes.Num() == 0)
+	{
+		PrintMessage(TEXT("ExoWaterLake: no baseline lake within 768 m."), true, true);
+		return;
+	}
+
+	const FVector2D PlayerXY(PlayerLoc.X, PlayerLoc.Y);
+	const ExoHydrology::FDebugLake* Best = nullptr;
+	double BestDistSq = TNumericLimits<double>::Max();
+	for (const ExoHydrology::FDebugLake& Lake : Lakes)
+	{
+		const double DeltaX = Lake.CenterCm.X - PlayerXY.X;
+		const double DeltaY = Lake.CenterCm.Y - PlayerXY.Y;
+		const double DistSq = DeltaX * DeltaX + DeltaY * DeltaY;
+		if (DistSq < BestDistSq)
+		{
+			BestDistSq = DistSq;
+			Best = &Lake;
+		}
+	}
+	if (!Best)
+	{
+		PrintMessage(TEXT("ExoWaterLake: no usable lake sample."), true, true);
+		return;
+	}
+
+	// Stand on the shore nearest to the player (center + outward dir * (radius * 1.15 + 150)) so the
+	// lake is in front of the camera; clamp the height to the water surface for deep basins.
+	const FVector2D Center = Best->CenterCm;
+	FVector2D ShoreDir = (PlayerXY - Center).GetSafeNormal();
+	if (ShoreDir.IsNearlyZero())
+	{
+		ShoreDir = FVector2D(1.0, 0.0);
+	}
+	const double ShoreDist = FMath::Max(static_cast<double>(Best->RadiusCm) * 1.15 + 150.0, 300.0);
+	const FVector2D StandXY = Center + ShoreDir * ShoreDist;
+	const float X = static_cast<float>(StandXY.X);
+	const float Y = static_cast<float>(StandXY.Y);
+	const float GroundZ = Subsystem->GetTerrainHeightCm(X, Y);
+	const float StandZ = FMath::Max(GroundZ, Best->SurfaceZcm) + 140.0f;
+	const FVector Target(X, Y, StandZ);
+	const FVector ToCenter(Center.X - X, Center.Y - Y, 0.0);
+	const FRotator Face(0.0f, ToCenter.Rotation().Yaw, 0.0f);
+	TeleportLocalPawnTo(Target, &Face);
+
+	PrintMessage(FString::Printf(TEXT("ExoWaterLake: lake r=%.0f m at (%.0f, %.0f), surface %.1f m; teleported to shore (%.0f, %.0f, %.0f), %.0f m from the lake."),
+		Best->RadiusCm * 0.01f, Center.X, Center.Y, Best->SurfaceZcm * 0.01f, X, Y, StandZ, FMath::Sqrt(BestDistSq) * 0.01f), true, false);
+}
+
+void AExoPlayerController::ExoWaterRiver()
+{
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Subsystem = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	AExoWorldManager* Manager = GetWorldManager();
+	APawn* LocalPawn = GetPawn();
+	if (!Subsystem || !Subsystem->IsWorldInitialized() || !Manager)
+	{
+		PrintMessage(TEXT("ExoWaterRiver: world is not initialized yet."), true, true);
+		return;
+	}
+	if (!LocalPawn)
+	{
+		PrintMessage(TEXT("ExoWaterRiver: no local pawn to teleport."), true, true);
+		return;
+	}
+
+	const uint32 Seed = Manager->GetWorldSeed();
+	const FVector PlayerLoc = LocalPawn->GetActorLocation();
+	constexpr float SearchRadiusCm = 20000.0f; // 200 m
+	constexpr float SampleStepCm = 600.0f;
+	const int32 HalfSteps = FMath::CeilToInt(SearchRadiusCm / SampleStepCm);
+	const double RadiusSq = static_cast<double>(SearchRadiusCm) * SearchRadiusCm;
+
+	bool bFound = false;
+	double BestDistSq = TNumericLimits<double>::Max();
+	FVector BestPos = FVector::ZeroVector;
+	FExoHydroSample BestSample;
+	for (int32 StepY = -HalfSteps; StepY <= HalfSteps; ++StepY)
+	{
+		for (int32 StepX = -HalfSteps; StepX <= HalfSteps; ++StepX)
+		{
+			const double X = PlayerLoc.X + static_cast<double>(StepX) * SampleStepCm;
+			const double Y = PlayerLoc.Y + static_cast<double>(StepY) * SampleStepCm;
+			const double DistSq = FMath::Square(X - PlayerLoc.X) + FMath::Square(Y - PlayerLoc.Y);
+			if (DistSq > RadiusSq || DistSq >= BestDistSq)
+			{
+				continue;
+			}
+			const FExoHydroSample Sample = ExoHydrology::SampleColumn(Seed, static_cast<float>(X), static_cast<float>(Y));
+			if ((Sample.Type == EExoWaterBody::River || Sample.Type == EExoWaterBody::Stream) && Sample.DepthCm > 10.0f)
+			{
+				BestDistSq = DistSq;
+				BestPos = FVector(X, Y, 0.0);
+				BestSample = Sample;
+				bFound = true;
+			}
+		}
+	}
+	if (!bFound)
+	{
+		PrintMessage(TEXT("ExoWaterRiver: no baseline river or stream within 200 m."), true, true);
+		return;
+	}
+
+	const float GroundZ = Subsystem->GetTerrainHeightCm(static_cast<float>(BestPos.X), static_cast<float>(BestPos.Y));
+	const float StandZ = FMath::Max(GroundZ, BestSample.SurfaceZcm) + 140.0f;
+	const FVector Target(BestPos.X, BestPos.Y, StandZ);
+	// Face downstream when hydrology reports a flow direction, otherwise keep the current yaw.
+	FRotator Face = FRotator(0.0f, static_cast<float>(PlayerLoc.Rotation().Yaw), 0.0f);
+	if (!BestSample.FlowDir.IsNearlyZero())
+	{
+		Face.Yaw = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(BestSample.FlowDir.Y, BestSample.FlowDir.X)));
+	}
+	TeleportLocalPawnTo(Target, &Face);
+
+	const TCHAR* BodyName = BestSample.Type == EExoWaterBody::River ? TEXT("river") : TEXT("stream");
+	PrintMessage(FString::Printf(TEXT("ExoWaterRiver: nearest %s at (%.0f, %.0f), surface %.1f m, depth %.0f cm, flow %.0f cm/s; teleported to (%.0f, %.0f, %.0f), %.0f m away."),
+		BodyName, BestPos.X, BestPos.Y, BestSample.SurfaceZcm * 0.01f, BestSample.DepthCm, BestSample.FlowSpeedCmS, Target.X, Target.Y, Target.Z, FMath::Sqrt(BestDistSq) * 0.01f), true, false);
+}
+
+void AExoPlayerController::ExoSetTime(float Hour)
+{
+	if (!FMath::IsFinite(Hour))
+	{
+		return;
+	}
+	if (AExoWorldEnvironment* Env = AExoWorldEnvironment::EnsureForWorld(GetWorld()))
+	{
+		Env->SetTimeOfDay(Hour);
+		PrintMessage(FString::Printf(TEXT("ExoSetTime: %.2f h (sun pitch %.1f, yaw %.1f)."), Hour, Env->GetSunPitch(), Env->GetSunYaw()), true, false);
+	}
+	else
+	{
+		PrintMessage(TEXT("ExoSetTime: no environment on this world (dedicated server)."), true, true);
+	}
+}
+
+void AExoPlayerController::ExoHelp()
+{
+	const TCHAR* Lines[] = {
+		TEXT("ExoWorld console commands:"),
+		TEXT("  ExoSeed <n>        regenerate world with seed n (standalone/listen host)"),
+		TEXT("  ExoResetWorld <n>  regenerate world with seed n and wipe that seed's save (standalone)"),
+		TEXT("  ExoSave            flush dirty chunk deltas (host)"),
+		TEXT("  ExoDig <radius>    immediate spherical dig at the camera hit, radius 50..300"),
+		TEXT("  ExoTool <0..3>     select mining tool (switches to mining mode)"),
+		TEXT("  ExoDebugView <0..9> 0 off, 1 bounds, 2 LOD, 3 material, 4 SDF, 5 collision, 6 instability, 7 ore, 8 vegetation, 9 water"),
+		TEXT("  ExoTeleport <x> <y> teleport to terrain surface at world X Y"),
+		TEXT("  ExoSetTime <hour>  cosmetic time of day 0..24"),
+		TEXT("  ExoWind <dirDeg> <strength>  wind override (strength < 0 clears; 0 = +X, 90 = +Y)"),
+		TEXT("  ExoVegDensity <tree> <shrub> <grass>  runtime density thinning 0..1"),
+		TEXT("  ExoFellNearest [fallYaw]  host: fell nearest tree within 40 m (default: away from view)"),
+		TEXT("  ExoVegInfo         log vegetation statistics and show a summary toast"),
+		TEXT("  ExoAxeTest         host QA: chop the nearest tree with real axe hits until it falls, log PASS/FAIL"),
+		TEXT("  ExoWaterInfo       log water stats (cells, regions, mass ledger, sim ms, pending events)"),
+		TEXT("  ExoWaterFill       host: inject 2 m3 of water in r=250 cm at the camera aim point"),
+		TEXT("  ExoWaterDrain      host: drain all water in r=250 cm at the camera aim point"),
+		TEXT("  ExoWaterDam [r]    host: add barrier cells in r=200 cm (default) at the camera aim point"),
+		TEXT("  ExoWaterUndam [r]  host: remove barrier cells in r=200 cm (default) at the camera aim point"),
+		TEXT("  ExoWaterGravity <0|1>  toggle gravity in the local water simulation"),
+		TEXT("  ExoWaterSpeed <scale>  water simulation speed scale 0.05..8.0"),
+		TEXT("  ExoWaterMass       log the mass ledger and the conservation check"),
+		TEXT("  ExoWaterForce      run 20 water simulation steps immediately"),
+		TEXT("  ExoWaterProbe [densityKgM3]  host: spawn a water probe at the aim point (default 1000 = water)"),
+		TEXT("  ExoWaterTest       host QA: log water diagnostic + scripted scenario instructions"),
+		TEXT("  ExoWaterLake       teleport to the shore of the nearest baseline lake"),
+		TEXT("  ExoWaterRiver      teleport to the nearest baseline river/stream within 200 m"),
+	};
+	for (const TCHAR* Line : Lines)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("%s"), Line);
+	}
+	if (IsLocalController())
+	{
+		ShowToast(TEXT("Exo* commands written to the log: ExoSeed, ExoSave, ExoDig, ExoWind, ExoVegInfo, ExoWaterInfo, ExoWaterLake, ExoWaterRiver"), 4.0f);
+	}
+}

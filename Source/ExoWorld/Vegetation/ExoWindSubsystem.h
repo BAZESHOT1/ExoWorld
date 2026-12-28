@@ -1,0 +1,105 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "ExoWindSubsystem.generated.h"
+
+/** Single source of truth for wind parameters across all vegetation. */
+struct FExoWindState
+{
+	/** Unit direction in world XY the wind blows TOWARDS (Z = 0). */
+	FVector Direction = FVector(1.0, 0.0, 0.0);
+	/** Base strength 0..1 (steady component, never zero in calm weather). */
+	float Strength = 0.35f;
+	/** Current gust envelope 0..1 (slowly changing, used for added sway/flutter). */
+	float Gust = 0.2f;
+	/** Effective 0..1.5 amplitude = Strength + Gust * GustBoost, exposed to materials. */
+	float EffectiveStrength = 0.45f;
+	/** Elapsed world time driving wind and material phases, seconds. */
+	float TimeSeconds = 0.0f;
+	/** Direction in degrees in world XY (0 = +X, 90 = +Y). */
+	float DirectionDegrees = 0.0f;
+	/** Approximate wind speed in m/s for HUD/debug (EffectiveStrength * 14). */
+	float SpeedMetersPerSecond = 5.0f;
+};
+
+/**
+ * Deterministic, world-wide wind field. Smoothly varies direction/strength over time from the World
+ * Seed (slow gusts layered on a steady breeze), supports debug overrides, and writes the shared
+ * Material Parameter Collection (MPC_ExoWind) every tick. All tree/grass materials read the same
+ * parameters; per-instance phase comes from the instance origin / vertex masks (identical across LODs). See WIND_ANIMATION.md.
+ */
+UCLASS()
+class EXOWORLD_API UExoWindSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+	virtual bool IsTickable() const override;
+	virtual TStatId GetStatId() const override;
+	virtual void Tick(float DeltaTime) override;
+
+	static UExoWindSubsystem* Get(const UObject* WorldContextObject);
+
+	/** (Re)starts the wind clock for a world seed. Called by the world manager on init/regenerate. */
+	void InitializeForWorld(uint32 InSeed);
+
+	const FExoWindState& GetWindState() const { return State; }
+	FVector GetWindDirection() const { return State.Direction; }
+	/** 0..1.5 effective amplitude. */
+	float GetWindStrength() const { return State.EffectiveStrength; }
+
+	/** Debug override: direction in world degrees (0=+X, 90=+Y), strength 0..1.5. Strength < 0 clears. */
+	void SetWindOverride(float InDirectionDegrees, float InStrength);
+	void ClearWindOverride();
+	bool HasOverride() const { return bHasOverride; }
+
+private:
+	void ComputeState(float DeltaSeconds);
+	void PushToMaterialParameterCollection();
+	/** Loads MPC_ExoWind (quietly) when missing, throttled to one attempt every ~2 s. Returns true if usable. */
+	bool TryResolveWindCollection();
+	/** Loads the Frostscape pack's /Game/Frostscape/WorldSettings/MPC_GlobalWind (optional asset). */
+	bool TryResolveFrostscapeWindCollection();
+	/** Drives Frostscape Pivot Painter 2.0 materials from the same wind state (optional). Round 4: frozen
+	 *  (Wind Strength 0, Wind Speed 0.02..0.05) - the pack's PP2 hierarchy wind twitched too fast (trunk
+	 *  included); WPO is also disabled per component on Frostscape-native meshes in AExoVegetationWorldActor. */
+	void PushToFrostscapeWindCollection();
+
+	FExoWindState State;
+	uint32 Seed = 12346;
+	double ElapsedSeconds = 0.0;
+	bool bInitializedForWorld = false;
+	bool bHasOverride = false;
+	float OverrideDirectionDegrees = 0.0f;
+	float OverrideStrength = 0.0f;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialParameterCollection> WindCollection;
+
+	/** Optional Frostscape pack collection (Pivot Painter 2.0 wind on hemlock / bushes / ferns / grass). */
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialParameterCollection> FrostscapeWindCollection;
+
+	UPROPERTY(Transient)
+	TObjectPtr<class UMaterialParameterCollection> FrostscapeSeasonCollection;
+
+	FVector LastPlayerPosition = FVector::ZeroVector;
+	bool bHasPlayerPosition = false;
+
+	/** MPC diagnostics: missing asset is warned once, missing/mistyped parameters are warned once per loaded collection. */
+	bool bLoggedMissingCollection = false;
+	bool bLoggedMissingParameters = false;
+	bool bParametersVerified = false;
+	double NextCollectionLookupRealTime = 0.0;
+	double NextParameterCheckRealTime = 0.0;
+
+	/** Frostscape bridge state (no warnings when the optional pack is absent). */
+	bool bLoggedFrostscapeCollection = false;
+	bool bFrostscapeLoggedOnce = false;
+	bool bFrostscapeSeasonZeroed = false;
+	double NextFrostscapeLookupRealTime = 0.0;
+};

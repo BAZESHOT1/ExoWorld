@@ -1,0 +1,12 @@
+{
+  "ready": true,
+  "stage": "2.5",
+  "revision": 3,
+  "assets": 46,
+  "files": 46,
+  "total_triangles": 450320,
+  "total_mb": 43.22,
+  "changes": "rev3: 3D volumetric puffs for low-LOD trees (1800-3400 tris), 3D rosette leaf closer for detailed crowns, outward-blended normals",
+  "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
+  "generated_at": "2026-12-28 02:51:34"
+}

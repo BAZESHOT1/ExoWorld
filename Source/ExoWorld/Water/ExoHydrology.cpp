@@ -1,0 +1,1801 @@
+#include "Water/ExoHydrology.h"
+#include "Water/ExoHydrologyInternal.h"
+#include "Core/ExoLog.h"
+#include "WorldGen/ExoNoise.h"
+#include "WorldGen/ExoWorldGenerator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <numeric>
+#include <queue>
+#include <vector>
+
+/**
+ * Stage 3 — deterministic global hydrology (Agent A3).
+ *
+ * Pure function of (WorldSeed, world position). The world is partitioned into 256 m hydrology
+ * tiles (TileSizeCm). Each tile is evaluated on an 8 m grid with a 20-cell padding ring (160 m)
+ * so flow accumulation, priority-flood lake levels and backwater see far beyond the tile edge;
+ * only the 32x32 core plus a 2-cell query ring is stored in a thread-safe 64-entry LRU tile cache.
+ * Base terrain heights come from FExoWorldGenerator::GetHeightCm through a second 64x64-cell
+ * (512 m) LRU height-block cache, so neighbouring tiles share height samples.
+ *
+ * Per tile pipeline (see HYDROLOGY.md):
+ *   1. H0 = base heights; Hp = H0 + tiny smooth tie-break noise (<= 6 cm) to break grid alignment.
+ *   2. Priority-Flood + epsilon (0.05 cm/cell) -> FE: every cell has a strictly descending D8 path
+ *      to the padded grid boundary, and Filled = FE - Hp is the fill depth over spill level.
+ *   3. D8 steepest descent on FE (strictly decreasing -> acyclic). Flow accumulation (inclusive
+ *      upstream cell count) in descending FE order.
+ *   4. Lakes: 8-connected components with Filled > LakeMinDepthCm and >= LakeMinCells cells.
+ *      Surface = spill level (min FE in the component - epsilon; flat), depth = level - H0,
+ *      region id = hash(seed, root cell = argmin FE).
+ *   5. Streams / rivers: accumulation >= thresholds. Width / depth grow concavely with accumulation
+ *      and saturate quickly; surface target = min(local terrain - freeboard, perpendicular bank
+ *      terrain - 25 cm) so the channel is always embedded below its banks. Surfaces are smoothed
+ *      downstream-weighted, made monotone (upstream-min pass, downstream backwater pass) and flow
+ *      cells whose terrain lies below the backwater level are absorbed as shallow lake arms.
+ *      Drops >= 150 cm with slope >= 0.45 over one D8 link become Waterfall.
+ *   6. Flow direction = accumulation-weighted blend with upstream directions; speed from slope and
+ *      accumulation in 20..250 cm/s.
+ *
+ * Footprint: a river is a band of variable half-width along the polyline cell-centre -> receiver
+ * centre (parabolic U bed, waterline at the band edge); a lake is a bilinear depth field over the
+ * hydro grid (shoreline = interpolated depth 8 cm, bed = level - depth - 35 cm + 8 cm). Outside
+ * the footprint the carve target rises with BankRise (1.15) until it meets the natural terrain, so
+ * carving is purely subtractive: max(baseSdf, carveSdf).
+ */
+
+namespace
+{
+	using ExoNoise::FNoise;
+
+	// ------------------------------------------------------------------ grid & tiling
+	constexpr int32 HCell = 32;                     // hydro cells per tile side (8 m each = 256 m)
+	constexpr int32 HPad = 20;                      // compute padding ring (cells, 160 m)
+	constexpr int32 HDim = HCell + 2 * HPad;        // 72 x 72 compute grid
+	constexpr int32 HCount = HDim * HDim;           // 5184
+	constexpr int32 QPad = 2;                       // stored query ring (cells) around the core
+	constexpr int32 SDim = HCell + 2 * QPad;        // 36 x 36 stored cells
+	constexpr int32 SCount = SDim * SDim;           // 1296
+	constexpr float HCellCm = 800.0f;               // 8 m hydro cell
+	constexpr float HCellAreaM2 = 64.0f;
+	constexpr double HTileCmD = 25600.0;            // ExoHydrology::TileSizeCm
+	constexpr float InfCm = 1000.0f;                // max influence radius of any water cell (footprint + bank)
+	constexpr int32 MaxCachedTiles = 64;
+	constexpr int32 HBlockCells = 64;               // 512 m height block (64 x 64 8 m cells)
+	constexpr int32 HBlockCount = HBlockCells * HBlockCells;
+	constexpr int32 MaxCachedHeightBlocks = 48;
+
+	constexpr int32 DX8[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+	constexpr int32 DY8[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+	constexpr float KDist8[8] = { 1.0f, 1.41421356f, 1.0f, 1.41421356f, 1.0f, 1.41421356f, 1.0f, 1.41421356f };
+
+	// ------------------------------------------------------------------ tuning
+	constexpr float TieAmpCm = 6.0f;                // smooth tie-break noise amplitude
+	constexpr float TieFreq = 1.0f / 1400.0f;       // 1/cm -> 14 m wavelength
+	constexpr float FloodEpsilonCm = 0.05f;         // PF+epsilon gradient inside filled depressions
+
+	constexpr float LakeMinDepthCm = 350.0f;        // fill depth required for a lake cell
+	constexpr int32 LakeMinCells = 12;               // minimum number of cells deeper than LakeMinDepthCm
+	constexpr int32 LakeMaxBasinSpan = 16;          // max flooded-basin bounding box (cells) -> compact, seam-safe lakes (<= 128 m)
+	constexpr float LakeMaxDepthCm = 650.0f;        // reject very deep pit basins (natural terraced quarry walls)
+	constexpr float LakeShoreCutCm = 8.0f;          // interpolated depth field value at the shoreline
+	constexpr float LakeBedOffsetCm = 24.0f;        // extra bed depth carved below the natural basin floor (smooth ramp)
+	constexpr float LakeShoreNaturalRampCm = 6.0f;  // D-field ramp over which the natural basin depth is restored
+	constexpr float LakeShaveRampCm = 30.0f;        // D-field ramp over which the extra bed offset is applied
+	constexpr float LakeSandDepthCm = 90.0f;        // lake bed between CarveBedMinDepthCm and this depth is Sand; deeper is Soil
+
+	constexpr float StreamAcc = 110.0f;              // inclusive upstream cells -> Stream
+	constexpr float RiverAcc = 200.0f;              // inclusive upstream cells -> River
+	constexpr float RiverAccSat = 100.0f;            // accumulation span above RiverAcc where width/depth saturate
+	constexpr float StreamWidthMinCm = 140.0f;
+	constexpr float StreamWidthMaxCm = 270.0f;
+	constexpr float RiverWidthMinCm = 270.0f;
+	constexpr float RiverWidthMaxCm = 620.0f;
+	constexpr float StreamDepthMinCm = 20.0f;
+	constexpr float StreamDepthMaxCm = 45.0f;
+	constexpr float RiverDepthMinCm = 45.0f;
+	constexpr float RiverDepthMaxCm = 115.0f;
+
+	constexpr float FreeboardBaseCm = 15.0f;        // river surface target below local terrain
+	constexpr float FreeboardPerWidth = 0.025f;
+	constexpr float FreeboardMaxCm = 35.0f;
+	constexpr float BankMarginCm = 25.0f;           // required natural terrain height above surface at the footprint edge
+	constexpr float BankRise = 0.40f;               // gentle carve bank slope (cm/cm, ~22 deg) outside the footprint
+	constexpr float InvBankSlope = 0.9284767f;      // 1 / sqrt(1 + BankRise^2)
+	constexpr float BankBlendStartCm = 60.0f;       // bank cut starts easing into the natural terrain here ...
+	constexpr float BankBlendEndCm = 260.0f;        // ... and has faded out completely at this lateral distance
+	constexpr float BankStoneSlope = 0.48f;         // smoothed terrain slope above which channels/banks use Stone
+	constexpr float WaterfallDropCm = 150.0f;       // surface drop over one D8 link ...
+	constexpr float WaterfallSlopeMin = 0.45f;      // ... and minimum drop / horizontal distance (steep cascade)
+	constexpr float CarveInactiveMarginCm = 100.0f; // carve target above natural terrain + margin -> no effect
+	constexpr float CapillaryCm = 60.0f;            // wetness capillary fringe height
+	constexpr float WetnessLateralCm = 300.0f;      // lateral wetness fade distance from water edge
+
+	// ------------------------------------------------------------------ data
+	struct FHydroCell
+	{
+		float SurfaceZ = -1.0e9f;
+		float LevelOrDepth = 0.0f;    // lake: level - H0 (cm). Unused for rivers.
+		float DirX = 1.0f;
+		float DirY = 0.0f;
+		float Speed = 0.0f;           // cm/s
+		float Radius = 0.0f;          // river half-width at the cell centre (cm)
+		float Depth = 0.0f;           // river nominal centre depth (cm)
+		float OffX = 0.0f;            // smoothed centreline offset from the cell centre (cm)
+		float OffY = 0.0f;
+		float TanX = 1.0f;            // smoothed downstream tangent (unit vector)
+		float TanY = 0.0f;
+		uint16 RegionId = 0;
+		uint8 Type = 0;               // EExoWaterBody
+		uint8 BedMaterial = 2;        // EExoMaterial::Sand
+		int8 RecDir = -1;             // D8 receiver direction index 0..7, -1 = outlet / no downstream
+		uint8 Pad0 = 0, Pad1 = 0, Pad2 = 0;
+	};
+
+	struct FHydroTile
+	{
+		int32 TX = 0;
+		int32 TY = 0;
+		TArray<FHydroCell> Cells;     // stored SDim x SDim (core + QPad ring), index gi * SDim + gj
+	};
+
+	struct FHeightBlock
+	{
+		TArray<float> H;              // HBlockCells x HBlockCells base heights (cm)
+	};
+
+	struct FSeedState
+	{
+		TSharedPtr<FExoWorldGenerator> Generator;
+		FNoise TieNoise;
+	};
+
+	// ------------------------------------------------------------------ global caches
+	FCriticalSection GSeedLock;
+	TMap<uint32, TSharedPtr<FSeedState>> GSeedStates;
+
+	FCriticalSection GHeightLock;
+	TMap<int64, TSharedPtr<FHeightBlock>> GHeightBlocks;
+	TMap<int64, uint64> GHeightStamp;
+	uint64 GHeightCounter = 0;
+
+	FCriticalSection GTileLock;
+	TMap<int64, TSharedPtr<FHydroTile>> GTiles;
+	TMap<int64, uint64> GTileStamp;
+	uint64 GTileCounter = 0;
+
+	FORCEINLINE int64 PackKey(int32 A, int32 B)
+	{
+		return (static_cast<int64>(static_cast<uint32>(A)) << 32) | static_cast<int64>(static_cast<uint32>(B));
+	}
+
+	FORCEINLINE int32 FloorDiv(int32 V, int32 D)
+	{
+		return V >= 0 ? V / D : -((-V + D - 1) / D);
+	}
+
+	FORCEINLINE bool IsFlowType(uint8 T)
+	{
+		return T == static_cast<uint8>(EExoWaterBody::Stream) || T == static_cast<uint8>(EExoWaterBody::River) || T == static_cast<uint8>(EExoWaterBody::Waterfall);
+	}
+
+	FORCEINLINE bool IsWaterType(uint8 T)
+	{
+		return T != static_cast<uint8>(EExoWaterBody::None) && T != static_cast<uint8>(EExoWaterBody::Underground);
+	}
+
+	FORCEINLINE uint16 HashRegion(uint32 Seed, int64 GX, int64 GY, uint32 Salt)
+	{
+		const uint32 H = FNoise::Hash(Seed, static_cast<uint32>(GX) ^ 0x9E3779B9u, static_cast<uint32>(GY) ^ 0x85EBCA6Bu, Salt);
+		uint16 R = static_cast<uint16>(H & 0xFFFFu);
+		if (R == 0)
+		{
+			R = 1;
+		}
+		return R;
+	}
+
+	FORCEINLINE float SmoothStepF(float E0, float E1, float X)
+	{
+		const float T = FMath::Clamp((X - E0) / (E1 - E0), 0.0f, 1.0f);
+		return T * T * (3.0f - 2.0f * T);
+	}
+
+	FORCEINLINE float CellCentreX(int32 GX)
+	{
+		return static_cast<float>((static_cast<double>(GX) + 0.5) * HCellCm);
+	}
+
+	FORCEINLINE float CellCentreY(int32 GY)
+	{
+		return static_cast<float>((static_cast<double>(GY) + 0.5) * HCellCm);
+	}
+
+	TSharedPtr<FSeedState> GetSeedState(uint32 WorldSeed)
+	{
+		FScopeLock Lock(&GSeedLock);
+		if (const TSharedPtr<FSeedState>* Found = GSeedStates.Find(WorldSeed))
+		{
+			return *Found;
+		}
+		TSharedPtr<FSeedState> State = MakeShared<FSeedState>();
+		State->Generator = MakeShared<FExoWorldGenerator>();
+		State->Generator->Initialize(WorldSeed, 32, 100.0f);
+		State->TieNoise.Init(FNoise::MixSeed(WorldSeed, 0x48594452u));
+		GSeedStates.Add(WorldSeed, State);
+		return State;
+	}
+
+	// ------------------------------------------------------------------ height block cache (512 m blocks of 8 m samples)
+	TSharedPtr<FHeightBlock> GetHeightBlock(uint32 WorldSeed, int32 BX, int32 BY)
+	{
+		const int64 Key = PackKey(BX, BY);
+		{
+			FScopeLock Lock(&GHeightLock);
+			if (const TSharedPtr<FHeightBlock>* Found = GHeightBlocks.Find(Key))
+			{
+				GHeightStamp.FindOrAdd(Key) = ++GHeightCounter;
+				return *Found;
+			}
+		}
+		const TSharedPtr<FSeedState> SeedState = GetSeedState(WorldSeed);
+		const FExoWorldGenerator& Gen = *SeedState->Generator;
+		TSharedPtr<FHeightBlock> Block = MakeShared<FHeightBlock>();
+		Block->H.SetNumUninitialized(HBlockCount);
+		for (int32 lx = 0; lx < HBlockCells; ++lx)
+		{
+			const int32 GX = BX * HBlockCells + lx;
+			const float X = CellCentreX(GX);
+			for (int32 ly = 0; ly < HBlockCells; ++ly)
+			{
+				Block->H[lx * HBlockCells + ly] = Gen.GetHeightCm(X, CellCentreY(BY * HBlockCells + ly));
+			}
+		}
+		{
+			FScopeLock Lock(&GHeightLock);
+			if (const TSharedPtr<FHeightBlock>* Found = GHeightBlocks.Find(Key))
+			{
+				GHeightStamp.FindOrAdd(Key) = ++GHeightCounter;
+				return *Found;
+			}
+			GHeightBlocks.Add(Key, Block);
+			GHeightStamp.Add(Key, ++GHeightCounter);
+			while (GHeightBlocks.Num() > MaxCachedHeightBlocks)
+			{
+				int64 OldKey = 0;
+				uint64 OldStamp = MAX_uint64;
+				for (const TPair<int64, uint64>& Pair : GHeightStamp)
+				{
+					if (Pair.Value < OldStamp)
+					{
+						OldStamp = Pair.Value;
+						OldKey = Pair.Key;
+					}
+				}
+				GHeightBlocks.Remove(OldKey);
+				GHeightStamp.Remove(OldKey);
+			}
+			return Block;
+		}
+	}
+
+	// ------------------------------------------------------------------ priority flood
+	struct FHeapItem
+	{
+		float Key;
+		int32 Idx;
+	};
+
+	struct FHeapCmp
+	{
+		bool operator()(const FHeapItem& A, const FHeapItem& B) const
+		{
+			return A.Key != B.Key ? A.Key > B.Key : A.Idx > B.Idx;
+		}
+	};
+
+	/** Priority-Flood + epsilon: Out[c] = lowest possible spill elevation + epsilon per flooded cell. */
+	void PriorityFloodEpsilon(const std::vector<float>& Hp, std::vector<float>& Out)
+	{
+		std::vector<uint8> Done(HCount, 0);
+		Out.resize(HCount);
+		std::priority_queue<FHeapItem, std::vector<FHeapItem>, FHeapCmp> Heap;
+		for (int32 gi = 0; gi < HDim; ++gi)
+		{
+			for (int32 gj = 0; gj < HDim; ++gj)
+			{
+				if (gi == 0 || gj == 0 || gi == HDim - 1 || gj == HDim - 1)
+				{
+					const int32 Idx = gi * HDim + gj;
+					Out[Idx] = Hp[Idx];
+					Done[Idx] = 1;
+					Heap.push({ Hp[Idx], Idx });
+				}
+			}
+		}
+		while (!Heap.empty())
+		{
+			const FHeapItem It = Heap.top();
+			Heap.pop();
+			const int32 gi = It.Idx / HDim;
+			const int32 gj = It.Idx - gi * HDim;
+			for (int32 k = 0; k < 8; ++k)
+			{
+				const int32 ni = gi + DX8[k];
+				const int32 nj = gj + DY8[k];
+				if (ni < 0 || nj < 0 || ni >= HDim || nj >= HDim)
+				{
+					continue;
+				}
+				const int32 n = ni * HDim + nj;
+				if (Done[n])
+				{
+					continue;
+				}
+				Done[n] = 1;
+				const float V = FMath::Max(Hp[n], It.Key + FloodEpsilonCm);
+				Out[n] = V;
+				Heap.push({ V, n });
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ tile build
+	TSharedPtr<FHydroTile> BuildTile(uint32 WorldSeed, int32 TX, int32 TY)
+	{
+		const TSharedPtr<FSeedState> SeedState = GetSeedState(WorldSeed);
+		const FExoWorldGenerator& Gen = *SeedState->Generator;
+		const FNoise& TieNoise = SeedState->TieNoise;
+
+		TSharedPtr<FHydroTile> Tile = MakeShared<FHydroTile>();
+		Tile->TX = TX;
+		Tile->TY = TY;
+		Tile->Cells.SetNum(SCount);
+
+		const int32 GX0 = TX * HCell - HPad;
+		const int32 GY0 = TY * HCell - HPad;
+		auto GXOf = [GX0](int32 gi) -> int64 { return static_cast<int64>(GX0 + gi); };
+		auto GYOf = [GY0](int32 gj) -> int64 { return static_cast<int64>(GY0 + gj); };
+		auto CentreX = [](int32 gi, int32 base) -> float { return CellCentreX(base + gi); };
+		auto CentreY = [](int32 gj, int32 base) -> float { return CellCentreY(base + gj); };
+
+		// height blocks covering the compute grid
+		const int32 BX0 = FloorDiv(GX0, HBlockCells);
+		const int32 BY0 = FloorDiv(GY0, HBlockCells);
+		const int32 NBX = FloorDiv(GX0 + HDim - 1, HBlockCells) - BX0 + 1;
+		const int32 NBY = FloorDiv(GY0 + HDim - 1, HBlockCells) - BY0 + 1;
+		TSharedPtr<FHeightBlock> Blocks[4][4];
+		for (int32 by = 0; by < NBY; ++by)
+		{
+			for (int32 bx = 0; bx < NBX; ++bx)
+			{
+				Blocks[bx][by] = GetHeightBlock(WorldSeed, BX0 + bx, BY0 + by);
+			}
+		}
+		auto HAt = [&Blocks, GX0, GY0, BX0, BY0](int32 gi, int32 gj) -> float
+		{
+			const int32 GX = GX0 + gi;
+			const int32 GY = GY0 + gj;
+			const int32 bx = FloorDiv(GX, HBlockCells) - BX0;
+			const int32 by = FloorDiv(GY, HBlockCells) - BY0;
+			const int32 lx = GX - (BX0 + bx) * HBlockCells;
+			const int32 ly = GY - (BY0 + by) * HBlockCells;
+			return Blocks[bx][by]->H[lx * HBlockCells + ly];
+		};
+
+		std::vector<float> H0(HCount), Hp(HCount), FE(HCount), Acc(HCount), Smax(HCount), Sm(HCount), Surf(HCount, -1.0e9f);
+		std::vector<int8> Rec(HCount, -1);
+		std::vector<int32> RecvIdx(HCount, -1);
+		std::vector<uint8> IsLake(HCount, 0), IsFlow(HCount, 0), Seen(HCount, 0);
+		std::vector<int32> Order(HCount);
+		std::iota(Order.begin(), Order.end(), 0);
+		std::vector<FHydroCell> OutCells(HCount);
+
+		auto ForEachNb = [](int32 gi, int32 gj, auto&& Fn)
+		{
+			for (int32 k = 0; k < 8; ++k)
+			{
+				const int32 ni = gi + DX8[k];
+				const int32 nj = gj + DY8[k];
+				if (ni >= 0 && nj >= 0 && ni < HDim && nj < HDim)
+				{
+					Fn(ni * HDim + nj, k);
+				}
+			}
+		};
+
+		// 1) heights + smooth tie-break noise
+		for (int32 gi = 0; gi < HDim; ++gi)
+		{
+			for (int32 gj = 0; gj < HDim; ++gj)
+			{
+				const int32 c = gi * HDim + gj;
+				H0[c] = HAt(gi, gj);
+				const float Tn = TieNoise.Noise2D(CentreX(gi, GX0) * TieFreq + 17.3f, CentreY(gj, GY0) * TieFreq - 9.7f);
+				Hp[c] = H0[c] + TieAmpCm * Tn;
+			}
+		}
+
+		// 2) Priority-Flood + epsilon -> FE
+		PriorityFloodEpsilon(Hp, FE);
+
+		// 3) D8 steepest descent on FE. Boundary cells may still drain inward (open boundary).
+		for (int32 gi = 0; gi < HDim; ++gi)
+		{
+			for (int32 gj = 0; gj < HDim; ++gj)
+			{
+				const int32 c = gi * HDim + gj;
+				float BestSlope = 0.0f;
+				int32 BestK = -1;
+				for (int32 k = 0; k < 8; ++k)
+				{
+					const int32 ni = gi + DX8[k];
+					const int32 nj = gj + DY8[k];
+					if (ni < 0 || nj < 0 || ni >= HDim || nj >= HDim)
+					{
+						continue;
+					}
+					const int32 n = ni * HDim + nj;
+					const float Slope = (FE[n] - FE[c]) / KDist8[k];
+					if (Slope < BestSlope)
+					{
+						BestSlope = Slope;
+						BestK = k;
+					}
+				}
+				Rec[c] = static_cast<int8>(BestK);
+				if (BestK >= 0)
+				{
+					RecvIdx[c] = (gi + DX8[BestK]) * HDim + (gj + DY8[BestK]);
+				}
+			}
+		}
+
+		// 4) topological order: descending FE (upstream -> downstream)
+		std::sort(Order.begin(), Order.end(), [&FE](int32 A, int32 B)
+		{
+			return FE[A] != FE[B] ? FE[A] > FE[B] : A < B;
+		});
+
+		// 5) flow accumulation (inclusive cell count)
+		std::fill(Acc.begin(), Acc.end(), 1.0f);
+		for (int32 oi = 0; oi < HCount; ++oi)
+		{
+			const int32 c = Order[oi];
+			if (RecvIdx[c] >= 0)
+			{
+				Acc[RecvIdx[c]] += Acc[c];
+			}
+		}
+
+		// 6) lakes: 8-connected filled basins (FE - Hp > 0.5 cm). A basin becomes a lake when it is
+		// compact (bounding box <= LakeMaxBasinSpan cells, which guarantees that every tile that
+		// outputs a lake cell sees the whole basin and its spill -> identical level across tile
+		// borders) and has >= LakeMinCells cells deeper than LakeMinDepthCm. All cells of an
+		// accepted basin (depth > 0) become Lake cells so the bilinear depth field reaches the
+		// natural shoreline at the basin rim.
+		{
+			std::vector<int32> Stack;
+			std::vector<int32> Comp;
+			for (int32 Start = 0; Start < HCount; ++Start)
+			{
+				if (Seen[Start] || (FE[Start] - Hp[Start]) <= 0.5f)
+				{
+					continue;
+				}
+				Stack.clear();
+				Comp.clear();
+				Seen[Start] = 1;
+				Stack.push_back(Start);
+				int32 MinGi = HDim, MaxGi = -1, MinGj = HDim, MaxGj = -1;
+				while (!Stack.empty())
+				{
+					const int32 c = Stack.back();
+					Stack.pop_back();
+					Comp.push_back(c);
+					const int32 gi = c / HDim;
+					const int32 gj = c - gi * HDim;
+					MinGi = FMath::Min(MinGi, gi);
+					MaxGi = FMath::Max(MaxGi, gi);
+					MinGj = FMath::Min(MinGj, gj);
+					MaxGj = FMath::Max(MaxGj, gj);
+					ForEachNb(gi, gj, [&](int32 n, int32)
+					{
+						if (!Seen[n] && (FE[n] - Hp[n]) > 0.5f)
+						{
+							Seen[n] = 1;
+							Stack.push_back(n);
+						}
+					});
+				}
+				if (MaxGi - MinGi + 1 > LakeMaxBasinSpan || MaxGj - MinGj + 1 > LakeMaxBasinSpan)
+				{
+					continue;   // too large / not seam-safe
+				}
+				float MinFe = FE[Comp[0]];
+				int32 Root = Comp[0];
+				for (int32 c : Comp)
+				{
+					if (FE[c] < MinFe || (FE[c] == MinFe && c < Root))
+					{
+						MinFe = FE[c];
+						Root = c;
+					}
+				}
+				const float Level = MinFe - FloodEpsilonCm;
+				int32 DeepCells = 0;
+				float MinH0 = H0[Comp[0]];
+				for (int32 c : Comp)
+				{
+					if (Level - H0[c] > LakeMinDepthCm)
+					{
+						++DeepCells;
+					}
+					MinH0 = FMath::Min(MinH0, H0[c]);
+				}
+				if (DeepCells < LakeMinCells || (Level - MinH0) > LakeMaxDepthCm)
+				{
+					continue;   // too shallow, too few deep cells, or a deep pit basin (flooded quarry look)
+				}
+				const uint16 Rid = HashRegion(WorldSeed, GXOf(Root / HDim), GYOf(Root - (Root / HDim) * HDim), 0x4C414B45u);
+				for (int32 c : Comp)
+				{
+					const float Depth = FMath::Max(0.5f, Level - H0[c]);
+					IsLake[c] = 1;
+					Surf[c] = Level;
+					FHydroCell& Cell = OutCells[c];
+					Cell.Type = static_cast<uint8>(EExoWaterBody::Lake);
+					Cell.SurfaceZ = Level;
+					Cell.LevelOrDepth = Depth;
+					Cell.Depth = Depth;
+					Cell.DirX = 1.0f;
+					Cell.DirY = 0.0f;
+					Cell.Speed = 0.0f;
+					Cell.Radius = 0.0f;
+					Cell.RegionId = Rid;
+					Cell.BedMaterial = static_cast<uint8>(EExoMaterial::Soil);   // deep lake bed; Sand ring is chosen per column in the query
+				}
+			}
+		}
+
+		// 7) streams / rivers: accumulation thresholds, width/depth, surface target
+		for (int32 gi = 0; gi < HDim; ++gi)
+		{
+			for (int32 gj = 0; gj < HDim; ++gj)
+			{
+				const int32 c = gi * HDim + gj;
+				if (IsLake[c])
+				{
+					continue;
+				}
+				const float A = Acc[c];
+				if (A < StreamAcc)
+				{
+					continue;
+				}
+				float W, D;
+				if (A < RiverAcc)
+				{
+					const float t = FMath::Clamp((A - StreamAcc) / (RiverAcc - StreamAcc), 0.0f, 1.0f);
+					W = StreamWidthMinCm + (StreamWidthMaxCm - StreamWidthMinCm) * t;
+					D = StreamDepthMinCm + (StreamDepthMaxCm - StreamDepthMinCm) * t;
+				}
+				else
+				{
+					const float t = FMath::Clamp((A - RiverAcc) / RiverAccSat, 0.0f, 1.0f);
+					W = RiverWidthMinCm + (RiverWidthMaxCm - RiverWidthMinCm) * FMath::Pow(t, 0.65f);
+					D = RiverDepthMinCm + (RiverDepthMaxCm - RiverDepthMinCm) * FMath::Pow(t, 0.55f);
+				}
+				FHydroCell& Cell = OutCells[c];
+				Cell.Type = static_cast<uint8>(A < RiverAcc ? EExoWaterBody::Stream : EExoWaterBody::River);
+				Cell.Radius = 0.5f * W;
+				Cell.Depth = D;
+
+				// Flow direction towards the D8 receiver (or steepest neighbour for outlets).
+				float Dx = 1.0f, Dy = 0.0f;
+				if (Rec[c] >= 0)
+				{
+					Dx = static_cast<float>(DX8[Rec[c]]) / KDist8[Rec[c]];
+					Dy = static_cast<float>(DY8[Rec[c]]) / KDist8[Rec[c]];
+				}
+				else
+				{
+					float Best = 1.0e30f;
+					for (int32 k = 0; k < 8; ++k)
+					{
+						const int32 ni = gi + DX8[k];
+						const int32 nj = gj + DY8[k];
+						if (ni < 0 || nj < 0 || ni >= HDim || nj >= HDim)
+						{
+							continue;
+						}
+						const float V = (Hp[ni * HDim + nj] - Hp[c]) / KDist8[k];
+						if (V < Best)
+						{
+							Best = V;
+							Dx = static_cast<float>(DX8[k]) / KDist8[k];
+							Dy = static_cast<float>(DY8[k]) / KDist8[k];
+						}
+					}
+				}
+
+				// Perpendicular bank edge heights: the surface must stay below the natural terrain at
+				// the footprint edge so the channel is embedded in its banks.
+				const float Cx = CentreX(gi, GX0);
+				const float Cy = CentreY(gj, GY0);
+				const float Px = -Dy;
+				const float Py = Dx;
+				const float Hw = 0.5f * W;
+				float EdgeMin = 1.0e30f;
+				for (int32 s = -1; s <= 1; s += 2)
+				{
+					for (int32 k = 0; k < 2; ++k)
+					{
+						const float Reach = (k == 0) ? Hw : Hw * 0.6f;
+						EdgeMin = FMath::Min(EdgeMin, Gen.GetHeightCm(Cx + Px * Reach * static_cast<float>(s), Cy + Py * Reach * static_cast<float>(s)));
+					}
+				}
+				const float Freeboard = FMath::Clamp(FreeboardBaseCm + FreeboardPerWidth * W, FreeboardBaseCm, FreeboardMaxCm);
+				const float STarget = FMath::Min(H0[c] - Freeboard, EdgeMin - BankMarginCm);
+
+				IsFlow[c] = 1;
+				Smax[c] = STarget;
+				Cell.DirX = Dx;
+				Cell.DirY = Dy;
+				Cell.SurfaceZ = STarget;
+			}
+		}
+
+		// 8) surface smoothing (downstream-weighted) -- ascending FE = downstream first
+		for (int32 oi = HCount - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const int32 r = RecvIdx[c];
+			float Sdown = Smax[c];
+			if (r >= 0 && (IsLake[r] || IsFlow[r]))
+			{
+				Sdown = IsLake[r] ? Surf[r] : Sm[r];
+			}
+			Sm[c] = FMath::Min(Smax[c], 0.65f * Smax[c] + 0.35f * Sdown);
+		}
+
+		// 9) pass A (descending FE, upstream -> downstream): never above any upstream water surface
+		for (int32 oi = 0; oi < HCount; ++oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const int32 gi = c / HDim;
+			const int32 gj = c - gi * HDim;
+			float MinUp = 3.0e38f;
+			ForEachNb(gi, gj, [&](int32 n, int32)
+			{
+				if ((IsLake[n] || IsFlow[n]) && RecvIdx[n] == c)
+				{
+					MinUp = FMath::Min(MinUp, Surf[n]);
+				}
+			});
+			float S = Sm[c];
+			if (MinUp < 3.0e37f)
+			{
+				S = FMath::Min(S, MinUp);
+			}
+			Surf[c] = S;
+		}
+
+		// 10) pass B (ascending FE, downstream -> upstream): backwater from lakes / downstream levels
+		for (int32 oi = HCount - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const int32 r = RecvIdx[c];
+			if (r >= 0 && (IsLake[r] || IsFlow[r]) && Surf[c] < Surf[r])
+			{
+				Surf[c] = Surf[r];
+			}
+		}
+
+		// 10b) backwater absorption: flow cells whose computed surface reaches their local terrain are
+		// shallow flooded arms of the downstream lake. They become flat lake cells at that water level,
+		// so every remaining flowing surface stays below its local terrain (contained channel).
+		for (int32 oi = HCount - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const float Level = Surf[c];
+			if (Level > H0[c] - 1.0f)
+			{
+				IsFlow[c] = 0;
+				IsLake[c] = 1;
+				FHydroCell& Cell = OutCells[c];
+				const float Depth = FMath::Max(0.5f, Level - H0[c]);
+				Cell.Type = static_cast<uint8>(EExoWaterBody::Lake);
+				Cell.SurfaceZ = Level;
+				Cell.LevelOrDepth = Depth;
+				Cell.Depth = Depth;
+				Cell.DirX = 1.0f;
+				Cell.DirY = 0.0f;
+				Cell.Speed = 0.0f;
+				Cell.Radius = 0.0f;
+				Cell.RegionId = 0;   // filled in the region pass below from the receiver
+				Cell.BedMaterial = static_cast<uint8>(Depth < 120.0f ? EExoMaterial::Soil : EExoMaterial::Sand);
+			}
+		}
+
+		// 11) region ids: downstream-first; lakes keep their component id, outlets hash the exit cell
+		for (int32 oi = HCount - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (IsLake[c] && OutCells[c].RegionId != 0)
+			{
+				continue;   // original lake component (absorbed backwater cells start at 0)
+			}
+			const int32 r = RecvIdx[c];
+			if (r >= 0)
+			{
+				OutCells[c].RegionId = OutCells[r].RegionId;
+			}
+			else
+			{
+				const int32 gi = c / HDim;
+				const int32 gj = c - gi * HDim;
+				OutCells[c].RegionId = HashRegion(WorldSeed, GXOf(gi), GYOf(gj), 0x52495645u);
+			}
+		}
+
+		// 12) flow direction (upstream-first blend)
+		for (int32 oi = 0; oi < HCount; ++oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const int32 gi = c / HDim;
+			const int32 gj = c - gi * HDim;
+			FHydroCell& Cell = OutCells[c];
+			float Ax = 0.0f, Ay = 0.0f;
+			if (RecvIdx[c] >= 0)
+			{
+				Ax = Cell.DirX * Acc[c];
+				Ay = Cell.DirY * Acc[c];
+			}
+			else
+			{
+				Ax = Acc[c];
+				Ay = 0.0f;
+			}
+			ForEachNb(gi, gj, [&](int32 n, int32)
+			{
+				if (IsFlow[n] && RecvIdx[n] == c)
+				{
+					Ax += 0.5f * Acc[n] * OutCells[n].DirX;
+					Ay += 0.5f * Acc[n] * OutCells[n].DirY;
+				}
+			});
+			const float Len = FMath::Sqrt(Ax * Ax + Ay * Ay);
+			if (Len > 1.0e-6f)
+			{
+				Cell.DirX = Ax / Len;
+				Cell.DirY = Ay / Len;
+			}
+			else
+			{
+				Cell.DirX = 1.0f;
+				Cell.DirY = 0.0f;
+			}
+		}
+
+		// 13) speed, waterfall flag, bed material, receiver direction
+		for (int32 c = 0; c < HCount; ++c)
+		{
+			OutCells[c].RecDir = Rec[c];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			FHydroCell& Cell = OutCells[c];
+			const int32 gi = c / HDim;
+			const int32 gj = c - gi * HDim;
+			const int32 r = RecvIdx[c];
+			float Drop = 0.0f;
+			float Slope = 0.0f;
+			if (r >= 0 && (IsLake[r] || IsFlow[r]))
+			{
+				const float DistCm = HCellCm * KDist8[Rec[c]];
+				Drop = FMath::Max(0.0f, Surf[c] - Surf[r]);
+				Slope = Drop / DistCm;
+				if (Drop >= WaterfallDropCm && Slope >= WaterfallSlopeMin)
+				{
+					Cell.Type = static_cast<uint8>(EExoWaterBody::Waterfall);
+				}
+			}
+			float Speed = 20.0f + 650.0f * FMath::Sqrt(Slope) + 9.0f * std::log(1.0f + Acc[c]);
+			if (Cell.Type == static_cast<uint8>(EExoWaterBody::Waterfall))
+			{
+				Speed += 60.0f;
+			}
+			Cell.Speed = FMath::Clamp(Speed, 20.0f, 250.0f);
+			Cell.SurfaceZ = Surf[c];
+
+			// Bed/bank material from a spatially smoothed terrain gradient (5x5 neighbourhood of H0),
+			// so sand/stone selection changes over tens of metres and never alternates per sample.
+			float SlopeSum = 0.0f;
+			int32 SlopeCount = 0;
+			for (int32 dj = -2; dj <= 2; ++dj)
+			{
+				for (int32 di = -2; di <= 2; ++di)
+				{
+					const int32 qi = FMath::Clamp(gi + di, 1, HDim - 2);
+					const int32 qj = FMath::Clamp(gj + dj, 1, HDim - 2);
+					const float Sx = (H0[(qi + 1) * HDim + qj] - H0[(qi - 1) * HDim + qj]) / (2.0f * HCellCm);
+					const float Sy = (H0[qi * HDim + (qj + 1)] - H0[qi * HDim + (qj - 1)]) / (2.0f * HCellCm);
+					SlopeSum += FMath::Sqrt(Sx * Sx + Sy * Sy);
+					++SlopeCount;
+				}
+			}
+			const float SmoothSlope = SlopeSum / static_cast<float>(SlopeCount);
+			Cell.BedMaterial = static_cast<uint8>(SmoothSlope > BankStoneSlope ? EExoMaterial::Stone : EExoMaterial::Sand);
+		}
+
+		// 13b) smooth river centreline (Laplacian smoothing over the flow graph) + downstream tangents.
+		// The smoothed curve (stored as per-cell offset + tangent and evaluated as cubic Hermite segments)
+		// removes the 8 m D8 zigzag so banks and waterlines are smooth curves instead of staircases.
+		{
+			std::vector<float> Qx(HCount), Qy(HCount), Qx2(HCount), Qy2(HCount);
+			for (int32 gi = 0; gi < HDim; ++gi)
+			{
+				for (int32 gj = 0; gj < HDim; ++gj)
+				{
+					const int32 c = gi * HDim + gj;
+					Qx[c] = CentreX(gi, GX0);
+					Qy[c] = CentreY(gj, GY0);
+				}
+			}
+			for (int32 It = 0; It < 5; ++It)
+			{
+				for (int32 gi = 0; gi < HDim; ++gi)
+				{
+					for (int32 gj = 0; gj < HDim; ++gj)
+					{
+						const int32 c = gi * HDim + gj;
+						if (!IsFlow[c])
+						{
+							Qx2[c] = Qx[c];
+							Qy2[c] = Qy[c];
+							continue;
+						}
+						float Sx = Qx[c];
+						float Sy = Qy[c];
+						float W = 1.0f;
+						const int32 r = RecvIdx[c];
+						if (r >= 0 && IsFlow[r])
+						{
+							Sx += Qx[r];
+							Sy += Qy[r];
+							W += 1.0f;
+						}
+						ForEachNb(gi, gj, [&](int32 n, int32)
+						{
+							if (IsFlow[n] && RecvIdx[n] == c)
+							{
+								Sx += Qx[n];
+								Sy += Qy[n];
+								W += 1.0f;
+							}
+						});
+						Qx2[c] = Sx / W;
+						Qy2[c] = Sy / W;
+					}
+				}
+				Qx.swap(Qx2);
+				Qy.swap(Qy2);
+			}
+			for (int32 gi = 0; gi < HDim; ++gi)
+			{
+				for (int32 gj = 0; gj < HDim; ++gj)
+				{
+					const int32 c = gi * HDim + gj;
+					FHydroCell& Cell = OutCells[c];
+					if (!IsFlow[c])
+					{
+						Cell.OffX = 0.0f;
+						Cell.OffY = 0.0f;
+						continue;
+					}
+					Cell.OffX = Qx[c] - CentreX(gi, GX0);
+					Cell.OffY = Qy[c] - CentreY(gj, GY0);
+					float Tx = 0.0f, Ty = 0.0f;
+					const int32 r = RecvIdx[c];
+					if (r >= 0 && IsFlow[r])
+					{
+						Tx += Qx[r] - Qx[c];
+						Ty += Qy[r] - Qy[c];
+					}
+					else
+					{
+						Tx += Cell.DirX;
+						Ty += Cell.DirY;
+					}
+					ForEachNb(gi, gj, [&](int32 n, int32)
+					{
+						if (IsFlow[n] && RecvIdx[n] == c)
+						{
+							Tx += 0.45f * (Qx[c] - Qx[n]);
+							Ty += 0.45f * (Qy[c] - Qy[n]);
+						}
+					});
+					const float Len = FMath::Sqrt(Tx * Tx + Ty * Ty);
+					if (Len > 1.0e-4f)
+					{
+						Cell.TanX = Tx / Len;
+						Cell.TanY = Ty / Len;
+					}
+					else
+					{
+						Cell.TanX = Cell.DirX;
+						Cell.TanY = Cell.DirY;
+					}
+				}
+			}
+		}
+		// 14) store core + QPad query ring
+		FHydroCell* const Dst = Tile->Cells.GetData();
+		for (int32 si = 0; si < SDim; ++si)
+		{
+			const int32 gi = si - QPad + HPad;
+			for (int32 sj = 0; sj < SDim; ++sj)
+			{
+				const int32 gj = sj - QPad + HPad;
+				Dst[si * SDim + sj] = OutCells[gi * HDim + gj];
+			}
+		}
+		return Tile;
+	}
+
+	// ------------------------------------------------------------------ tile cache
+	void WorldToTile(float X, float Y, int32& TX, int32& TY)
+	{
+		TX = static_cast<int32>(std::floor(static_cast<double>(X) / HTileCmD));
+		TY = static_cast<int32>(std::floor(static_cast<double>(Y) / HTileCmD));
+	}
+
+	TSharedPtr<FHydroTile> GetTile(uint32 WorldSeed, int32 TX, int32 TY)
+	{
+		const int64 Key = PackKey(TX, TY);
+		{
+			FScopeLock Lock(&GTileLock);
+			if (const TSharedPtr<FHydroTile>* Found = GTiles.Find(Key))
+			{
+				GTileStamp.FindOrAdd(Key) = ++GTileCounter;
+				return *Found;
+			}
+		}
+		TSharedPtr<FHydroTile> Built = BuildTile(WorldSeed, TX, TY);
+		{
+			FScopeLock Lock(&GTileLock);
+			if (const TSharedPtr<FHydroTile>* Found = GTiles.Find(Key))
+			{
+				GTileStamp.FindOrAdd(Key) = ++GTileCounter;
+				return *Found;
+			}
+			GTiles.Add(Key, Built);
+			GTileStamp.Add(Key, ++GTileCounter);
+			while (GTiles.Num() > MaxCachedTiles)
+			{
+				int64 OldKey = 0;
+				uint64 OldStamp = MAX_uint64;
+				for (const TPair<int64, uint64>& Pair : GTileStamp)
+				{
+					if (Pair.Value < OldStamp)
+					{
+						OldStamp = Pair.Value;
+						OldKey = Pair.Key;
+					}
+				}
+				GTiles.Remove(OldKey);
+				GTileStamp.Remove(OldKey);
+			}
+			return Built;
+		}
+	}
+
+	TSharedPtr<FHydroTile> GetTileAt(uint32 WorldSeed, float X, float Y, int32& OutTX, int32& OutTY)
+	{
+		WorldToTile(X, Y, OutTX, OutTY);
+		return GetTile(WorldSeed, OutTX, OutTY);
+	}
+
+	// ------------------------------------------------------------------ column query
+	struct FColumnQuery
+	{
+		bool bInside = false;
+		FExoHydroSample Sample;
+		uint8 BedMaterial = static_cast<uint8>(EExoMaterial::Sand);
+		bool bHasNear = false;
+		float NearSurfaceZ = -1.0e9f;
+		float NearLatDist = 1.0e9f;
+		bool bHasCarve = false;
+		float CarveT = 0.0f;
+		float CarveInvSlope = 1.0f;
+		float CarveLat = 0.0f;        // lateral distance outside the footprint of the winning carve candidate (0 inside)
+		float CarveSurfaceZ = -1.0e9f;
+		bool bCarveInside = false;
+		uint8 CarveBedMat = static_cast<uint8>(EExoMaterial::Sand);
+		uint8 CarveBankMat = static_cast<uint8>(EExoMaterial::Soil);
+	};
+
+	/** Cubic Hermite point between P0 and P1 with tangents M0 (at P0) and M1 (at P1). */
+	FORCEINLINE void HermitePoint(float P0x, float P0y, float M0x, float M0y, float P1x, float P1y, float M1x, float M1y, float T, float& OutX, float& OutY)
+	{
+		const float T2 = T * T;
+		const float T3 = T2 * T;
+		const float H00 = 2.0f * T3 - 3.0f * T2 + 1.0f;
+		const float H10 = T3 - 2.0f * T2 + T;
+		const float H01 = -2.0f * T3 + 3.0f * T2;
+		const float H11 = T3 - T2;
+		OutX = H00 * P0x + H10 * M0x + H01 * P1x + H11 * M1x;
+		OutY = H00 * P0y + H10 * M0y + H01 * P1y + H11 * M1y;
+	}
+
+	void EvaluateColumn(uint32 WorldSeed, float X, float Y, FColumnQuery& Q)
+	{
+		Q = FColumnQuery();
+		int32 TX, TY;
+		const TSharedPtr<FHydroTile> Tile = GetTileAt(WorldSeed, X, Y, TX, TY);
+		if (!Tile.IsValid())
+		{
+			return;
+		}
+		const double OX = static_cast<double>(TX) * HTileCmD;
+		const double OY = static_cast<double>(TY) * HTileCmD;
+		const float Qx = static_cast<float>(static_cast<double>(X) - OX);
+		const float Qy = static_cast<float>(static_cast<double>(Y) - OY);
+		const float u = Qx * (1.0f / HCellCm);
+		const float v = Qy * (1.0f / HCellCm);
+		const int32 i = FMath::Clamp(static_cast<int32>(std::floor(u)), 0, HCell - 1);
+		const int32 j = FMath::Clamp(static_cast<int32>(std::floor(v)), 0, HCell - 1);
+		const float fu = FMath::Clamp(u - static_cast<float>(i), 0.0f, 1.0f);
+		const float fv = FMath::Clamp(v - static_cast<float>(j), 0.0f, 1.0f);
+		const int32 pi = i + QPad;
+		const int32 pj = j + QPad;
+		const FHydroCell* const C = Tile->Cells.GetData();
+
+		auto SubmitInside = [&Q](const FExoHydroSample& S, uint8 BedMat)
+		{
+			if (!Q.bInside || S.DepthCm > Q.Sample.DepthCm + 1.0e-4f)
+			{
+				Q.bInside = true;
+				Q.Sample = S;
+				Q.BedMaterial = BedMat;
+				Q.NearSurfaceZ = S.SurfaceZcm;
+				Q.NearLatDist = 0.0f;
+				Q.bHasNear = true;
+			}
+		};
+		auto SubmitNear = [&Q](float Surface, float Lat)
+		{
+			if (Lat <= InfCm && (!Q.bHasNear || Lat < Q.NearLatDist - 1.0e-4f))
+			{
+				Q.bHasNear = true;
+				Q.NearSurfaceZ = Surface;
+				Q.NearLatDist = Lat;
+			}
+		};
+		auto SubmitCarve = [&Q](float T, float InvSlope, float Lat, float SurfaceZ, bool bInsideFp, uint8 BedMat, uint8 BankMat)
+		{
+			if (!Q.bHasCarve || T < Q.CarveT)
+			{
+				Q.bHasCarve = true;
+				Q.CarveT = T;
+				Q.CarveInvSlope = InvSlope;
+				Q.CarveLat = Lat;
+				Q.CarveSurfaceZ = SurfaceZ;
+				Q.bCarveInside = bInsideFp;
+				Q.CarveBedMat = BedMat;
+				Q.CarveBankMat = BankMat;
+			}
+		};
+
+		// ---- lakes: bilinear depth field over the 4 surrounding hydro cells
+		{
+			const FHydroCell& C00 = C[pi * SDim + pj];
+			const FHydroCell& C10 = C[(pi + 1) * SDim + pj];
+			const FHydroCell& C01 = C[pi * SDim + (pj + 1)];
+			const FHydroCell& C11 = C[(pi + 1) * SDim + (pj + 1)];
+			const float W00 = (1.0f - fu) * (1.0f - fv);
+			const float W10 = fu * (1.0f - fv);
+			const float W01 = (1.0f - fu) * fv;
+			const float W11 = fu * fv;
+			const uint8 LakeT = static_cast<uint8>(EExoWaterBody::Lake);
+			const float D00 = C00.Type == LakeT ? C00.LevelOrDepth : 0.0f;
+			const float D10 = C10.Type == LakeT ? C10.LevelOrDepth : 0.0f;
+			const float D01 = C01.Type == LakeT ? C01.LevelOrDepth : 0.0f;
+			const float D11 = C11.Type == LakeT ? C11.LevelOrDepth : 0.0f;
+			const float LevelW = (C00.Type == LakeT ? W00 : 0.0f) + (C10.Type == LakeT ? W10 : 0.0f)
+				+ (C01.Type == LakeT ? W01 : 0.0f) + (C11.Type == LakeT ? W11 : 0.0f);
+			if (LevelW > 1.0e-6f)
+			{
+				const float D = W00 * D00 + W10 * D10 + W01 * D01 + W11 * D11;
+				const float LevelSum = (C00.Type == LakeT ? W00 * C00.SurfaceZ : 0.0f) + (C10.Type == LakeT ? W10 * C10.SurfaceZ : 0.0f)
+					+ (C01.Type == LakeT ? W01 * C01.SurfaceZ : 0.0f) + (C11.Type == LakeT ? W11 * C11.SurfaceZ : 0.0f);
+				const float Level = LevelSum / LevelW;
+				const float GU = (1.0f - fv) * (D10 - D00) + fv * (D11 - D01);
+				const float GV = (1.0f - fu) * (D01 - D00) + fu * (D11 - D10);
+				const float Grad = FMath::Sqrt(GU * GU + GV * GV) * (1.0f / HCellCm);
+				const FHydroCell* Dom = nullptr;
+				float DomW = -1.0f;
+				if (C00.Type == LakeT && W00 > DomW) { Dom = &C00; DomW = W00; }
+				if (C10.Type == LakeT && W10 > DomW) { Dom = &C10; DomW = W10; }
+				if (C01.Type == LakeT && W01 > DomW) { Dom = &C01; DomW = W01; }
+				if (C11.Type == LakeT && W11 > DomW) { Dom = &C11; DomW = W11; }
+				if (Dom)
+				{
+					if (D >= LakeShoreCutCm)
+					{
+						// Shore toe: depth starts at 0 with zero slope (smooth waterline) and ramps to the
+						// natural basin depth + LakeBedOffsetCm shaved off the basin floor.
+						const float E = D - LakeShoreCutCm;
+						const float S1 = SmoothStepF(0.0f, LakeShoreNaturalRampCm, E);
+						const float S2 = SmoothStepF(0.0f, LakeShaveRampCm, E);
+						// derivatives of the smoothsteps
+						const float T1 = FMath::Clamp(E / LakeShoreNaturalRampCm, 0.0f, 1.0f);
+						const float T2 = FMath::Clamp(E / LakeShaveRampCm, 0.0f, 1.0f);
+						const float D1 = (T1 > 0.0f && T1 < 1.0f) ? (6.0f * T1 * (1.0f - T1) / LakeShoreNaturalRampCm) : 0.0f;
+						const float D2 = (T2 > 0.0f && T2 < 1.0f) ? (6.0f * T2 * (1.0f - T2) / LakeShaveRampCm) : 0.0f;
+						float Depth = D * S1 + LakeBedOffsetCm * S2;
+						const float DDepthDe = S1 + D * D1 + LakeBedOffsetCm * D2;
+						Depth = FMath::Max(Depth, 0.05f);
+						const float Bed = Level - Depth;
+						const float GG = Grad * DDepthDe;
+						const float InvS = 1.0f / FMath::Sqrt(1.0f + GG * GG);
+						// submerged shallow ring = Sand (smooth depth contour), deeper bed = Soil; the very margin stays Soil
+						const uint8 Mat = static_cast<uint8>((Depth > ExoHydrology::CarveBedMinDepthCm && Depth < LakeSandDepthCm) ? EExoMaterial::Sand : EExoMaterial::Soil);
+						FExoHydroSample S;
+						S.Type = EExoWaterBody::Lake;
+						S.SurfaceZcm = Level;
+						S.BedZcm = Bed;
+						S.DepthCm = Depth;
+						S.FlowDir = FVector2D(1.0, 0.0);
+						S.FlowSpeedCmS = 0.0f;
+						S.RegionId = Dom->RegionId;
+						SubmitInside(S, Mat);
+						SubmitCarve(Bed, InvS, 0.0f, Level, true, Mat, static_cast<uint8>(EExoMaterial::Soil));
+					}
+					else if (D > 0.0f)
+					{
+						const float G = FMath::Max(Grad, 1.0e-4f);
+						const float Lat = (LakeShoreCutCm - D) / G;
+						if (Lat <= InfCm)
+						{
+							SubmitNear(Level, Lat);
+							SubmitCarve(Level + BankRise * Lat, InvBankSlope, Lat, Level, false, static_cast<uint8>(EExoMaterial::Sand), static_cast<uint8>(EExoMaterial::Soil));
+						}
+					}
+				}
+			}
+		}
+
+		// ---- rivers / streams / waterfalls: smooth bands around the smoothed centreline splines
+		constexpr float PiF = 3.14159265f;
+		for (int32 a = pi - 2; a <= pi + 2; ++a)
+		{
+			for (int32 b = pj - 2; b <= pj + 2; ++b)
+			{
+				const FHydroCell& Cell = C[a * SDim + b];
+				if (!IsFlowType(Cell.Type))
+				{
+					continue;
+				}
+				const float P0x = (static_cast<float>(a - QPad) + 0.5f) * HCellCm + Cell.OffX;
+				const float P0y = (static_cast<float>(b - QPad) + 0.5f) * HCellCm + Cell.OffY;
+				const uint8 BankMat = static_cast<uint8>(Cell.BedMaterial == static_cast<uint8>(EExoMaterial::Stone) ? EExoMaterial::Stone : EExoMaterial::Soil);
+
+				const int32 ra = a + (Cell.RecDir >= 0 ? DX8[Cell.RecDir] : 0);
+				const int32 rb = b + (Cell.RecDir >= 0 ? DY8[Cell.RecDir] : 0);
+				const bool bRecIn = Cell.RecDir >= 0 && ra >= 0 && rb >= 0 && ra < SDim && rb < SDim;
+				const FHydroCell* RecCell = bRecIn ? &C[ra * SDim + rb] : nullptr;
+				const bool bRecFlow = RecCell && IsFlowType(RecCell->Type);
+				const bool bRecLake = RecCell && RecCell->Type == static_cast<uint8>(EExoWaterBody::Lake);
+
+				if (bRecFlow || bRecLake)
+				{
+					const float P1x = (static_cast<float>(ra - QPad) + 0.5f) * HCellCm + (bRecFlow ? RecCell->OffX : 0.0f);
+					const float P1y = (static_cast<float>(rb - QPad) + 0.5f) * HCellCm + (bRecFlow ? RecCell->OffY : 0.0f);
+					const float Vx = P1x - P0x;
+					const float Vy = P1y - P0y;
+					const float L = FMath::Sqrt(Vx * Vx + Vy * Vy);
+					const float M0x = Cell.TanX * (0.5f * L);
+					const float M0y = Cell.TanY * (0.5f * L);
+					const float M1x = bRecFlow ? RecCell->TanX * (0.5f * L) : 0.0f;
+					const float M1y = bRecFlow ? RecCell->TanY * (0.5f * L) : 0.0f;
+
+					// Closest point on the cubic Hermite centreline (4 linear sub-segments; smooth enough at 2 m).
+					float BestDist2 = 1.0e30f;
+					float Tg = 0.0f;
+					float Ax, Ay;
+					HermitePoint(P0x, P0y, M0x, M0y, P1x, P1y, M1x, M1y, 0.0f, Ax, Ay);
+					for (int32 k = 0; k < 4; ++k)
+					{
+						float Bx, By;
+						HermitePoint(P0x, P0y, M0x, M0y, P1x, P1y, M1x, M1y, 0.25f * static_cast<float>(k + 1), Bx, By);
+						const float Sx = Bx - Ax;
+						const float Sy = By - Ay;
+						const float Len2 = FMath::Max(Sx * Sx + Sy * Sy, 1.0e-6f);
+						const float U = FMath::Clamp(((Qx - Ax) * Sx + (Qy - Ay) * Sy) / Len2, 0.0f, 1.0f);
+						const float Cx = Ax + Sx * U;
+						const float Cy = Ay + Sy * U;
+						const float Dx = Qx - Cx;
+						const float Dy = Qy - Cy;
+						const float Dist2 = Dx * Dx + Dy * Dy;
+						if (Dist2 < BestDist2)
+						{
+							BestDist2 = Dist2;
+							Tg = 0.25f * (static_cast<float>(k) + U);
+						}
+						Ax = Bx;
+						Ay = By;
+					}
+					const float Dist = FMath::Sqrt(BestDist2);
+					const float Ts = Tg * Tg * (3.0f - 2.0f * Tg);
+					const float R = Cell.Radius + ((bRecFlow ? RecCell->Radius : 0.0f) - Cell.Radius) * Ts;
+					const float SAt = Cell.SurfaceZ + (RecCell->SurfaceZ - Cell.SurfaceZ) * Tg;
+					const float DAt = Cell.Depth + ((bRecFlow ? RecCell->Depth : 0.0f) - Cell.Depth) * Ts;
+					if (R > 1.0f && Dist <= R)
+					{
+						const float q = Dist / R;
+						const float U = 0.5f * (1.0f + FMath::Cos(PiF * q));
+						const float LocalDepth = DAt * U;
+						const float Bed = SAt - LocalDepth;
+						const float Grad = FMath::Abs(DAt * (PiF / (2.0f * R)) * FMath::Sin(PiF * q));
+						const float DirX = Cell.DirX + ((bRecFlow ? RecCell->DirX : Cell.DirX) - Cell.DirX) * Ts;
+						const float DirY = Cell.DirY + ((bRecFlow ? RecCell->DirY : Cell.DirY) - Cell.DirY) * Ts;
+						const float DLen = FMath::Sqrt(DirX * DirX + DirY * DirY);
+						const float Speed = Cell.Speed + ((bRecFlow ? RecCell->Speed : Cell.Speed) - Cell.Speed) * Ts;
+						FExoHydroSample S;
+						S.Type = static_cast<EExoWaterBody>(Cell.Type);
+						S.SurfaceZcm = SAt;
+						S.BedZcm = Bed;
+						S.DepthCm = LocalDepth;
+						S.FlowDir = DLen > 1.0e-5f ? FVector2D(DirX / DLen, DirY / DLen) : FVector2D(1.0, 0.0);
+						S.FlowSpeedCmS = Speed;
+						S.RegionId = Cell.RegionId;
+						SubmitInside(S, Cell.BedMaterial);
+						SubmitCarve(Bed, 1.0f / FMath::Sqrt(1.0f + Grad * Grad), 0.0f, SAt, true, Cell.BedMaterial, BankMat);
+					}
+					else
+					{
+						const float Lat = Dist - R;
+						if (Lat <= InfCm)
+						{
+							SubmitNear(SAt, Lat);
+							SubmitCarve(SAt + BankRise * Lat, InvBankSlope, Lat, SAt, false, Cell.BedMaterial, BankMat);
+						}
+					}
+				}
+				else
+				{
+					// Terminal pool: smooth disc of radius R around the smoothed cell centre centreline.
+					const float dx = Qx - P0x;
+					const float dy = Qy - P0y;
+					const float Dist = FMath::Sqrt(dx * dx + dy * dy);
+					const float R = Cell.Radius;
+					if (R > 1.0f && Dist <= R)
+					{
+						const float q = Dist / R;
+						const float U = 0.5f * (1.0f + FMath::Cos(PiF * q));
+						const float LocalDepth = Cell.Depth * U;
+						const float Bed = Cell.SurfaceZ - LocalDepth;
+						const float Grad = FMath::Abs(Cell.Depth * (PiF / (2.0f * R)) * FMath::Sin(PiF * q));
+						FExoHydroSample S;
+						S.Type = static_cast<EExoWaterBody>(Cell.Type);
+						S.SurfaceZcm = Cell.SurfaceZ;
+						S.BedZcm = Bed;
+						S.DepthCm = LocalDepth;
+						S.FlowDir = FVector2D(Cell.DirX, Cell.DirY);
+						S.FlowSpeedCmS = Cell.Speed;
+						S.RegionId = Cell.RegionId;
+						SubmitInside(S, Cell.BedMaterial);
+						SubmitCarve(Bed, 1.0f / FMath::Sqrt(1.0f + Grad * Grad), 0.0f, Cell.SurfaceZ, true, Cell.BedMaterial, BankMat);
+					}
+					else
+					{
+						const float Lat = Dist - R;
+						if (Lat <= InfCm)
+						{
+							SubmitNear(Cell.SurfaceZ, Lat);
+							SubmitCarve(Cell.SurfaceZ + BankRise * Lat, InvBankSlope, Lat, Cell.SurfaceZ, false, Cell.BedMaterial, BankMat);
+						}
+					}
+				}
+			}
+		}
+	}
+	FORCEINLINE float FringeWetness(float AboveSurfaceCm)
+	{
+		if (AboveSurfaceCm <= 0.0f)
+		{
+			return 1.0f;
+		}
+		if (AboveSurfaceCm >= CapillaryCm)
+		{
+			return 0.0f;
+		}
+		return 1.0f - SmoothStepF(0.0f, CapillaryCm, AboveSurfaceCm);
+	}
+}
+
+// ============================================================================
+// ExoHydrology public API
+// ============================================================================
+namespace ExoHydrology
+{
+	FExoHydroSample GetCellSample(uint32 WorldSeed, const FIntVector& Cell)
+	{
+		const float X = static_cast<float>(Cell.X) * 100.0f + 50.0f;
+		const float Y = static_cast<float>(Cell.Y) * 100.0f + 50.0f;
+		return SampleColumn(WorldSeed, X, Y);
+	}
+
+	bool IsBaselineWaterCell(uint32 WorldSeed, const FIntVector& Cell, FExoHydroSample* OutSample)
+	{
+		const FExoHydroSample S = GetCellSample(WorldSeed, Cell);
+		if (OutSample)
+		{
+			*OutSample = S;
+		}
+		if (S.Type == EExoWaterBody::None)
+		{
+			return false;
+		}
+		const float BottomZ = static_cast<float>(Cell.Z) * 100.0f;
+		return BottomZ < S.SurfaceZcm;
+	}
+
+	float GetBaselineFill(uint32 WorldSeed, const FIntVector& Cell, FExoHydroSample* OutSample)
+	{
+		const FExoHydroSample S = GetCellSample(WorldSeed, Cell);
+		if (OutSample)
+		{
+			*OutSample = S;
+		}
+		if (S.Type == EExoWaterBody::None)
+		{
+			return 0.0f;
+		}
+		const float BottomZ = static_cast<float>(Cell.Z) * 100.0f;
+		return FMath::Clamp((S.SurfaceZcm - BottomZ) / 100.0f, 0.0f, 1.0f);
+	}
+
+	float GetBaselineSurfaceZ(uint32 WorldSeed, float XCm, float YCm)
+	{
+		FColumnQuery Q;
+		EvaluateColumn(WorldSeed, XCm, YCm, Q);
+		return Q.bInside ? Q.Sample.SurfaceZcm : -1.0e9f;
+	}
+
+	FExoHydroSample SampleColumn(uint32 WorldSeed, float XCm, float YCm)
+	{
+		FColumnQuery Q;
+		EvaluateColumn(WorldSeed, XCm, YCm, Q);
+		return Q.bInside ? Q.Sample : FExoHydroSample();
+	}
+
+	float GetBaselineWetness(uint32 WorldSeed, float XCm, float YCm, float ZCm)
+	{
+		FColumnQuery Q;
+		EvaluateColumn(WorldSeed, XCm, YCm, Q);
+		if (!Q.bHasNear)
+		{
+			return 0.0f;
+		}
+		if (Q.bInside)
+		{
+			return FringeWetness(ZCm - Q.Sample.SurfaceZcm);
+		}
+		const float LatW = 1.0f - SmoothStepF(0.0f, WetnessLateralCm, Q.NearLatDist);
+		if (LatW <= 0.0f)
+		{
+			return 0.0f;
+		}
+		return LatW * FringeWetness(ZCm - Q.NearSurfaceZ);
+	}
+
+	float CarveSdfCm(const FExoWorldGenerator& World, uint32 WorldSeed, const FVector& WorldPosCm, float InSdfCm, uint8& InOutMaterial)
+	{
+		const float X = static_cast<float>(WorldPosCm.X);
+		const float Y = static_cast<float>(WorldPosCm.Y);
+		const float Natural = World.GetHeightCm(X, Y);
+		return ApplyCarveCm(WorldSeed, X, Y, static_cast<float>(WorldPosCm.Z), Natural, InSdfCm, InOutMaterial);
+	}
+
+	FString DescribeAlgorithm()
+	{
+		return FString::Printf(
+			TEXT("ExoHydrology: 256 m tiles, 8 m grid (32x32 core, %d-cell compute pad, %d-cell stored ring), 64-tile LRU + 512 m height blocks. ")
+			TEXT("Priority-Flood+eps (%.2f cm) + D8 + accumulation. Lake: fill > %.0f cm, area >= %d cells (%.0f m2), max depth %.0f cm, shore depth %.0f cm. ")
+			TEXT("Stream acc >= %.0f (width %.1f-%.1f m, depth %.0f-%.0f cm), River acc >= %.0f (width to %.1f m at acc %.0f, depth to %.0f cm), Waterfall drop >= %.0f cm/link at slope >= %.2f. ")
+			TEXT("Carve: smoothed spline centreline, cosine U bed, %.2f bank slope (%d-%d cm blend into natural terrain), bed/bank material shell %.0f cm."),
+			HPad * 2, QPad * 2, FloodEpsilonCm, LakeMinDepthCm, LakeMinCells, LakeMinCells * HCellAreaM2, LakeMaxDepthCm, LakeShoreCutCm,
+			StreamAcc, StreamWidthMinCm * 0.01f, StreamWidthMaxCm * 0.01f, StreamDepthMinCm, StreamDepthMaxCm,
+			RiverAcc, RiverWidthMaxCm * 0.01f, RiverAcc + RiverAccSat, RiverDepthMaxCm, WaterfallDropCm, WaterfallSlopeMin,
+			BankRise, static_cast<int32>(BankBlendStartCm), static_cast<int32>(BankBlendEndCm), CarveMaterialShellCm);
+	}
+	void CollectLakesInBox(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FDebugLake>& OutLakes)
+	{
+		OutLakes.Reset();
+		const double MinX = FMath::Min(BoxCm.Min.X, BoxCm.Max.X);
+		const double MaxX = FMath::Max(BoxCm.Min.X, BoxCm.Max.X);
+		const double MinY = FMath::Min(BoxCm.Min.Y, BoxCm.Max.Y);
+		const double MaxY = FMath::Max(BoxCm.Min.Y, BoxCm.Max.Y);
+		int32 TX0 = static_cast<int32>(std::floor(MinX / HTileCmD)) - 1;
+		int32 TX1 = static_cast<int32>(std::floor(MaxX / HTileCmD)) + 1;
+		int32 TY0 = static_cast<int32>(std::floor(MinY / HTileCmD)) - 1;
+		int32 TY1 = static_cast<int32>(std::floor(MaxY / HTileCmD)) + 1;
+		if (TX1 - TX0 > 24) { TX1 = TX0 + 24; }
+		if (TY1 - TY0 > 24) { TY1 = TY0 + 24; }
+		if (TX1 < TX0 || TY1 < TY0)
+		{
+			return;
+		}
+
+		TMap<int64, TSharedPtr<FHydroTile>> Tiles;
+		for (int32 ty = TY0; ty <= TY1; ++ty)
+		{
+			for (int32 tx = TX0; tx <= TX1; ++tx)
+			{
+				Tiles.Add(PackKey(tx, ty), GetTile(WorldSeed, tx, ty));
+			}
+		}
+		auto CellAt = [&Tiles, TX0, TX1, TY0, TY1](int32 GX, int32 GY) -> const FHydroCell*
+		{
+			const int32 tx = FloorDiv(GX, HCell);
+			const int32 ty = FloorDiv(GY, HCell);
+			if (tx < TX0 || tx > TX1 || ty < TY0 || ty > TY1)
+			{
+				return nullptr;
+			}
+			const TSharedPtr<FHydroTile>* Tile = Tiles.Find(PackKey(tx, ty));
+			if (!Tile || !Tile->IsValid())
+			{
+				return nullptr;
+			}
+			const int32 li = GX - tx * HCell;
+			const int32 lj = GY - ty * HCell;
+			return &(*Tile)->Cells[(li + QPad) * SDim + (lj + QPad)];
+		};
+
+		const uint8 LakeT = static_cast<uint8>(EExoWaterBody::Lake);
+		TSet<uint64> Visited;
+		TArray<FIntPoint> Stack;
+		struct FAcc
+		{
+			double SumX = 0.0;
+			double SumY = 0.0;
+			double SumLevel = 0.0;
+			double SumWeight = 0.0;
+			int32 Count = 0;
+		};
+		TArray<FDebugLake> Found;
+		for (int32 ty = TY0; ty <= TY1; ++ty)
+		{
+			for (int32 tx = TX0; tx <= TX1; ++tx)
+			{
+				const TSharedPtr<FHydroTile>& Tile = Tiles.FindChecked(PackKey(tx, ty));
+				for (int32 li = 0; li < HCell; ++li)
+				{
+					for (int32 lj = 0; lj < HCell; ++lj)
+					{
+						const FHydroCell& C = Tile->Cells[(li + QPad) * SDim + (lj + QPad)];
+						if (C.Type != LakeT)
+						{
+							continue;
+						}
+						const int32 GX = tx * HCell + li;
+						const int32 GY = ty * HCell + lj;
+						const uint64 Key = (static_cast<uint64>(static_cast<uint32>(GX)) << 32) | static_cast<uint64>(static_cast<uint32>(GY));
+						if (Visited.Contains(Key))
+						{
+							continue;
+						}
+						FAcc Acc;
+						Stack.Reset();
+						Visited.Add(Key);
+						Stack.Add(FIntPoint(GX, GY));
+						while (Stack.Num() > 0)
+						{
+							const FIntPoint P = Stack.Pop();
+							const FHydroCell* PC = CellAt(P.X, P.Y);
+							if (!PC)
+							{
+								continue;
+							}
+							const double W = static_cast<double>(FMath::Max(1.0f, PC->LevelOrDepth));
+							Acc.SumX += (static_cast<double>(P.X) + 0.5) * HCellCm * W;
+							Acc.SumY += (static_cast<double>(P.Y) + 0.5) * HCellCm * W;
+							Acc.SumWeight += W;
+							Acc.SumLevel += static_cast<double>(PC->SurfaceZ) * W;
+							++Acc.Count;
+							for (int32 k = 0; k < 8; ++k)
+							{
+								const int32 NX = P.X + DX8[k];
+								const int32 NY = P.Y + DY8[k];
+								const uint64 NKey = (static_cast<uint64>(static_cast<uint32>(NX)) << 32) | static_cast<uint64>(static_cast<uint32>(NY));
+								if (Visited.Contains(NKey))
+								{
+									continue;
+								}
+								const FHydroCell* NC = CellAt(NX, NY);
+								if (NC && NC->Type == LakeT)
+								{
+									Visited.Add(NKey);
+									Stack.Add(FIntPoint(NX, NY));
+								}
+							}
+						}
+						if (Acc.Count <= 0 || Acc.SumWeight <= 0.0)
+						{
+							continue;
+						}
+						const FVector2D Centre(Acc.SumX / Acc.SumWeight, Acc.SumY / Acc.SumWeight);
+						if (Centre.X >= MinX && Centre.X <= MaxX && Centre.Y >= MinY && Centre.Y <= MaxY)
+						{
+							FDebugLake Lake;
+							Lake.CenterCm = Centre;
+							Lake.RadiusCm = FMath::Sqrt(static_cast<float>(Acc.Count) * HCellAreaM2 / 3.14159265f) * 100.0f;
+							Lake.SurfaceZcm = static_cast<float>(Acc.SumLevel / Acc.SumWeight);
+							Found.Add(Lake);
+						}
+					}
+				}
+			}
+		}
+		Found.Sort([](const FDebugLake& A, const FDebugLake& B)
+		{
+			if (A.CenterCm.X != B.CenterCm.X) { return A.CenterCm.X < B.CenterCm.X; }
+			if (A.CenterCm.Y != B.CenterCm.Y) { return A.CenterCm.Y < B.CenterCm.Y; }
+			return A.SurfaceZcm < B.SurfaceZcm;
+		});
+		OutLakes = MoveTemp(Found);
+	}
+
+	// ------------------------------------------------------------------ internal helpers
+	void PrepareCarveColumn(uint32 WorldSeed, float XCm, float YCm, float NaturalHeightCm, FCarveColumn& Out)
+	{
+		Out = FCarveColumn();
+		FColumnQuery Q;
+		EvaluateColumn(WorldSeed, XCm, YCm, Q);
+		if (!Q.bHasCarve)
+		{
+			return;
+		}
+		float T = Q.CarveT;
+		if (!Q.bCarveInside)
+		{
+			// Bank cut: ease the gentle bank profile into the natural terrain over a limited width so
+			// steep hillsides are never cut into wide terraces and the cut fades out with zero step.
+			const float Lat = Q.CarveLat;
+			if (Lat >= BankBlendEndCm)
+			{
+				return;
+			}
+			const float W = 1.0f - SmoothStepF(BankBlendStartCm, BankBlendEndCm, Lat);
+			if (W <= 1.0e-3f)
+			{
+				return;
+			}
+			T = NaturalHeightCm + (T - NaturalHeightCm) * W;
+		}
+		// Subtractive carving only: a target at or above the natural ground cannot remove anything.
+		if (T >= NaturalHeightCm - 0.5f || T > NaturalHeightCm + CarveInactiveMarginCm)
+		{
+			return;
+		}
+		Out.bActive = true;
+		Out.TargetZcm = T;
+		Out.InvSlope = Q.CarveInvSlope;
+		Out.bUseBedMaterial = Q.bCarveInside && (Q.CarveSurfaceZ - T) > CarveBedMinDepthCm;
+		Out.BedMaterial = Q.CarveBedMat;
+		Out.BankMaterial = Q.CarveBankMat;
+		Out.bInsideFootprint = Q.bCarveInside;
+	}
+	float ApplyCarveCm(uint32 WorldSeed, float XCm, float YCm, float ZCm, float NaturalHeightCm, float InSdfCm, uint8& InOutMaterial)
+	{
+		FCarveColumn Col;
+		PrepareCarveColumn(WorldSeed, XCm, YCm, NaturalHeightCm, Col);
+		return ApplyCarveColumnCm(Col, ZCm, InSdfCm, InOutMaterial);
+	}
+
+	bool ChunkNeedsCarve(uint32 WorldSeed, float MinXCm, float MaxXCm, float MinYCm, float MaxYCm)
+	{
+		const int32 TX0 = static_cast<int32>(std::floor((static_cast<double>(MinXCm) - InfCm) / HTileCmD));
+		const int32 TX1 = static_cast<int32>(std::floor((static_cast<double>(MaxXCm) + InfCm) / HTileCmD));
+		const int32 TY0 = static_cast<int32>(std::floor((static_cast<double>(MinYCm) - InfCm) / HTileCmD));
+		const int32 TY1 = static_cast<int32>(std::floor((static_cast<double>(MaxYCm) + InfCm) / HTileCmD));
+		for (int32 ty = TY0; ty <= TY1; ++ty)
+		{
+			for (int32 tx = TX0; tx <= TX1; ++tx)
+			{
+				const TSharedPtr<FHydroTile> Tile = GetTile(WorldSeed, tx, ty);
+				if (!Tile.IsValid())
+				{
+					continue;
+				}
+				const double OX = static_cast<double>(tx) * HTileCmD;
+				const double OY = static_cast<double>(ty) * HTileCmD;
+				const double BMinX = static_cast<double>(MinXCm) - InfCm;
+				const double BMaxX = static_cast<double>(MaxXCm) + InfCm;
+				const double BMinY = static_cast<double>(MinYCm) - InfCm;
+				const double BMaxY = static_cast<double>(MaxYCm) + InfCm;
+				int32 A0 = static_cast<int32>(std::floor((BMinX - OX) / HCellCm)) + QPad;
+				int32 A1 = static_cast<int32>(std::floor((BMaxX - OX) / HCellCm)) + QPad;
+				int32 B0 = static_cast<int32>(std::floor((BMinY - OY) / HCellCm)) + QPad;
+				int32 B1 = static_cast<int32>(std::floor((BMaxY - OY) / HCellCm)) + QPad;
+				A0 = FMath::Max(A0, 0); A1 = FMath::Min(A1, SDim - 1);
+				B0 = FMath::Max(B0, 0); B1 = FMath::Min(B1, SDim - 1);
+				const FHydroCell* const C = Tile->Cells.GetData();
+				for (int32 a = A0; a <= A1; ++a)
+				{
+					for (int32 b = B0; b <= B1; ++b)
+					{
+						if (IsWaterType(C[a * SDim + b].Type))
+						{
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	// ------------------------------------------------------------------ diagnostics
+	void DebugGetTileStats(uint32 WorldSeed, int32 TileX, int32 TileY, FTileStats& OutStats)
+	{
+		OutStats = FTileStats();
+		const TSharedPtr<FHydroTile> Tile = GetTile(WorldSeed, TileX, TileY);
+		if (!Tile.IsValid())
+		{
+			return;
+		}
+		TMap<uint16, int32> LakeArea;
+		TSet<uint16> FlowRegions;
+		for (int32 li = 0; li < HCell; ++li)
+		{
+			for (int32 lj = 0; lj < HCell; ++lj)
+			{
+				const FHydroCell& C = Tile->Cells[(li + QPad) * SDim + (lj + QPad)];
+				++OutStats.CoreCells;
+				if (IsFlowType(C.Type))
+				{
+					FlowRegions.Add(C.RegionId);
+				}
+				switch (C.Type)
+				{
+				case static_cast<uint8>(EExoWaterBody::Stream): ++OutStats.StreamCells; break;
+				case static_cast<uint8>(EExoWaterBody::River): ++OutStats.RiverCells; break;
+				case static_cast<uint8>(EExoWaterBody::Waterfall): ++OutStats.WaterfallCells; break;
+				case static_cast<uint8>(EExoWaterBody::Lake):
+					++OutStats.LakeCells;
+					OutStats.MaxLakeDepthCm = FMath::Max(OutStats.MaxLakeDepthCm, C.LevelOrDepth);
+					LakeArea.FindOrAdd(C.RegionId) += 1;
+					break;
+				default: break;
+				}
+			}
+		}
+		OutStats.LakeBodies = LakeArea.Num();
+		OutStats.FlowBodies = FlowRegions.Num();
+		for (const TPair<uint16, int32>& Pair : LakeArea)
+		{
+			OutStats.LakeBodyMaxArea = FMath::Max(OutStats.LakeBodyMaxArea, Pair.Value);
+		}
+	}
+
+	void DebugValidateTile(uint32 WorldSeed, int32 TileX, int32 TileY, FFlowValidation& Out)
+	{
+		Out = FFlowValidation();
+		const TSharedPtr<FHydroTile> Tile = GetTile(WorldSeed, TileX, TileY);
+		if (!Tile.IsValid())
+		{
+			return;
+		}
+		const TSharedPtr<FSeedState> SeedState = GetSeedState(WorldSeed);
+		const FExoWorldGenerator& Gen = *SeedState->Generator;
+		const FHydroCell* const C = Tile->Cells.GetData();
+		const uint8 LakeT = static_cast<uint8>(EExoWaterBody::Lake);
+		for (int32 li = 0; li < HCell; ++li)
+		{
+			for (int32 lj = 0; lj < HCell; ++lj)
+			{
+				const int32 a = li + QPad;
+				const int32 b = lj + QPad;
+				const int32 c = a * SDim + b;
+				const FHydroCell& Cell = C[c];
+				++Out.CoreCells;
+				if (!IsWaterType(Cell.Type))
+				{
+					continue;
+				}
+				++Out.WaterCells;
+				const float X = CellCentreX(TileX * HCell + li);
+				const float Y = CellCentreY(TileY * HCell + lj);
+				const float Ground = Gen.GetHeightCm(X, Y);
+				if (Cell.Type == LakeT)
+				{
+					++Out.LakeCellsChecked;
+					if (Cell.LevelOrDepth <= 0.0f)
+					{
+						++Out.BedAboveSurface;
+					}
+					for (int32 k = 0; k < 8; ++k)
+					{
+						const int32 na = a + DX8[k];
+						const int32 nb = b + DY8[k];
+						if (na < 0 || nb < 0 || na >= SDim || nb >= SDim)
+						{
+							continue;
+						}
+						const FHydroCell& N = C[na * SDim + nb];
+						if (N.Type == LakeT && N.RegionId == Cell.RegionId)
+						{
+							const float Step = FMath::Abs(N.SurfaceZ - Cell.SurfaceZ);
+							if (Step > FMath::Max(0.05f, FMath::Abs(Cell.SurfaceZ) * 1.0e-5f))
+							{
+								++Out.LakeLevelSteps;
+								Out.MaxLakeLevelStepCm = FMath::Max(Out.MaxLakeLevelStepCm, Step);
+							}
+						}
+					}
+					continue;
+				}
+				if (!IsFlowType(Cell.Type))
+				{
+					continue;
+				}
+				++Out.FlowCells;
+				if (Cell.Depth <= 0.0f || Cell.Radius <= 0.0f)
+				{
+					++Out.BedAboveSurface;
+				}
+				if (Cell.SurfaceZ > Ground - 1.0f)
+				{
+					++Out.FreeboardViolations;
+					Out.MaxFreeboardOverCm = FMath::Max(Out.MaxFreeboardOverCm, Cell.SurfaceZ - Ground);
+				}
+				if (Cell.RecDir >= 0)
+				{
+					const int32 ra = a + DX8[Cell.RecDir];
+					const int32 rb = b + DY8[Cell.RecDir];
+					if (ra >= 0 && rb >= 0 && ra < SDim && rb < SDim)
+					{
+						const FHydroCell& R = C[ra * SDim + rb];
+						if (IsWaterType(R.Type))
+						{
+							++Out.CheckedLinks;
+							if (Cell.SurfaceZ < R.SurfaceZ - 1.0e-3f)
+							{
+								++Out.UphillLinks;
+								Out.MaxUphillCm = FMath::Max(Out.MaxUphillCm, R.SurfaceZ - Cell.SurfaceZ);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

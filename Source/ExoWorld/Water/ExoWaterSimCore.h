@@ -1,0 +1,1917 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+// ============================================================================
+// ExoWaterSimCore.h  -  Stage 3 water engine, pure C++ core (no Unreal headers).
+//
+// This header contains the complete sparse volumetric water simulation used by
+// UExoWaterSubsystem (ExoWaterSimulation.cpp) and by the offline harness
+// (Tools/WaterHarness/WaterHarness.cpp). Keeping the algorithm free of Unreal
+// types makes it directly testable: the harness links ONLY this header.
+//
+// Model
+// -----
+//  * 1 m cube cells on the integer-metre lattice, Z up, cm units.
+//  * A water cell stores a volume in cm^3 (0..1e6), which is equivalent to a
+//    free-surface head  H = OriginZ + Volume / 10000  (cm).  fill = Vol / 1e6.
+//  * The world is split into 32 m chunk columns. Only chunk columns around the
+//    focus are "active". An active column is a dense grid of cells
+//    (32 x 32 x Layers, Layers = vertical range around the column terrain
+//    height), stored sparsely per cell in a pooled array.
+//  * Only "fluent" cells are simulated: water cells (Volume > 0) and frontier
+//    cells (air neighbours of water, plus border air cells facing a baseline
+//    reservoir). Fluent cells are kept in a key-sorted vector so the edge sweep
+//    order is deterministic.
+//  * Conservative pair-wise (Gauss-Seidel) flux on +X,+Y,+Z edges:
+//        dh   = H(A) - H(B)
+//        dv   = clamp(beta * A_cell * |dh|, 0, min(VolDonor, FreeReceiver, Cap))
+//        beta = Relaxation * Rate * dt   (clamped for stability)
+//    Horizontal: RateH = 3.5 /s (beta ~ 0.19 at defaults) - stable for 3D GS.
+//    Vertical:   RateV = 7.0 /s (beta ~ 0.385) - gravity driven, only downward
+//                is possible with a per-cell free surface.
+//    Boundary:   RateB = 3.6 /s (beta ~ 0.20) - fixed-head reservoir exchange.
+//  * Cells outside the active grid are either walls (no baseline water) or
+//    fixed-head reservoirs at their baseline hydrology surface (baseline water).
+//  * A column sleeps after SleepQuietSteps steps with < 10 cm^3 of movement;
+//    sleeping columns are skipped except for edges touching an awake column.
+//  * Mass ledger (double): Error = Initial + Inflow - Outflow - Current.
+//    Every transfer moves volume in double precision so the error stays at
+//    floating-point round-off (~1e-9 cm^3).
+//
+// Complexity per Step: O(F) where F = number of fluent cells; each fluent cell
+// inspects at most 6 neighbours (3 dense-grid lookups + 3 boundary checks, the
+// boundary baseline lookups are cached per cell/direction).
+// ============================================================================
+
+namespace ExoWaterCore
+{
+	// Explicit std:: using-declarations: keeps the header independent of whether the toolchain
+	// also exposes the fixed-width integer types in the global namespace.
+	using std::int32_t;
+	using std::uint8_t;
+	using std::uint16_t;
+	using std::uint32_t;
+	using std::uint64_t;
+	using std::size_t;
+
+	// ------------------------------------------------------------------ constants
+	constexpr double CellSizeCm = 100.0;
+	constexpr double CellAreaCm2 = 10000.0;   // 100 cm x 100 cm
+	constexpr double CellVolumeCm3 = 1000000.0;
+	constexpr double VolumeEpsilonCm3 = 1.0;  // "changed" / trim epsilon (cm^3)
+	constexpr int32_t ChunkCells = 32;        // cells per 32 m chunk column edge
+	constexpr int32_t MaxLayersPerColumn = 64;
+
+	// Direction order used everywhere: 0:+X 1:-X 2:+Y 3:-Y 4:+Z 5:-Z.
+	// Edges are enumerated only along +X, +Y, +Z from the lower-key cell.
+	constexpr int32_t DirDX[6] = { 1, -1, 0, 0, 0, 0 };
+	constexpr int32_t DirDY[6] = { 0, 0, 1, -1, 0, 0 };
+	constexpr int32_t DirDZ[6] = { 0, 0, 0, 0, 1, -1 };
+
+	inline int32_t FloorDiv32(int32_t V)
+	{
+		return V >= 0 ? V / 32 : -(((-V) + 31) / 32);
+	}
+
+	// ------------------------------------------------------------------ keys
+	struct FCellKey
+	{
+		int32_t X = 0;
+		int32_t Y = 0;
+		int32_t Z = 0;
+		bool operator==(const FCellKey& O) const { return X == O.X && Y == O.Y && Z == O.Z; }
+		bool operator!=(const FCellKey& O) const { return !(*this == O); }
+		bool operator<(const FCellKey& O) const { return X != O.X ? X < O.X : (Y != O.Y ? Y < O.Y : Z < O.Z); }
+	};
+
+	struct FCellKeyHash
+	{
+		size_t operator()(const FCellKey& K) const
+		{
+			uint64_t H = static_cast<uint64_t>(static_cast<uint32_t>(K.X)) * 73856093ull
+				^ static_cast<uint64_t>(static_cast<uint32_t>(K.Y)) * 19349663ull
+				^ static_cast<uint64_t>(static_cast<uint32_t>(K.Z)) * 83492791ull;
+			H ^= H >> 33;
+			H *= 0xff51afd7ed558ccdull;
+			H ^= H >> 33;
+			H *= 0xc4ceb9fe1a85ec53ull;
+			H ^= H >> 33;
+			return static_cast<size_t>(H);
+		}
+	};
+
+	// Chunk coordinates reuse the cell key (X,Y,Z in 32 m chunks).
+	using FChunkKey = FCellKey;
+
+	inline FChunkKey ChunkOf(const FCellKey& K)
+	{
+		return FChunkKey{ FloorDiv32(K.X), FloorDiv32(K.Y), FloorDiv32(K.Z) };
+	}
+
+	inline FCellKey MakeCellKey(int32_t X, int32_t Y, int32_t Z)
+	{
+		return FCellKey{ X, Y, Z };
+	}
+
+	inline double CellBottomZ(int32_t CellZ)
+	{
+		return static_cast<double>(CellZ) * CellSizeCm;
+	}
+
+	// ------------------------------------------------------------------ tuning
+	struct FTuning
+	{
+		// --- driven by FExoWaterSimSettings in the Unreal adapter
+		double Dt = 0.10;                       // fixed step seconds
+		double Relaxation = 0.55;               // under-relaxation 0..1
+		double HeadEpsilonCm = 0.05;            // dead-band on |dh|
+		double MinFillToKeep = 0.0005;          // effective trim threshold = min(MinFillToKeep*1e6, 1 cm^3)
+		double VelocitySmoothing = 0.35;        // 0..1, larger = faster response
+		double MaxFlowSpeedCmS = 600.0;
+		bool bGravity = true;
+
+		// --- conductances (s^-1 = cm/s per cm of head).
+		// Stability of the pair-wise Gauss-Seidel sweep requires
+		// beta = Relaxation * Rate * Dt < 0.5 (1D pair); for the 6-neighbour 3D
+		// sweep we clamp to the BetaMax values below (chosen with ~25% margin).
+		double RateHorizontal = 3.5;            // beta_h = 0.1925 at defaults
+		double RateVertical = 7.0;              // beta_v = 0.385
+		double RateBoundary = 3.6;              // beta_b = 0.198
+		double BetaMaxH = 0.22;
+		double BetaMaxV = 0.42;
+		double BetaMaxB = 0.35;
+
+		// --- per-edge transfer caps as fraction of one cell volume per step
+		double MaxHorizontalTransferFrac = 0.5;
+		double MaxVerticalTransferFrac = 1.0;
+		double MaxBoundaryTransferFrac = 0.5;
+
+		// --- waterfall classification
+		double WaterfallMinFluxCm3 = 0.02 * CellVolumeCm3; // per-step vertical transfer counted as "significant"
+		double WaterfallLateralHeadCm = 80.0;              // lateral spill head drop into an empty cell
+
+		// --- sleeping
+		int32_t SleepQuietSteps = 6;
+		double SleepChangeThresholdCm3 = 10.0;
+
+		// --- dirtiness / events
+		double DeltaEpsilonCm3 = 1.0;            // |Vol - baseline| above this is a delta record
+		double DeltaSyncStepCm3 = 250.0;         // throttled DeltaVolumes writes during motion
+		double RenderDeltaThresholdCm3 = 0.5;    // net per-step change that marks a render chunk dirty
+		double EventCellThresholdCm3 = 20000.0;  // 0.02 m^3: cell delta events threshold
+	};
+
+	// ------------------------------------------------------------------ host interface
+	// Terrain + baseline hydrology for one cell as seen by the simulation.
+	struct FCellTerrain
+	{
+		bool bLoaded = false;          // false: chunk not loaded -> treated as solid ("provisional")
+		bool bSolid = true;
+		double BaselineVolCm3 = 0.0;   // baseline hydrology fill * 1e6 (0 outside water bodies)
+		uint8_t BodyType = 0;          // EExoWaterBody
+		uint16_t RegionId = 0;
+	};
+
+	class IWaterHost
+	{
+	public:
+		virtual ~IWaterHost() {}
+		/** Chunk load state + solidity + baseline hydrology for one cell. */
+		virtual FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const = 0;
+		/** Baseline hydrology volume only (boundary reservoirs); no chunk lookups. */
+		virtual double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const = 0;
+		/** Terrain surface height (cm) at a world XY, used for the vertical range of a column. */
+		virtual double QueryTerrainHeightCm(double XCm, double YCm) const = 0;
+	};
+
+	// ------------------------------------------------------------------ ledger
+	struct FLedger
+	{
+		double InitialVolumeCm3 = 0.0;
+		double InflowCm3 = 0.0;
+		double OutflowCm3 = 0.0;
+		double BoundaryInflowCm3 = 0.0;
+		double BoundaryOutflowCm3 = 0.0;
+		double DebugInjectedCm3 = 0.0;
+		double DebugRemovedCm3 = 0.0;
+		double CurrentVolumeCm3 = 0.0;
+		double GetError() const { return InitialVolumeCm3 + InflowCm3 - OutflowCm3 - CurrentVolumeCm3; }
+	};
+
+	// ------------------------------------------------------------------ cell / column
+	enum : uint16_t
+	{
+		CF_Solid = 1u << 0,        // terrain solid (or unloaded chunk)
+		CF_Barrier = 1u << 1,      // barrier/dam cell: blocks flow, holds no water
+		CF_Provisional = 1u << 2,  // solid only because the chunk was not loaded
+		CF_Waterfall = 1u << 3,    // committed waterfall flag (renderer)
+		CF_WaterfallNext = 1u << 4,// scratch flag computed during the step
+		CF_Fluent = 1u << 5,       // member of the fluent working set
+		CF_DeltaStored = 1u << 6,  // DeltaVolumes currently holds an entry for this cell
+		CF_Changed = 1u << 7        // volume changed this step (scratch)
+	};
+
+	// One active cell. Only Volume is double (mass conservation); the rest is single precision.
+	struct FCell
+	{
+		FCellKey Key;
+		double Volume = 0.0;            // cm^3, 0..1e6
+		float BaseVol = 0.0f;           // baseline hydrology volume (cm^3)
+		float SyncedDeltaVol = 0.0f;    // last volume written to DeltaVolumes
+		float StepStartVol = 0.0f;      // volume at the start of the current step (render dirtiness)
+		float AbsFlux = 0.0f;           // sum of |dv| touching the cell this step
+		float OutFlux[3] = { 0.0f, 0.0f, 0.0f }; // signed outgoing volume this step (+X,+Y,+Z)
+		float Vel[3] = { 0.0f, 0.0f, 0.0f };     // smoothed velocity (cm/s)
+		float BoundBase[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f }; // cached baseline vol of neighbour in dir d
+		int32_t Column = -1;
+		uint16_t Flags = 0;
+		uint8_t BodyType = 0;
+		uint16_t RegionId = 0;
+		uint8_t bAlive = 0;
+	};
+
+	struct FColumn
+	{
+		int32_t CX = 0;
+		int32_t CY = 0;
+		int32_t ZMin = 0;
+		int32_t ZMax = -1;
+		int32_t Layers = 0;
+		// 1024 * Layers entries: cell index >= 0, -1 = empty/unloaded, -2 = chunk unloaded
+		std::vector<int32_t> Grid;
+		bool bValid = false;
+		bool bSleeping = false;
+		bool bHasAwakeNeighbour = false; // scratch: some 4-neighbour XY column is awake this step
+		int32_t QuietSteps = 0;
+		double StepChange = 0.0;
+	};
+
+	// Column water query result.
+	struct FColumnWater
+	{
+		bool bActiveColumn = false;
+		bool bHasWater = false;
+		double SurfaceZ = 0.0;   // free surface elevation (cm)
+		double BedZ = 0.0;       // bottom of the lowest contiguous water cell (cm)
+		int32_t SurfaceCell = -1;
+		int32_t BottomCell = -1;
+		int32_t ColIdx = -1;
+	};
+
+	struct FFluentEntry
+	{
+		FCellKey Key;
+		int32_t Cell = -1;
+	};
+
+	// ========================================================================
+	// FSimulation
+	// ========================================================================
+	class FSimulation
+	{
+	public:
+		// ---------------- public state (read by the Unreal adapter) ----------------
+		const IWaterHost* Host = nullptr;
+		FTuning Tuning;
+		FLedger Ledger;
+
+		int32_t VerticalAboveCm = 200;
+		int32_t VerticalBelowCm = 800;
+
+		std::vector<FCell> Cells;
+		std::vector<int32_t> FreeCells;
+		std::vector<FColumn> Columns;
+		std::vector<int32_t> FreeColumns;
+		std::unordered_map<FCellKey, int32_t, FCellKeyHash> ColumnMap;
+		std::vector<FCellKey> PendingColumns;
+
+		std::vector<FFluentEntry> Fluent;
+		std::unordered_set<FCellKey, FCellKeyHash> FluentSet;
+		std::vector<FCellKey> PendingFluent;
+
+		// Persistent-style state for the adapter.
+		std::unordered_map<FCellKey, double, FCellKeyHash> DeltaVolumes;      // abs volume overrides vs baseline
+		std::unordered_map<FCellKey, uint8_t, FCellKeyHash> Barriers;         // barrier kind per cell
+		std::unordered_set<FChunkKey, FCellKeyHash> DirtyRenderChunks;        // 32 m chunk coords (3D)
+		std::unordered_set<FChunkKey, FCellKeyHash> DirtyDeltaChunks;         // chunks whose saved delta changed
+		std::unordered_set<FCellKey, FCellKeyHash> PendingEventCells;         // cells touched since last event flush
+
+		uint64_t StepCount = 0;
+		uint64_t MutationCounter = 0;
+
+		// ---------------- lifecycle ----------------
+		void Reset()
+		{
+			Cells.clear(); FreeCells.clear();
+			Columns.clear(); FreeColumns.clear();
+			ColumnMap.clear(); PendingColumns.clear();
+			Fluent.clear(); FluentSet.clear(); PendingFluent.clear();
+			DeltaVolumes.clear(); Barriers.clear();
+			DirtyRenderChunks.clear(); DirtyDeltaChunks.clear(); PendingEventCells.clear();
+			Ledger = FLedger();
+			StepCount = 0;
+			MutationCounter = 0;
+		}
+
+		void SetVerticalRange(int32_t InAboveCm, int32_t InBelowCm)
+		{
+			VerticalAboveCm = std::max(-3200, InAboveCm);
+			VerticalBelowCm = std::max(0, InBelowCm);
+		}
+
+		// ---------------- region management ----------------
+		int32_t GetPendingColumnCount() const { return static_cast<int32_t>(PendingColumns.size()); }
+		int32_t GetActiveColumnCount() const { return static_cast<int32_t>(ColumnMap.size()); }
+
+		/**
+		 * Recomputes the desired active chunk columns around (FocusChunkX, FocusChunkY):
+		 * columns outside the radius are deactivated immediately (deltas are preserved),
+		 * missing columns are appended to PendingColumns (activated by FlushPendingActivations).
+		 */
+		void UpdateActiveRegions(int32_t FocusChunkX, int32_t FocusChunkY, int32_t RadiusChunks)
+		{
+			RadiusChunks = std::clamp(RadiusChunks, 0, 6);
+			std::vector<int32_t> ToDeactivate;
+			for (const auto& KV : ColumnMap)
+			{
+				if (std::abs(KV.first.X - FocusChunkX) > RadiusChunks || std::abs(KV.first.Y - FocusChunkY) > RadiusChunks)
+				{
+					ToDeactivate.push_back(KV.second);
+				}
+			}
+			std::sort(ToDeactivate.begin(), ToDeactivate.end());
+			for (int32_t ColIdx : ToDeactivate)
+			{
+				DeactivateColumn(ColIdx);
+			}
+			PendingColumns.erase(std::remove_if(PendingColumns.begin(), PendingColumns.end(), [&](const FCellKey& K)
+			{
+				return std::abs(K.X - FocusChunkX) > RadiusChunks || std::abs(K.Y - FocusChunkY) > RadiusChunks;
+			}), PendingColumns.end());
+			// Deterministic activation order: Y outer, X inner.
+			for (int32_t DY = -RadiusChunks; DY <= RadiusChunks; ++DY)
+			{
+				for (int32_t DX = -RadiusChunks; DX <= RadiusChunks; ++DX)
+				{
+					const FCellKey KC{ FocusChunkX + DX, FocusChunkY + DY, 0 };
+					if (ColumnMap.find(KC) != ColumnMap.end()) continue;
+					bool bPending = false;
+					for (const FCellKey& P : PendingColumns) { if (P.X == KC.X && P.Y == KC.Y) { bPending = true; break; } }
+					if (!bPending) PendingColumns.push_back(KC);
+				}
+			}
+			++MutationCounter;
+		}
+
+		void FlushPendingActivations(int32_t MaxColumns)
+		{
+			int32_t Done = 0;
+			while (!PendingColumns.empty() && Done < MaxColumns)
+			{
+				const FCellKey KC = PendingColumns.front();
+				PendingColumns.erase(PendingColumns.begin());
+				ActivateColumn(KC.X, KC.Y);
+				++Done;
+			}
+		}
+
+		void FlushAllPendingActivations() { FlushPendingActivations(std::numeric_limits<int32_t>::max()); }
+
+		/** Wakes every column (e.g. after SetGravityEnabled(true)); resets quiet counters. */
+		void WakeAllColumns()
+		{
+			for (int32_t i = 0; i < static_cast<int32_t>(Columns.size()); ++i)
+			{
+				if (!Columns[i].bValid) continue;
+				WakeColumn(i);
+				Columns[i].QuietSteps = 0;
+				Columns[i].StepChange = 0.0;
+			}
+			++MutationCounter;
+		}
+
+		void DeactivateAllColumns()
+		{
+			std::vector<int32_t> All;
+			All.reserve(ColumnMap.size());
+			for (const auto& KV : ColumnMap) All.push_back(KV.second);
+			std::sort(All.begin(), All.end());
+			for (int32_t ColIdx : All) DeactivateColumn(ColIdx);
+			PendingColumns.clear();
+			++MutationCounter;
+		}
+
+		/** True when nothing can move without an external wake (all materialised columns asleep, no pending fluent cells). */
+		bool IsIdle() const
+		{
+			if (!PendingFluent.empty()) return false;
+			for (const FColumn& Col : Columns)
+			{
+				if (Col.bValid && !Col.bSleeping) return false;
+			}
+			return true;
+		}
+
+		/** Total number of materialised cells (diagnostics / stats caching). */
+		int32_t NumAliveCells() const
+		{
+			int32_t N = 0;
+			for (const FCell& C : Cells) if (C.bAlive) ++N;
+			return N;
+		}
+
+		// ---------------- lookups ----------------
+		const FCell* FindCellPtr(int32_t X, int32_t Y, int32_t Z) const
+		{
+			const int32_t Idx = FindActiveCell(X, Y, Z);
+			return Idx >= 0 ? &Cells[Idx] : nullptr;
+		}
+
+		int32_t FindActiveCell(int32_t X, int32_t Y, int32_t Z) const
+		{
+			const auto It = ColumnMap.find(FCellKey{ FloorDiv32(X), FloorDiv32(Y), 0 });
+			if (It == ColumnMap.end()) return -1;
+			const FColumn& Col = Columns[It->second];
+			const int32_t Layer = Z - Col.ZMin;
+			if (Layer < 0 || Layer >= Col.Layers) return -1;
+			const int32_t Lx = X - Col.CX * ChunkCells;
+			const int32_t Ly = Y - Col.CY * ChunkCells;
+			const int32_t Slot = Col.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers + Layer];
+			return Slot >= 0 ? Slot : -1;
+		}
+
+		const FColumn* FindColumn(int32_t ChunkX, int32_t ChunkY) const
+		{
+			const auto It = ColumnMap.find(FCellKey{ ChunkX, ChunkY, 0 });
+			return It == ColumnMap.end() ? nullptr : &Columns[It->second];
+		}
+
+		static double EffectiveBase(const FCell& C)
+		{
+			return (C.Flags & (CF_Solid | CF_Barrier)) ? 0.0 : static_cast<double>(C.BaseVol);
+		}
+
+		/** Free-surface elevation (cm) of a column cell: cell bottom + volume / 10000. */
+		static double HeadOf(const FCell& C)
+		{
+			return CellBottomZ(C.Key.Z) + C.Volume / CellAreaCm2;
+		}
+
+		// ---------------- column water query ----------------
+		FColumnWater GetColumnWater(int32_t X, int32_t Y) const
+		{
+			FColumnWater R;
+			const auto It = ColumnMap.find(FCellKey{ FloorDiv32(X), FloorDiv32(Y), 0 });
+			if (It == ColumnMap.end()) return R;
+			const FColumn& Col = Columns[It->second];
+			R.bActiveColumn = true;
+			R.ColIdx = It->second;
+			const int32_t Lx = X - Col.CX * ChunkCells;
+			const int32_t Ly = Y - Col.CY * ChunkCells;
+			const size_t Base = (static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers;
+			int32_t Layer = Col.Layers - 1;
+			for (; Layer >= 0; --Layer)
+			{
+				const int32_t ci = Col.Grid[Base + Layer];
+				if (ci < 0) continue;
+				const FCell& C = Cells[ci];
+				if ((C.Flags & (CF_Solid | CF_Barrier)) == 0 && C.Volume > 0.0) break;
+			}
+			if (Layer < 0) return R;
+			const int32_t TopIdx = Col.Grid[Base + Layer];
+			const FCell& Top = Cells[TopIdx];
+			R.bHasWater = true;
+			R.SurfaceCell = TopIdx;
+			R.SurfaceZ = HeadOf(Top);
+			int32_t BotLayer = Layer;
+			while (BotLayer - 1 >= 0)
+			{
+				const int32_t ci = Col.Grid[Base + BotLayer - 1];
+				if (ci < 0) break;
+				const FCell& C = Cells[ci];
+				if ((C.Flags & (CF_Solid | CF_Barrier)) || C.Volume <= 0.0) break;
+				--BotLayer;
+			}
+			const int32_t BotIdx = Col.Grid[Base + BotLayer];
+			R.BottomCell = BotIdx;
+			R.BedZ = CellBottomZ(Cells[BotIdx].Key.Z);
+			if (R.BedZ > R.SurfaceZ) R.BedZ = R.SurfaceZ;
+			return R;
+		}
+
+		// ---------------- simulation step ----------------
+		void Step();
+
+		// ---------------- edits ----------------
+		double InjectWater(double Cx, double Cy, double Cz, double RadiusCm, double AmountCm3);
+		double DrainWater(double Cx, double Cy, double Cz, double RadiusCm);
+		int32_t AddBarriers(double Cx, double Cy, double Cz, double RadiusCm, uint8_t Kind, std::vector<FCellKey>& OutChanged);
+		int32_t RemoveBarriers(double Cx, double Cy, double Cz, double RadiusCm, std::vector<FCellKey>& OutChanged);
+		bool SetBarrierCell(const FCellKey& K, uint8_t Kind);
+		bool ClearBarrierCell(const FCellKey& K);
+
+		// ---------------- terrain coupling ----------------
+		void OnChunkReady(int32_t ChunkX, int32_t ChunkY, int32_t ChunkZ);
+		void ReevaluateCellKey(const FCellKey& K);
+		void TouchCellKey(const FCellKey& K);
+
+		// ---------------- deltas / persistence helpers ----------------
+		/**
+		 * Absolute volume override for a cell (persisted delta / confirmed WaterCellsDelta).
+		 * Updates DeltaVolumes immediately; updates the live cell when active.
+		 * Returns true when the stored state changed.
+		 */
+		bool ApplyDeltaCell(const FCellKey& K, double Vol, bool bMarkDeltaDirty);
+		/** Resets every cell of a 32 m chunk (any Z) to baseline (server-side / client resync). */
+		void ResetChunkToBaseline(const FChunkKey& Chunk);
+		/** Exact delta sync for a live cell (used at sleep, deactivation, edits). */
+		void SyncDeltaExact(int32_t Idx);
+		/** Counts active/water/waterfall cells and columns (O(cells)). */
+		void ComputeCounts(int32_t& OutActiveCells, int32_t& OutWaterCells, int32_t& OutWaterfalls, int32_t& OutSleepingColumns, int32_t& OutActiveColumns) const;
+
+	private:
+		// ---------------- cell pool ----------------
+		int32_t AllocCell()
+		{
+			int32_t Idx;
+			if (!FreeCells.empty())
+			{
+				Idx = FreeCells.back();
+				FreeCells.pop_back();
+				Cells[Idx] = FCell();
+			}
+			else
+			{
+				Idx = static_cast<int32_t>(Cells.size());
+				Cells.emplace_back();
+			}
+			Cells[Idx].bAlive = 1;
+			return Idx;
+		}
+
+		// ---------------- column activation ----------------
+		void ActivateColumn(int32_t CX, int32_t CY);
+		void DeactivateColumn(int32_t ColIdx);
+		void InitCellFresh(int32_t Idx);
+		void ReevaluateCell(int32_t Idx);
+
+		// ---------------- neighbour access ----------------
+		/** Finds a cell by absolute cell coords relative to OwnerCol (dense path when inside the same column). */
+		int32_t FindNeighbourCell(int32_t OwnerColIdx, int32_t X, int32_t Y, int32_t Z) const
+		{
+			const FColumn& ColA = Columns[OwnerColIdx];
+			const int32_t Lx = X - ColA.CX * ChunkCells;
+			const int32_t Ly = Y - ColA.CY * ChunkCells;
+			if (static_cast<uint32_t>(Lx) < static_cast<uint32_t>(ChunkCells) && static_cast<uint32_t>(Ly) < static_cast<uint32_t>(ChunkCells))
+			{
+				const int32_t Layer = Z - ColA.ZMin;
+				if (static_cast<uint32_t>(Layer) < static_cast<uint32_t>(ColA.Layers))
+				{
+					const int32_t Slot = ColA.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * ColA.Layers + Layer];
+					return Slot >= 0 ? Slot : -1;
+				}
+				return -1;
+			}
+			const int32_t CX = FloorDiv32(X);
+			const int32_t CY = FloorDiv32(Y);
+			const auto It = ColumnMap.find(FCellKey{ CX, CY, 0 });
+			if (It == ColumnMap.end()) return -1;
+			const FColumn& ColB = Columns[It->second];
+			const int32_t LayerB = Z - ColB.ZMin;
+			if (static_cast<uint32_t>(LayerB) >= static_cast<uint32_t>(ColB.Layers)) return -1;
+			const int32_t BX = X - ColB.CX * ChunkCells;
+			const int32_t BY = Y - ColB.CY * ChunkCells;
+			const int32_t Slot = ColB.Grid[(static_cast<size_t>(BY) * ChunkCells + BX) * ColB.Layers + LayerB];
+			return Slot >= 0 ? Slot : -1;
+		}
+
+		// ---------------- fluent set ----------------
+		bool IsValidEntry(const FFluentEntry& E) const
+		{
+			return E.Cell >= 0 && E.Cell < static_cast<int32_t>(Cells.size()) && Cells[E.Cell].bAlive != 0 && Cells[E.Cell].Key == E.Key;
+		}
+
+		void MarkFluentKey(const FCellKey& K, int32_t Idx)
+		{
+			FCell& C = Cells[Idx];
+			if (C.Flags & CF_Fluent) return;
+			C.Flags |= CF_Fluent;
+			FluentSet.insert(K);
+			PendingFluent.push_back(K);
+		}
+
+		void MarkFluent(int32_t Idx)
+		{
+			if (Idx < 0) return;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			MarkFluentKey(Cells[Idx].Key, Idx);
+		}
+
+		/** Marks an air cell and its six air neighbours (frontier) as fluent. */
+		void MarkFluentNeighbourhood(int32_t Idx)
+		{
+			if (Idx < 0) return;
+			const FCellKey K = Cells[Idx].Key;
+			const int32_t ColIdx = Cells[Idx].Column;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			MarkFluentKey(K, Idx);
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				const int32_t NX = K.X + DirDX[d];
+				const int32_t NY = K.Y + DirDY[d];
+				const int32_t NZ = K.Z + DirDZ[d];
+				const int32_t N = FindNeighbourCell(ColIdx, NX, NY, NZ);
+				if (N < 0) continue;
+				if (Cells[N].Flags & (CF_Solid | CF_Barrier)) continue;
+				MarkFluentKey(Cells[N].Key, N);
+			}
+		}
+
+		double GetNeighbourBaselineVolCached(int32_t Idx, int32_t Dir);
+		bool HasWaterNeighbourOrReservoir(int32_t Idx);
+		void ApplyPendingFluent();
+		void PruneFluent();
+		void WakeColumn(int32_t ColIdx);
+		void SleepColumn(int32_t ColIdx);
+
+		// ---------------- flux ----------------
+		void ProcessEdge(int32_t AIdx, int32_t BIdx, int32_t Dir, double BetaH, double BetaV);
+		void ProcessBoundary(int32_t AIdx, int32_t Dir, double BetaB);
+
+		// ---------------- bookkeeping ----------------
+		void MarkRenderChunk(const FCellKey& CellKey) { DirtyRenderChunks.insert(ChunkOf(CellKey)); }
+		void MarkDeltaChunk(const FCellKey& CellKey) { DirtyDeltaChunks.insert(ChunkOf(CellKey)); }
+		void BookExternalVolume(FCell& C, double DeltaCm3);
+		void AfterStepCellChanged(int32_t Idx);
+		void TouchEventsFor(const FCell& C);
+		void SetCellVolumeExternal(int32_t Idx, double NewVol);
+		/** Sphere (cell centres within RadiusCm) -> active air cells; sorted by key. */
+		void CollectAirCellsInSphere(double Cx, double Cy, double Cz, double RadiusCm, std::vector<int32_t>& Out) const;
+		/** Sphere (cell centres within RadiusCm) -> all active cells (incl. solid); sorted by key. */
+		void CollectAllCellsInSphere(double Cx, double Cy, double Cz, double RadiusCm, std::vector<int32_t>& Out) const;
+	};
+
+	// ========================================================================
+	// Implementation
+	// ========================================================================
+
+	// ---------------------------------------------------------------- fluent set
+	inline double FSimulation::GetNeighbourBaselineVolCached(int32_t Idx, int32_t Dir)
+	{
+		FCell& C = Cells[Idx];
+		if (C.BoundBase[Dir] < 0.0f)
+		{
+			const double V = Host->QueryBaselineVolCm3(C.Key.X + DirDX[Dir], C.Key.Y + DirDY[Dir], C.Key.Z + DirDZ[Dir]);
+			const double Clamped = std::clamp(V, 0.0, CellVolumeCm3);
+			C.BoundBase[Dir] = static_cast<float>(std::min(Clamped, static_cast<double>(std::numeric_limits<float>::max())));
+		}
+		return static_cast<double>(C.BoundBase[Dir]);
+	}
+
+	inline bool FSimulation::HasWaterNeighbourOrReservoir(int32_t Idx)
+	{
+		const FCellKey K = Cells[Idx].Key;
+		const int32_t ColIdx = Cells[Idx].Column;
+		for (int32_t d = 0; d < 6; ++d)
+		{
+			const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
+			if (N >= 0)
+			{
+				if (Cells[N].Volume > 0.0) return true;
+			}
+			else
+			{
+				if (GetNeighbourBaselineVolCached(Idx, d) > 0.0) return true;
+			}
+		}
+		return false;
+	}
+
+	inline void FSimulation::ApplyPendingFluent()
+	{
+		if (PendingFluent.empty()) return;
+		std::vector<FFluentEntry> Add;
+		Add.reserve(PendingFluent.size());
+		for (const FCellKey& K : PendingFluent)
+		{
+			const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+			if (ci >= 0 && (Cells[ci].Flags & CF_Fluent)) Add.push_back(FFluentEntry{ K, ci });
+		}
+		PendingFluent.clear();
+		if (Add.empty()) return;
+		std::sort(Add.begin(), Add.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key < B.Key; });
+		Add.erase(std::unique(Add.begin(), Add.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key == B.Key; }), Add.end());
+		std::vector<FFluentEntry> Merged;
+		Merged.reserve(Fluent.size() + Add.size());
+		size_t i = 0, j = 0;
+		while (i < Fluent.size() && j < Add.size())
+		{
+			if (Fluent[i].Key < Add[j].Key) Merged.push_back(Fluent[i++]);
+			else if (Add[j].Key < Fluent[i].Key) Merged.push_back(Add[j++]);
+			else { Merged.push_back(Add[j++]); ++i; }
+		}
+		while (i < Fluent.size()) Merged.push_back(Fluent[i++]);
+		while (j < Add.size()) Merged.push_back(Add[j++]);
+		Fluent.swap(Merged);
+	}
+
+	inline void FSimulation::PruneFluent()
+	{
+		if (Fluent.empty()) return;
+		std::vector<FFluentEntry> Kept;
+		Kept.reserve(Fluent.size());
+		bool bRemoved = false;
+		for (const FFluentEntry& E : Fluent)
+		{
+			bool bKeep = false;
+			if (IsValidEntry(E))
+			{
+				const FCell& C = Cells[E.Cell];
+				if (C.Flags & (CF_Solid | CF_Barrier)) bKeep = false;
+				else if (C.Volume > 0.0) bKeep = true;
+				else bKeep = HasWaterNeighbourOrReservoir(E.Cell);
+			}
+			if (bKeep)
+			{
+				Kept.push_back(E);
+			}
+			else
+			{
+				bRemoved = true;
+				if (E.Cell >= 0 && E.Cell < static_cast<int32_t>(Cells.size()) && Cells[E.Cell].bAlive != 0 && Cells[E.Cell].Key == E.Key)
+				{
+					Cells[E.Cell].Flags &= static_cast<uint16_t>(~CF_Fluent);
+				}
+				FluentSet.erase(E.Key);
+			}
+		}
+		if (bRemoved) Fluent.swap(Kept);
+	}
+
+	// ---------------------------------------------------------------- column lifecycle
+	inline void FSimulation::InitCellFresh(int32_t Idx)
+	{
+		FCell& C = Cells[Idx];
+		const FCellKey K = C.Key;
+		const FCellTerrain T = Host->QueryTerrain(K.X, K.Y, K.Z);
+		const bool bBarrier = Barriers.find(K) != Barriers.end();
+
+		C.Volume = 0.0;
+		C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
+		C.SyncedDeltaVol = 0.0f;
+		C.StepStartVol = 0.0f;
+		C.AbsFlux = 0.0f;
+		C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+		C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+		for (int32_t d = 0; d < 6; ++d) C.BoundBase[d] = -1.0f;
+		C.Flags = 0;
+		C.BodyType = 0;
+		C.RegionId = 0;
+		if (T.bSolid || !T.bLoaded)
+		{
+			C.Flags |= CF_Solid;
+			if (!T.bLoaded) C.Flags |= CF_Provisional;
+		}
+		else
+		{
+			C.BodyType = T.BodyType;
+			C.RegionId = T.RegionId;
+		}
+		if (bBarrier) C.Flags |= CF_Barrier;
+
+		if (C.Flags & (CF_Solid | CF_Barrier))
+		{
+			// Water cannot exist in solid / barrier cells: drop any stale override.
+			const auto It = DeltaVolumes.find(K);
+			if (It != DeltaVolumes.end())
+			{
+				DeltaVolumes.erase(It);
+				MarkDeltaChunk(K);
+			}
+			return;
+		}
+
+		double Vol = static_cast<double>(C.BaseVol);
+		const auto It = DeltaVolumes.find(K);
+		if (It != DeltaVolumes.end()) Vol = It->second;
+		Vol = std::clamp(Vol, 0.0, CellVolumeCm3);
+		C.Volume = Vol;
+		C.StepStartVol = static_cast<float>(Vol);
+		if (Vol > 0.0)
+		{
+			Ledger.CurrentVolumeCm3 += Vol;
+			Ledger.InitialVolumeCm3 += Vol;
+		}
+		const double Dev = Vol - static_cast<double>(C.BaseVol);
+		if (std::fabs(Dev) > Tuning.DeltaEpsilonCm3)
+		{
+			C.Flags |= CF_DeltaStored;
+			C.SyncedDeltaVol = static_cast<float>(Vol);
+			DeltaVolumes[K] = Vol;
+		}
+		else if (It != DeltaVolumes.end())
+		{
+			DeltaVolumes.erase(K);
+			MarkDeltaChunk(K);
+		}
+	}
+
+	inline void FSimulation::ReevaluateCell(int32_t Idx)
+	{
+		FCell& C = Cells[Idx];
+		const FCellKey K = C.Key;
+		const FCellTerrain T = Host->QueryTerrain(K.X, K.Y, K.Z);
+		if (!T.bLoaded)
+		{
+			// No terrain information (chunk unloaded): keep the cached state untouched.
+			return;
+		}
+		const bool bSolidNow = T.bSolid;
+		const bool bWasSolid = (C.Flags & CF_Solid) != 0;
+		const bool bBarrier = (C.Flags & CF_Barrier) != 0;
+		C.Flags &= static_cast<uint16_t>(~CF_Provisional);
+
+		if (bSolidNow && !bWasSolid)
+		{
+			// Terrain became solid (collapse / fill): water in the cell is displaced.
+			if (C.Volume > 0.0)
+			{
+				Ledger.CurrentVolumeCm3 -= C.Volume;
+				Ledger.OutflowCm3 += C.Volume;
+				C.Volume = 0.0;
+			}
+			C.Flags |= CF_Solid;
+			C.Flags &= static_cast<uint16_t>(~(CF_WaterfallNext));
+			if (C.Flags & CF_Waterfall) { C.Flags &= static_cast<uint16_t>(~CF_Waterfall); MarkRenderChunk(K); }
+			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			WakeColumn(C.Column);
+			SyncDeltaExact(Idx);
+			MarkRenderChunk(K);
+		}
+		else if (!bSolidNow && bWasSolid)
+		{
+			// Terrain became air (dig / chunk finally loaded): restore saved override or start dry.
+			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional));
+			C.BodyType = T.BodyType;
+			C.RegionId = T.RegionId;
+			C.Volume = 0.0;
+			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			const auto It = DeltaVolumes.find(K);
+			if (It != DeltaVolumes.end() && !bBarrier)
+			{
+				const double Vol = std::clamp(It->second, 0.0, CellVolumeCm3);
+				if (Vol > 0.0)
+				{
+					C.Volume = Vol;
+					C.StepStartVol = static_cast<float>(Vol);
+					Ledger.CurrentVolumeCm3 += Vol;
+					Ledger.InitialVolumeCm3 += Vol;
+				}
+			}
+			C.StepStartVol = static_cast<float>(C.Volume);
+			if (!bBarrier)
+			{
+				WakeColumn(C.Column);
+				MarkFluentNeighbourhood(Idx);
+			}
+			SyncDeltaExact(Idx);
+			MarkRenderChunk(K);
+		}
+		else if (!bSolidNow)
+		{
+			// air -> air: refresh hydrology body classification (baseline is pure, so usually unchanged).
+			C.BodyType = T.BodyType;
+			C.RegionId = T.RegionId;
+		}
+	}
+
+	inline void FSimulation::ActivateColumn(int32_t CX, int32_t CY)
+	{
+		const FCellKey KC{ CX, CY, 0 };
+		if (ColumnMap.find(KC) != ColumnMap.end()) return;
+
+		int32_t ColIdx;
+		if (!FreeColumns.empty())
+		{
+			ColIdx = FreeColumns.back();
+			FreeColumns.pop_back();
+		}
+		else
+		{
+			ColIdx = static_cast<int32_t>(Columns.size());
+			Columns.emplace_back();
+		}
+		{
+			FColumn& Col = Columns[ColIdx];
+			Col = FColumn();
+			Col.CX = CX;
+			Col.CY = CY;
+			Col.bValid = true;
+			const double CentreX = (static_cast<double>(CX) * ChunkCells + 16.0) * CellSizeCm;
+			const double CentreY = (static_cast<double>(CY) * ChunkCells + 16.0) * CellSizeCm;
+			const double H = Host->QueryTerrainHeightCm(CentreX, CentreY);
+			Col.ZMin = static_cast<int32_t>(std::floor((H - static_cast<double>(VerticalBelowCm)) / CellSizeCm));
+			int32_t ZMax = static_cast<int32_t>(std::floor((H + static_cast<double>(VerticalAboveCm)) / CellSizeCm));
+			if (ZMax < Col.ZMin) ZMax = Col.ZMin;
+			Col.Layers = std::min(ZMax - Col.ZMin + 1, MaxLayersPerColumn);
+			if (Col.Layers < 1) Col.Layers = 1;
+			Col.ZMax = Col.ZMin + Col.Layers - 1;
+			Col.Grid.assign(static_cast<size_t>(ChunkCells * ChunkCells) * Col.Layers, -1);
+			ColumnMap[KC] = ColIdx;
+		}
+		// Materialize cells.
+		{
+			FColumn& Col = Columns[ColIdx];
+			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
+			{
+				for (int32_t Lx = 0; Lx < ChunkCells; ++Lx)
+				{
+					for (int32_t L = 0; L < Col.Layers; ++L)
+					{
+						const int32_t ci = AllocCell();
+						Cells[ci].Key = FCellKey{ CX * ChunkCells + Lx, CY * ChunkCells + Ly, Col.ZMin + L };
+						Cells[ci].Column = ColIdx;
+						Col.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers + L] = ci;
+						InitCellFresh(ci);
+					}
+				}
+			}
+		}
+		// Build the initial fluent/frontier set.
+		{
+			const FColumn& Col = Columns[ColIdx];
+			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
+			{
+				for (int32_t Lx = 0; Lx < ChunkCells; ++Lx)
+				{
+					const bool bBorderXY = (Lx == 0 || Lx == ChunkCells - 1 || Ly == 0 || Ly == ChunkCells - 1);
+					for (int32_t L = 0; L < Col.Layers; ++L)
+					{
+						const int32_t ci = Col.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers + L];
+						if (ci < 0) continue;
+						const FCell& C = Cells[ci];
+						if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+						if (C.Volume > 0.0)
+						{
+							MarkFluentNeighbourhood(ci);
+						}
+						else if (bBorderXY || L == 0 || L == Col.Layers - 1)
+						{
+							// Border air cell may face a baseline reservoir outside the active grid.
+							if (HasWaterNeighbourOrReservoir(ci)) MarkFluentKey(C.Key, ci);
+						}
+					}
+				}
+			}
+		}
+		++MutationCounter;
+	}
+
+	inline void FSimulation::DeactivateColumn(int32_t ColIdx)
+	{
+		if (ColIdx < 0 || ColIdx >= static_cast<int32_t>(Columns.size())) return;
+		FColumn& Col = Columns[ColIdx];
+		if (!Col.bValid) return;
+
+		std::vector<FCellKey> RemovedFluent;
+		RemovedFluent.reserve(Fluent.size() / 2 + 16);
+		for (int32_t ci : Col.Grid)
+		{
+			if (ci < 0) continue;
+			FCell& C = Cells[ci];
+			if (C.Flags & CF_Fluent) RemovedFluent.push_back(C.Key);
+			if (!(C.Flags & (CF_Solid | CF_Barrier)))
+			{
+				SyncDeltaExact(ci);
+				if (C.Volume > 0.0)
+				{
+					Ledger.CurrentVolumeCm3 -= C.Volume;
+					Ledger.InitialVolumeCm3 -= C.Volume;
+					MarkRenderChunk(C.Key);
+				}
+			}
+			C.bAlive = 0;
+			C.Flags = 0;
+			FreeCells.push_back(ci);
+		}
+		if (!RemovedFluent.empty())
+		{
+			std::sort(RemovedFluent.begin(), RemovedFluent.end());
+			RemovedFluent.erase(std::unique(RemovedFluent.begin(), RemovedFluent.end()), RemovedFluent.end());
+			for (const FCellKey& K : RemovedFluent) FluentSet.erase(K);
+			if (!Fluent.empty())
+			{
+				std::vector<FFluentEntry> Kept;
+				Kept.reserve(Fluent.size());
+				for (const FFluentEntry& E : Fluent)
+				{
+					if (!std::binary_search(RemovedFluent.begin(), RemovedFluent.end(), E.Key)) Kept.push_back(E);
+				}
+				Fluent.swap(Kept);
+			}
+		}
+
+		const FCellKey KC{ Col.CX, Col.CY, 0 };
+		ColumnMap.erase(KC);
+		Col.bValid = false;
+		Col.bSleeping = false;
+		std::vector<int32_t>().swap(Col.Grid);
+		FreeColumns.push_back(ColIdx);
+
+		// Cells of neighbouring active columns that now face this (removed) column may have
+		// become frontier against a baseline reservoir: refresh the four shared borders.
+		for (int32_t d = 0; d < 6; ++d)
+		{
+			if (DirDZ[d] != 0) continue;
+			const auto It = ColumnMap.find(FCellKey{ Col.CX + DirDX[d], Col.CY + DirDY[d], 0 });
+			if (It == ColumnMap.end()) continue;
+			const int32_t NColIdx = It->second;
+			const FColumn& NCol = Columns[NColIdx];
+			// The border line of the neighbour adjacent to the removed column.
+			for (int32_t T = 0; T < ChunkCells; ++T)
+			{
+				const int32_t Lx = (DirDX[d] > 0) ? 0 : ((DirDX[d] < 0) ? ChunkCells - 1 : T);
+				const int32_t Ly = (DirDY[d] > 0) ? 0 : ((DirDY[d] < 0) ? ChunkCells - 1 : T);
+				for (int32_t L = 0; L < NCol.Layers; ++L)
+				{
+					const int32_t ci = NCol.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * NCol.Layers + L];
+					if (ci < 0) continue;
+					const FCell& C = Cells[ci];
+					if ((C.Flags & (CF_Solid | CF_Barrier)) || C.Volume > 0.0) continue;
+					if (C.Flags & CF_Fluent) continue;
+					if (HasWaterNeighbourOrReservoir(ci))
+					{
+						MarkFluentKey(C.Key, ci);
+						WakeColumn(NColIdx);
+					}
+				}
+			}
+		}
+		++MutationCounter;
+	}
+
+	// ---------------------------------------------------------------- sleep / wake
+	inline void FSimulation::WakeColumn(int32_t ColIdx)
+	{
+		FColumn& Col = Columns[ColIdx];
+		if (!Col.bSleeping) return;
+		Col.bSleeping = false;
+		Col.QuietSteps = 0;
+		Col.StepChange = 0.0;
+		for (int32_t ci : Col.Grid)
+		{
+			if (ci < 0) continue;
+			FCell& C = Cells[ci];
+			C.StepStartVol = static_cast<float>(C.Volume);
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
+		}
+	}
+
+	inline void FSimulation::SleepColumn(int32_t ColIdx)
+	{
+		FColumn& Col = Columns[ColIdx];
+		Col.bSleeping = true;
+		Col.QuietSteps = 0;
+		for (int32_t ci : Col.Grid)
+		{
+			if (ci < 0) continue;
+			FCell& C = Cells[ci];
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
+			if (C.Flags & CF_Waterfall)
+			{
+				C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
+				MarkRenderChunk(C.Key);
+			}
+			if (C.Vel[0] * C.Vel[0] + C.Vel[1] * C.Vel[1] + C.Vel[2] * C.Vel[2] < 400.0f)
+			{
+				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			}
+			if (!(C.Flags & (CF_Solid | CF_Barrier))) SyncDeltaExact(ci);
+		}
+	}
+
+	// ---------------------------------------------------------------- flux
+	inline void FSimulation::ProcessEdge(int32_t AIdx, int32_t BIdx, int32_t Dir, double BetaH, double BetaV)
+	{
+		if (AIdx == BIdx) return;
+		FCell& A = Cells[AIdx];
+		FCell& B = Cells[BIdx];
+		if ((A.Flags | B.Flags) & (CF_Solid | CF_Barrier)) return;
+		const bool bVertical = (DirDZ[Dir] != 0);
+		if (bVertical && !Tuning.bGravity) return;
+		const int32_t ColA = A.Column;
+		const int32_t ColB = B.Column;
+		if (Columns[ColA].bSleeping && Columns[ColB].bSleeping) return;
+
+		const double HeadA = HeadOf(A);
+		const double HeadB = HeadOf(B);
+		const double Dh = HeadA - HeadB;
+		if (std::fabs(Dh) < Tuning.HeadEpsilonCm) return;
+
+		const bool bAtoB = Dh > 0.0;
+		const int32_t DonorIdx = bAtoB ? AIdx : BIdx;
+		const int32_t RecvIdx = bAtoB ? BIdx : AIdx;
+		FCell& D = Cells[DonorIdx];
+		FCell& R = Cells[RecvIdx];
+		if (D.Volume <= 0.0) return;
+		if (R.Volume >= CellVolumeCm3) return;
+
+		const double Beta = bVertical ? BetaV : BetaH;
+		const double CapFrac = bVertical ? Tuning.MaxVerticalTransferFrac : Tuning.MaxHorizontalTransferFrac;
+		double Dv = Beta * CellAreaCm2 * std::fabs(Dh);
+		Dv = std::min(Dv, std::min(D.Volume, std::min(CellVolumeCm3 - R.Volume, CapFrac * CellVolumeCm3)));
+		if (Dv <= 0.0) return;
+
+		// Wake sleeping columns before mutating them (WakeColumn snapshots StepStartVol).
+		if (Columns[ColA].bSleeping) WakeColumn(ColA);
+		if (Columns[ColB].bSleeping) WakeColumn(ColB);
+
+		const bool bRecvWasEmpty = (R.Volume <= 0.0);
+		D.Volume -= Dv;
+		R.Volume += Dv;
+
+		const int32_t Axis = (DirDZ[Dir] != 0) ? 2 : ((DirDY[Dir] != 0) ? 1 : 0);
+		const double Sign = static_cast<double>(DirDX[Dir] + DirDY[Dir] + DirDZ[Dir]); // A -> B along the axis
+		D.OutFlux[Axis] += static_cast<float>((bAtoB ? Sign : -Sign) * Dv);
+		D.AbsFlux += static_cast<float>(Dv);
+		R.AbsFlux += static_cast<float>(Dv);
+		D.Flags |= CF_Changed;
+		R.Flags |= CF_Changed;
+		Columns[ColA].StepChange += Dv;
+		if (ColB != ColA) Columns[ColB].StepChange += Dv;
+
+		// A dry receiver becomes water: its air neighbours become frontier cells.
+		if (bRecvWasEmpty || !(R.Flags & CF_Fluent)) MarkFluentNeighbourhood(RecvIdx);
+		if (R.BodyType == 0 && D.BodyType != 0)
+		{
+			R.BodyType = D.BodyType;
+			R.RegionId = D.RegionId;
+		}
+
+		// Waterfall classification (scratch flags committed at the end of the step).
+		if (Dv >= Tuning.WaterfallMinFluxCm3)
+		{
+			if (bVertical)
+			{
+				if (D.Key.Z > R.Key.Z)
+				{
+					// Downward transfer into R. Falling sheet when R still has room and the cell below R is air.
+					const int32_t BelowIdx = FindNeighbourCell(R.Column, R.Key.X, R.Key.Y, R.Key.Z - 1);
+					if (BelowIdx >= 0)
+					{
+						const FCell& Below = Cells[BelowIdx];
+						if (!(Below.Flags & (CF_Solid | CF_Barrier)) && Below.Volume < 0.5 * CellVolumeCm3 && R.Volume < 0.95 * CellVolumeCm3)
+						{
+							D.Flags |= CF_WaterfallNext;
+							R.Flags |= CF_WaterfallNext;
+						}
+					}
+				}
+			}
+			else if (std::fabs(Dh) > Tuning.WaterfallLateralHeadCm && R.Volume < 0.05 * CellVolumeCm3)
+			{
+				D.Flags |= CF_WaterfallNext;
+				R.Flags |= CF_WaterfallNext;
+			}
+		}
+	}
+
+	inline void FSimulation::ProcessBoundary(int32_t AIdx, int32_t Dir, double BetaB)
+	{
+		FCell& A = Cells[AIdx];
+		if (A.Flags & (CF_Solid | CF_Barrier)) return;
+		FColumn& ColA = Columns[A.Column];
+		if (ColA.bSleeping) return;
+		const bool bVertical = (DirDZ[Dir] != 0);
+		if (bVertical && !Tuning.bGravity) return;
+
+		// Outside the active grid: baseline water acts as a fixed-head reservoir, land is a wall.
+		const double ResVol = GetNeighbourBaselineVolCached(AIdx, Dir);
+		if (ResVol <= 0.0) return;
+
+		const int32_t NZ = A.Key.Z + DirDZ[Dir];
+		const double ResHead = CellBottomZ(NZ) + ResVol / CellAreaCm2;
+		const double HeadA = HeadOf(A);
+		const double Dh = ResHead - HeadA; // > 0: inflow into A
+		if (std::fabs(Dh) < Tuning.HeadEpsilonCm) return;
+
+		const int32_t Axis = bVertical ? 2 : ((DirDY[Dir] != 0) ? 1 : 0);
+		const double Sign = static_cast<double>(DirDX[Dir] + DirDY[Dir] + DirDZ[Dir]);
+
+		if (Dh > 0.0)
+		{
+			double Dv = BetaB * CellAreaCm2 * Dh;
+			Dv = std::min(Dv, std::min(CellVolumeCm3 - A.Volume, Tuning.MaxBoundaryTransferFrac * CellVolumeCm3));
+			if (Dv <= 0.0) return;
+			const double OldVol = A.Volume;
+			A.Volume += Dv;
+			A.AbsFlux += static_cast<float>(Dv);
+			A.Flags |= CF_Changed;
+			ColA.StepChange += Dv;
+			Ledger.BoundaryInflowCm3 += Dv;
+			Ledger.InflowCm3 += Dv;
+			Ledger.CurrentVolumeCm3 += Dv;
+			if (OldVol <= 0.0 || !(A.Flags & CF_Fluent)) MarkFluentNeighbourhood(AIdx);
+			if (!bVertical && Dh > Tuning.WaterfallLateralHeadCm && OldVol < 0.05 * CellVolumeCm3)
+			{
+				A.Flags |= CF_WaterfallNext;
+			}
+		}
+		else
+		{
+			double Dv = BetaB * CellAreaCm2 * (-Dh);
+			Dv = std::min(Dv, std::min(A.Volume, Tuning.MaxBoundaryTransferFrac * CellVolumeCm3));
+			if (Dv <= 0.0) return;
+			A.Volume -= Dv;
+			A.AbsFlux += static_cast<float>(Dv);
+			A.Flags |= CF_Changed;
+			ColA.StepChange += Dv;
+			A.OutFlux[Axis] += static_cast<float>(Sign * Dv);
+			Ledger.BoundaryOutflowCm3 += Dv;
+			Ledger.OutflowCm3 += Dv;
+			Ledger.CurrentVolumeCm3 -= Dv;
+		}
+	}
+
+	// ---------------------------------------------------------------- bookkeeping
+	inline void FSimulation::BookExternalVolume(FCell& C, double DeltaCm3)
+	{
+		if (DeltaCm3 == 0.0) return;
+		if (DeltaCm3 > 0.0)
+		{
+			Ledger.DebugInjectedCm3 += DeltaCm3;
+			Ledger.InflowCm3 += DeltaCm3;
+		}
+		else
+		{
+			Ledger.DebugRemovedCm3 += -DeltaCm3;
+			Ledger.OutflowCm3 += -DeltaCm3;
+		}
+		Ledger.CurrentVolumeCm3 += DeltaCm3;
+	}
+
+	inline void FSimulation::TouchEventsFor(const FCell& C)
+	{
+		// The adapter's flush decides whether the cell actually needs a WaterCellsDelta event
+		// (threshold vs baseline / vs last emitted value), including "returned to baseline" resets.
+		PendingEventCells.insert(C.Key);
+	}
+
+	inline void FSimulation::AfterStepCellChanged(int32_t Idx)
+	{
+		FCell& C = Cells[Idx];
+		const FCellKey K = C.Key;
+		const double EffBase = EffectiveBase(C);
+		const double Dev = C.Volume - EffBase;
+		const bool bStored = (C.Flags & CF_DeltaStored) != 0;
+		if (std::fabs(Dev) > Tuning.DeltaEpsilonCm3)
+		{
+			if (!bStored)
+			{
+				DeltaVolumes[K] = C.Volume;
+				C.SyncedDeltaVol = static_cast<float>(C.Volume);
+				C.Flags |= CF_DeltaStored;
+				MarkDeltaChunk(K);
+			}
+			else if (std::fabs(C.Volume - static_cast<double>(C.SyncedDeltaVol)) > Tuning.DeltaSyncStepCm3)
+			{
+				DeltaVolumes[K] = C.Volume;
+				C.SyncedDeltaVol = static_cast<float>(C.Volume);
+				MarkDeltaChunk(K);
+			}
+		}
+		else if (bStored)
+		{
+			DeltaVolumes.erase(K);
+			C.Flags &= static_cast<uint16_t>(~CF_DeltaStored);
+			MarkDeltaChunk(K);
+		}
+		// Every changed cell is offered to the event coalescer; the adapter filters by threshold
+		// and by the last value it sent (so cells returning to baseline are reset on clients too).
+		PendingEventCells.insert(K);
+		if (std::fabs(C.Volume - static_cast<double>(C.StepStartVol)) > Tuning.RenderDeltaThresholdCm3) MarkRenderChunk(K);
+	}
+
+	inline void FSimulation::SyncDeltaExact(int32_t Idx)
+	{
+		FCell& C = Cells[Idx];
+		const FCellKey K = C.Key;
+		const double EffBase = EffectiveBase(C);
+		const double Dev = C.Volume - EffBase;
+		const bool bStored = (C.Flags & CF_DeltaStored) != 0;
+		const auto It = DeltaVolumes.find(K);
+		if (std::fabs(Dev) > Tuning.DeltaEpsilonCm3)
+		{
+			const bool bChanged = (It == DeltaVolumes.end()) || (It->second != C.Volume);
+			if (bChanged)
+			{
+				DeltaVolumes[K] = C.Volume;
+				MarkDeltaChunk(K);
+			}
+			C.SyncedDeltaVol = static_cast<float>(C.Volume);
+			C.Flags |= CF_DeltaStored;
+		}
+		else if (bStored || It != DeltaVolumes.end())
+		{
+			if (It != DeltaVolumes.end())
+			{
+				DeltaVolumes.erase(It);
+				MarkDeltaChunk(K);
+			}
+			C.Flags &= static_cast<uint16_t>(~CF_DeltaStored);
+		}
+	}
+
+	inline void FSimulation::Step()
+	{
+		if (!Host) return;
+		ApplyPendingFluent();
+
+		const double Dt = std::max(1e-4, Tuning.Dt);
+		const double BetaH = std::clamp(Tuning.Relaxation * Tuning.RateHorizontal * Dt, 0.0, Tuning.BetaMaxH);
+		const double BetaV = std::clamp(Tuning.Relaxation * Tuning.RateVertical * Dt, 0.0, Tuning.BetaMaxV);
+		const double BetaB = std::clamp(Tuning.Relaxation * Tuning.RateBoundary * Dt, 0.0, Tuning.BetaMaxB);
+
+		// 1. Reset per-step accumulators; precompute which sleeping columns touch an awake column.
+		for (FColumn& Col : Columns)
+		{
+			if (!Col.bValid) continue;
+			if (!Col.bSleeping) Col.StepChange = 0.0;
+			Col.bHasAwakeNeighbour = false;
+		}
+		for (const FColumn& Col : Columns)
+		{
+			if (!Col.bValid || Col.bSleeping) continue;
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				if (DirDZ[d] != 0) continue;
+				const auto It = ColumnMap.find(FCellKey{ Col.CX + DirDX[d], Col.CY + DirDY[d], 0 });
+				if (It != ColumnMap.end()) Columns[It->second].bHasAwakeNeighbour = true;
+			}
+		}
+		for (const FFluentEntry& E : Fluent)
+		{
+			if (!IsValidEntry(E)) continue;
+			FCell& C = Cells[E.Cell];
+			if (Columns[C.Column].bSleeping) continue;
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			C.StepStartVol = static_cast<float>(C.Volume);
+			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
+		}
+
+		// 2. Gauss-Seidel edge sweep in deterministic sorted order.
+		const size_t FluentCount = Fluent.size();
+		for (size_t i = 0; i < FluentCount; ++i)
+		{
+			const FFluentEntry E = Fluent[i];
+			if (!IsValidEntry(E)) continue;
+			const int32_t AIdx = E.Cell;
+			const FCellKey KA = Cells[AIdx].Key;
+			const int32_t ColIdx = Cells[AIdx].Column;
+			if (Cells[AIdx].Flags & (CF_Solid | CF_Barrier)) continue;
+			{
+				const FColumn& ColA = Columns[ColIdx];
+				if (ColA.bSleeping && !ColA.bHasAwakeNeighbour) continue;
+			}
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				const int32_t NX = KA.X + DirDX[d];
+				const int32_t NY = KA.Y + DirDY[d];
+				const int32_t NZ = KA.Z + DirDZ[d];
+				const int32_t NB = FindNeighbourCell(ColIdx, NX, NY, NZ);
+				const bool bPositive = (d == 0 || d == 2 || d == 4);
+				if (NB < 0)
+				{
+					// Outside the active grid: boundary reservoir or wall.
+					ProcessBoundary(AIdx, d, BetaB);
+				}
+				else if (bPositive)
+				{
+					ProcessEdge(AIdx, NB, d, BetaH, BetaV);
+				}
+				// Negative dirs with an active neighbour are handled from that neighbour's +dir sweep.
+			}
+		}
+
+		// 3. Velocity, waterfall commit, trim, delta/event/render dirtiness.
+		const double KeepVol = std::clamp(Tuning.MinFillToKeep, 0.0, 1.0) * CellVolumeCm3;
+		const double TrimVol = (KeepVol > 0.0) ? std::min(KeepVol, VolumeEpsilonCm3) : 0.0;
+		const double Smooth = std::clamp(Tuning.VelocitySmoothing, 0.0, 1.0);
+		const double MaxSpeed = std::max(1.0, Tuning.MaxFlowSpeedCmS);
+		for (const FFluentEntry& E : Fluent)
+		{
+			if (!IsValidEntry(E)) continue;
+			FCell& C = Cells[E.Cell];
+			FColumn& Col = Columns[C.Column];
+			if (Col.bSleeping) continue;
+
+			// Velocity from the outgoing flux of this step.
+			double V[3] = {
+				static_cast<double>(C.OutFlux[0]) / (Dt * CellAreaCm2),
+				static_cast<double>(C.OutFlux[1]) / (Dt * CellAreaCm2),
+				static_cast<double>(C.OutFlux[2]) / (Dt * CellAreaCm2)
+			};
+			const double Speed = std::sqrt(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
+			if (Speed > MaxSpeed)
+			{
+				const double Scale = MaxSpeed / Speed;
+				V[0] *= Scale; V[1] *= Scale; V[2] *= Scale;
+			}
+			for (int32_t a = 0; a < 3; ++a)
+			{
+				const double Nv = static_cast<double>(C.Vel[a]) + (V[a] - static_cast<double>(C.Vel[a])) * Smooth;
+				C.Vel[a] = static_cast<float>(Nv);
+			}
+			if (C.Vel[0] * C.Vel[0] + C.Vel[1] * C.Vel[1] + C.Vel[2] * C.Vel[2] < 0.01f)
+			{
+				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			}
+
+			// Waterfall commit.
+			const bool bNewWf = (C.Flags & CF_WaterfallNext) != 0;
+			const bool bOldWf = (C.Flags & CF_Waterfall) != 0;
+			if (bNewWf != bOldWf)
+			{
+				if (bNewWf) C.Flags |= CF_Waterfall;
+				else C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
+				MarkRenderChunk(C.Key);
+			}
+
+			// Trim tiny remainders (booked as Outflow so the ledger stays exact).
+			if (TrimVol > 0.0 && C.Volume > 0.0 && C.Volume < TrimVol)
+			{
+				Ledger.OutflowCm3 += C.Volume;
+				Ledger.CurrentVolumeCm3 -= C.Volume;
+				C.Volume = 0.0;
+				C.Flags |= CF_Changed;
+			}
+
+			if (C.Flags & CF_Changed) AfterStepCellChanged(E.Cell);
+		}
+
+		// 4. Sleep bookkeeping per column.
+		for (int32_t ColIdx = 0; ColIdx < static_cast<int32_t>(Columns.size()); ++ColIdx)
+		{
+			FColumn& Col = Columns[ColIdx];
+			if (!Col.bValid || Col.bSleeping) continue;
+			if (Col.StepChange < Tuning.SleepChangeThresholdCm3)
+			{
+				if (++Col.QuietSteps >= Tuning.SleepQuietSteps) SleepColumn(ColIdx);
+			}
+			else
+			{
+				Col.QuietSteps = 0;
+			}
+		}
+
+		// 5. Drop frontier cells that no longer touch water or a reservoir.
+		PruneFluent();
+		++StepCount;
+		++MutationCounter;
+	}
+
+	// ---------------------------------------------------------------- edits
+	inline void FSimulation::CollectAirCellsInSphere(double Cx, double Cy, double Cz, double RadiusCm, std::vector<int32_t>& Out) const
+	{
+		Out.clear();
+		const double R2 = RadiusCm * RadiusCm;
+		for (const auto& KV : ColumnMap)
+		{
+			const FColumn& Col = Columns[KV.second];
+			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
+			{
+				for (int32_t Lx = 0; Lx < ChunkCells; ++Lx)
+				{
+					const int32_t WX = Col.CX * ChunkCells + Lx;
+					const int32_t WY = Col.CY * ChunkCells + Ly;
+					const double DXc = (static_cast<double>(WX) * CellSizeCm + 50.0) - Cx;
+					const double DYc = (static_cast<double>(WY) * CellSizeCm + 50.0) - Cy;
+					const double DXY2 = DXc * DXc + DYc * DYc;
+					if (DXY2 > R2) continue;
+					const size_t Base = (static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers;
+					for (int32_t L = 0; L < Col.Layers; ++L)
+					{
+						const int32_t ci = Col.Grid[Base + L];
+						if (ci < 0) continue;
+						const FCell& C = Cells[ci];
+						if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+						const double DZc = (CellBottomZ(C.Key.Z) + 50.0) - Cz;
+						if (DXY2 + DZc * DZc <= R2) Out.push_back(ci);
+					}
+				}
+			}
+		}
+		std::sort(Out.begin(), Out.end(), [this](int32_t A, int32_t B) { return Cells[A].Key < Cells[B].Key; });
+	}
+
+	inline void FSimulation::CollectAllCellsInSphere(double Cx, double Cy, double Cz, double RadiusCm, std::vector<int32_t>& Out) const
+	{
+		Out.clear();
+		const double R2 = RadiusCm * RadiusCm;
+		for (const auto& KV : ColumnMap)
+		{
+			const FColumn& Col = Columns[KV.second];
+			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
+			{
+				for (int32_t Lx = 0; Lx < ChunkCells; ++Lx)
+				{
+					const int32_t WX = Col.CX * ChunkCells + Lx;
+					const int32_t WY = Col.CY * ChunkCells + Ly;
+					const double DXc = (static_cast<double>(WX) * CellSizeCm + 50.0) - Cx;
+					const double DYc = (static_cast<double>(WY) * CellSizeCm + 50.0) - Cy;
+					const double DXY2 = DXc * DXc + DYc * DYc;
+					if (DXY2 > R2) continue;
+					const size_t Base = (static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers;
+					for (int32_t L = 0; L < Col.Layers; ++L)
+					{
+						const int32_t ci = Col.Grid[Base + L];
+						if (ci < 0) continue;
+						const double DZc = (CellBottomZ(Cells[ci].Key.Z) + 50.0) - Cz;
+						if (DXY2 + DZc * DZc <= R2) Out.push_back(ci);
+					}
+				}
+			}
+		}
+		std::sort(Out.begin(), Out.end(), [this](int32_t A, int32_t B) { return Cells[A].Key < Cells[B].Key; });
+	}
+
+	inline double FSimulation::InjectWater(double Cx, double Cy, double Cz, double RadiusCm, double AmountCm3)
+	{
+		if (!Host || AmountCm3 <= 0.0) return 0.0;
+		FlushAllPendingActivations();
+		std::vector<int32_t> Hits;
+		CollectAirCellsInSphere(Cx, Cy, Cz, std::max(1.0, RadiusCm), Hits);
+		double TotalCap = 0.0;
+		for (int32_t ci : Hits)
+		{
+			const double Cap = CellVolumeCm3 - Cells[ci].Volume;
+			if (Cap > 0.0) TotalCap += Cap;
+		}
+		const double Add = std::min(AmountCm3, TotalCap);
+		if (Add <= 0.0 || TotalCap <= 0.0) return 0.0;
+		double Added = 0.0;
+		for (int32_t ci : Hits)
+		{
+			FCell& C = Cells[ci];
+			const double Cap = CellVolumeCm3 - C.Volume;
+			if (Cap <= 0.0) continue;
+			const double Dv = Add * (Cap / TotalCap);
+			C.Volume += Dv;
+			C.AbsFlux += static_cast<float>(Dv);
+			Ledger.DebugInjectedCm3 += Dv;
+			Ledger.InflowCm3 += Dv;
+			Ledger.CurrentVolumeCm3 += Dv;
+			Columns[C.Column].StepChange += Dv;
+			MarkFluentNeighbourhood(ci);
+			WakeColumn(C.Column);
+			SyncDeltaExact(ci);
+			MarkRenderChunk(C.Key);
+			TouchEventsFor(C);
+			Added += Dv;
+		}
+		++MutationCounter;
+		return Added;
+	}
+
+	inline double FSimulation::DrainWater(double Cx, double Cy, double Cz, double RadiusCm)
+	{
+		if (!Host) return 0.0;
+		FlushAllPendingActivations();
+		std::vector<int32_t> Hits;
+		CollectAirCellsInSphere(Cx, Cy, Cz, std::max(1.0, RadiusCm), Hits);
+		double Removed = 0.0;
+		for (int32_t ci : Hits)
+		{
+			FCell& C = Cells[ci];
+			if (C.Volume <= 0.0) continue;
+			const double V = C.Volume;
+			C.Volume = 0.0;
+			C.StepStartVol = 0.0f;
+			C.AbsFlux += static_cast<float>(V);
+			Removed += V;
+			Ledger.DebugRemovedCm3 += V;
+			Ledger.OutflowCm3 += V;
+			Ledger.CurrentVolumeCm3 -= V;
+			if (C.Flags & CF_Waterfall) { C.Flags &= static_cast<uint16_t>(~CF_Waterfall); MarkRenderChunk(C.Key); }
+			MarkFluentNeighbourhood(ci);
+			WakeColumn(C.Column);
+			SyncDeltaExact(ci);
+			MarkRenderChunk(C.Key);
+			TouchEventsFor(C);
+		}
+		++MutationCounter;
+		return Removed;
+	}
+
+	inline bool FSimulation::SetBarrierCell(const FCellKey& K, uint8_t Kind)
+	{
+		if (Barriers.find(K) != Barriers.end()) return false;
+		Barriers[K] = Kind;
+		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+		if (ci >= 0)
+		{
+			FCell& C = Cells[ci];
+			C.Flags |= CF_Barrier;
+			if (C.Volume > 0.0)
+			{
+				const double V = C.Volume;
+				C.Volume = 0.0;
+				Ledger.DebugRemovedCm3 += V;
+				Ledger.OutflowCm3 += V;
+				Ledger.CurrentVolumeCm3 -= V;
+				C.Flags |= CF_Changed;
+			}
+			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			C.StepStartVol = 0.0f;
+			if (C.Flags & CF_Waterfall) { C.Flags &= static_cast<uint16_t>(~CF_Waterfall); MarkRenderChunk(K); }
+			C.Flags &= static_cast<uint16_t>(~CF_WaterfallNext);
+			SyncDeltaExact(ci);
+			MarkRenderChunk(K);
+			PendingEventCells.insert(K);
+			WakeColumn(C.Column);
+		}
+		++MutationCounter;
+		return true;
+	}
+
+	inline bool FSimulation::ClearBarrierCell(const FCellKey& K)
+	{
+		const auto It = Barriers.find(K);
+		if (It == Barriers.end()) return false;
+		Barriers.erase(It);
+		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+		if (ci >= 0)
+		{
+			FCell& C = Cells[ci];
+			C.Flags &= static_cast<uint16_t>(~CF_Barrier);
+			if (!(C.Flags & CF_Solid))
+			{
+				WakeColumn(C.Column);
+				MarkFluentNeighbourhood(ci);
+				SyncDeltaExact(ci);
+				// Water may have been backed up against the dam: wake the neighbours too.
+				for (int32_t d = 0; d < 6; ++d)
+				{
+					const int32_t N = FindNeighbourCell(C.Column, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
+					if (N >= 0 && !(Cells[N].Flags & (CF_Solid | CF_Barrier))) WakeColumn(Cells[N].Column);
+				}
+				if (C.Volume > 0.0) MarkFluentNeighbourhood(ci);
+			}
+			MarkRenderChunk(K);
+			PendingEventCells.insert(K);
+		}
+		++MutationCounter;
+		return true;
+	}
+
+	inline int32_t FSimulation::AddBarriers(double Cx, double Cy, double Cz, double RadiusCm, uint8_t Kind, std::vector<FCellKey>& OutChanged)
+	{
+		OutChanged.clear();
+		if (!Host) return 0;
+		FlushAllPendingActivations();
+		std::vector<int32_t> Hits;
+		CollectAllCellsInSphere(Cx, Cy, Cz, std::max(1.0, RadiusCm), Hits);
+		for (int32_t ci : Hits)
+		{
+			const FCellKey K = Cells[ci].Key;
+			if (SetBarrierCell(K, Kind)) OutChanged.push_back(K);
+		}
+		std::sort(OutChanged.begin(), OutChanged.end());
+		return static_cast<int32_t>(OutChanged.size());
+	}
+
+	inline int32_t FSimulation::RemoveBarriers(double Cx, double Cy, double Cz, double RadiusCm, std::vector<FCellKey>& OutChanged)
+	{
+		OutChanged.clear();
+		if (!Host) return 0;
+		const double R2 = RadiusCm * RadiusCm;
+		std::vector<FCellKey> Matching;
+		for (const auto& KV : Barriers)
+		{
+			const double DXc = (static_cast<double>(KV.first.X) * CellSizeCm + 50.0) - Cx;
+			const double DYc = (static_cast<double>(KV.first.Y) * CellSizeCm + 50.0) - Cy;
+			const double DZc = (static_cast<double>(KV.first.Z) * CellSizeCm + 50.0) - Cz;
+			if (DXc * DXc + DYc * DYc + DZc * DZc <= R2) Matching.push_back(KV.first);
+		}
+		std::sort(Matching.begin(), Matching.end());
+		for (const FCellKey& K : Matching)
+		{
+			if (ClearBarrierCell(K)) OutChanged.push_back(K);
+		}
+		return static_cast<int32_t>(OutChanged.size());
+	}
+
+	// ---------------------------------------------------------------- terrain coupling
+	inline void FSimulation::OnChunkReady(int32_t ChunkX, int32_t ChunkY, int32_t ChunkZ)
+	{
+		if (!Host) return;
+		const auto It = ColumnMap.find(FCellKey{ ChunkX, ChunkY, 0 });
+		if (It == ColumnMap.end()) return;
+		const int32_t ColIdx = It->second;
+		FColumn& Col = Columns[ColIdx];
+		// Layer range of this 32 m chunk inside the column.
+		const int32_t ZLo = ChunkZ * ChunkCells;
+		const int32_t ZHi = ZLo + ChunkCells - 1;
+		const int32_t LStart = std::max(0, ZLo - Col.ZMin);
+		const int32_t LEnd = std::min(Col.Layers - 1, ZHi - Col.ZMin);
+		if (LStart > LEnd) return;
+		for (int32_t XY = 0; XY < ChunkCells * ChunkCells; ++XY)
+		{
+			for (int32_t L = LStart; L <= LEnd; ++L)
+			{
+				const int32_t ci = Col.Grid[static_cast<size_t>(XY) * Col.Layers + L];
+				if (ci < 0) continue;
+				ReevaluateCell(ci);
+			}
+		}
+		++MutationCounter;
+	}
+
+	inline void FSimulation::ReevaluateCellKey(const FCellKey& K)
+	{
+		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+		if (ci >= 0) ReevaluateCell(ci);
+		++MutationCounter;
+	}
+
+	inline void FSimulation::TouchCellKey(const FCellKey& K)
+	{
+		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+		if (ci < 0) return;
+		FCell& C = Cells[ci];
+		if (C.Flags & (CF_Solid | CF_Barrier)) return;
+		WakeColumn(C.Column);
+		MarkFluentNeighbourhood(ci);
+		++MutationCounter;
+	}
+
+	// ---------------------------------------------------------------- deltas
+	inline void FSimulation::SetCellVolumeExternal(int32_t Idx, double NewVol)
+	{
+		FCell& C = Cells[Idx];
+		NewVol = std::clamp(NewVol, 0.0, CellVolumeCm3);
+		const double Diff = NewVol - C.Volume;
+		if (Diff == 0.0) return;
+		BookExternalVolume(C, Diff);
+		C.Volume = NewVol;
+		C.StepStartVol = static_cast<float>(NewVol);
+		C.AbsFlux += static_cast<float>(std::fabs(Diff));
+		C.Flags |= CF_Changed;
+		if (!(C.Flags & (CF_Solid | CF_Barrier)))
+		{
+			MarkFluentNeighbourhood(Idx);
+			WakeColumn(C.Column);
+		}
+		SyncDeltaExact(Idx);
+		MarkRenderChunk(C.Key);
+	}
+
+	inline bool FSimulation::ApplyDeltaCell(const FCellKey& K, double Vol, bool bMarkDeltaDirty)
+	{
+		if (!Host) return false;
+		Vol = std::clamp(Vol, 0.0, CellVolumeCm3);
+		bool bChanged = false;
+		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+		if (ci >= 0)
+		{
+			FCell& C = Cells[ci];
+			if (C.Flags & (CF_Solid | CF_Barrier))
+			{
+				// No water can live here; drop stale override.
+				const auto It = DeltaVolumes.find(K);
+				if (It != DeltaVolumes.end())
+				{
+					DeltaVolumes.erase(It);
+					if (bMarkDeltaDirty) MarkDeltaChunk(K);
+					bChanged = true;
+				}
+				C.Flags &= static_cast<uint16_t>(~CF_DeltaStored);
+				MarkRenderChunk(K);
+				return bChanged;
+			}
+			if (C.Volume != Vol)
+			{
+				const double Old = C.Volume;
+				BookExternalVolume(C, Vol - Old);
+				C.Volume = Vol;
+				C.StepStartVol = static_cast<float>(Vol);
+				C.AbsFlux += static_cast<float>(std::fabs(Vol - Old));
+				C.Flags |= CF_Changed;
+				MarkFluentNeighbourhood(ci);
+				WakeColumn(C.Column);
+				SyncDeltaExact(ci);
+				MarkRenderChunk(K);
+				bChanged = true;
+			}
+			return bChanged;
+		}
+		// Not materialised: store the override for activation time.
+		const bool bBarrier = Barriers.find(K) != Barriers.end();
+		const double Base = bBarrier ? 0.0 : std::clamp(Host->QueryBaselineVolCm3(K.X, K.Y, K.Z), 0.0, CellVolumeCm3);
+		const auto It = DeltaVolumes.find(K);
+		if (!bBarrier && std::fabs(Vol - Base) > Tuning.DeltaEpsilonCm3)
+		{
+			if (It == DeltaVolumes.end() || It->second != Vol)
+			{
+				DeltaVolumes[K] = Vol;
+				if (bMarkDeltaDirty) MarkDeltaChunk(K);
+				bChanged = true;
+			}
+		}
+		else if (It != DeltaVolumes.end())
+		{
+			DeltaVolumes.erase(It);
+			if (bMarkDeltaDirty) MarkDeltaChunk(K);
+			bChanged = true;
+		}
+		return bChanged;
+	}
+
+	inline void FSimulation::ResetChunkToBaseline(const FChunkKey& Chunk)
+	{
+		if (!Host) return;
+		const auto It = ColumnMap.find(FCellKey{ Chunk.X, Chunk.Y, 0 });
+		if (It != ColumnMap.end())
+		{
+			const int32_t ColIdx = It->second;
+			FColumn& Col = Columns[ColIdx];
+			const int32_t ZLo = Chunk.Z * ChunkCells;
+			const int32_t LStart = std::max(0, ZLo - Col.ZMin);
+			const int32_t LEnd = std::min(Col.Layers - 1, ZLo + ChunkCells - 1 - Col.ZMin);
+			for (int32_t XY = 0; XY < ChunkCells * ChunkCells; ++XY)
+			{
+				for (int32_t L = LStart; L <= LEnd; ++L)
+				{
+					const int32_t ci = Col.Grid[static_cast<size_t>(XY) * Col.Layers + L];
+					if (ci < 0) continue;
+					FCell& C = Cells[ci];
+					if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+					const double Target = static_cast<double>(C.BaseVol);
+					if (std::fabs(C.Volume - Target) > 1e-6)
+					{
+						SetCellVolumeExternal(ci, Target);
+					}
+					else if (C.Flags & CF_DeltaStored)
+					{
+						SyncDeltaExact(ci);
+					}
+				}
+			}
+		}
+		// Drop overrides of non-materialised cells in this chunk.
+		std::vector<FCellKey> ToErase;
+		for (const auto& KV : DeltaVolumes)
+		{
+			if (KV.first.X >= Chunk.X * ChunkCells && KV.first.X < (Chunk.X + 1) * ChunkCells
+				&& KV.first.Y >= Chunk.Y * ChunkCells && KV.first.Y < (Chunk.Y + 1) * ChunkCells
+				&& KV.first.Z >= Chunk.Z * ChunkCells && KV.first.Z < (Chunk.Z + 1) * ChunkCells)
+			{
+				if (FindActiveCell(KV.first.X, KV.first.Y, KV.first.Z) < 0) ToErase.push_back(KV.first);
+			}
+		}
+		for (const FCellKey& K : ToErase)
+		{
+			DeltaVolumes.erase(K);
+			MarkDeltaChunk(K);
+		}
+		++MutationCounter;
+	}
+
+	inline void FSimulation::ComputeCounts(int32_t& OutActiveCells, int32_t& OutWaterCells, int32_t& OutWaterfalls, int32_t& OutSleepingColumns, int32_t& OutActiveColumns) const
+	{
+		OutActiveCells = OutWaterCells = OutWaterfalls = OutSleepingColumns = OutActiveColumns = 0;
+		for (const FColumn& Col : Columns)
+		{
+			if (!Col.bValid) continue;
+			++OutActiveColumns;
+			if (Col.bSleeping) ++OutSleepingColumns;
+		}
+		for (const FCell& C : Cells)
+		{
+			if (!C.bAlive) continue;
+			++OutActiveCells;
+			if (C.Volume > 0.0) ++OutWaterCells;
+			if (C.Flags & CF_Waterfall) ++OutWaterfalls;
+		}
+	}
+
+} // namespace ExoWaterCore

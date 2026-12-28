@@ -1,0 +1,53 @@
+# Unreal Engine generated files
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+.vs/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# Packaged builds / launchers (see Scripts/package.ps1; not stored in git)
+Packaging/
+Packaged/
+Build/
+*.pdb
+*.ilk
+
+# Python
+__pycache__/
+*.pyc
+
+# Local / temporary downloads
+SourceArt/Downloads/
+*.iso
+*.tmp
+*.log
+
+# ---------------------------------------------------------------------------
+# Third-party asset packs owned by the project owner (NOT redistributable).
+# They stay on the local machine / in a private distribution only.
+#   Content/Frostscape       - CropCraft Studios "Frostscape" (paid Fab pack)
+#   Content/FogArea          - animated fog volume pack
+#   Content/PebblesStonePack - "PBR Wet Stony Grassland Material Pack"
+# Without them the game still runs using procedural / CC0 fallbacks, but
+# materials refer to some pack textures; run Scripts/import_assets.py and
+# Scripts/vegetation/import_vegetation_assets.py locally to rebuild assets.
+Content/Frostscape/
+Content/FogArea/
+Content/PebblesStonePack/
+# derived linear copies of the Pebbles pack grass maps (recreated by import_assets.py)
+Content/Textures/turf/T_Grass_4K_*
+
+# Large raw third-party source art that the fetch scripts can re-download
+SourceArt/Textures/*/
+SourceArt/Vegetation/Raw/
+SourceArt/Vegetation/Prepared/
+
+# Local QA / scratch
+Tools/WaterHarness/obj/
+Tools/WaterHarness/bin/

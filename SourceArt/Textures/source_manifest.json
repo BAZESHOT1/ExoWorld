@@ -1,0 +1,258 @@
+{
+  "source": "ambientCG (CC0 1.0 Universal, https://ambientcg.com/license)",
+  "assets": [
+    {
+      "material": "cobalt",
+      "asset_id": "Metal061B",
+      "display_name": "Metal 061 B",
+      "short_link": "https://ambientcg.com/a/Metal061B",
+      "download_url": "https://ambientcg.com/get?file=Metal061B_2K-JPG.zip",
+      "tags": [
+        "61",
+        "cobalt",
+        "metal"
+      ],
+      "maps": [
+        "Metal061B_2K-JPG_Color.jpg",
+        "Metal061B_2K-JPG_Displacement.jpg",
+        "Metal061B_2K-JPG_Metalness.jpg",
+        "Metal061B_2K-JPG_NormalDX.jpg",
+        "Metal061B_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "copper",
+      "asset_id": "Metal047B",
+      "display_name": "Metal 047 B",
+      "short_link": "https://ambientcg.com/a/Metal047B",
+      "download_url": "https://ambientcg.com/get?file=Metal047B_2K-JPG.zip",
+      "tags": [
+        "47",
+        "copper",
+        "dirty",
+        "metal"
+      ],
+      "maps": [
+        "Metal047B_2K-JPG_Color.jpg",
+        "Metal047B_2K-JPG_Displacement.jpg",
+        "Metal047B_2K-JPG_Metalness.jpg",
+        "Metal047B_2K-JPG_NormalDX.jpg",
+        "Metal047B_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "gold",
+      "asset_id": "Metal048C",
+      "display_name": "Metal 048 C",
+      "short_link": "https://ambientcg.com/a/Metal048C",
+      "download_url": "https://ambientcg.com/get?file=Metal048C_2K-JPG.zip",
+      "tags": [
+        "48",
+        "gold",
+        "impure",
+        "metal",
+        "rough"
+      ],
+      "maps": [
+        "Metal048C_2K-JPG_Color.jpg",
+        "Metal048C_2K-JPG_Displacement.jpg",
+        "Metal048C_2K-JPG_Metalness.jpg",
+        "Metal048C_2K-JPG_NormalDX.jpg",
+        "Metal048C_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "iron",
+      "asset_id": "Metal055A",
+      "display_name": "Metal 055 A",
+      "short_link": "https://ambientcg.com/a/Metal055A",
+      "download_url": "https://ambientcg.com/get?file=Metal055A_2K-JPG.zip",
+      "tags": [
+        "55",
+        "iron",
+        "metal"
+      ],
+      "maps": [
+        "Metal055A_2K-JPG_Color.jpg",
+        "Metal055A_2K-JPG_Displacement.jpg",
+        "Metal055A_2K-JPG_Metalness.jpg",
+        "Metal055A_2K-JPG_NormalDX.jpg",
+        "Metal055A_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "philonite",
+      "asset_id": "Onyx006",
+      "display_name": "Onyx 006",
+      "short_link": "https://ambientcg.com/a/Onyx006",
+      "download_url": "https://ambientcg.com/get?file=Onyx006_2K-JPG.zip",
+      "tags": [
+        "6",
+        "crystal",
+        "jewelery",
+        "magic",
+        "marble",
+        "onyx",
+        "smooth",
+        "stone"
+      ],
+      "maps": [
+        "Onyx006_2K-JPG_Color.jpg",
+        "Onyx006_2K-JPG_Displacement.jpg",
+        "Onyx006_2K-JPG_NormalDX.jpg",
+        "Onyx006_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "sand",
+      "asset_id": "Ground080",
+      "display_name": "Ground 080",
+      "short_link": "https://ambientcg.com/a/Ground080",
+      "download_url": "https://ambientcg.com/get?file=Ground080_2K-JPG.zip",
+      "tags": [
+        "80",
+        "beach",
+        "brown",
+        "dirt",
+        "ground",
+        "sand",
+        "yellow"
+      ],
+      "maps": [
+        "Ground080_2K-JPG_AmbientOcclusion.jpg",
+        "Ground080_2K-JPG_Color.jpg",
+        "Ground080_2K-JPG_Displacement.jpg",
+        "Ground080_2K-JPG_NormalDX.jpg",
+        "Ground080_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "silver",
+      "asset_id": "Metal049A",
+      "display_name": "Metal 049 A",
+      "short_link": "https://ambientcg.com/a/Metal049A",
+      "download_url": "https://ambientcg.com/get?file=Metal049A_2K-JPG.zip",
+      "tags": [
+        "49",
+        "clean",
+        "metal",
+        "silver",
+        "smooth"
+      ],
+      "maps": [
+        "Metal049A_2K-JPG_Color.jpg",
+        "Metal049A_2K-JPG_Displacement.jpg",
+        "Metal049A_2K-JPG_Metalness.jpg",
+        "Metal049A_2K-JPG_NormalDX.jpg",
+        "Metal049A_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "soil",
+      "asset_id": "Ground103",
+      "display_name": "Ground 103",
+      "short_link": "https://ambientcg.com/a/Ground103",
+      "download_url": "https://ambientcg.com/get?file=Ground103_2K-JPG.zip",
+      "tags": [
+        "103",
+        "brown",
+        "dirt",
+        "earth",
+        "ground",
+        "natural",
+        "old",
+        "outdoor",
+        "rough",
+        "soil",
+        "uneven"
+      ],
+      "maps": [
+        "Ground103_2K-JPG_AmbientOcclusion.jpg",
+        "Ground103_2K-JPG_Color.jpg",
+        "Ground103_2K-JPG_Displacement.jpg",
+        "Ground103_2K-JPG_NormalDX.jpg",
+        "Ground103_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "stone",
+      "asset_id": "Rock030",
+      "display_name": "Rock 030",
+      "short_link": "https://ambientcg.com/a/Rock030",
+      "download_url": "https://ambientcg.com/get?file=Rock030_2K-JPG.zip",
+      "tags": [
+        "30",
+        "cliff",
+        "grey",
+        "rock",
+        "stone",
+        "wall"
+      ],
+      "maps": [
+        "Rock030_2K-JPG_AmbientOcclusion.jpg",
+        "Rock030_2K-JPG_Color.jpg",
+        "Rock030_2K-JPG_Displacement.jpg",
+        "Rock030_2K-JPG_NormalDX.jpg",
+        "Rock030_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "turf",
+      "asset_id": "Grass001",
+      "display_name": "Grass 001",
+      "short_link": "https://ambientcg.com/a/Grass001",
+      "download_url": "https://ambientcg.com/get?file=Grass001_2K-JPG.zip",
+      "tags": [
+        "001",
+        "1",
+        "cover",
+        "dark",
+        "dense",
+        "fresh",
+        "garden",
+        "grass",
+        "grass001",
+        "green",
+        "ground",
+        "lawn",
+        "natural",
+        "park",
+        "short",
+        "soft"
+      ],
+      "maps": [
+        "Grass001_2K-JPG_AmbientOcclusion.jpg",
+        "Grass001_2K-JPG_Color.jpg",
+        "Grass001_2K-JPG_Displacement.jpg",
+        "Grass001_2K-JPG_NormalDX.jpg",
+        "Grass001_2K-JPG_Roughness.jpg"
+      ]
+    },
+    {
+      "material": "uranium",
+      "asset_id": "Lava001",
+      "display_name": "Lava 001",
+      "short_link": "https://ambientcg.com/a/Lava001",
+      "download_url": "https://ambientcg.com/get?file=Lava001_2K-JPG.zip",
+      "tags": [
+        "1",
+        "fire",
+        "lava",
+        "magma",
+        "vulcan"
+      ],
+      "maps": [
+        "Lava001_2K-JPG_Color.jpg",
+        "Lava001_2K-JPG_Displacement.jpg",
+        "Lava001_2K-JPG_NormalDX.jpg",
+        "Lava001_2K-JPG_Roughness.jpg"
+      ]
+    }
+  ],
+  "generated": [
+    {
+      "file": "common/T_ExoWhite.png",
+      "purpose": "linear white default for missing AO/Metalness maps"
+    }
+  ]
+}
