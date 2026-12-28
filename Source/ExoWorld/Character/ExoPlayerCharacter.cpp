@@ -7,6 +7,7 @@
 #include "Mining/ExoMiningTools.h"
 #include "Networking/ExoVegEvents.h"
 #include "Trees/ExoTreeSubsystem.h"
+#include "Stage4/ExoBuildComponent.h"
 #include "Vegetation/ExoVegetationEffects.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Water/ExoWaterPhysics.h"
@@ -528,6 +529,14 @@ void AExoPlayerCharacter::ToggleAxeMode()
 	if (!CanProcessInput())
 	{
 		return;
+	}
+	// While the build-mode ghost is active R rotates the block (handled by the HUD build panel) — do not toggle the tool mode.
+	if (const AExoPlayerController* PC = GetExoController())
+	{
+		if (PC->GetBuildSystem() && PC->GetBuildSystem()->IsInBuildMode())
+		{
+			return;
+		}
 	}
 	SetAxeMode(!bAxeMode);
 }
