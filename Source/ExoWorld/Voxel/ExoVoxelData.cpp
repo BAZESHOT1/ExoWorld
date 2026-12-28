@@ -2,8 +2,8 @@
 
 namespace
 {
-	/** SDF storage is 1/256 m per unit -> 0.390625 cm per unit. */
-	constexpr float CmPerSdfUnit = 100.0f / ExoWorldConst::SdfUnitsPerMeter;
+	/** SDF storage is 1/256 m per unit -> 0.390625 cm per unit. (Unique name: unity builds merge TUs.) */
+	constexpr float GVoxelDataCmPerSdfUnit = 100.0f / ExoWorldConst::SdfUnitsPerMeter;
 
 	FORCEINLINE double SignNotZero(double Value)
 	{
@@ -162,7 +162,7 @@ float FExoChunkData::SampleSdfCm(const FVector& WorldPosCm) const
 	const float C11 = FMath::Lerp(C110, C111, TZ);
 	const float C0 = FMath::Lerp(C00, C01, TY);
 	const float C1 = FMath::Lerp(C10, C11, TY);
-	return FMath::Lerp(C0, C1, TX) * CmPerSdfUnit;
+	return FMath::Lerp(C0, C1, TX) * GVoxelDataCmPerSdfUnit;
 }
 
 int32 FExoChunkData::NearestIndexForWorldCm(const FVector& WorldPosCm, int32& OutX, int32& OutY, int32& OutZ) const

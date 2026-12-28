@@ -17,8 +17,8 @@ namespace
 {
 	/** Basic shape cube: 100 cm, centred on its origin. Chip scale is SizeCm / 100. */
 	const TCHAR* GChipCubePath = TEXT("/Engine/BasicShapes/Cube.Cube");
-	const TCHAR* GBasicShapeMaterialPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
-	const TCHAR* GCutWoodMaterialPath = TEXT("/Game/Materials/Vegetation/MI_CutWood.MI_CutWood");
+	const TCHAR* GVegFxBasicShapeMaterialPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	const TCHAR* GVegFxCutWoodMaterialPath = TEXT("/Game/Materials/Vegetation/MI_CutWood.MI_CutWood");
 
 	/** Kinematic chip gravity (cm/s^2). Slightly above 980 so chips feel snappy. */
 	constexpr float GChipGravity = 1080.0f;
@@ -31,7 +31,7 @@ namespace
 
 	UMaterialInterface* MakeFallbackColorMaterial(UObject* Outer, const FLinearColor& Color)
 	{
-		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, GBasicShapeMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, GVegFxBasicShapeMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 		if (!Base)
 		{
 			return nullptr;
@@ -180,7 +180,7 @@ UMaterialInterface* UExoVegetationEffectsComponent::GetChipMaterial(bool bFoliag
 
 	if (!WoodChipMaterial)
 	{
-		WoodChipMaterial = LoadObject<UMaterialInterface>(nullptr, GCutWoodMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		WoodChipMaterial = LoadObject<UMaterialInterface>(nullptr, GVegFxCutWoodMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
 		if (!WoodChipMaterial)
 		{
 			// Fallback: warm light wood (matches the cut-notch fallback colour).
