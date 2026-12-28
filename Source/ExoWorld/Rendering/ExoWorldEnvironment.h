@@ -39,6 +39,12 @@ class APostProcessVolume;
  *     post-process, denser depth-scaled height fog, dimmer sky light and higher vignette while the camera is
  *     submerged (smoothstep over 0..25 cm submersion, 0.25 s interpolation). When above water the exact static
  *     values from the tunables above are restored; M's above-water tuning is never overwritten.
+ *   - Stage 3 ear-pressure visuals (Agent A9, WATER_AUDIO.md / WATER_RENDERING.md addendum): the same query drives
+ *     Pressure = saturate((SubmersionCm - 70) / 1200) (0 below 0.7 m, 1 at >= 12.7 m; see ExoWaterAudio.h). As
+ *     pressure rises the underwater grade gets tunnel vision (vignette +0.30 at full pressure with a +/-0.03
+ *     throb at 2.2 Hz), slightly desaturated/darker/bluer, less bloom, more SSAO and a little darker exposure.
+ *     The effect is ~0 at 1 m, subtle at 2 m and clearly visible from ~3-5 m; everything is derived from the
+ *     static tunables and fully restored by RestoreUnderwaterBaseline() on surfacing.
  */
 UCLASS(Blueprintable)
 class EXOWORLD_API AExoWorldEnvironment : public AActor
@@ -107,6 +113,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
 	float GetUnderwaterDepthCm() const { return UnderwaterDepthCm; }
 
+	/** Smoothed ear-pressure factor 0..1 from camera submersion depth (0 below 0.7 m, 1 at >= 12.7 m; A9). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
+	float GetEarPressure() const { return UnderwaterPressure; }
+
 	/**
 	 * Underwater visual tunables (see WATER_RENDERING.md "Underwater visual"). While the camera is submerged the
 	 * environment blends these over the static grade/fog/sky settings; when it surfaces the exact static values
@@ -165,6 +175,40 @@ public:
 	/** Submersion depth (cm) over which the underwater blend ramps 0 -> 1 (smoothstep). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater")
 	float UnderwaterSurfaceRampCm = 25.0f;
+
+	// ---- Depth pressure (A9): extra post-process layered on top of the underwater grade as Pressure 0 -> 1.
+	//      Pressure = saturate((SubmersionCm - 70) / 1200) (ExoWaterAudio.h); all extras scale with Pressure * Blend.
+
+	/** Extra vignette (tunnel vision) at full pressure. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressureVignetteGain = 0.30f;
+
+	/** Amplitude of the 2.2 Hz ear-throb vignette modulation at full pressure (+/-). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressurePulseAmplitude = 0.03f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressurePulseHz = 2.2f;
+
+	/** Fractional saturation removed on top of the underwater base at full pressure (0.25 -> x0.75). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressureSaturationDrop = 0.25f;
+
+	/** Extra negative exposure bias (EV) at full pressure. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressureExposureBias = 0.25f;
+
+	/** Bloom removed at full pressure (never below 0). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressureBloomDrop = 0.10f;
+
+	/** Added SSAO intensity at full pressure. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	float UnderwaterPressureAOBoost = 0.35f;
+
+	/** Multiplicative tint applied to SceneColorTint at full pressure: darker + bluer. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater|Pressure")
+	FLinearColor UnderwaterPressureTint = FLinearColor(0.78f, 0.86f, 0.98f, 1.0f);
 
 	// ------------------------------------------------------------------ Sun & sky tunables
 	/** Sun illuminance in lux. Stage 1 uses a dim "alien morning" sun; exposure is clamped below to compensate. */
@@ -342,8 +386,8 @@ private:
 
 	/** Per-frame underwater update: queries the water subsystem at the camera and blends the visuals. */
 	void UpdateUnderwater(float DeltaSeconds);
-	/** Applies the underwater overrides (Blend 0..1, DepthVis 0..1) on top of the static settings. */
-	void ApplyUnderwaterVisuals(float Blend, float DepthVis);
+	/** Applies the underwater overrides (Blend 0..1, DepthVis 0..1, Pressure 0..1) on top of the static settings. */
+	void ApplyUnderwaterVisuals(float Blend, float DepthVis, float Pressure);
 	/** Restores the exact static (above-water) post-process / fog / sky-light values. */
 	void RestoreUnderwaterBaseline();
 
@@ -358,6 +402,8 @@ private:
 	float UnderwaterBlend = 0.0f;
 	float UnderwaterDepthVis = 0.0f;
 	float UnderwaterDepthCm = 0.0f;
+	float UnderwaterPressure = 0.0f;
+	float LastLoggedPressure = -1.0f;
 	bool bCameraUnderwater = false;
 	bool bUnderwaterApplied = false;
 

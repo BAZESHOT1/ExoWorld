@@ -17,6 +17,7 @@
 #include "Vegetation/ExoVegetationSpecies.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Vegetation/ExoWindSubsystem.h"
+#include "UI/ExoUISubsystem.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterTypes.h"
 #include "World/ExoChunkSubsystem.h"
@@ -241,6 +242,25 @@ FColor AExoHUD::GetLODColor(int32 LOD)
 void AExoHUD::DrawHUD()
 {
 	Super::DrawHUD();
+
+	// Stage 4 UI: once the world is running, the Slate HUD (UExoUISubsystem + SExoHud) replaces this legacy canvas
+	// HUD (info panel, crosshair, help, Generating banner, menu). Only the F3 debug overlay and F4 debug views
+	// keep drawing here while debug is requested.
+	if (const UWorld* UIWorld = GetWorld())
+	{
+		if (const UExoUISubsystem* UISubsystem = UIWorld->GetSubsystem<UExoUISubsystem>())
+		{
+			if (UISubsystem->GetState() != EExoUIState::Boot)
+			{
+				const AExoPlayerController* LocalPC = Cast<AExoPlayerController>(UIWorld->GetFirstPlayerController());
+				if (LocalPC && !LocalPC->IsDebugVisible() && LocalPC->GetDebugView() == EExoDebugView::Off)
+				{
+					return;
+				}
+			}
+		}
+	}
+
 	RefreshCachedRefs();
 
 	if (!Canvas || !ExoPC)
@@ -862,11 +882,11 @@ void AExoHUD::DrawMenu()
 	const float HintLineH = MeasureTextHeight(TEXT("Ag"), Small, HintScale) + 4.0f * S;
 	DrawShadowedText(TEXT("Esc — resume        F3 — debug overlay        F4 — cycle debug view"), CX, Y, Small, HintScale, ColText, true);
 	Y += HintLineH;
-	DrawShadowedText(TEXT("~ console:  ExoSeed 123  |  ExoResetWorld 123  |  ExoSave  |  ExoDig 120  |  ExoTool 2  |  ExoTeleport X Y  |  ExoSetTime 9"), CX, Y, Small, HintScale * 0.94f, ColTextDim, true);
+	DrawShadowedText(TEXT("~ console:  ExoSeed 123  |  ExoResetWorld 123  |  ExoSave  |  ExoDig 120  |  ExoRaise 220 2  |  ExoTool 2  |  ExoTeleport X Y  |  ExoSetTime 9"), CX, Y, Small, HintScale * 0.94f, ColTextDim, true);
 	Y += HintLineH;
 	DrawShadowedText(TEXT("~ vegetation:  ExoWind <dir> <strength>  |  ExoVegDensity <tree> <shrub> <grass>  |  ExoFellNearest [yaw]  |  ExoVegInfo  |  ExoDebugView 8"), CX, Y, Small, HintScale * 0.94f, ColTextDim, true);
 	Y += HintLineH;
-	DrawShadowedText(TEXT("~ water:  ExoWaterLake  |  ExoWaterRiver  |  ExoWaterFill  |  ExoWaterDrain  |  ExoWaterDam  |  ExoWaterUndam  |  ExoWaterInfo  |  ExoWaterMass  |  ExoWaterProbe 1000  |  ExoDebugView 9"), CX, Y, Small, HintScale * 0.94f, ColTextDim, true);
+	DrawShadowedText(TEXT("~ water:  ExoWaterLake  |  ExoWaterRiver  |  ExoWaterWaterfall  |  ExoWaterFill  |  ExoWaterDrain  |  ExoWaterDam  |  ExoWaterUndam  |  ExoWaterBarrier  |  ExoWaterUnbarrier  |  ExoWaterInfo  |  ExoWaterMass  |  ExoDebugView 9"), CX, Y, Small, HintScale * 0.94f, ColTextDim, true);
 	Y += HintLineH;
 	DrawShadowedText(TEXT("Stage 3 water  -  procedural, destructible SDF voxel world with rivers, lakes, vegetation & interactive water"), CX, Y + 2.0f * S, Small, HintScale * 0.92f, FLinearColor(0.55f, 0.60f, 0.66f, 1.0f), true);
 }

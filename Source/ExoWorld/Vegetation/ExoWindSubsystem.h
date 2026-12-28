@@ -57,9 +57,21 @@ public:
 	void ClearWindOverride();
 	bool HasOverride() const { return bHasOverride; }
 
+	/**
+	 * Stage 4 (Agent LF): registers a dynamic material instance of the Light Foliage derived grass /
+	 * shrub materials (pack master M_Master_Foliage). The subsystem modulates the pack's WindPower /
+	 * WindSpeed scalar parameters around the calm per-material base values driven by the wind state.
+	 * Weak-referenced: destroyed MIDs are pruned automatically.
+	 */
+	void RegisterFoliageMID(class UMaterialInstanceDynamic* MID, float BaseWindPower, float BaseWindSpeed);
+
 private:
 	void ComputeState(float DeltaSeconds);
 	void PushToMaterialParameterCollection();
+	/** Stage 4: drives Light Foliage (SpeedTree directional wind source + WindPower/WindSpeed MIDs). */
+	void PushToLightFoliageWind();
+	/** Spawns (lazily, once) the hidden AWindDirectionalSource that feeds the engine SpeedTree wind global. */
+	void EnsureWindDirectionalSource();
 	/** Loads MPC_ExoWind (quietly) when missing, throttled to one attempt every ~2 s. Returns true if usable. */
 	bool TryResolveWindCollection();
 	/** Loads the Frostscape pack's /Game/Frostscape/WorldSettings/MPC_GlobalWind (optional asset). */
@@ -102,4 +114,24 @@ private:
 	bool bFrostscapeLoggedOnce = false;
 	bool bFrostscapeSeasonZeroed = false;
 	double NextFrostscapeLookupRealTime = 0.0;
+
+	// ------------------------------------------------------------------ Stage 4 Light Foliage wind bridge
+	struct FFoliageWindMID
+	{
+		TWeakObjectPtr<class UMaterialInstanceDynamic> MID;
+		float BasePower = 0.10f;
+		float BaseSpeed = 0.35f;
+	};
+	TArray<FFoliageWindMID> FoliageMIDs;
+	/** Hidden directional wind source feeding the engine's SpeedTree wind uniform buffer (pack SpeedTree nodes). */
+	UPROPERTY(Transient)
+	TObjectPtr<class AWindDirectionalSource> WindSourceActor;
+	double NextFoliageMIDUpdateRealTime = 0.0;
+	double NextWindSourceLookupRealTime = 0.0;
+	float LastWindSourceYawDegrees = -99999.0f;
+	float LastWindSourceSpeed = -1.0f;
+	float LastWindSourceStrength = -1.0f;
+	float LastWindSourceMinGust = -1.0f;
+	float LastWindSourceMaxGust = -1.0f;
+	bool bLoggedWindSource = false;
 };

@@ -1,0 +1,117 @@
+{
+  "sounds": [
+    {
+      "name": "S_Frog_Croak_1",
+      "wav": "S_Frog_Croak_1.wav",
+      "path": "/Game/Audio/Water/S_Frog_Croak_1.S_Frog_Croak_1",
+      "loop": false,
+      "duration_s": 0.62,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 54728,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Frog_Croak_2",
+      "wav": "S_Frog_Croak_2.wav",
+      "path": "/Game/Audio/Water/S_Frog_Croak_2.S_Frog_Croak_2",
+      "loop": false,
+      "duration_s": 0.8,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 70604,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Frog_Croak_3",
+      "wav": "S_Frog_Croak_3.wav",
+      "path": "/Game/Audio/Water/S_Frog_Croak_3.S_Frog_Croak_3",
+      "loop": false,
+      "duration_s": 1.04,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 91772,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_Dive_Splash",
+      "wav": "S_Water_Dive_Splash.wav",
+      "path": "/Game/Audio/Water/S_Water_Dive_Splash.S_Water_Dive_Splash",
+      "loop": false,
+      "duration_s": 1.32,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 116468,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_EarPressure_Loop",
+      "wav": "S_Water_EarPressure_Loop.wav",
+      "path": "/Game/Audio/Water/S_Water_EarPressure_Loop.S_Water_EarPressure_Loop",
+      "loop": true,
+      "duration_s": 6.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 529244,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_Fall_Loop",
+      "wav": "S_Water_Fall_Loop.wav",
+      "path": "/Game/Audio/Water/S_Water_Fall_Loop.S_Water_Fall_Loop",
+      "loop": true,
+      "duration_s": 6.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 529244,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_Frogs",
+      "wav": "S_Water_Frogs.wav",
+      "path": "/Game/Audio/Water/S_Water_Frogs.S_Water_Frogs",
+      "loop": true,
+      "duration_s": 12.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 1058444,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_LakeWaves_Loop",
+      "wav": "S_Water_LakeWaves_Loop.wav",
+      "path": "/Game/Audio/Water/S_Water_LakeWaves_Loop.S_Water_LakeWaves_Loop",
+      "loop": true,
+      "duration_s": 8.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 705644,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_Stream_Loop",
+      "wav": "S_Water_Stream_Loop.wav",
+      "path": "/Game/Audio/Water/S_Water_Stream_Loop.S_Water_Stream_Loop",
+      "loop": true,
+      "duration_s": 7.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 617444,
+      "registry_count": 1
+    },
+    {
+      "name": "S_Water_Underwater_Loop",
+      "wav": "S_Water_Underwater_Loop.wav",
+      "path": "/Game/Audio/Water/S_Water_Underwater_Loop.S_Water_Underwater_Loop",
+      "loop": true,
+      "duration_s": 8.0,
+      "sample_rate": 44100,
+      "channels": 1,
+      "wav_bytes": 705644,
+      "registry_count": 1
+    }
+  ],
+  "errors": [],
+  "warnings": [],
+  "elapsed_s": 0.3
+}

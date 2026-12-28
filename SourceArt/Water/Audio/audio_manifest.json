@@ -1,0 +1,282 @@
+{
+  "schema": 1,
+  "generated_by": "Scripts/water/synthesize_water_audio.py",
+  "stage": "Stage 3 water engine - Agent A9 (water audio, ear pressure, underwater/waterfall QA)",
+  "origin": "Original procedural synthesis with numpy (no third-party samples: only filtered noise, sines and sine chirps). Owned by ExoWorld, released CC0 1.0.",
+  "license": "CC0 1.0 Universal (Public Domain Dedication)",
+  "format": {
+    "sample_rate": 44100,
+    "bit_depth": 16,
+    "channels": 1,
+    "container": "WAV (PCM)",
+    "dither": "deterministic 1 LSB triangular"
+  },
+  "import_path": "/Game/Audio/Water",
+  "loop_method": "Circular synthesis on an N-sample timeline: FFT-filtered noise is N-periodic, modulation oscillators use integer cycles per loop, discrete events are added with wrap-around. No crossfade is required; loop_health.seam_step vs. p99_step documents continuity.",
+  "sounds": [
+    {
+      "name": "S_Water_Stream_Loop",
+      "wav": "Audio/S_Water_Stream_Loop.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_Stream_Loop.S_Water_Stream_Loop",
+      "loop": true,
+      "duration_s": 7.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Babbling stream / small waves: 250-3500 Hz band-limited noise layers with slow AM, bubbly resonant chirp blips, gentle hiss; 7 s seamless loop.",
+      "bytes": 617444,
+      "peak_dbfs": -4.01,
+      "rms_dbfs": -20.0,
+      "spectrum": {
+        "20-120Hz": 0.002,
+        "120-400Hz": 0.164,
+        "400-1500Hz": 0.588,
+        "1500-4000Hz": 0.22,
+        "4000-9000Hz": 0.025,
+        "9000-20000Hz": 0.001
+      },
+      "loop_health": {
+        "seam_step": 0.041978,
+        "median_step": 0.014452,
+        "p99_step": 0.062359,
+        "seam_rms_delta_db": -0.25,
+        "seam_ok": true
+      }
+    },
+    {
+      "name": "S_Water_LakeWaves_Loop",
+      "wav": "Audio/S_Water_LakeWaves_Loop.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_LakeWaves_Loop.S_Water_LakeWaves_Loop",
+      "loop": true,
+      "duration_s": 8.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Soft lapping lake waves: low-passed noise with 0.25/0.375 Hz swell envelope, low whump and 3 occasional gentle splashes; 8 s seamless loop.",
+      "bytes": 705644,
+      "peak_dbfs": -10.17,
+      "rms_dbfs": -25.0,
+      "spectrum": {
+        "20-120Hz": 0.262,
+        "120-400Hz": 0.399,
+        "400-1500Hz": 0.313,
+        "1500-4000Hz": 0.025,
+        "4000-9000Hz": 0.001,
+        "9000-20000Hz": 0.0
+      },
+      "loop_health": {
+        "seam_step": 0.001276,
+        "median_step": 0.002767,
+        "p99_step": 0.013936,
+        "seam_rms_delta_db": 0.09,
+        "seam_ok": true
+      }
+    },
+    {
+      "name": "S_Frog_Croak_1",
+      "wav": "Audio/S_Frog_Croak_1.wav",
+      "sound_wave": "/Game/Audio/Water/S_Frog_Croak_1.S_Frog_Croak_1",
+      "loop": false,
+      "duration_s": 0.62,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Frog croak 1: single low 'crooak' (33 Hz pulse train gated onto a 560 Hz carrier, formants 690/1240/2180 Hz, rising-falling pitch).",
+      "bytes": 54728,
+      "peak_dbfs": -4.71,
+      "rms_dbfs": -19.0,
+      "spectrum": {
+        "20-120Hz": 0.0,
+        "120-400Hz": 0.001,
+        "400-1500Hz": 0.964,
+        "1500-4000Hz": 0.035,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      }
+    },
+    {
+      "name": "S_Frog_Croak_2",
+      "wav": "Audio/S_Frog_Croak_2.wav",
+      "sound_wave": "/Game/Audio/Water/S_Frog_Croak_2.S_Frog_Croak_2",
+      "loop": false,
+      "duration_s": 0.8,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Frog croak 2: two-syllable 'rib-bit' (37 Hz pulses, 760 Hz carrier, formants 860/1420/2450 Hz).",
+      "bytes": 70604,
+      "peak_dbfs": -5.72,
+      "rms_dbfs": -19.0,
+      "spectrum": {
+        "20-120Hz": 0.0,
+        "120-400Hz": 0.0,
+        "400-1500Hz": 0.84,
+        "1500-4000Hz": 0.159,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      }
+    },
+    {
+      "name": "S_Frog_Croak_3",
+      "wav": "Audio/S_Frog_Croak_3.wav",
+      "sound_wave": "/Game/Audio/Water/S_Frog_Croak_3.S_Frog_Croak_3",
+      "loop": false,
+      "duration_s": 1.04,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Frog croak 3: three-note 'rib-rib-bit' (41 Hz pulses, 660 Hz carrier, formants 760/1310/2280 Hz).",
+      "bytes": 91772,
+      "peak_dbfs": -4.99,
+      "rms_dbfs": -19.0,
+      "spectrum": {
+        "20-120Hz": 0.0,
+        "120-400Hz": 0.0,
+        "400-1500Hz": 0.913,
+        "1500-4000Hz": 0.087,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      }
+    },
+    {
+      "name": "S_Water_Frogs",
+      "wav": "Audio/S_Water_Frogs.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_Frogs.S_Water_Frogs",
+      "loop": true,
+      "duration_s": 12.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Quiet 12 s ambient frog chorus bed: nine distant pulse-train croaks at 430-820 Hz with short diffuse echo over a faint lapping-water bed; seamless loop.",
+      "bytes": 1058444,
+      "peak_dbfs": -6.51,
+      "rms_dbfs": -25.0,
+      "spectrum": {
+        "20-120Hz": 0.032,
+        "120-400Hz": 0.118,
+        "400-1500Hz": 0.787,
+        "1500-4000Hz": 0.063,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      },
+      "loop_health": {
+        "seam_step": 0.002046,
+        "median_step": 0.002248,
+        "p99_step": 0.025035,
+        "seam_rms_delta_db": -3.03,
+        "seam_ok": true
+      }
+    },
+    {
+      "name": "S_Water_Fall_Loop",
+      "wav": "Audio/S_Water_Fall_Loop.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_Fall_Loop.S_Water_Fall_Loop",
+      "loop": true,
+      "duration_s": 6.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Waterfall roar: 80-5000 Hz broad noise in 5 overlapping bands with slow turbulence modulation, 38-90 Hz surge and soft low gulps; 6 s seamless loop.",
+      "bytes": 529244,
+      "peak_dbfs": -1.5,
+      "rms_dbfs": -15.8,
+      "spectrum": {
+        "20-120Hz": 0.129,
+        "120-400Hz": 0.373,
+        "400-1500Hz": 0.332,
+        "1500-4000Hz": 0.135,
+        "4000-9000Hz": 0.031,
+        "9000-20000Hz": 0.001
+      },
+      "loop_health": {
+        "seam_step": 0.039977,
+        "median_step": 0.02098,
+        "p99_step": 0.091839,
+        "seam_rms_delta_db": -2.13,
+        "seam_ok": true
+      }
+    },
+    {
+      "name": "S_Water_Underwater_Loop",
+      "wav": "Audio/S_Water_Underwater_Loop.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_Underwater_Loop.S_Water_Underwater_Loop",
+      "loop": true,
+      "duration_s": 8.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Muffled underwater ambience: 40-300 Hz pressure rumble, dark 300-950 Hz body, faint muffled wash and soft low-passed bubble blips; 8 s seamless loop.",
+      "bytes": 705644,
+      "peak_dbfs": -5.76,
+      "rms_dbfs": -20.0,
+      "spectrum": {
+        "20-120Hz": 0.491,
+        "120-400Hz": 0.437,
+        "400-1500Hz": 0.07,
+        "1500-4000Hz": 0.001,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      },
+      "loop_health": {
+        "seam_step": 0.003925,
+        "median_step": 0.002274,
+        "p99_step": 0.00919,
+        "seam_rms_delta_db": 0.08,
+        "seam_ok": true
+      }
+    },
+    {
+      "name": "S_Water_Dive_Splash",
+      "wav": "Audio/S_Water_Dive_Splash.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_Dive_Splash.S_Water_Dive_Splash",
+      "loop": false,
+      "duration_s": 1.32,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Splash entry one-shot (1.32 s): 40-120 Hz thump, broadband splash burst with flam, spray hiss, 43 rising bubble chirps in a decaying tail.",
+      "bytes": 116468,
+      "peak_dbfs": -1.0,
+      "rms_dbfs": -21.94,
+      "spectrum": {
+        "20-120Hz": 0.16,
+        "120-400Hz": 0.1,
+        "400-1500Hz": 0.418,
+        "1500-4000Hz": 0.221,
+        "4000-9000Hz": 0.095,
+        "9000-20000Hz": 0.005
+      }
+    },
+    {
+      "name": "S_Water_EarPressure_Loop",
+      "wav": "Audio/S_Water_EarPressure_Loop.wav",
+      "sound_wave": "/Game/Audio/Water/S_Water_EarPressure_Loop.S_Water_EarPressure_Loop",
+      "loop": true,
+      "duration_s": 6.0,
+      "channels": 1,
+      "sample_rate": 44100,
+      "bit_depth": 16,
+      "description": "Ear-pressure layer: gentle 0.33/0.5 Hz pulsed 35-110 Hz rumble + 48/60/84/96 Hz sine throb, muffled 110-230 Hz body and barely audible 3.3-4.6 kHz tinnitus ringing; 6 s seamless loop.",
+      "bytes": 529244,
+      "peak_dbfs": -4.0,
+      "rms_dbfs": -20.7,
+      "spectrum": {
+        "20-120Hz": 0.817,
+        "120-400Hz": 0.176,
+        "400-1500Hz": 0.004,
+        "1500-4000Hz": 0.0,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0
+      },
+      "loop_health": {
+        "seam_step": 0.002752,
+        "median_step": 0.001136,
+        "p99_step": 0.005406,
+        "seam_rms_delta_db": 1.73,
+        "seam_ok": true
+      }
+    }
+  ],
+  "total_bytes": 4479236,
+  "total_seconds": 50.78
+}

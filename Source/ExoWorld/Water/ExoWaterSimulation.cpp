@@ -312,6 +312,20 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 	// ========================================================================
 	// IWaterHost — terrain + baseline hydrology
 	// ========================================================================
+	/**
+	 * Per-column hydrology scan cache filled by QueryColumnRange (called by the core right before a
+	 * column is materialised). Baseline hydrology depends only on the seed and the cell XY, so the
+	 * 32x32 FExoHydroSample samples computed for the vertical-range scan are reused for every cell
+	 * baseline query of that column: a 40 m deep column needs 1024 hydrology calls instead of 40k.
+	 */
+	struct FHydroColumnCache
+	{
+		FIntVector2 Col = FIntVector2(MIN_int32, MIN_int32);
+		TArray<FExoHydroSample> Samples; // [ly * 32 + lx]
+	};
+
+	mutable FHydroColumnCache HydroCache;
+
 	FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const override
 	{
 		FCellTerrain T;
@@ -331,29 +345,100 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		}
 		if (!T.bSolid)
 		{
-			FExoHydroSample Sample;
-			const float Fill = ExoHydrology::GetBaselineFill(Seed, Cell, &Sample);
-			T.BaselineVolCm3 = FMath::Clamp(static_cast<double>(Fill), 0.0, 1.0) * CellVolume;
-			T.BodyType = static_cast<uint8>(Sample.Type);
-			T.RegionId = Sample.RegionId;
+			const int32_t CX = ExoWaterCore::FloorDiv32(X);
+			const int32_t CY = ExoWaterCore::FloorDiv32(Y);
+			const int32_t Lx = X - CX * 32;
+			const int32_t Ly = Y - CY * 32;
+			if (HydroCache.Col.X == CX && HydroCache.Col.Y == CY && HydroCache.Samples.Num() == 1024)
+			{
+				const FExoHydroSample& S = HydroCache.Samples[Ly * 32 + Lx];
+				double Fill = 0.0;
+				if (S.Type != EExoWaterBody::None)
+				{
+					Fill = FMath::Clamp((static_cast<double>(S.SurfaceZcm) - static_cast<double>(Z) * 100.0) / 100.0, 0.0, 1.0);
+				}
+				T.BaselineVolCm3 = Fill * CellVolume;
+				T.BodyType = static_cast<uint8>(S.Type);
+				T.RegionId = S.RegionId;
+			}
+			else
+			{
+				FExoHydroSample Sample;
+				const float Fill = ExoHydrology::GetBaselineFill(Seed, Cell, &Sample);
+				T.BaselineVolCm3 = FMath::Clamp(static_cast<double>(Fill), 0.0, 1.0) * CellVolume;
+				T.BodyType = static_cast<uint8>(Sample.Type);
+				T.RegionId = Sample.RegionId;
+			}
 		}
 		return T;
 	}
 
 	double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const override
 	{
+		const int32_t CX = ExoWaterCore::FloorDiv32(X);
+		const int32_t CY = ExoWaterCore::FloorDiv32(Y);
+		if (HydroCache.Col.X == CX && HydroCache.Col.Y == CY && HydroCache.Samples.Num() == 1024)
+		{
+			const FExoHydroSample& S = HydroCache.Samples[(Y - CY * 32) * 32 + (X - CX * 32)];
+			if (S.Type == EExoWaterBody::None)
+			{
+				return 0.0;
+			}
+			const double Fill = FMath::Clamp((static_cast<double>(S.SurfaceZcm) - static_cast<double>(Z) * 100.0) / 100.0, 0.0, 1.0);
+			return Fill * CellVolume;
+		}
 		const float Fill = ExoHydrology::GetBaselineFill(Seed, FIntVector(X, Y, Z));
 		return FMath::Clamp(static_cast<double>(Fill), 0.0, 1.0) * CellVolume;
 	}
 
-	double QueryTerrainHeightCm(double XCm, double YCm) const override
+	ExoWaterCore::FColumnRange QueryColumnRange(double CentreXCm, double CentreYCm) const override
 	{
-		UExoChunkSubsystem* CS = ChunkSub.Get();
-		if (!CS || !CS->IsWorldInitialized())
+		const int32_t ColX = FMath::FloorToInt(CentreXCm / 3200.0);
+		const int32_t ColY = FMath::FloorToInt(CentreYCm / 3200.0);
+		HydroCache.Col = FIntVector2(ColX, ColY);
+		HydroCache.Samples.SetNumUninitialized(1024);
+
+		bool bHasWater = false;
+		double MaxSurfaceZ = -1.0e30;
+		double MinBedZ = 1.0e30;
+		// Scan every 1 m cell column of this 32 m column (baseline hydrology is per XY column).
+		for (int32 Ly = 0; Ly < 32; ++Ly)
 		{
-			return 0.0;
+			const float YCm = static_cast<float>(ColY * 32 + Ly) * 100.0f + 50.0f;
+			for (int32 Lx = 0; Lx < 32; ++Lx)
+			{
+				const float XCm = static_cast<float>(ColX * 32 + Lx) * 100.0f + 50.0f;
+				const FExoHydroSample S = ExoHydrology::SampleColumn(Seed, XCm, YCm);
+				HydroCache.Samples[Ly * 32 + Lx] = S;
+				if (S.Type == EExoWaterBody::None || !FMath::IsFinite(S.SurfaceZcm))
+				{
+					continue;
+				}
+				const double Surface = static_cast<double>(S.SurfaceZcm);
+				double Depth = static_cast<double>(S.DepthCm);
+				if (FMath::IsFinite(S.BedZcm))
+				{
+					Depth = FMath::Max(Depth, Surface - static_cast<double>(S.BedZcm));
+				}
+				Depth = FMath::Clamp(Depth, 0.0, 1.0e6);
+				const double Bed = Surface - Depth;
+				bHasWater = true;
+				MaxSurfaceZ = FMath::Max(MaxSurfaceZ, Surface);
+				MinBedZ = FMath::Min(MinBedZ, Bed);
+			}
 		}
-		return static_cast<double>(CS->GetTerrainHeightCm(static_cast<float>(XCm), static_cast<float>(YCm)));
+
+		double TerrainHeightCm = 0.0;
+		if (UExoChunkSubsystem* CS = ChunkSub.Get())
+		{
+			if (CS->IsWorldInitialized())
+			{
+				TerrainHeightCm = static_cast<double>(CS->GetTerrainHeightCm(static_cast<float>(CentreXCm), static_cast<float>(CentreYCm)));
+			}
+		}
+		// Union of the terrain range [H - Below, H + Above] with the full baseline water interval
+		// (surface + margin above, bed - margin below, water depth capped at WaterDepthCapCm).
+		return ExoWaterCore::ComputeColumnRange(TerrainHeightCm, Settings.VerticalAboveCm, Settings.VerticalBelowCm, bHasWater, MaxSurfaceZ, MinBedZ);
 	}
 
 	// ========================================================================

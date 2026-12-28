@@ -1,0 +1,1479 @@
+// ExoWorld UI — "ExoWorld Minimal Dark Glass" design system implementation.
+// Palette lives in ExoUIStyle.h. Everything here is immediate-mode Slate drawing: cached rounded-box brushes,
+// colour/gradient primitives, Roboto text helpers, single-colour vector icons and a procedurally generated
+// item icon atlas (software-rasterised SDF shapes, built once into a transient UTexture2D).
+#include "UI/ExoUIStyle.h"
+
+#include "UI/ExoLocalization.h"
+
+#include "Brushes/SlateColorBrush.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Engine/Texture2D.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
+#include "Styling/CoreStyle.h"
+#include "UObject/StrongObjectPtr.h"
+
+#include <initializer_list>
+
+namespace
+{
+	FORCEINLINE FVector2f ToV2(const FVector2D& V)
+	{
+		return FVector2f(static_cast<float>(V.X), static_cast<float>(V.Y));
+	}
+
+	FORCEINLINE FVector2f ToV2(float X, float Y)
+	{
+		return FVector2f(X, Y);
+	}
+
+	FORCEINLINE FPaintGeometry MakeGeom(const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size)
+	{
+		return Geo.ToPaintGeometry(ToV2(Size), FSlateLayoutTransform(ToV2(Pos)));
+	}
+
+	FORCEINLINE FPaintGeometry MakeGeom(const FGeometry& Geo, float X, float Y, float W, float H)
+	{
+		return Geo.ToPaintGeometry(FVector2f(W, H), FSlateLayoutTransform(FVector2f(X, Y)));
+	}
+
+	FSlateColorBrush* GetWhiteBrush()
+	{
+		static FSlateColorBrush* Brush = new FSlateColorBrush(FLinearColor::White);
+		return Brush;
+	}
+
+	// ------------------------------------------------------------------ rounded-box brush cache
+	struct FRoundedKey
+	{
+		uint32 Fill = 0;
+		uint32 Outline = 0;
+		uint32 RadiusQ = 0; // 1/8 px
+		uint32 WidthQ = 0;  // 1/16 px
+
+		bool operator==(const FRoundedKey& O) const
+		{
+			return Fill == O.Fill && Outline == O.Outline && RadiusQ == O.RadiusQ && WidthQ == O.WidthQ;
+		}
+	};
+
+	FORCEINLINE uint32 GetTypeHash(const FRoundedKey& K)
+	{
+		return HashCombine(HashCombine(K.Fill, K.Outline), HashCombine(K.RadiusQ, K.WidthQ));
+	}
+
+	FORCEINLINE uint32 PackColor(const FLinearColor& C)
+	{
+		const FColor Q = C.ToFColor(true);
+		return (static_cast<uint32>(Q.R) << 24) | (static_cast<uint32>(Q.G) << 16) | (static_cast<uint32>(Q.B) << 8) | static_cast<uint32>(Q.A);
+	}
+
+	// NOTE: Slate's MakeBox uses the element tint as the rounded-box fill colour; the brush only carries the
+	// corner radii and the outline settings. The cache key therefore covers radius + outline + outline width.
+	FSlateRoundedBoxBrush* MakeRoundedBrush(float Radius, const FLinearColor& Outline, float Width)
+	{
+		// Heap-allocated and never destroyed at exit: Slate may already be shut down when static destructors run.
+		static TMap<FRoundedKey, FSlateRoundedBoxBrush*>* Cache = new TMap<FRoundedKey, FSlateRoundedBoxBrush*>();
+
+		FRoundedKey Key;
+		Key.Outline = PackColor(Outline);
+		Key.RadiusQ = static_cast<uint32>(FMath::Clamp(FMath::RoundToInt(Radius * 8.0f), 0, 1 << 20));
+		Key.WidthQ = static_cast<uint32>(FMath::Clamp(FMath::RoundToInt(Width * 16.0f), 0, 1 << 16));
+
+		if (FSlateRoundedBoxBrush** Found = Cache->Find(Key))
+		{
+			return *Found;
+		}
+
+		// Keep the cache bounded when callers animate colours: old brushes are never referenced after the
+		// frame that drew them, so clearing is safe.
+		if (Cache->Num() > 4096)
+		{
+			for (auto& Pair : *Cache)
+			{
+				delete Pair.Value;
+			}
+			Cache->Reset();
+		}
+
+		const FVector4 Radii(Radius, Radius, Radius, Radius);
+		FSlateRoundedBoxBrush* Brush = nullptr;
+		if (Width > 0.0f && Outline.A > 0.001f)
+		{
+			Brush = new FSlateRoundedBoxBrush(FLinearColor::White, Radii, FSlateColor(Outline), Width);
+		}
+		else
+		{
+			Brush = new FSlateRoundedBoxBrush(FLinearColor::White, Radii);
+		}
+		Cache->Add(Key, Brush);
+		return Brush;
+	}
+
+	FSlateFontInfo MakeFont(float SizePx, bool bBold)
+	{
+		// Slate font sizes are points at 96 DPI (px = pt * 4/3); expose "pixel em size" through the API.
+		const float PointSize = FMath::Clamp(SizePx * 0.75f, 4.0f, 400.0f);
+		return FCoreStyle::GetDefaultFontStyle(bBold ? FName(TEXT("Bold")) : FName(TEXT("Regular")), PointSize);
+	}
+}
+
+// ============================================================================ ExoUI namespace
+namespace ExoUI
+{
+	float Scale(const FVector2D& LocalSize)
+	{
+		const float S = FMath::Min(static_cast<float>(LocalSize.X) / 1920.0f, static_cast<float>(LocalSize.Y) / 1080.0f);
+		return FMath::Clamp(S, 0.5f, 4.0f);
+	}
+
+	// ------------------------------------------------------------------ primitives
+	void DrawRect(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size, const FLinearColor& Color)
+	{
+		if (Size.X <= 0.0 || Size.Y <= 0.0 || Color.A <= 0.001f)
+		{
+			return;
+		}
+		FSlateDrawElement::MakeBox(Out, Layer, MakeGeom(Geo, Pos, Size), GetWhiteBrush(), ESlateDrawEffect::None, Color);
+	}
+
+	void DrawRounded(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size, float Radius,
+		const FLinearColor& Fill, const FLinearColor& Border, float BorderWidth)
+	{
+		if (Size.X <= 0.0 || Size.Y <= 0.0)
+		{
+			return;
+		}
+		const bool bHasFill = Fill.A > 0.001f;
+		const bool bHasBorder = Border.A > 0.001f && BorderWidth > 0.0f;
+		if (!bHasFill && !bHasBorder)
+		{
+			return;
+		}
+		const float MaxR = static_cast<float>(FMath::Min(Size.X, Size.Y)) * 0.5f;
+		const float R = FMath::Clamp(Radius, 0.0f, MaxR);
+		if (R < 0.05f)
+		{
+			if (bHasFill)
+			{
+				DrawRect(Out, Layer, Geo, Pos, Size, Fill);
+			}
+			if (bHasBorder)
+			{
+				const float BW = FMath::Max(1.0f, BorderWidth);
+				DrawRect(Out, Layer, Geo, Pos, FVector2D(Size.X, BW), Border);
+				DrawRect(Out, Layer, Geo, FVector2D(Pos.X, Pos.Y + Size.Y - BW), FVector2D(Size.X, BW), Border);
+				DrawRect(Out, Layer, Geo, FVector2D(Pos.X, Pos.Y + BW), FVector2D(BW, FMath::Max(0.0, Size.Y - 2.0 * BW)), Border);
+				DrawRect(Out, Layer, Geo, FVector2D(Pos.X + Size.X - BW, Pos.Y + BW), FVector2D(BW, FMath::Max(0.0, Size.Y - 2.0 * BW)), Border);
+			}
+			return;
+		}
+		const FSlateRoundedBoxBrush* Brush = MakeRoundedBrush(R, Border, bHasBorder ? FMath::Max(1.0f, BorderWidth) : 0.0f);
+		// Fill goes through the element tint; outline comes from the brush's outline settings.
+		FSlateDrawElement::MakeBox(Out, Layer, MakeGeom(Geo, Pos, Size), Brush, ESlateDrawEffect::None, bHasFill ? Fill : FLinearColor::Transparent);
+	}
+
+	void DrawShadow(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size, float Radius, float Spread, float Alpha)
+	{
+		if (Size.X <= 0.0 || Size.Y <= 0.0 || Alpha <= 0.001f || Spread <= 0.0f)
+		{
+			return;
+		}
+		// Three stacked translucent rounded rects expanding outwards (cheap, soft enough behind glass panels).
+		static const float Expand[3] = { 1.0f, 0.58f, 0.24f };
+		static const float Weight[3] = { 0.22f, 0.34f, 0.55f };
+		for (int32 i = 0; i < 3; ++i)
+		{
+			const float E = Spread * Expand[i];
+			const float A = FMath::Clamp(Alpha * Weight[i], 0.0f, 1.0f);
+			const float OffY = Spread * 0.30f * (1.0f - Expand[i] * 0.5f);
+			DrawRounded(Out, Layer, Geo,
+				FVector2D(Pos.X - E, Pos.Y - E + OffY),
+				FVector2D(Size.X + 2.0f * E, Size.Y + 2.0f * E),
+				Radius + E, FLinearColor(0.0f, 0.0f, 0.0f, A));
+		}
+	}
+
+	void DrawGradient(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size,
+		const FLinearColor& A, const FLinearColor& B, bool bVertical, float Radius)
+	{
+		if (Size.X <= 0.0 || Size.Y <= 0.0)
+		{
+			return;
+		}
+		TArray<FSlateGradientStop> Stops;
+		Stops.Reserve(2);
+		if (bVertical)
+		{
+			// Orient_Horizontal = stops interpreted along Y (top -> bottom).
+			Stops.Emplace(FVector2f(0.0f, 0.0f), A);
+			Stops.Emplace(FVector2f(0.0f, static_cast<float>(Size.Y)), B);
+		}
+		else
+		{
+			// Orient_Vertical = stops interpreted along X (left -> right).
+			Stops.Emplace(FVector2f(0.0f, 0.0f), A);
+			Stops.Emplace(FVector2f(static_cast<float>(Size.X), 0.0f), B);
+		}
+		const float R = FMath::Max(0.0f, Radius);
+		FSlateDrawElement::MakeGradient(Out, Layer, MakeGeom(Geo, Pos, Size), MoveTemp(Stops),
+			bVertical ? Orient_Horizontal : Orient_Vertical, ESlateDrawEffect::None, FVector4f(R, R, R, R));
+	}
+
+	void DrawLines(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const TArray<FVector2D>& Points, const FLinearColor& Color, float Thickness, bool bClosed)
+	{
+		if (Points.Num() < 2 || Color.A <= 0.001f)
+		{
+			return;
+		}
+		TArray<FVector2f> Pts;
+		Pts.Reserve(Points.Num() + (bClosed ? 1 : 0));
+		for (const FVector2D& P : Points)
+		{
+			Pts.Add(FVector2f(static_cast<float>(P.X), static_cast<float>(P.Y)));
+		}
+		if (bClosed)
+		{
+			const FVector2f First = Pts[0];
+			Pts.Add(First);
+		}
+		FSlateDrawElement::MakeLines(Out, Layer, Geo.ToPaintGeometry(), MoveTemp(Pts), ESlateDrawEffect::None, Color, true, FMath::Max(0.5f, Thickness));
+	}
+
+	void DrawLine(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float Thickness)
+	{
+		if (Color.A <= 0.001f)
+		{
+			return;
+		}
+		TArray<FVector2f> Pts;
+		Pts.Reserve(2);
+		Pts.Add(ToV2(A));
+		Pts.Add(ToV2(B));
+		FSlateDrawElement::MakeLines(Out, Layer, Geo.ToPaintGeometry(), MoveTemp(Pts), ESlateDrawEffect::None, Color, true, FMath::Max(0.5f, Thickness));
+	}
+
+	void DrawCircle(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Radius, const FLinearColor& Fill, const FLinearColor& Border, float BorderWidth)
+	{
+		if (Radius <= 0.05f)
+		{
+			return;
+		}
+		DrawRounded(Out, Layer, Geo, FVector2D(Center.X - Radius, Center.Y - Radius), FVector2D(Radius * 2.0f, Radius * 2.0f), Radius, Fill, Border, BorderWidth);
+	}
+
+	// ------------------------------------------------------------------ text
+	FVector2D MeasureText(const FString& Text, float SizePx, bool bBold)
+	{
+		if (Text.IsEmpty() || SizePx <= 0.0f)
+		{
+			return FVector2D(0.0f, 0.0f);
+		}
+		if (FSlateApplication::IsInitialized())
+		{
+			if (FSlateRenderer* Renderer = FSlateApplication::Get().GetRenderer())
+			{
+				const TSharedRef<FSlateFontMeasure> Measure = Renderer->GetFontMeasureService();
+				const FVector2f M = Measure->Measure(FStringView(Text), MakeFont(SizePx, bBold));
+				return FVector2D(static_cast<double>(M.X), static_cast<double>(M.Y));
+			}
+		}
+		return FVector2D(static_cast<double>(Text.Len()) * SizePx * 0.55, SizePx * 1.2f);
+	}
+
+	void DrawText(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FString& Text, float SizePx,
+		const FLinearColor& Color, bool bBold, float AlignX, bool bShadow)
+	{
+		if (Text.IsEmpty() || Color.A <= 0.001f)
+		{
+			return;
+		}
+		const FSlateFontInfo Font = MakeFont(SizePx, bBold);
+		double X = Pos.X;
+		if (AlignX != 0.0f)
+		{
+			const FVector2D M = MeasureText(Text, SizePx, bBold);
+			X -= M.X * static_cast<double>(AlignX);
+		}
+		const FVector2D M = MeasureText(Text, SizePx, bBold);
+		if (bShadow)
+		{
+			const float Off = FMath::Max(1.0f, SizePx * 0.055f);
+			const FLinearColor ShadowCol(0.0f, 0.0f, 0.0f, 0.62f * Color.A);
+			FSlateDrawElement::MakeText(Out, Layer, MakeGeom(Geo, static_cast<float>(X) + Off * 0.5f, static_cast<float>(Pos.Y) + Off, static_cast<float>(M.X) + 4.0f, static_cast<float>(M.Y) + 4.0f), Text, Font, ESlateDrawEffect::None, ShadowCol);
+		}
+		FSlateDrawElement::MakeText(Out, Layer, MakeGeom(Geo, static_cast<float>(X), static_cast<float>(Pos.Y), static_cast<float>(M.X) + 4.0f, static_cast<float>(M.Y) + 4.0f), Text, Font, ESlateDrawEffect::None, Color);
+	}
+
+	FString Ellipsize(const FString& Text, float SizePx, bool bBold, float WidthPx)
+	{
+		if (Text.IsEmpty())
+		{
+			return Text;
+		}
+		if (MeasureText(Text, SizePx, bBold).X <= WidthPx)
+		{
+			return Text;
+		}
+		const FString Ell = TEXT("…");
+		const float EllW = static_cast<float>(MeasureText(Ell, SizePx, bBold).X);
+		if (WidthPx <= EllW)
+		{
+			return Ell;
+		}
+		int32 Lo = 0;
+		int32 Hi = Text.Len();
+		while (Lo < Hi)
+		{
+			const int32 Mid = (Lo + Hi + 1) / 2;
+			if (MeasureText(Text.Left(Mid), SizePx, bBold).X + EllW <= WidthPx)
+			{
+				Lo = Mid;
+			}
+			else
+			{
+				Hi = Mid - 1;
+			}
+		}
+		return Text.Left(FMath::Max(0, Lo)).TrimEnd() + Ell;
+	}
+
+	// ------------------------------------------------------------------ vector icons
+	namespace
+	{
+		/** Tiny drawing pen in a normalised [-1, 1] icon box, mapped to pixel coordinates around (CX, CY). */
+		struct FIconPen
+		{
+			FSlateWindowElementList& Out;
+			int32 Layer;
+			const FGeometry& Geo;
+			float CX;
+			float CY;
+			float H;
+			float T;
+			FLinearColor Col;
+
+			FVector2D P(float x, float y) const { return FVector2D(CX + x * H, CY + y * H); }
+			float Stroke(float Mul = 1.0f) const { return FMath::Max(1.0f, T * Mul); }
+
+			void L(float x0, float y0, float x1, float y1, float Mul = 1.0f) const
+			{
+				ExoUI::DrawLine(Out, Layer, Geo, P(x0, y0), P(x1, y1), Col, Stroke(Mul));
+			}
+
+			void Poly(std::initializer_list<FVector2D> Pts, bool bClosed = false, float Mul = 1.0f) const
+			{
+				TArray<FVector2D> Arr;
+				Arr.Reserve(static_cast<int32>(Pts.size()) + 1);
+				for (const FVector2D& Pn : Pts)
+				{
+					Arr.Add(P(static_cast<float>(Pn.X), static_cast<float>(Pn.Y)));
+				}
+				if (bClosed && Arr.Num() > 0)
+				{
+					const FVector2D First = Arr[0];
+					Arr.Add(First);
+				}
+				ExoUI::DrawLines(Out, Layer, Geo, Arr, Col, Stroke(Mul), false);
+			}
+
+			void Arc(float cx, float cy, float rx, float ry, float A0Deg, float A1Deg, int32 Segs = 24, float Mul = 1.0f) const
+			{
+				TArray<FVector2D> Arr;
+				Arr.Reserve(Segs + 1);
+				for (int32 i = 0; i <= Segs; ++i)
+				{
+					const float A = FMath::DegreesToRadians(A0Deg + (A1Deg - A0Deg) * static_cast<float>(i) / static_cast<float>(Segs));
+					Arr.Add(P(cx + FMath::Cos(A) * rx, cy + FMath::Sin(A) * ry));
+				}
+				ExoUI::DrawLines(Out, Layer, Geo, Arr, Col, Stroke(Mul), false);
+			}
+
+			void Circ(float cx, float cy, float r, bool bFilled) const
+			{
+				if (bFilled)
+				{
+					ExoUI::DrawCircle(Out, Layer, Geo, P(cx, cy), r * H, Col);
+				}
+				else
+				{
+					Arc(cx, cy, r, r, 0.0f, 360.0f, 30);
+				}
+			}
+
+			void FillRect(float x0, float y0, float x1, float y1) const
+			{
+				const FVector2D A = P(x0, y0);
+				const FVector2D B = P(x1, y1);
+				ExoUI::DrawRect(Out, Layer, Geo, A, FVector2D(B.X - A.X, B.Y - A.Y), Col);
+			}
+
+			void StrokeRect(float x0, float y0, float x1, float y1, float R = 0.0f) const
+			{
+				const FVector2D A = P(x0, y0);
+				const FVector2D B = P(x1, y1);
+				ExoUI::DrawRounded(Out, Layer, Geo, A, FVector2D(B.X - A.X, B.Y - A.Y), FMath::Max(0.0f, R * H), FLinearColor::Transparent, Col, Stroke());
+			}
+
+			void FillRound(float x0, float y0, float x1, float y1, float R) const
+			{
+				const FVector2D A = P(x0, y0);
+				const FVector2D B = P(x1, y1);
+				ExoUI::DrawRounded(Out, Layer, Geo, A, FVector2D(B.X - A.X, B.Y - A.Y), FMath::Max(0.0f, R * H), Col);
+			}
+
+			/** Filled polygon via horizontal scanlines (thick anti-aliased line segments). */
+			void ScanFill(const TArray<FVector2D>& Poly, float ThickMul = 1.2f) const
+			{
+				if (Poly.Num() < 3)
+				{
+					return;
+				}
+				float MinY = static_cast<float>(Poly[0].Y);
+				float MaxY = MinY;
+				for (const FVector2D& V : Poly)
+				{
+					MinY = FMath::Min(MinY, static_cast<float>(V.Y));
+					MaxY = FMath::Max(MaxY, static_cast<float>(V.Y));
+				}
+				const float PixMinY = CY + MinY * H;
+				const float PixMaxY = CY + MaxY * H;
+				const float Step = FMath::Max(1.5f, T * 0.85f);
+				const int32 Rows = FMath::Clamp(FMath::CeilToInt((PixMaxY - PixMinY) / Step), 1, 96);
+				for (int32 r = 0; r < Rows; ++r)
+				{
+					const float Sy = MinY + (MaxY - MinY) * (static_cast<float>(r) + 0.5f) / static_cast<float>(Rows);
+					float Xs[16];
+					int32 N = 0;
+					for (int32 i = 0; i < Poly.Num() && N < 16; ++i)
+					{
+						const FVector2D& A = Poly[i];
+						const FVector2D& B = Poly[(i + 1) % Poly.Num()];
+						if ((A.Y <= Sy && B.Y > Sy) || (B.Y <= Sy && A.Y > Sy))
+						{
+							Xs[N++] = static_cast<float>(A.X + (Sy - A.Y) / (B.Y - A.Y) * (B.X - A.X));
+						}
+					}
+					for (int32 i = 0; i < N; ++i)
+					{
+						for (int32 j = i + 1; j < N; ++j)
+						{
+							if (Xs[j] < Xs[i])
+							{
+								const float Tmp = Xs[i];
+								Xs[i] = Xs[j];
+								Xs[j] = Tmp;
+							}
+						}
+					}
+					for (int32 i = 0; i + 1 < N; i += 2)
+					{
+						ExoUI::DrawLine(Out, Layer, Geo, P(Xs[i], Sy), P(Xs[i + 1], Sy), Col, Step * ThickMul);
+					}
+				}
+			}
+
+			void ScanFill(std::initializer_list<FVector2D> Pts, float ThickMul = 1.2f) const
+			{
+				TArray<FVector2D> Arr(Pts);
+				ScanFill(Arr, ThickMul);
+			}
+		};
+
+		void DrawPickaxeGlyph(const FIconPen& P)
+		{
+			P.L(-0.72f, 0.72f, 0.46f, -0.46f, 1.05f);
+			P.Arc(0.46f, -0.46f, 0.74f, 0.74f, 92.0f, 196.0f, 16, 1.1f);
+		}
+
+		void DrawAxeGlyph(const FIconPen& P)
+		{
+			P.L(-0.72f, 0.72f, 0.34f, -0.34f, 1.05f);
+			P.ScanFill({ FVector2D(0.10f, -0.80f), FVector2D(0.58f, -0.62f), FVector2D(0.88f, -0.16f), FVector2D(0.62f, 0.10f), FVector2D(0.30f, -0.22f), FVector2D(0.06f, -0.50f) });
+		}
+
+		void DrawHammerGlyph(const FIconPen& P, bool bRoundHead)
+		{
+			P.L(-0.66f, 0.74f, 0.30f, -0.22f, 1.05f);
+			if (bRoundHead)
+			{
+				P.FillRound(0.02f, -0.78f, 0.92f, -0.10f, 0.22f);
+			}
+			else
+			{
+				P.Poly({ FVector2D(-0.06f, -0.74f), FVector2D(0.72f, -0.14f), FVector2D(0.84f, 0.04f), FVector2D(0.62f, 0.24f), FVector2D(-0.26f, -0.46f) }, true);
+				P.ScanFill({ FVector2D(-0.02f, -0.72f), FVector2D(0.70f, -0.14f), FVector2D(0.84f, 0.06f), FVector2D(0.62f, 0.24f), FVector2D(-0.24f, -0.44f) });
+			}
+		}
+
+		void DrawOreGlyph(const FIconPen& P, int32 Dots, float DotR, float Spread)
+		{
+			// Rock outline.
+			P.Poly({ FVector2D(-0.72f, 0.30f), FVector2D(-0.52f, -0.28f), FVector2D(-0.08f, -0.58f), FVector2D(0.42f, -0.48f), FVector2D(0.76f, -0.02f), FVector2D(0.70f, 0.48f), FVector2D(0.24f, 0.70f), FVector2D(-0.34f, 0.64f) }, true);
+			const float Ox = -0.16f;
+			const float Oy = 0.08f;
+			if (Dots == 1) { P.Circ(Ox + 0.12f, Oy, DotR * 1.25f, true); }
+			else if (Dots == 2) { P.Circ(Ox - 0.18f * Spread, Oy - 0.12f, DotR, true); P.Circ(Ox + 0.26f * Spread, Oy + 0.16f, DotR, true); }
+			else if (Dots == 3) { P.Circ(Ox - 0.16f * Spread, Oy - 0.16f, DotR, true); P.Circ(Ox + 0.22f * Spread, Oy - 0.06f, DotR, true); P.Circ(Ox + 0.02f, Oy + 0.24f, DotR, true); }
+			else { P.Circ(Ox - 0.22f * Spread, Oy - 0.14f, DotR, true); P.Circ(Ox + 0.22f * Spread, Oy - 0.16f, DotR, true); P.Circ(Ox - 0.12f * Spread, Oy + 0.22f, DotR, true); P.Circ(Ox + 0.24f * Spread, Oy + 0.18f, DotR, true); }
+		}
+
+		void DrawCrystalGlyph(const FIconPen& P)
+		{
+			P.Poly({ FVector2D(-0.62f, -0.28f), FVector2D(-0.28f, -0.76f), FVector2D(0.30f, -0.76f), FVector2D(0.62f, -0.28f), FVector2D(0.0f, 0.82f) }, true);
+			P.L(-0.62f, -0.28f, 0.62f, -0.28f);
+			P.L(-0.28f, -0.76f, -0.16f, -0.28f);
+			P.L(0.30f, -0.76f, 0.16f, -0.28f);
+			P.L(-0.16f, -0.28f, 0.0f, 0.82f);
+			P.L(0.16f, -0.28f, 0.0f, 0.82f);
+		}
+
+		void DrawCubeGlyph(const FIconPen& P, bool bBrick)
+		{
+			P.Poly({ FVector2D(0.0f, -0.84f), FVector2D(0.76f, -0.42f), FVector2D(0.76f, 0.44f), FVector2D(0.0f, 0.86f), FVector2D(-0.76f, 0.44f), FVector2D(-0.76f, -0.42f) }, true);
+			P.L(0.0f, -0.84f, 0.0f, 0.0f);
+			P.L(0.0f, 0.0f, 0.76f, -0.42f);
+			P.L(0.0f, 0.0f, -0.76f, -0.42f);
+			if (bBrick)
+			{
+				P.L(-0.38f, 0.22f, 0.0f, 0.44f, 0.8f);
+				P.L(0.38f, 0.22f, 0.0f, 0.44f, 0.8f);
+			}
+		}
+
+		void DrawLogGlyph(const FIconPen& P)
+		{
+			P.Poly({ FVector2D(-0.82f, -0.36f), FVector2D(0.42f, -0.36f), FVector2D(0.46f, 0.36f), FVector2D(-0.82f, 0.36f) }, true);
+			P.Arc(0.46f, 0.0f, 0.3f, 0.36f, -90.0f, 90.0f, 12);
+			P.Circ(-0.5f, 0.0f, 0.22f, false);
+		}
+
+		void DrawRockGlyph(const FIconPen& P, int32 Dots, float DotR)
+		{
+			P.Poly({ FVector2D(-0.72f, 0.30f), FVector2D(-0.52f, -0.28f), FVector2D(-0.08f, -0.58f), FVector2D(0.42f, -0.48f), FVector2D(0.76f, -0.02f), FVector2D(0.70f, 0.48f), FVector2D(0.24f, 0.70f), FVector2D(-0.34f, 0.64f) }, true);
+			if (Dots > 0)
+			{
+				P.Circ(-0.14f, 0.06f, DotR, true);
+				if (Dots > 1) { P.Circ(0.26f, 0.22f, DotR * 0.85f, true); }
+				if (Dots > 2) { P.Circ(0.24f, -0.2f, DotR * 0.85f, true); }
+			}
+		}
+	}
+
+	void DrawIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Color, float Thickness)
+	{
+		if (Size <= 1.0f || Color.A <= 0.001f)
+		{
+			return;
+		}
+		const FIconPen P{ Out, Layer, Geo, static_cast<float>(Center.X), static_cast<float>(Center.Y), Size * 0.5f, FMath::Max(1.0f, Thickness), Color };
+		const FString Id = IconId.ToString().ToLower();
+
+		// ---- UI icons
+		if (Id == TEXT("play"))
+		{
+			P.ScanFill({ FVector2D(-0.52f, -0.74f), FVector2D(0.84f, 0.0f), FVector2D(-0.52f, 0.74f) });
+		}
+		else if (Id == TEXT("save"))
+		{
+			P.Poly({ FVector2D(-0.78f, -0.42f), FVector2D(-0.42f, -0.78f), FVector2D(0.78f, -0.78f), FVector2D(0.78f, 0.78f), FVector2D(-0.78f, 0.78f) }, true);
+			P.FillRect(-0.36f, -0.78f, 0.34f, -0.34f);
+			P.StrokeRect(-0.44f, 0.08f, 0.44f, 0.78f, 0.06f);
+		}
+		else if (Id == TEXT("globe"))
+		{
+			P.Circ(0.0f, 0.0f, 0.84f, false);
+			P.Arc(0.0f, 0.0f, 0.38f, 0.84f, 0.0f, 360.0f, 28);
+			P.L(-0.84f, 0.0f, 0.84f, 0.0f, 0.9f);
+			P.L(-0.68f, -0.42f, 0.68f, -0.42f, 0.85f);
+			P.L(-0.68f, 0.42f, 0.68f, 0.42f, 0.85f);
+		}
+		else if (Id == TEXT("gear"))
+		{
+			P.Circ(0.0f, 0.0f, 0.30f, false);
+			P.Circ(0.0f, 0.0f, 0.58f, false);
+			for (int32 i = 0; i < 8; ++i)
+			{
+				const float A = FMath::DegreesToRadians(22.5f + 45.0f * static_cast<float>(i));
+				const float Cs = FMath::Cos(A);
+				const float Sn = FMath::Sin(A);
+				P.L(Cs * 0.58f, Sn * 0.58f, Cs * 0.88f, Sn * 0.88f, 1.3f);
+			}
+		}
+		else if (Id == TEXT("user"))
+		{
+			P.Circ(0.0f, -0.42f, 0.34f, false);
+			P.Arc(0.0f, 0.98f, 0.74f, 0.66f, 180.0f, 360.0f, 24);
+		}
+		else if (Id == TEXT("exit"))
+		{
+			P.Poly({ FVector2D(0.06f, -0.78f), FVector2D(-0.80f, -0.78f), FVector2D(-0.80f, 0.78f), FVector2D(0.06f, 0.78f) });
+			P.L(-0.28f, 0.0f, 0.82f, 0.0f);
+			P.Poly({ FVector2D(0.46f, -0.36f), FVector2D(0.82f, 0.0f), FVector2D(0.46f, 0.36f) });
+		}
+		else if (Id == TEXT("bag"))
+		{
+			P.StrokeRect(-0.68f, -0.22f, 0.68f, 0.80f, 0.16f);
+			P.Arc(0.0f, -0.20f, 0.36f, 0.42f, 180.0f, 360.0f, 16);
+		}
+		else if (Id == TEXT("craft"))
+		{
+			// Wrench.
+			P.L(-0.72f, 0.72f, 0.28f, -0.28f, 1.5f);
+			P.Arc(0.50f, -0.50f, 0.34f, 0.34f, 105.0f, 320.0f, 20, 1.5f);
+		}
+		else if (Id == TEXT("build") || Id == TEXT("hammer"))
+		{
+			DrawHammerGlyph(P, false);
+		}
+		else if (Id == TEXT("chat"))
+		{
+			P.StrokeRect(-0.86f, -0.76f, 0.86f, 0.44f, 0.26f);
+			P.Poly({ FVector2D(-0.42f, 0.44f), FVector2D(-0.52f, 0.84f), FVector2D(-0.06f, 0.44f) });
+			P.L(-0.44f, -0.34f, 0.44f, -0.34f, 0.9f);
+			P.L(-0.44f, -0.02f, 0.24f, -0.02f, 0.9f);
+		}
+		else if (Id == TEXT("close"))
+		{
+			P.L(-0.64f, -0.64f, 0.64f, 0.64f, 1.25f);
+			P.L(0.64f, -0.64f, -0.64f, 0.64f, 1.25f);
+		}
+		else if (Id == TEXT("back"))
+		{
+			P.L(0.72f, 0.0f, -0.70f, 0.0f, 1.15f);
+			P.Poly({ FVector2D(-0.24f, -0.46f), FVector2D(-0.70f, 0.0f), FVector2D(-0.24f, 0.46f) }, false, 1.15f);
+		}
+		else if (Id == TEXT("trash"))
+		{
+			P.L(-0.76f, -0.50f, 0.76f, -0.50f);
+			P.Poly({ FVector2D(-0.28f, -0.50f), FVector2D(-0.28f, -0.78f), FVector2D(0.28f, -0.78f), FVector2D(0.28f, -0.50f) });
+			P.Poly({ FVector2D(-0.56f, -0.50f), FVector2D(-0.44f, 0.78f), FVector2D(0.44f, 0.78f), FVector2D(0.56f, -0.50f) });
+			P.L(-0.18f, -0.22f, -0.14f, 0.50f, 0.85f);
+			P.L(0.18f, -0.22f, 0.14f, 0.50f, 0.85f);
+		}
+		else if (Id == TEXT("plus"))
+		{
+			P.L(-0.66f, 0.0f, 0.66f, 0.0f, 1.15f);
+			P.L(0.0f, -0.66f, 0.0f, 0.66f, 1.15f);
+		}
+		else if (Id == TEXT("minus"))
+		{
+			P.L(-0.66f, 0.0f, 0.66f, 0.0f, 1.15f);
+		}
+		else if (Id == TEXT("check"))
+		{
+			P.Poly({ FVector2D(-0.70f, 0.04f), FVector2D(-0.20f, 0.54f), FVector2D(0.74f, -0.50f) }, false, 1.2f);
+		}
+		else if (Id == TEXT("lock"))
+		{
+			P.StrokeRect(-0.62f, -0.08f, 0.62f, 0.80f, 0.14f);
+			P.Arc(0.0f, -0.10f, 0.38f, 0.46f, 180.0f, 360.0f, 16);
+			P.Circ(0.0f, 0.36f, 0.10f, true);
+		}
+		else if (Id == TEXT("heart"))
+		{
+			ExoUI::DrawCircle(Out, Layer, Geo, P.P(-0.34f, -0.20f), 0.38f * P.H, Color);
+			ExoUI::DrawCircle(Out, Layer, Geo, P.P(0.34f, -0.20f), 0.38f * P.H, Color);
+			P.ScanFill({ FVector2D(-0.70f, -0.06f), FVector2D(0.70f, -0.06f), FVector2D(0.0f, 0.82f) });
+		}
+		else if (Id == TEXT("drop"))
+		{
+			TArray<FVector2D> DropPoly;
+			DropPoly.Reserve(22);
+			DropPoly.Add(FVector2D(0.0f, -0.90f));
+			for (int32 i = 0; i <= 20; ++i)
+			{
+				// Circle centred at (0, 0.30) radius 0.54, sweeping the lower 240 degrees.
+				const float Ang = FMath::DegreesToRadians(FMath::Lerp(-30.0f, 210.0f, static_cast<float>(i) / 20.0f));
+				DropPoly.Add(FVector2D(FMath::Cos(Ang) * 0.54f, 0.30f + FMath::Sin(Ang) * 0.54f));
+			}
+			P.ScanFill(DropPoly);
+		}
+		else if (Id == TEXT("bolt"))
+		{
+			P.ScanFill({ FVector2D(0.18f, -0.92f), FVector2D(-0.56f, 0.14f), FVector2D(-0.06f, 0.14f), FVector2D(-0.20f, 0.92f), FVector2D(0.56f, -0.16f), FVector2D(0.06f, -0.16f) });
+		}
+		else if (Id == TEXT("wifi"))
+		{
+			P.Circ(0.0f, 0.62f, 0.13f, true);
+			P.Arc(0.0f, 0.62f, 0.44f, 0.44f, 225.0f, 315.0f, 14, 1.1f);
+			P.Arc(0.0f, 0.62f, 0.78f, 0.78f, 225.0f, 315.0f, 16, 1.1f);
+			P.Arc(0.0f, 0.62f, 1.12f, 1.12f, 225.0f, 315.0f, 18, 1.1f);
+		}
+		else if (Id == TEXT("signal"))
+		{
+			P.L(-0.62f, 0.68f, -0.62f, 0.10f, 1.5f);
+			P.L(-0.20f, 0.68f, -0.20f, -0.12f, 1.5f);
+			P.L(0.22f, 0.68f, 0.22f, -0.36f, 1.5f);
+			P.L(0.64f, 0.68f, 0.64f, -0.62f, 1.5f);
+		}
+		else if (Id == TEXT("search"))
+		{
+			P.Circ(-0.14f, -0.14f, 0.52f, false);
+			P.L(0.24f, 0.24f, 0.76f, 0.76f, 1.25f);
+		}
+		else if (Id == TEXT("cube"))
+		{
+			DrawCubeGlyph(P, false);
+		}
+		else if (Id == TEXT("grid"))
+		{
+			P.StrokeRect(-0.76f, -0.76f, 0.76f, 0.76f, 0.10f);
+			P.L(-0.25f, -0.76f, -0.25f, 0.76f, 0.85f);
+			P.L(0.25f, -0.76f, 0.25f, 0.76f, 0.85f);
+			P.L(-0.76f, -0.25f, 0.76f, -0.25f, 0.85f);
+			P.L(-0.76f, 0.25f, 0.76f, 0.25f, 0.85f);
+		}
+		else if (Id == TEXT("rotate"))
+		{
+			P.Arc(0.0f, 0.0f, 0.66f, 0.66f, 30.0f, 310.0f, 26, 1.1f);
+			P.Poly({ FVector2D(0.24f, 0.42f), FVector2D(0.62f, 0.50f), FVector2D(0.36f, 0.10f) }, false, 1.1f);
+		}
+		else if (Id == TEXT("snap"))
+		{
+			P.Arc(0.0f, 0.02f, 0.48f, 0.48f, 180.0f, 360.0f, 16, 1.2f);
+			P.L(-0.48f, 0.02f, -0.48f, -0.62f, 1.2f);
+			P.L(0.48f, 0.02f, 0.48f, -0.62f, 1.2f);
+			P.L(-0.48f, -0.62f, -0.48f, -0.84f, 1.2f);
+			P.L(0.48f, -0.62f, 0.48f, -0.84f, 1.2f);
+		}
+		else if (Id == TEXT("pickaxe"))
+		{
+			DrawPickaxeGlyph(P);
+		}
+		else if (Id == TEXT("axe"))
+		{
+			DrawAxeGlyph(P);
+		}
+		else if (Id == TEXT("compass"))
+		{
+			P.Circ(0.0f, 0.0f, 0.84f, false);
+			P.ScanFill({ FVector2D(0.44f, -0.44f), FVector2D(-0.12f, 0.02f), FVector2D(-0.44f, 0.44f), FVector2D(0.12f, -0.02f) });
+			P.Circ(0.0f, 0.0f, 0.10f, true);
+		}
+		else if (Id == TEXT("dot"))
+		{
+			P.Circ(0.0f, 0.0f, 0.46f, true);
+		}
+		else if (Id == TEXT("chevron_right"))
+		{
+			P.Poly({ FVector2D(-0.34f, -0.60f), FVector2D(0.30f, 0.0f), FVector2D(-0.34f, 0.60f) }, false, 1.15f);
+		}
+		else if (Id == TEXT("warning"))
+		{
+			P.Poly({ FVector2D(-0.86f, 0.72f), FVector2D(0.0f, -0.80f), FVector2D(0.86f, 0.72f) }, true);
+			P.L(0.0f, -0.28f, 0.0f, 0.20f, 1.1f);
+			P.Circ(0.0f, 0.46f, 0.09f, true);
+		}
+		// ---- item / building icons (monochrome variants)
+		else if (Id == TEXT("stone"))
+		{
+			DrawRockGlyph(P, 0, 0.0f);
+		}
+		else if (Id == TEXT("soil") || Id == TEXT("sand"))
+		{
+			P.ScanFill({ FVector2D(-0.82f, 0.66f), FVector2D(-0.56f, 0.20f), FVector2D(-0.20f, -0.30f), FVector2D(0.06f, -0.20f), FVector2D(0.40f, 0.06f), FVector2D(0.64f, 0.34f), FVector2D(0.82f, 0.66f) });
+			P.Circ(-0.22f, 0.38f, 0.08f, true);
+			if (Id == TEXT("sand")) { P.Circ(0.24f, 0.44f, 0.07f, true); P.Circ(0.02f, 0.16f, 0.06f, true); }
+		}
+		else if (Id == TEXT("fiber"))
+		{
+			P.Arc(-0.34f, 0.72f, 0.44f, 0.80f, 250.0f, 350.0f, 12, 0.95f);
+			P.Arc(0.0f, 0.74f, 0.36f, 0.90f, 262.0f, 278.0f, 8, 0.95f);
+			P.Arc(0.34f, 0.72f, 0.44f, 0.72f, 190.0f, 290.0f, 12, 0.95f);
+		}
+		else if (Id == TEXT("log"))
+		{
+			DrawLogGlyph(P);
+		}
+		else if (Id == TEXT("plank"))
+		{
+			P.Poly({ FVector2D(-0.82f, 0.34f), FVector2D(-0.56f, -0.38f), FVector2D(0.82f, -0.34f), FVector2D(0.56f, 0.38f) }, true);
+			P.L(-0.42f, 0.02f, 0.52f, 0.04f, 0.7f);
+		}
+		else if (Id == TEXT("stick"))
+		{
+			P.L(-0.62f, 0.74f, 0.52f, -0.62f, 1.15f);
+			P.L(-0.20f, 0.10f, 0.20f, 0.18f, 0.9f);
+		}
+		else if (Id == TEXT("ingot") || Id == TEXT("ingot_copper") || Id == TEXT("ingot_iron") || Id == TEXT("ingot_gold"))
+		{
+			P.Poly({ FVector2D(-0.82f, 0.46f), FVector2D(-0.48f, -0.24f), FVector2D(0.48f, -0.24f), FVector2D(0.82f, 0.46f) }, true);
+			P.L(-0.42f, -0.02f, 0.42f, -0.02f, 0.8f);
+		}
+		else if (Id == TEXT("nail"))
+		{
+			P.StrokeRect(-0.58f, -0.74f, -0.34f, -0.58f, 0.04f);
+			P.L(-0.46f, -0.58f, -0.46f, 0.66f, 0.9f);
+			P.StrokeRect(0.16f, -0.50f, 0.40f, -0.34f, 0.04f);
+			P.L(0.28f, -0.34f, 0.28f, 0.74f, 0.9f);
+		}
+		else if (Id == TEXT("frame"))
+		{
+			P.StrokeRect(-0.76f, -0.76f, 0.76f, 0.76f, 0.06f);
+			P.StrokeRect(-0.34f, -0.34f, 0.34f, 0.34f, 0.04f);
+			P.L(-0.34f, -0.34f, 0.34f, 0.34f, 0.8f);
+			P.L(0.34f, -0.34f, -0.34f, 0.34f, 0.8f);
+		}
+		else if (Id == TEXT("block_wood"))
+		{
+			DrawCubeGlyph(P, false);
+		}
+		else if (Id == TEXT("block_stone"))
+		{
+			DrawCubeGlyph(P, true);
+		}
+		else if (Id == TEXT("ore"))
+		{
+			DrawOreGlyph(P, 2, 0.14f, 1.0f);
+		}
+		else if (Id == TEXT("ore_iron") || Id == TEXT("ore_copper") || Id == TEXT("ore_silver") || Id == TEXT("ore_cobalt"))
+		{
+			DrawOreGlyph(P, 3, 0.13f, 1.0f);
+		}
+		else if (Id == TEXT("ore_gold"))
+		{
+			DrawOreGlyph(P, 1, 0.22f, 1.0f);
+		}
+		else if (Id == TEXT("ore_uranium") || Id == TEXT("ore_philonite"))
+		{
+			DrawOreGlyph(P, 4, 0.10f, 1.0f);
+		}
+		else if (Id == TEXT("gem") || Id == TEXT("gem_green") || Id == TEXT("gem_blue"))
+		{
+			DrawCrystalGlyph(P);
+		}
+		else if (Id == TEXT("tool_pickaxe"))
+		{
+			DrawPickaxeGlyph(P);
+		}
+		else if (Id == TEXT("tool_axe"))
+		{
+			DrawAxeGlyph(P);
+		}
+		else if (Id == TEXT("tool_hammer"))
+		{
+			DrawHammerGlyph(P, false);
+		}
+		else if (Id == TEXT("tool_mallet"))
+		{
+			DrawHammerGlyph(P, true);
+		}
+		else
+		{
+			// Unknown ids: neutral rounded square with a dot.
+			P.StrokeRect(-0.70f, -0.70f, 0.70f, 0.70f, 0.22f);
+			P.Circ(0.0f, 0.0f, 0.24f, true);
+		}
+	}
+
+	// ============================================================================ procedural item icon atlas
+	namespace
+	{
+		constexpr int32 GCell = 128;
+		constexpr int32 GAtlasCols = 8;
+		constexpr int32 GAtlasRows = 4;
+		constexpr int32 GAtlasW = GCell * GAtlasCols;
+		constexpr int32 GAtlasH = GCell * GAtlasRows;
+
+		FORCEINLINE FLinearColor Mix(const FLinearColor& A, const FLinearColor& B, float T)
+		{
+			return FLinearColor(A.R + (B.R - A.R) * T, A.G + (B.G - A.G) * T, A.B + (B.B - A.B) * T, 1.0f);
+		}
+
+		FORCEINLINE float SdCircle(float X, float Y, float CX, float CY, float R)
+		{
+			return FMath::Sqrt((X - CX) * (X - CX) + (Y - CY) * (Y - CY)) - R;
+		}
+
+		FORCEINLINE float SdBox(float X, float Y, float CX, float CY, float HX, float HY)
+		{
+			const float DX = FMath::Abs(X - CX) - HX;
+			const float DY = FMath::Abs(Y - CY) - HY;
+			const float Ox = FMath::Max(DX, 0.0f);
+			const float Oy = FMath::Max(DY, 0.0f);
+			return FMath::Sqrt(Ox * Ox + Oy * Oy) + FMath::Min(FMath::Max(DX, DY), 0.0f);
+		}
+
+		FORCEINLINE float SdRoundBox(float X, float Y, float CX, float CY, float HX, float HY, float R)
+		{
+			return SdBox(X, Y, CX, CY, FMath::Max(0.0f, HX - R), FMath::Max(0.0f, HY - R)) - R;
+		}
+
+		FORCEINLINE float SdCapsule(float X, float Y, float AX, float AY, float BX, float BY, float R)
+		{
+			const float PX = X - AX;
+			const float PY = Y - AY;
+			const float VX = BX - AX;
+			const float VY = BY - AY;
+			const float Den = VX * VX + VY * VY;
+			const float H = Den > 1e-5f ? FMath::Clamp((PX * VX + PY * VY) / Den, 0.0f, 1.0f) : 0.0f;
+			const float QX = PX - VX * H;
+			const float QY = PY - VY * H;
+			return FMath::Sqrt(QX * QX + QY * QY) - R;
+		}
+
+		FORCEINLINE void Rotate(float& X, float& Y, float CX, float CY, float AngleDeg)
+		{
+			const float A = FMath::DegreesToRadians(AngleDeg);
+			const float Cs = FMath::Cos(A);
+			const float Sn = FMath::Sin(A);
+			const float DX = X - CX;
+			const float DY = Y - CY;
+			X = CX + DX * Cs - DY * Sn;
+			Y = CY + DX * Sn + DY * Cs;
+		}
+
+		/** Signed distance to a simple polygon (negative inside). */
+		float SdPolygon(float X, float Y, const TArray<FVector2D>& V)
+		{
+			const int32 N = V.Num();
+			if (N < 3)
+			{
+				return 1e6f;
+			}
+			float D = 1e20f;
+			bool bInside = false;
+			for (int32 i = 0, j = N - 1; i < N; j = i, ++i)
+			{
+				const float Vix = static_cast<float>(V[i].X);
+				const float Viy = static_cast<float>(V[i].Y);
+				const float Vjx = static_cast<float>(V[j].X);
+				const float Vjy = static_cast<float>(V[j].Y);
+				const float Ex = Vjx - Vix;
+				const float Ey = Vjy - Viy;
+				const float Wx = X - Vix;
+				const float Wy = Y - Viy;
+				const float Den = Ex * Ex + Ey * Ey;
+				const float T = Den > 1e-6f ? FMath::Clamp((Wx * Ex + Wy * Ey) / Den, 0.0f, 1.0f) : 0.0f;
+				const float Bx = Wx - Ex * T;
+				const float By = Wy - Ey * T;
+				D = FMath::Min(D, Bx * Bx + By * By);
+				const bool bC1 = Y >= Viy;
+				const bool bC2 = Y < Vjy;
+				const bool bC3 = Ex * Wy > Ey * Wx;
+				if ((bC1 && bC2 && bC3) || (!bC1 && !bC2 && !bC3))
+				{
+					bInside = !bInside;
+				}
+			}
+			return (bInside ? -1.0f : 1.0f) * FMath::Sqrt(D);
+		}
+
+		FORCEINLINE TArray<FVector2D> Poly(std::initializer_list<FVector2D> Pts)
+		{
+			return TArray<FVector2D>(Pts);
+		}
+
+		/** Software SDF rasteriser for one 128x128 atlas cell (coordinates are cell pixels, origin top-left). */
+		struct FCellRaster
+		{
+			TArray<float> Dist;
+			TArray<FLinearColor> Col;
+
+			void Begin()
+			{
+				Dist.Init(1e6f, GCell * GCell);
+				Col.Init(FLinearColor::White, GCell * GCell);
+			}
+
+			template <typename TSdf>
+			void Shape(TSdf&& Sdf, const FLinearColor& Top, const FLinearColor& Bottom)
+			{
+				for (int32 Y = 0; Y < GCell; ++Y)
+				{
+					const float Fy = static_cast<float>(Y) + 0.5f;
+					const FLinearColor RowCol = Mix(Top, Bottom, static_cast<float>(Y) / static_cast<float>(GCell - 1));
+					for (int32 X = 0; X < GCell; ++X)
+					{
+						const int32 I = Y * GCell + X;
+						const float D = Sdf(static_cast<float>(X) + 0.5f, Fy);
+						if (D < Dist[I])
+						{
+							Dist[I] = D;
+							Col[I] = RowCol;
+						}
+					}
+				}
+			}
+
+			void ShapeCircle(float CX, float CY, float R, const FLinearColor& Top, const FLinearColor& Bottom)
+			{
+				Shape([=](float X, float Y) { return SdCircle(X, Y, CX, CY, R); }, Top, Bottom);
+			}
+
+			void ShapeBox(float CX, float CY, float HX, float HY, float R, float AngleDeg, const FLinearColor& Top, const FLinearColor& Bottom)
+			{
+				Shape([=](float X, float Y) { if (AngleDeg != 0.0f) { Rotate(X, Y, CX, CY, -AngleDeg); } return SdRoundBox(X, Y, CX, CY, HX, HY, R); }, Top, Bottom);
+			}
+
+			void ShapeCapsule(float AX, float AY, float BX, float BY, float R, const FLinearColor& Top, const FLinearColor& Bottom)
+			{
+				Shape([=](float X, float Y) { return SdCapsule(X, Y, AX, AY, BX, BY, R); }, Top, Bottom);
+			}
+
+			void ShapePoly(const TArray<FVector2D>& V, const FLinearColor& Top, const FLinearColor& Bottom)
+			{
+				Shape([&V](float X, float Y) { return SdPolygon(X, Y, V); }, Top, Bottom);
+			}
+
+			/** Ring / line drawn on top of existing shapes (torus SDF). */
+			void Ring(float CX, float CY, float R, float HalfWidth, const FLinearColor& C)
+			{
+				Shape([=](float X, float Y) { return FMath::Abs(SdCircle(X, Y, CX, CY, R)) - HalfWidth; }, C, C);
+			}
+
+			void Line(float AX, float AY, float BX, float BY, float R, const FLinearColor& C)
+			{
+				Shape([=](float X, float Y) { return SdCapsule(X, Y, AX, AY, BX, BY, R); }, C, C);
+			}
+		};
+
+		// Authoring palette (sRGB values kept as plain 0..1 FLinearColor containers).
+		const FLinearColor CWoodL(0.76f, 0.56f, 0.34f), CWoodM(0.62f, 0.43f, 0.25f), CWoodD(0.42f, 0.28f, 0.16f);
+		const FLinearColor CPlankL(0.86f, 0.69f, 0.45f), CPlankD(0.70f, 0.52f, 0.31f);
+		const FLinearColor CStoneL(0.62f, 0.65f, 0.70f), CStoneM(0.47f, 0.50f, 0.56f), CStoneD(0.32f, 0.35f, 0.40f);
+		const FLinearColor CSteelL(0.84f, 0.87f, 0.92f), CSteelM(0.62f, 0.66f, 0.73f), CSteelD(0.38f, 0.41f, 0.48f);
+		const FLinearColor CCopperL(0.95f, 0.62f, 0.36f), CCopperD(0.72f, 0.38f, 0.17f);
+		const FLinearColor CGoldL(1.0f, 0.86f, 0.36f), CGoldD(0.86f, 0.62f, 0.12f);
+		const FLinearColor CSoilL(0.55f, 0.39f, 0.25f), CSoilD(0.36f, 0.24f, 0.14f);
+		const FLinearColor CSandL(0.92f, 0.80f, 0.55f), CSandD(0.78f, 0.64f, 0.40f);
+		const FLinearColor CFiberL(0.50f, 0.82f, 0.38f), CFiberD(0.26f, 0.55f, 0.26f);
+		const FLinearColor CGreenGemL(0.62f, 1.0f, 0.78f), CGreenGemM(0.28f, 0.86f, 0.55f), CGreenGemD(0.12f, 0.60f, 0.42f);
+		const FLinearColor CBlueGemL(0.62f, 0.84f, 1.0f), CBlueGemM(0.30f, 0.56f, 0.95f), CBlueGemD(0.14f, 0.34f, 0.72f);
+		const FLinearColor CCharcoal(0.34f, 0.36f, 0.42f), CCharcoalD(0.22f, 0.24f, 0.29f);
+
+		void DrawRockBlob(FCellRaster& R, const FLinearColor& Top, const FLinearColor& Bottom, float Seed, float CX, float CY, float Scale, int32 Variant)
+		{
+			TArray<FVector2D> Blob;
+			Blob.Reserve(10);
+			const int32 N = 9;
+			for (int32 i = 0; i < N; ++i)
+			{
+				const float A = 2.0f * PI * static_cast<float>(i) / static_cast<float>(N) + 0.3f * Seed;
+				const float Rad = Scale * (0.86f + 0.16f * FMath::Sin(A * 3.0f + Seed * 2.3f) + 0.08f * FMath::Sin(A * 5.0f + Seed));
+				float Px = CX + FMath::Cos(A) * Rad * 1.10f;
+				float Py = CY + FMath::Sin(A) * Rad * 0.88f;
+				// Flatten the bottom.
+				if (Py > CY + Scale * 0.62f)
+				{
+					Py = CY + Scale * 0.62f;
+				}
+				Blob.Add(FVector2D(Px, Py));
+			}
+			// Variant offset: slide the polygon so it is defined in local 0..128 cell coordinates.
+			R.ShapePoly(Blob, Top, Bottom);
+
+			// Top-left lit facet.
+			TArray<FVector2D> Facet;
+			Facet.Add(FVector2D(CX - Scale * 0.52f, CY - Scale * 0.10f));
+			Facet.Add(FVector2D(CX - Scale * 0.26f, CY - Scale * 0.52f));
+			Facet.Add(FVector2D(CX + Scale * 0.16f, CY - Scale * 0.50f));
+			Facet.Add(FVector2D(CX - Scale * 0.02f, CY - Scale * 0.12f));
+			Facet.Add(FVector2D(CX - Scale * 0.30f, CY + Scale * 0.08f));
+			R.ShapePoly(Facet, Mix(Top, FLinearColor::White, 0.22f), Mix(Top, Bottom, 0.35f));
+			(void)Variant;
+		}
+
+		void DrawOreCell(FCellRaster& R, const FLinearColor& OreL, const FLinearColor& OreD, float Seed, int32 Specks, float SpeckR)
+		{
+			DrawRockBlob(R, CStoneL, CStoneD, Seed, 66.0f, 72.0f, 36.0f, 0);
+			// mineral speckles (diamond-ish facets)
+			const float Sx[5] = { -18.0f, 14.0f, -2.0f, 22.0f, -24.0f };
+			const float Sy[5] = { -10.0f, -14.0f, 16.0f, 12.0f, 14.0f };
+			for (int32 i = 0; i < Specks && i < 5; ++i)
+			{
+				const float Px = 66.0f + Sx[i] * 1.15f + FMath::Sin(Seed + i * 1.7f) * 5.0f;
+				const float Py = 70.0f + Sy[i] + FMath::Cos(Seed * 1.3f + i) * 3.0f;
+				TArray<FVector2D> D;
+				D.Add(FVector2D(Px - SpeckR, Py));
+				D.Add(FVector2D(Px - SpeckR * 0.25f, Py - SpeckR));
+				D.Add(FVector2D(Px + SpeckR, Py - SpeckR * 0.35f));
+				D.Add(FVector2D(Px + SpeckR * 0.75f, Py + SpeckR * 0.8f));
+				D.Add(FVector2D(Px - SpeckR * 0.4f, Py + SpeckR));
+				R.ShapePoly(D, OreL, OreD);
+			}
+		}
+
+		void DrawGemCell(FCellRaster& R, const FLinearColor& L, const FLinearColor& M, const FLinearColor& D)
+		{
+			const TArray<FVector2D> Body = Poly({ FVector2D(64, 16), FVector2D(98, 48), FVector2D(86, 106), FVector2D(46, 110), FVector2D(30, 50) });
+			R.ShapePoly(Body, M, D);
+			R.ShapePoly(Poly({ FVector2D(64, 16), FVector2D(64, 48), FVector2D(30, 50) }), L, M);
+			R.ShapePoly(Poly({ FVector2D(64, 16), FVector2D(98, 48), FVector2D(64, 48) }), M, L);
+			R.ShapePoly(Poly({ FVector2D(64, 48), FVector2D(98, 48), FVector2D(86, 106), FVector2D(46, 110), FVector2D(30, 50) }), Mix(M, D, 0.35f), D);
+			R.ShapePoly(Poly({ FVector2D(64, 48), FVector2D(30, 50), FVector2D(46, 110) }), M, Mix(M, D, 0.6f));
+			R.Line(60.0f, 34.0f, 50.0f, 66.0f, 2.4f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f) * 1.0f);
+			R.Line(53.0f, 70.0f, 50.0f, 86.0f, 1.8f, Mix(L, FLinearColor::White, 0.4f));
+		}
+
+		void DrawCubeCell(FCellRaster& R, bool bWood)
+		{
+			const TArray<FVector2D> Top = Poly({ FVector2D(64, 22), FVector2D(110, 44), FVector2D(64, 66), FVector2D(18, 44) });
+			const TArray<FVector2D> Left = Poly({ FVector2D(18, 44), FVector2D(64, 66), FVector2D(64, 112), FVector2D(18, 90) });
+			const TArray<FVector2D> Right = Poly({ FVector2D(64, 66), FVector2D(110, 44), FVector2D(110, 90), FVector2D(64, 112) });
+			if (bWood)
+			{
+				R.ShapePoly(Top, CPlankL, CPlankD);
+				R.ShapePoly(Left, CWoodM, CWoodD);
+				R.ShapePoly(Right, Mix(CWoodM, CWoodD, 0.55f), CWoodD);
+				// plank seams
+				R.Line(41.0f, 33.0f, 87.0f, 55.0f, 1.3f, CWoodD);
+				R.Line(41.0f, 67.0f, 41.0f, 100.0f, 1.3f, CWoodD);
+				R.Line(87.0f, 67.0f, 87.0f, 100.0f, 1.3f, CWoodD);
+			}
+			else
+			{
+				R.ShapePoly(Top, CStoneL, CStoneM);
+				R.ShapePoly(Left, CStoneM, CStoneD);
+				R.ShapePoly(Right, Mix(CStoneM, CStoneD, 0.6f), CStoneD);
+				// brick seams
+				R.Line(30.0f, 66.0f, 52.0f, 77.0f, 1.3f, CStoneD);
+				R.Line(41.0f, 55.0f, 41.0f, 78.0f, 1.3f, CStoneD);
+				R.Line(76.0f, 66.0f, 98.0f, 55.0f, 1.3f, CStoneD);
+				R.Line(87.0f, 56.0f, 87.0f, 89.0f, 1.3f, CStoneD);
+				R.Line(64.0f, 30.0f, 88.0f, 41.0f, 1.2f, CStoneM);
+			}
+		}
+
+		void DrawLogCell(FCellRaster& R)
+		{
+			R.ShapeCapsule(34.0f, 66.0f, 96.0f, 62.0f, 22.0f, CWoodL, CWoodM);
+			R.ShapeCapsule(60.0f, 72.0f, 100.0f, 68.0f, 4.0f, CWoodD, CWoodD);
+			R.ShapeCircle(34.0f, 66.0f, 22.0f, CPlankL, CPlankD);
+			R.Ring(34.0f, 66.0f, 14.0f, 1.6f, CWoodM);
+			R.Ring(34.0f, 66.0f, 7.0f, 1.4f, CWoodM);
+		}
+
+		void DrawIngotCell(FCellRaster& R, const FLinearColor& L, const FLinearColor& D)
+		{
+			R.ShapePoly(Poly({ FVector2D(20, 94), FVector2D(40, 58), FVector2D(86, 58), FVector2D(108, 94) }), Mix(L, D, 0.25f), D);
+			R.ShapePoly(Poly({ FVector2D(40, 58), FVector2D(52, 42), FVector2D(98, 42), FVector2D(86, 58) }), L, Mix(L, D, 0.25f));
+			R.ShapePoly(Poly({ FVector2D(20, 94), FVector2D(108, 94), FVector2D(102, 102), FVector2D(26, 102) }), D, Mix(D, FLinearColor::Black, 0.25f));
+			R.Line(46.0f, 66.0f, 84.0f, 66.0f, 2.2f, Mix(L, FLinearColor::White, 0.35f));
+		}
+
+		void DrawPickaxeCell(FCellRaster& R)
+		{
+			R.ShapeCapsule(28.0f, 104.0f, 90.0f, 34.0f, 7.0f, CPlankL, CWoodM);
+			// Curved steel head.
+			R.ShapePoly(Poly({ FVector2D(24, 50), FVector2D(34, 30), FVector2D(58, 16), FVector2D(88, 14), FVector2D(108, 26), FVector2D(106, 40), FVector2D(84, 30), FVector2D(60, 30), FVector2D(42, 42), FVector2D(34, 58) }), CSteelL, CSteelD);
+			R.Line(40.0f, 32.0f, 62.0f, 21.0f, 2.0f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+		}
+
+		void DrawAxeCell(FCellRaster& R)
+		{
+			R.ShapeCapsule(26.0f, 106.0f, 86.0f, 38.0f, 7.0f, CPlankL, CWoodM);
+			R.ShapePoly(Poly({ FVector2D(72, 24), FVector2D(98, 12), FVector2D(116, 36), FVector2D(112, 64), FVector2D(92, 74), FVector2D(76, 50) }), CSteelL, CSteelD);
+			R.Line(100.0f, 18.0f, 113.0f, 42.0f, 2.4f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			R.ShapeBox(82.0f, 40.0f, 8.0f, 10.0f, 3.0f, -40.0f, CWoodD, CWoodD);
+		}
+
+		void DrawHammerCell(FCellRaster& R, bool bWoodHead)
+		{
+			R.ShapeCapsule(28.0f, 104.0f, 82.0f, 44.0f, 6.5f, CPlankL, CWoodM);
+			if (bWoodHead)
+			{
+				R.ShapeBox(88.0f, 36.0f, 27.0f, 13.0f, 5.0f, -42.0f, CPlankL, CWoodD);
+				R.Line(72.0f, 24.0f, 104.0f, 48.0f, 1.4f, CWoodD);
+			}
+			else
+			{
+				R.ShapeBox(88.0f, 36.0f, 27.0f, 12.0f, 4.0f, -42.0f, CSteelL, CSteelD);
+				R.Line(70.0f, 22.0f, 98.0f, 44.0f, 1.6f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			}
+			R.ShapeCapsule(74.0f, 40.0f, 92.0f, 36.0f, 4.0f, CWoodD, CWoodD);
+		}
+
+		struct FAtlasState
+		{
+			TStrongObjectPtr<UTexture2D> Texture;
+			FSlateBrush Brush;
+			TMap<FName, int32> Cells;
+			bool bBuilt = false;
+		};
+
+		FAtlasState& GetAtlas()
+		{
+			static FAtlasState* State = new FAtlasState();
+			return *State;
+		}
+
+		void RasteriseCell(const FCellRaster& R, TArray<uint8>& Pixels, int32 CellIndex)
+		{
+			const int32 Col = CellIndex % GAtlasCols;
+			const int32 Row = CellIndex / GAtlasCols;
+			const FLinearColor BgTop(0.255f, 0.275f, 0.325f), BgBot(0.145f, 0.160f, 0.190f);
+			for (int32 Y = 0; Y < GCell; ++Y)
+			{
+				for (int32 X = 0; X < GCell; ++X)
+				{
+					const float Px = static_cast<float>(X) + 0.5f;
+					const float Py = static_cast<float>(Y) + 0.5f;
+					const float DBg = SdRoundBox(Px, Py, 64.0f, 64.0f, 62.0f, 62.0f, 24.0f);
+					const float BgCov = FMath::Clamp(0.5f - DBg, 0.0f, 1.0f);
+					if (BgCov <= 0.001f)
+					{
+						continue; // atlas cleared to transparent
+					}
+					FLinearColor Bg = Mix(BgTop, BgBot, static_cast<float>(Y) / static_cast<float>(GCell - 1));
+					// subtle top rim highlight on the tile
+					const float Rim = FMath::Clamp(1.0f - FMath::Abs(DBg + 1.6f) / 1.6f, 0.0f, 1.0f);
+					Bg = Mix(Bg, FLinearColor(0.60f, 0.64f, 0.72f, 1.0f), Rim * 0.35f);
+
+					const int32 I = Y * GCell + X;
+					const float D = R.Dist.IsValidIndex(I) ? R.Dist[I] : 1e6f;
+					FLinearColor Out = Bg;
+					if (D < 1.0f)
+					{
+						const float Cov = FMath::Clamp(0.5f - D, 0.0f, 1.0f);
+						FLinearColor Base = R.Col[I];
+						// cheap directional lighting: top-left brighter, bottom-right darker
+						const float Lit = FMath::Clamp(1.10f + 0.30f * (-((Px - 64.0f) / 128.0f + (Py - 64.0f) / 128.0f)), 0.74f, 1.42f);
+						// dark rim near the shape edge for definition
+						const float Edge = FMath::Clamp(1.0f - (-D) / 2.6f, 0.0f, 1.0f);
+						const float EdgeMul = 1.0f - 0.30f * Edge * Edge;
+						const float Mul = Lit * EdgeMul;
+						const FLinearColor ShapeCol(FMath::Clamp(Base.R * Mul, 0.0f, 1.0f), FMath::Clamp(Base.G * Mul, 0.0f, 1.0f), FMath::Clamp(Base.B * Mul, 0.0f, 1.0f), 1.0f);
+						Out = Mix(Bg, ShapeCol, Cov);
+					}
+
+					const int32 Ax = Col * GCell + X;
+					const int32 Ay = Row * GCell + Y;
+					uint8* Dst = &Pixels[(Ay * GAtlasW + Ax) * 4];
+					Dst[0] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Out.B * 255.0f), 0, 255));
+					Dst[1] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Out.G * 255.0f), 0, 255));
+					Dst[2] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Out.R * 255.0f), 0, 255));
+					Dst[3] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(BgCov * 242.0f), 0, 255));
+				}
+			}
+		}
+
+		void BuildCell(FAtlasState& S, TArray<uint8>& Pixels, int32 Cell, std::initializer_list<const TCHAR*> Names, TFunctionRef<void(FCellRaster&)> Draw)
+		{
+			FCellRaster R;
+			R.Begin();
+			Draw(R);
+			RasteriseCell(R, Pixels, Cell);
+			for (const TCHAR* Name : Names)
+			{
+				S.Cells.Add(FName(Name), Cell);
+			}
+		}
+
+		void BuildAtlas(FAtlasState& S)
+		{
+			if (S.bBuilt)
+			{
+				return;
+			}
+			S.bBuilt = true;
+
+			TArray<uint8> Pixels;
+			Pixels.SetNumZeroed(GAtlasW * GAtlasH * 4);
+
+			int32 Cell = 0;
+			// Row 0: raw materials
+			BuildCell(S, Pixels, Cell++, { TEXT("stone"), TEXT("stone_block_item") }, [](FCellRaster& R)
+			{
+				DrawRockBlob(R, CStoneL, CStoneD, 1.3f, 66.0f, 72.0f, 38.0f, 1);
+				R.Line(42.0f, 78.0f, 58.0f, 88.0f, 1.6f, CStoneD);
+				R.Line(70.0f, 84.0f, 88.0f, 78.0f, 1.6f, CStoneD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("soil") }, [](FCellRaster& R)
+			{
+				R.ShapePoly(Poly({ FVector2D(16, 100), FVector2D(28, 82), FVector2D(44, 64), FVector2D(64, 52), FVector2D(84, 62), FVector2D(100, 80), FVector2D(112, 100) }), CSoilL, CSoilD);
+				R.ShapeCircle(44.0f, 86.0f, 6.0f, CSoilD, CSoilD);
+				R.ShapeCircle(82.0f, 88.0f, 5.0f, CSoilD, CSoilD);
+				R.ShapeCircle(64.0f, 74.0f, 4.5f, Mix(CSoilL, FLinearColor::White, 0.25f), CSoilL);
+				R.Line(28.0f, 98.0f, 100.0f, 98.0f, 3.0f, CSoilD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("sand") }, [](FCellRaster& R)
+			{
+				R.ShapePoly(Poly({ FVector2D(16, 100), FVector2D(34, 80), FVector2D(58, 66), FVector2D(78, 52), FVector2D(94, 68), FVector2D(108, 86), FVector2D(112, 100) }), CSandL, CSandD);
+				R.ShapeCircle(50.0f, 86.0f, 4.0f, CSandD, CSandD);
+				R.ShapeCircle(78.0f, 84.0f, 3.5f, CSandD, CSandD);
+				R.ShapeCircle(66.0f, 68.0f, 3.5f, CSandD, CSandD);
+				R.ShapeCircle(90.0f, 92.0f, 3.0f, CSandD, CSandD);
+				R.Line(26.0f, 98.0f, 102.0f, 98.0f, 3.0f, CSandD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("fiber"), TEXT("plant_fiber") }, [](FCellRaster& R)
+			{
+				R.ShapeCapsule(56.0f, 104.0f, 36.0f, 36.0f, 7.0f, CFiberL, CFiberD);
+				R.ShapeCapsule(64.0f, 104.0f, 66.0f, 24.0f, 7.0f, CFiberL, CFiberD);
+				R.ShapeCapsule(72.0f, 104.0f, 94.0f, 42.0f, 7.0f, CFiberL, CFiberD);
+				R.ShapeCapsule(64.0f, 104.0f, 64.0f, 112.0f, 12.0f, FLinearColor(0.72f, 0.60f, 0.34f, 1.0f), FLinearColor(0.50f, 0.40f, 0.20f, 1.0f));
+				R.Line(36.0f, 50.0f, 40.0f, 84.0f, 1.5f, Mix(CFiberL, FLinearColor::White, 0.35f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("log"), TEXT("wood_log") }, [](FCellRaster& R) { DrawLogCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("plank") }, [](FCellRaster& R)
+			{
+				R.ShapeBox(64.0f, 64.0f, 48.0f, 18.0f, 6.0f, -16.0f, CPlankL, CPlankD);
+				R.Line(28.0f, 56.0f, 96.0f, 76.0f, 1.6f, CPlankD);
+				R.Line(34.0f, 78.0f, 102.0f, 96.0f, 1.6f, CPlankD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("stick") }, [](FCellRaster& R)
+			{
+				R.ShapeCapsule(26.0f, 100.0f, 96.0f, 28.0f, 7.0f, CPlankL, CWoodD);
+				R.ShapeCapsule(46.0f, 104.0f, 104.0f, 62.0f, 6.0f, CPlankL, CWoodD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot"), TEXT("iron_ingot") }, [](FCellRaster& R) { DrawIngotCell(R, CSteelL, CSteelD); });
+
+			// Row 1: processed materials + blocks + common ores
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_copper"), TEXT("copper_ingot") }, [](FCellRaster& R) { DrawIngotCell(R, CCopperL, CCopperD); });
+			BuildCell(S, Pixels, Cell++, { TEXT("nail") }, [](FCellRaster& R)
+			{
+				for (int32 i = 0; i < 3; ++i)
+				{
+					const float X = 36.0f + 28.0f * static_cast<float>(i);
+					R.ShapeBox(X, 38.0f, 11.0f, 5.0f, 2.0f, 0.0f, CSteelL, CSteelM);
+					R.ShapeCapsule(X, 44.0f, X, 98.0f, 4.0f, CSteelL, CSteelD);
+				}
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("frame") }, [](FCellRaster& R)
+			{
+				R.ShapeBox(64.0f, 26.0f, 44.0f, 9.0f, 3.0f, 0.0f, CPlankL, CWoodM);
+				R.ShapeBox(64.0f, 102.0f, 44.0f, 9.0f, 3.0f, 0.0f, CPlankL, CWoodD);
+				R.ShapeBox(26.0f, 64.0f, 9.0f, 34.0f, 3.0f, 0.0f, CPlankL, CWoodM);
+				R.ShapeBox(102.0f, 64.0f, 9.0f, 34.0f, 3.0f, 0.0f, CWoodM, CWoodD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("block_wood"), TEXT("wood_block_item") }, [](FCellRaster& R) { DrawCubeCell(R, true); });
+			BuildCell(S, Pixels, Cell++, { TEXT("block_stone"), TEXT("stone_block_item") }, [](FCellRaster& R) { DrawCubeCell(R, false); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(0.72f, 0.78f, 0.90f, 1.0f), FLinearColor(0.34f, 0.42f, 0.62f, 1.0f), 0.4f, 3, 8.0f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_iron"), TEXT("iron_ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(0.88f, 0.72f, 0.56f, 1.0f), FLinearColor(0.56f, 0.36f, 0.22f, 1.0f), 1.1f, 4, 7.5f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_copper"), TEXT("copper_ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(1.0f, 0.64f, 0.34f, 1.0f), FLinearColor(0.72f, 0.32f, 0.12f, 1.0f), 2.2f, 4, 7.5f); });
+
+			// Row 2: rarer ores, gems and tools
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_gold"), TEXT("gold_ore") }, [](FCellRaster& R) { DrawOreCell(R, CGoldL, CGoldD, 3.0f, 4, 8.0f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_silver"), TEXT("silver_ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(0.95f, 0.97f, 1.0f, 1.0f), FLinearColor(0.62f, 0.68f, 0.78f, 1.0f), 0.7f, 4, 7.5f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_uranium"), TEXT("uranium_ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(0.72f, 1.0f, 0.36f, 1.0f), FLinearColor(0.30f, 0.66f, 0.16f, 1.0f), 1.9f, 4, 7.5f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_cobalt"), TEXT("cobalt_ore") }, [](FCellRaster& R) { DrawOreCell(R, FLinearColor(0.48f, 0.70f, 1.0f, 1.0f), FLinearColor(0.16f, 0.32f, 0.80f, 1.0f), 2.6f, 4, 7.5f); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ore_philonite"), TEXT("philonite_ore") }, [](FCellRaster& R)
+			{
+				DrawRockBlob(R, CCharcoal, CCharcoalD, 0.9f, 66.0f, 74.0f, 37.0f, 0);
+				R.ShapePoly(Poly({ FVector2D(56, 40), FVector2D(74, 26), FVector2D(84, 52), FVector2D(64, 70) }), FLinearColor(0.86f, 0.62f, 1.0f, 1.0f), FLinearColor(0.52f, 0.24f, 0.82f, 1.0f));
+				R.ShapePoly(Poly({ FVector2D(42, 62), FVector2D(62, 56), FVector2D(72, 80), FVector2D(50, 90) }), FLinearColor(0.78f, 0.52f, 0.98f, 1.0f), FLinearColor(0.42f, 0.18f, 0.72f, 1.0f));
+				R.ShapePoly(Poly({ FVector2D(78, 62), FVector2D(96, 60), FVector2D(98, 82), FVector2D(82, 88) }), FLinearColor(0.82f, 0.58f, 1.0f, 1.0f), FLinearColor(0.46f, 0.20f, 0.76f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("gem"), TEXT("gem_green") }, [](FCellRaster& R) { DrawGemCell(R, CGreenGemL, CGreenGemM, CGreenGemD); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_pickaxe") }, [](FCellRaster& R) { DrawPickaxeCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_axe") }, [](FCellRaster& R) { DrawAxeCell(R); });
+
+			// Row 3: remaining tools, misc, water skin, blue gem
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_hammer") }, [](FCellRaster& R) { DrawHammerCell(R, false); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_mallet") }, [](FCellRaster& R) { DrawHammerCell(R, true); });
+			BuildCell(S, Pixels, Cell++, { TEXT("misc") }, [](FCellRaster& R)
+			{
+				R.ShapeBox(64.0f, 68.0f, 38.0f, 36.0f, 7.0f, 0.0f, CPlankL, CWoodM);
+				R.Line(28.0f, 34.0f, 100.0f, 102.0f, 3.5f, CWoodD);
+				R.Line(100.0f, 34.0f, 28.0f, 102.0f, 3.5f, CWoodD);
+				R.ShapeBox(64.0f, 68.0f, 12.0f, 12.0f, 4.0f, 0.0f, CSteelL, CSteelD);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("water_skin"), TEXT("bottle"), TEXT("water") }, [](FCellRaster& R)
+			{
+				const FLinearColor BL(0.55f, 0.86f, 1.0f, 1.0f), BD(0.14f, 0.42f, 0.80f, 1.0f);
+				R.ShapeBox(64.0f, 76.0f, 25.0f, 32.0f, 13.0f, 0.0f, BL, BD);
+				R.ShapeBox(64.0f, 32.0f, 11.0f, 15.0f, 4.0f, 0.0f, FLinearColor(0.82f, 0.86f, 0.92f, 1.0f), FLinearColor(0.52f, 0.58f, 0.66f, 1.0f));
+				R.ShapeBox(64.0f, 17.0f, 13.0f, 6.0f, 3.0f, 0.0f, FLinearColor(0.92f, 0.58f, 0.30f, 1.0f), FLinearColor(0.62f, 0.34f, 0.14f, 1.0f));
+				R.Line(52.0f, 58.0f, 52.0f, 92.0f, 2.4f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("gem_blue") }, [](FCellRaster& R) { DrawGemCell(R, CBlueGemL, CBlueGemM, CBlueGemD); });
+			// Remaining cells stay fully transparent (the atlas buffer is zero-initialised).
+			(void)Cell;
+
+			UTexture2D* Tex = UTexture2D::CreateTransient(GAtlasW, GAtlasH, PF_B8G8R8A8, NAME_None, MakeArrayView(Pixels.GetData(), Pixels.Num()));
+			if (!Tex)
+			{
+				return;
+			}
+			Tex->SRGB = true;
+			Tex->Filter = TextureFilter::TF_Bilinear;
+			Tex->AddressX = TextureAddress::TA_Clamp;
+			Tex->AddressY = TextureAddress::TA_Clamp;
+			Tex->UpdateResource();
+			S.Texture.Reset(Tex);
+
+			S.Brush = FSlateBrush();
+			S.Brush.DrawAs = ESlateBrushDrawType::Image;
+			S.Brush.Tiling = ESlateBrushTileType::NoTile;
+			S.Brush.ImageType = ESlateBrushImageType::FullColor;
+			S.Brush.ImageSize = FVector2D(GAtlasW, GAtlasH);
+			S.Brush.TintColor = FLinearColor::White;
+			S.Brush.SetResourceObject(Tex);
+		}
+	}
+
+	void DrawItemIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Tint, float Alpha)
+	{
+		if (Size <= 1.0f || Alpha <= 0.001f || Tint.A <= 0.001f)
+		{
+			return;
+		}
+		FAtlasState& S = GetAtlas();
+		if (!S.bBuilt)
+		{
+			BuildAtlas(S);
+		}
+		const int32* CellPtr = S.Cells.Find(IconId);
+		if (CellPtr && S.Texture.IsValid())
+		{
+			// One shared brush; UVRegion is copied into the draw element synchronously by MakeBox.
+			const int32 Cell = *CellPtr;
+			const float U0 = (static_cast<float>((Cell % GAtlasCols) * GCell) + 1.0f) / static_cast<float>(GAtlasW);
+			const float V0 = (static_cast<float>((Cell / GAtlasCols) * GCell) + 1.0f) / static_cast<float>(GAtlasH);
+			const float U1 = (static_cast<float>(((Cell % GAtlasCols) + 1) * GCell) - 1.0f) / static_cast<float>(GAtlasW);
+			const float V1 = (static_cast<float>(((Cell / GAtlasCols) + 1) * GCell) - 1.0f) / static_cast<float>(GAtlasH);
+			S.Brush.SetUVRegion(FBox2f(FVector2f(U0, V0), FVector2f(U1, V1)));
+
+			const float Half = Size * 0.5f;
+			const FLinearColor DrawTint(Tint.R, Tint.G, Tint.B, Tint.A * Alpha);
+			FSlateDrawElement::MakeBox(Out, Layer,
+				Geo.ToPaintGeometry(FVector2f(Size, Size), FSlateLayoutTransform(FVector2f(static_cast<float>(Center.X) - Half, static_cast<float>(Center.Y) - Half))),
+				&S.Brush, ESlateDrawEffect::None, DrawTint);
+			return;
+		}
+
+		// Fallback for unknown ids: layered primitives (slot tile + vector glyph).
+		const float Half = Size * 0.5f;
+		DrawRounded(Out, Layer, Geo, FVector2D(Center.X - Half, Center.Y - Half), FVector2D(Size, Size), Half * 0.38f,
+			FLinearColor(ColSlotHi.R, ColSlotHi.G, ColSlotHi.B, ColSlotHi.A * Alpha), FLinearColor(1.0f, 1.0f, 1.0f, 0.10f * Alpha), FMath::Max(1.0f, Size * 0.03f));
+		FLinearColor IconCol = Tint;
+		IconCol.A = Alpha;
+		DrawIcon(Out, Layer + 1, Geo, Center, Size * 0.62f, IconId, IconCol, FMath::Max(1.2f, Size * 0.045f));
+	}
+
+	// ------------------------------------------------------------------ accent colours for character profile presets
+	int32 NumAccents()
+	{
+		return 6;
+	}
+
+	FLinearColor AccentForIndex(uint8 Index)
+	{
+		switch (Index % 6)
+		{
+		case 0: return FLinearColor(1.0f, 0.43f, 0.06f, 1.0f);   // orange (default)
+		case 1: return FLinearColor(0.20f, 0.72f, 0.96f, 1.0f);   // cyan
+		case 2: return FLinearColor(0.36f, 0.82f, 0.45f, 1.0f);   // green
+		case 3: return FLinearColor(0.64f, 0.45f, 0.97f, 1.0f);   // violet
+		case 4: return FLinearColor(0.93f, 0.27f, 0.27f, 1.0f);   // red
+		default: return FLinearColor(0.95f, 0.78f, 0.25f, 1.0f);  // gold
+		}
+	}
+
+	const TCHAR* AccentName(uint8 Index)
+	{
+		const bool bEn = ExoLoc::GetLanguage() == EExoLanguage::English;
+		switch (Index % 6)
+		{
+		case 0: return bEn ? TEXT("Orange") : TEXT("Оранжевый");
+		case 1: return bEn ? TEXT("Cyan") : TEXT("Голубой");
+		case 2: return bEn ? TEXT("Green") : TEXT("Зелёный");
+		case 3: return bEn ? TEXT("Violet") : TEXT("Фиолетовый");
+		case 4: return bEn ? TEXT("Red") : TEXT("Красный");
+		default: return bEn ? TEXT("Gold") : TEXT("Золотой");
+		}
+	}
+}

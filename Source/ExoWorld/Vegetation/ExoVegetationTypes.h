@@ -106,11 +106,17 @@ struct FExoGrassSpawn
 	uint64 Id = 0;
 	EVegetationSpecies Species = EVegetationSpecies::GrassMeadow;
 	uint8 Variant = 0;
+	/** Anchor on the terrain surface, embedded along SurfaceNormal (the HISM instance is tilted to it). */
 	FVector PosCm = FVector::ZeroVector;
 	float YawDegrees = 0.0f;
 	float Scale = 1.0f;
 	float ColorVariation = 0.5f;
 	FIntVector ChunkCoord = FIntVector(0, 0, 0);
+	/** Stage 3.2: terrain surface normal at the anchor (clump follows the ground; Up = upright, legacy default). */
+	FVector SurfaceNormal = FVector::UpVector;
+	/** Stage 3.2: 50 cm candidate cell of the tuft (exact anchor = GetGrassCellAnchor(seed, CellX, CellY)); used for edit refresh. */
+	int32 CellX = 0;
+	int32 CellY = 0;
 };
 
 /** Deterministic per-chunk vegetation list produced by the background generation job. */

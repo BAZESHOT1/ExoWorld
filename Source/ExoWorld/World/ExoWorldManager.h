@@ -5,6 +5,7 @@
 #include "Core/ExoTypes.h"
 #include "Networking/ExoNetTypes.h"
 #include "Networking/ExoVegEvents.h"
+#include "Trees/ExoTreeTypes.h"
 #include "Water/ExoWaterTypes.h"
 #include "ExoWorldManager.generated.h"
 
@@ -13,6 +14,7 @@ class UVegetationSubsystem;
 class UExoWaterSubsystem;
 class AExoDebrisField;
 class AExoPlayerController;
+class UExoTreeSubsystem;
 
 /**
  * Replicated world authority.
@@ -70,6 +72,12 @@ public:
 	/** Server/standalone: flush dirty vegetation delta files. */
 	void SaveVegDirty();
 
+	// ------------------------------------------------------------------ Stage 4 Black Alder trees
+	/** Server-only: forwards a live tree event (damage / fell / settled) to every remote client. */
+	void BroadcastTreeEvent(const FExoTreeNetEvent& Event);
+	/** Server-only: called from AExoPlayerController::Server_RequestTreeSync; sends the modified-tree snapshot. */
+	void HandleTreeSyncRequest(AExoPlayerController* Requester);
+
 	// ------------------------------------------------------------------ Stage 3 water
 	/** Server-only: assigns sequences, appends to the water journal, updates the chunk overlay and persistence dirty set. */
 	void SubmitWaterEvents(TArray<FExoWaterEvent>& Events);
@@ -89,6 +97,15 @@ public:
 	 * debris and appends confirmed ops to the outbound batch stream. Safe in standalone.
 	 */
 	void AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlayerController* Requester);
+
+	/**
+	 * Server/standalone-only: applies an additive soil fill op (FillSphere / FillCapsule), e.g. a
+	 * dam/embankment. Assigns the server sequence, clamps the shape, applies it through the chunk
+	 * subsystem (which persists, remeshes and notifies vegetation/water), appends it to the op log
+	 * so it replicates to clients through the normal delta batch stream, and skips stability/debris
+	 * (adding soil never collapses). Remote mining requests can never create fill profiles.
+	 */
+	void AuthoritativeApplyFill(const FExoDigOp& FillOp);
 
 	/** Server-only: called from AExoPlayerController::Server_RequestWorldSync. */
 	void HandleSyncRequest(AExoPlayerController* Requester, uint32 ClientLastSequence);

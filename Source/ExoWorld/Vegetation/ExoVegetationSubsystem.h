@@ -143,6 +143,13 @@ public:
 	/** Re-evaluates root support / shrubs for plants near freshly carved volumes. Emits events via manager. */
 	void OnTerrainEditedAuthoritative(const TArray<FExoDigOp>& Ops);
 
+	/**
+	 * Stage 3.2 (non-authoritative / clients): terrain ops were applied locally (dig, collapse or
+	 * fill). Re-couples grass to the edited terrain surface deterministically (no gameplay events,
+	 * no tree/shrub support changes — those arrive via replicated vegetation events).
+	 */
+	void OnTerrainEdited(const TArray<FExoDigOp>& Ops);
+
 	/** Server debug/test: force a tree (or shrub) to fall/remove. */
 	bool DebugFellTree(uint64 TargetId, float FallYawDegrees, EVegRemovalCause Cause = EVegRemovalCause::Debug);
 
@@ -206,6 +213,13 @@ private:
 		float FinalRoll = 0.0f;
 	};
 
+	/** Stage 3.2: HISM handles of one grass tuft (detailed + low LOD; 0 = no visual). */
+	struct FGrassVisualRef
+	{
+		uint64 Detailed = 0;
+		uint64 Low = 0;
+	};
+
 	struct FChunkVegetationRuntime
 	{
 		FIntVector Coord = FIntVector(0, 0, 0);
@@ -213,6 +227,8 @@ private:
 		TArray<uint64> TreeVisualHandles;
 		TArray<uint64> ShrubVisualHandles;
 		TArray<uint64> GrassVisualHandles;
+		/** Stage 3.2: aligned 1:1 with Data->Grass (per-tuft handles for incremental removal / edit refresh). */
+		TArray<FGrassVisualRef> GrassRefs;
 		TMap<uint64, TArray<uint64>> TreeHandlesById;
 		TMap<uint64, TArray<uint64>> ShrubHandlesById;
 		TArray<uint64> TreeIds;
@@ -235,6 +251,11 @@ private:
 	void RefreshFloodedChunkVisuals(FChunkVegetationRuntime& Chunk);
 	void ClearChunkVisuals(FChunkVegetationRuntime& Chunk);
 	void RefreshAllChunkVisuals();
+
+	// Stage 3.2: terrain-edit grass regeneration (queued per chunk, drained budgeted in Tick).
+	void QueueGrassRegenForOps(const TArray<FExoDigOp>& Ops);
+	void ProcessPendingGrassRegen();
+	void RegenerateGrassChunk(FChunkVegetationRuntime& Chunk, const FBox2D& Box);
 
 	// Stage 3 flooding (see VEGETATION_DENSITY.md "Stage 3 flooding").
 	/** Periodic budgeted flood sweep: hides submerged grass/shrubs, restores them when dry, records tree root flood depth. */
@@ -299,6 +320,10 @@ private:
 	int32 VegGenSamples = 0;
 	int32 LastAxeHitSeedCounter = 0;
 	uint32 LastAppliedVegSequence = 0;
+
+	// Stage 3.2: queued grass-surface refresh boxes per loaded vegetation chunk (world XY box).
+	TMap<int64, FBox2D> PendingGrassRegen;
+	uint64 GrassRegeneratedTotal = 0;
 
 	// Stage 3 flooding state (game thread only).
 	/** Loaded vegetation chunks in Round-robin order (keys of Chunks). */

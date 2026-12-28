@@ -58,16 +58,18 @@ MASTER_PARAMS = {
         "textures": ["BaseColorTex", "NormalTex", "ARMTex", "HeightTex"],
         "two_sided": False, "blend": "BLEND_OPAQUE", "shading": "MSM_DEFAULT_LIT",
         "used_with_nanite": True,   # used on the Nanite broadleaf tree meshes
+        "used_with_static_mesh": True, "requires_wpo": True,
     },
     "M_ExoTreeFoliage": {
         "scalars": ["SwayAmplitudeCm", "HeightCm", "FlutterAmplitudeCm", "FlutterFrequency", "OpacityMaskStrength",
                     "Desaturation", "AOAlbedoStrength", "AOStrength", "RoughnessScale", "RoughnessBias",
                     "SubsurfaceStrength", "SubsurfaceAOStrength", "InstanceVariation", "TopLightBoost",
                     "NormalStrength", "WindFadeStartCm", "WindFadeEndCm", "SwayFrequencyScale"],
-        "vectors": ["BaseColorTint", "SubsurfaceTint"],
+        "vectors": ["BaseColorTint", "SubsurfaceTint", "UVScale"],
         "textures": ["BaseColorTex", "NormalTex", "ARMTex"],
         "two_sided": True, "blend": "BLEND_MASKED", "shading": "MSM_TWO_SIDED_FOLIAGE",
         "used_with_nanite": True,   # used on the Nanite broadleaf tree meshes (WPO wind must run on Nanite)
+        "used_with_static_mesh": True, "requires_wpo": True,
     },
     "M_ExoGrass": {
         "scalars": ["BendAmplitudeCm", "HeightCm", "FlutterAmplitudeCm", "FlutterFrequency", "VariationStrength",
@@ -78,8 +80,22 @@ MASTER_PARAMS = {
         "textures": ["BaseColorTex", "NormalTex", "ARMTex"],
         "two_sided": True, "blend": "BLEND_MASKED", "shading": "MSM_TWO_SIDED_FOLIAGE",
         "used_with_nanite": False,  # imported fallback grass is a non-Nanite mesh (keep shader permutations minimal)
+        "used_with_static_mesh": True, "requires_wpo": True,
+    },
+    # Cheap far-LOD grass master: Masked, TwoSided, Default Lit, ONE base-colour sample, NO WPO, NO subsurface.
+    "M_ExoGrassFar": {
+        "scalars": ["OpacityMaskStrength", "Desaturation", "AOAlbedoStrength"],
+        "vectors": ["BaseColorTint"],
+        "textures": ["BaseColorTex"],
+        "two_sided": True, "blend": "BLEND_MASKED", "shading": "MSM_DEFAULT_LIT",
+        "used_with_nanite": False, "used_with_static_mesh": True, "requires_wpo": False,
+        # stats.num_samplers counts the base texture sampler + 1 shared engine sampler (M_ExoGrass: 3 samples -> 4)
+        "max_samplers": 2, "max_pixel_samples": 1,
     },
 }
+# Far-LOD grass instances (parent M_ExoGrassFar) and their near-LOD colour twin (MI_Grass_grass_<key>).
+FAR_GRASS_MIS = [("MI_Grass_meadow_far", "MI_Grass_grass_meadow"), ("MI_Grass_tall_far", "MI_Grass_grass_tall"),
+                 ("MI_Grass_dry_far", "MI_Grass_grass_dry")]
 # Near-only wind animation contract per family (MI scalar overrides, checked in verify_mis).
 WIND_MI_RULES = {
     "tree_foliage": {"SwayAmplitudeCm": (10.0, 30.0), "FlutterAmplitudeCm": (0.5, 3.5), "FlutterFrequency": (2.0, 6.5),
@@ -98,13 +114,26 @@ BARK_HEIGHT_TEXTURES = ("PH/pine_bark/T_pine_bark_H", "PH/bark_willow_02/T_bark_
 # Everything else under /Game/Meshes/Vegetation (conifer fallbacks, shrubs, grass, axe) must stay Nanite-off
 # because it renders through HISM/static-mesh with WPO wind and (for Frostscape species) is never in the manifest.
 NANITE_IMPORTED = {f"SM_Tree_{k}_{v}" for k in ("birch", "oak", "beech") for v in ("0", "1", "lod")}
-BASE_TEXTURE_COUNT = 55   # 49 Stage 2 textures + 6 bark/wood height maps
+# Derived Frostscape textures (imported from SourceArt/Vegetation/FrostscapeDerived): name -> (kind, keeps alpha)
+FS_DERIVED_TEX = {
+    "T_FS_HemlockLeaves_D": ("BC_ALPHA", True), "T_FS_HemlockLeaves_N": ("N_DX", False),
+    "T_FS_HemlockLeaves_ARM": ("DATA", False),
+    "T_FS_HemlockBark_D": ("BC", False), "T_FS_HemlockBark_N": ("N_DX", False),
+    "T_FS_HemlockBark_ARM": ("DATA", False), "T_FS_HemlockBark_H": ("DATA", False),
+    "T_FS_VegAtlas_D": ("BC_ALPHA", True), "T_FS_VegAtlas_N": ("N_DX", False), "T_FS_VegAtlas_ARM": ("DATA", False),
+}
+# Material instances that re-skin the Frostscape-native hemlock / fern / bush meshes with our calm-wind masters.
+FS_OVERRIDE_MIS = [("MI_Bark_hemlock", "M_ExoTreeBark"), ("MI_Bark_bush", "M_ExoTreeBark"),
+                   ("MI_Foliage_hemlock", "M_ExoTreeFoliage"), ("MI_Foliage_fern", "M_ExoTreeFoliage"),
+                   ("MI_Foliage_bush", "M_ExoTreeFoliage")]
+BASE_TEXTURE_COUNT = 65   # 49 Stage 2 textures + 6 bark/wood height maps + 10 derived Frostscape textures
 TRI_BUDGETS = {  # (min, max) triangles, checked against StaticMesh.get_num_triangles(0) when available.
     # Trees / grass: Stage 2.5 budgets enforced by gen_vegetation_meshes.py (BUDGETS); axe: Stage 2 budget.
     # Shrubs: imported fallback meshes are the Prepared Poly Haven scans (2593-8287 tris detailed, 649-798 lod).
     ("tree", False): (8000, 26500), ("tree", True): (1800, 3400),   # rev 3 low LOD = 3D volumetric puffs (2442-2762 tris)
     ("shrub", False): (1500, 12000), ("shrub", True): (300, 2000),
-    ("grass", False): (60, 190), ("grass", True): (15, 55),
+    # rev 4 (Agent I, Stage 3.1 perf): lighter grass clumps: detailed 40-69 tris (budget 25-90), low LOD 9-11 tris (budget 6-20)
+    ("grass", False): (25, 90), ("grass", True): (6, 20),
     ("axe", False): (200, 600),
 }
 EXPECTED_SOUNDS = ["S_Chop_Wood_1", "S_Chop_Wood_2", "S_Chop_Wood_3", "S_Chop_Break_1", "S_Chop_Break_2",
@@ -207,6 +236,13 @@ def verify_masters(do_compile: bool) -> None:
                 fail(f"{name}: used_with_nanite={used_nanite}, expected {spec.get('used_with_nanite', False)}")
         except Exception as exc:
             fail(f"{name}: could not read used_with_nanite: {exc}")
+        try:
+            used_sm = bool(mat.get_editor_property("used_with_static_mesh"))
+            info["used_with_static_mesh"] = used_sm
+            if used_sm != bool(spec.get("used_with_static_mesh", True)):
+                fail(f"{name}: used_with_static_mesh={used_sm}, expected {spec.get('used_with_static_mesh', True)}")
+        except Exception as exc:
+            fail(f"{name}: could not read used_with_static_mesh: {exc}")
         for prop in ("always_evaluate_world_position_offset", "max_world_position_offset_displacement"):
             try:
                 info[prop] = mat.get_editor_property(prop)
@@ -235,33 +271,37 @@ def verify_masters(do_compile: bool) -> None:
                 fail(f"{name}: texture parameter missing: {p}")
         num_expr = len(MEL.get_material_expressions(mat) or [])
         info.update({"expressions": num_expr, "scalars": sorted(scalars), "vectors": sorted(vectors), "textures": sorted(textures)})
-        # MPC usage: the material must reference WindDir/WindStrength/WindTime/Gust (and PlayerPos etc. for grass)
+        # MPC usage + WPO: animated masters must reference the MPC_ExoWind parameters and connect WPO; a static
+        # far-LOD master (M_ExoGrassFar) must NOT reference the wind MPC and must NOT connect World Position Offset.
+        requires_wpo = bool(spec.get("requires_wpo", True))
         try:
             exprs = MEL.get_material_expressions(mat) or []
             coll_params = sorted({str(e.get_editor_property("parameter_name")) for e in exprs
                                   if isinstance(e, unreal.MaterialExpressionCollectionParameter)})
             info["mpc_parameters"] = coll_params
-            needed = {"WindDir", "WindStrength", "Gust", "WindTime"}
-            if name == "M_ExoGrass":
-                needed |= {"PlayerPos", "PlayerPushRadius", "PlayerPushStrength"}
-            missing = sorted(needed - set(coll_params))
-            if missing:
-                fail(f"{name}: MPC collection parameters not referenced: {missing}")
-            try:
-                exprs_col = None
+            wpo = MEL.get_material_property_input_node(mat, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+            if requires_wpo:
+                needed = {"WindDir", "WindStrength", "Gust", "WindTime"}
+                if name == "M_ExoGrass":
+                    needed |= {"PlayerPos", "PlayerPushRadius", "PlayerPushStrength"}
+                missing = sorted(needed - set(coll_params))
+                if missing:
+                    fail(f"{name}: MPC collection parameters not referenced: {missing}")
                 for e in exprs:
                     if isinstance(e, unreal.MaterialExpressionCollectionParameter):
                         col = e.get_editor_property("collection")
                         if col is None or col.get_path_name().split(".")[0] != MPC_PATH:
                             fail(f"{name}: CollectionParameter '{e.get_editor_property('parameter_name')}' references {col} instead of MPC_ExoWind")
-            except Exception as exc:
-                warn(f"{name}: could not check collection reference: {exc}")
-            # WPO must be connected
-            wpo = MEL.get_material_property_input_node(mat, unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
-            if wpo is None:
-                fail(f"{name}: World Position Offset is not connected")
+                if wpo is None:
+                    fail(f"{name}: World Position Offset is not connected")
+                else:
+                    info["wpo_node"] = f"{type(wpo).__name__}:{wpo.get_name()}"
             else:
-                info["wpo_node"] = f"{type(wpo).__name__}:{wpo.get_name()}"
+                if wpo is not None:
+                    fail(f"{name}: must be a cheap far-LOD material without World Position Offset (found {type(wpo).__name__})")
+                if coll_params:
+                    fail(f"{name}: far-LOD material must not read MPC wind parameters ({coll_params})")
+                info["wpo_node"] = None
         except Exception as exc:
             warn(f"{name}: expression inspection issue: {exc}")
         if do_compile:
@@ -277,6 +317,10 @@ def verify_masters(do_compile: bool) -> None:
                                      "samplers": int(st.num_samplers), "pixel_samples": int(st.num_pixel_texture_samples),
                                      "vertex_samples": int(st.num_vertex_texture_samples)}
                     log(f"master {name}: OK compile, stats={info['stats']}")
+                    if "max_samplers" in spec and info["stats"]["samplers"] > int(spec["max_samplers"]):
+                        fail(f"{name}: far-LOD master uses {info['stats']['samplers']} samplers (max {spec['max_samplers']})")
+                    if "max_pixel_samples" in spec and info["stats"]["pixel_samples"] > int(spec["max_pixel_samples"]):
+                        fail(f"{name}: far-LOD master uses {info['stats']['pixel_samples']} pixel texture samples (max {spec['max_pixel_samples']})")
             except Exception as exc:
                 fail(f"{name}: compile check threw: {exc}")
         else:
@@ -293,6 +337,8 @@ def verify_mis() -> None:
                  ("MI_Foliage_shrub_thicket", "M_ExoTreeFoliage"), ("MI_Foliage_shrub_tall", "M_ExoTreeFoliage"),
                  ("MI_Foliage_shrub_broad", "M_ExoTreeFoliage"), ("MI_Foliage_shrub_broad_1", "M_ExoTreeFoliage")]
     expected += [(f"MI_Grass_{key}", "M_ExoGrass") for key in GRASS_KEYS]
+    expected += [(far_name, "M_ExoGrassFar") for far_name, _near_name in FAR_GRASS_MIS]
+    expected += FS_OVERRIDE_MIS
     mis = {}
     for mi_name, parent_name in expected:
         path = f"{MAT_DIR}/{mi_name}"
@@ -307,6 +353,8 @@ def verify_mis() -> None:
         # texture parameter sanity: every texture override must be a valid Texture2D
         tinfo = {}
         tpars = ["BaseColorTex", "NormalTex", "ARMTex"] + (["HeightTex"] if parent_name == "M_ExoTreeBark" else [])
+        if parent_name == "M_ExoGrassFar":
+            tpars = ["BaseColorTex"]  # cheap far-LOD master: a single base-colour/opacity texture
         for tpar in tpars:
             try:
                 t = MEL.get_material_instance_texture_parameter_value(mi, tpar)
@@ -373,6 +421,53 @@ def verify_mis() -> None:
         _check_wind_rules(name, WIND_MI_RULES["shrub_foliage"])
     for key in ("grass_meadow", "grass_tall", "grass_dry"):
         _check_wind_rules(f"MI_Grass_{key}", WIND_MI_RULES["grass"])
+    # Far-LOD grass instances (M_ExoGrassFar): must mirror the near grass colour (texture, tint, opacity).
+    for far_name, near_name in FAR_GRASS_MIS:
+        if far_name not in mis:
+            fail(f"far-LOD grass material instance missing: {far_name}")
+            continue
+        if "M_ExoGrassFar" not in mis[far_name]["parent"]:
+            fail(f"{far_name}: parent {mis[far_name]['parent']}, expected M_ExoGrassFar")
+        near = mis.get(near_name)
+        if near is None:
+            continue
+        if mis[far_name]["textures"].get("BaseColorTex") != near["textures"].get("BaseColorTex"):
+            fail(f"{far_name}: BaseColorTex {mis[far_name]['textures'].get('BaseColorTex')} != near {near_name} ({near['textures'].get('BaseColorTex')})")
+        if mis[far_name]["scalars"].get("OpacityMaskStrength") != near["scalars"].get("OpacityMaskStrength"):
+            fail(f"{far_name}: OpacityMaskStrength {mis[far_name]['scalars'].get('OpacityMaskStrength')} != near {near_name} ({near['scalars'].get('OpacityMaskStrength')})")
+        try:
+            fm = load(f"{MAT_DIR}/{far_name}")
+            nm = load(f"{MAT_DIR}/{near_name}")
+            ft = MEL.get_material_instance_vector_parameter_value(fm, "BaseColorTint")
+            nt = MEL.get_material_instance_vector_parameter_value(nm, "BaseColorTint")
+            if max(abs(ft.r - nt.r), abs(ft.g - nt.g), abs(ft.b - nt.b)) > 1e-3:
+                fail(f"{far_name}: BaseColorTint ({ft.r:.3f},{ft.g:.3f},{ft.b:.3f}) != near {near_name} ({nt.r:.3f},{nt.g:.3f},{nt.b:.3f})")
+            for forbidden in ("SwayAmplitudeCm", "BendAmplitudeCm", "FlutterAmplitudeCm", "WindFadeStartCm", "WindFadeEndCm"):
+                try:
+                    has_p = forbidden in set(str(n) for n in MEL.get_scalar_parameter_names(fm))
+                    if has_p:
+                        fail(f"{far_name}: far-LOD grass must not expose wind parameter {forbidden}")
+                except Exception:
+                    pass
+        except Exception as exc:
+            fail(f"{far_name}: could not compare far/near colour parameters: {exc}")
+
+    # Frostscape-native meshes re-skinned with our calm-wind MIs (hemlock trees, ferns, bushes)
+    if "MI_Foliage_hemlock" in mis:
+        _check_wind_rules("MI_Foliage_hemlock", WIND_MI_RULES["tree_foliage"])
+        _check_wind_rules("MI_Bark_hemlock", WIND_MI_RULES["tree_bark"])
+        if mis["MI_Foliage_hemlock"]["scalars"].get("OpacityMaskStrength", 0.0) != 1.0:
+            fail("MI_Foliage_hemlock: OpacityMaskStrength should be 1.0 (derived RGBA needle mask)")
+    for nm in ("MI_Foliage_fern", "MI_Foliage_bush"):
+        if nm in mis:
+            _check_wind_rules(nm, WIND_MI_RULES["shrub_foliage"])
+            if mis[nm]["scalars"].get("OpacityMaskStrength", 0.0) != 1.0:
+                fail(f"{nm}: OpacityMaskStrength should be 1.0 (derived RGBA atlas mask)")
+    for nm in ("MI_Foliage_hemlock", "MI_Bark_hemlock", "MI_Foliage_fern", "MI_Foliage_bush", "MI_Bark_bush"):
+        if nm in mis:
+            t = mis[nm]["textures"]
+            if any("Frostscape/" not in t.get(k, "") for k in ("BaseColorTex", "NormalTex", "ARMTex")):
+                fail(f"{nm}: expected derived Frostscape textures under /Game/Textures/Vegetation/Frostscape/ ({t})")
     for name in ("MI_CutWood", "MI_VegetationDebris"):
         if name in mis and mis[name]["scalars"].get("SwayAmplitudeCm", 0.0) != 0.0:
             fail(f"{name}: SwayAmplitudeCm must be 0 (static wood/debris)")
@@ -648,6 +743,27 @@ def verify_textures() -> None:
         else:
             if bool(t.get_editor_property("srgb")):
                 fail(f"{p}: height map must be linear (srgb=False)")
+    # derived Frostscape textures (for our calm-wind hemlock / fern / bush MIs): present, right kind per name
+    for name, (kind, keeps_alpha) in FS_DERIVED_TEX.items():
+        t = load(f"{TEX_DIR}/Frostscape/{name}")
+        if not isinstance(t, unreal.Texture2D):
+            fail(f"derived Frostscape texture missing: {TEX_DIR}/Frostscape/{name}")
+            continue
+        try:
+            if kind in ("BC", "BC_ALPHA"):
+                if not bool(t.get_editor_property("srgb")):
+                    fail(f"{name}: base colour texture should be sRGB")
+            elif bool(t.get_editor_property("srgb")):
+                fail(f"{name}: {kind} texture must be linear")
+            if kind == "N_DX":
+                if "NORMALMAP" not in str(t.get_editor_property("compression_settings")):
+                    fail(f"{name}: normal map should use TC_NORMALMAP")
+                if bool(t.get_editor_property("flip_green_channel")):
+                    fail(f"{name}: Frostscape normal maps are DirectX (green down) - flip_green_channel must be False")
+            if keeps_alpha and bool(t.get_editor_property("compression_no_alpha")):
+                fail(f"{name}: compression_no_alpha must be False to keep the opacity mask")
+        except Exception as exc:
+            fail(f"{name}: texture property check failed: {exc}")
     # spot check leaf tiles keep alpha and bark normals flip green
     for name in ("T_Leaf_Oak_D", "T_Leaf_Fir_D"):
         t = load(f"{TEX_DIR}/Leaves/{name}")
@@ -732,7 +848,7 @@ def main() -> None:
     log("---------- ExoWorld vegetation verification summary ----------")
     log(f"MPC params: {len(STATS.get('mpc', {}).get('scalars', {}))} scalars + {len(STATS.get('mpc', {}).get('vectors', {}))} vectors")
     mc = STATS.get("manifest_counts", {})
-    log(f"Masters: {len(STATS.get('masters', {}))}/3   MIs: {len(STATS.get('instances', {}))}/24   "
+    log(f"Masters: {len(STATS.get('masters', {}))}/{len(MASTER_PARAMS)}   MIs: {len(STATS.get('instances', {}))}/32   "
         f"Manifest entries: {mc.get('total_entries')} ({mc.get('unique_meshes')} unique meshes)   "
         f"Imported meshes: {len(STATS.get('imported_meshes', {}))}+SM_Axe/{STATS.get('mesh_asset_count')}   "
         f"Textures: {STATS.get('texture_asset_count')}   Sounds: {len(STATS.get('sounds', {}))}/15")

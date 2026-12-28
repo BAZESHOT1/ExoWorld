@@ -8,6 +8,11 @@
 #include "Networking/ExoNetSyncTracker.h"
 #include "Networking/ExoVegEvents.h"
 #include "Water/ExoWaterTypes.h"
+#include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoChatComponent.h"
+#include "Stage4/ExoProfileComponent.h"
+#include "Stage4/ExoBuildComponent.h"
+#include "Trees/ExoTreeTypes.h"
 #include "ExoPlayerController.generated.h"
 
 class AExoWorldManager;
@@ -38,6 +43,12 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupInputComponent() override;
+
+	/** Stage 4 components (created in the constructor; replicated to the owning client). */
+	UExoInventoryComponent* GetInventory() const { return Inventory; }
+	UExoChatComponent* GetChat() const { return Chat; }
+	UExoProfileComponent* GetProfile() const { return Profile; }
+	UExoBuildComponent* GetBuildSystem() const { return BuildSystem; }
 
 	// ==================================================================== Networking RPC contract
 	/** Client -> Server: ask the authority to validate and apply a dig operation. */
@@ -107,6 +118,35 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
 	bool HasPendingVegSyncRequest() const { return bVegSyncRequested; }
 
+	// ==================================================================== Black Alder tree RPC contract (Stage 4)
+	/** Server -> Client: live or replay Black Alder tree event (damage / fell / settled). */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveTreeEvent(const FExoTreeNetEvent& Event);
+
+	/** Server -> Client: late-join snapshot of all modified Black Alder trees (one event per modified tree). */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveTreeSync(const TArray<FExoTreeNetEvent>& Events, uint32 InWorldSeed);
+
+	/** Client -> Server: request the full modified-tree snapshot once the world is ready. */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestTreeSync();
+
+	/** Client -> Server: harvest one log (F) from a felled Black Alder trunk (validated by UExoTreeSubsystem). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestTreeHarvest(uint64 TreeId);
+
+	/** Client -> Server: pick up the stick pile left by a fully harvested Black Alder. */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestStickPilePickup(uint64 TreeId);
+
+	/** True on the authority, or on a client once the tree sync snapshot arrived. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	bool IsTreeSyncComplete() const { return HasAuthority() || bTreeSyncComplete; }
+
+	/** Number of tree events (live + snapshot) applied on this client. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	int32 GetTreeEventsReceived() const { return TreeEventsReceived; }
+
 	// ==================================================================== Water RPC contract (Stage 3)
 	/** Client -> Server: request all water events after LastWaterSequence (sent once vegetation sync completed). */
 	UFUNCTION(Server, Reliable, WithValidation)
@@ -145,9 +185,11 @@ public:
 	// ==================================================================== UI / input state
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|UI")
 	void SetMenuOpen(bool bOpen);
+	/** True while any UI surface captures input (inventory, chat input, pause, main menu) — blocks gameplay actions. */
+	bool IsGameplayBlockedByUI() const;
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|UI")
-	bool IsMenuOpen() const { return bMenuOpen; }
+	bool IsMenuOpen() const;
 
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|UI")
 	void SetDebugOverlayVisible(bool bVisible);
@@ -240,6 +282,15 @@ public:
 	UFUNCTION(Exec)
 	void ExoDig(float Radius);
 
+	/**
+	 * Host/standalone: additively fill soil at the camera aim point: a vertical stack of FillSphere
+	 * ops (radius clamped 80..400, stacks 1..12, height step clamped 10..200 cm) that builds a real
+	 * terrain mound/embankment. Uses a ~600 cm camera trace, falling back to a point 3 m ahead
+	 * (lowered) when nothing is hit.
+	 */
+	UFUNCTION(Exec)
+	void ExoRaise(float Radius = 220.0f, int32 Stacks = 2, float HeightStep = 55.0f);
+
 	/** Select the local mining tool by index (0..3). */
 	UFUNCTION(Exec)
 	void ExoTool(int32 Index);
@@ -274,6 +325,10 @@ public:
 	UFUNCTION(Exec)
 	void ExoAxeTest();
 
+	/** Log Black Alder tree subsystem statistics (loaded chunks, HISM instances, actors, wood granted). */
+	UFUNCTION(Exec)
+	void ExoTrees();
+
 	// ---------------------------------------------------------------- Stage 3 water debug commands
 	/** Log water subsystem statistics (cells, regions, mass ledger, sim ms, pending events) and show a toast. */
 	UFUNCTION(Exec)
@@ -287,13 +342,30 @@ public:
 	UFUNCTION(Exec)
 	void ExoWaterDrain();
 
-	/** Host/standalone: add a barrier (dam) sphere of the given radius (default 200 cm) at the camera aim point. */
+	/**
+	 * Host/standalone: build a real soil dam at the camera aim point: 3 stacked FillSphere soil ops
+	 * (radius default 220 cm, clamped 80..400, 55 cm steps) that raise an embankment out of terrain.
+	 * The water simulation reacts to the new solid voxels through its normal terrain hook; water
+	 * upstream backs up and is blocked by the terrain itself.
+	 */
 	UFUNCTION(Exec)
-	void ExoWaterDam(float Radius = 200.0f);
+	void ExoWaterDam(float Radius = 220.0f);
 
-	/** Host/standalone: remove barrier cells in a sphere of the given radius (default 200 cm) at the camera aim point. */
+	/**
+	 * Host/standalone: dig the soil dam back out at the camera aim point with normal sphere dig ops
+	 * (Profile Sphere, radius default 260 cm, clamped 50..400; three stacked spheres matching the
+	 * dam shape) so the stream can flow again.
+	 */
 	UFUNCTION(Exec)
-	void ExoWaterUndam(float Radius = 200.0f);
+	void ExoWaterUndam(float Radius = 260.0f);
+
+	/** Host/standalone debug: add pure water-barrier cells (no terrain) in the given radius (default 200 cm) at the aim point. */
+	UFUNCTION(Exec)
+	void ExoWaterBarrier(float Radius = 200.0f);
+
+	/** Host/standalone debug: remove pure water-barrier cells in the given radius (default 250 cm) at the aim point. */
+	UFUNCTION(Exec)
+	void ExoWaterUnbarrier(float Radius = 250.0f);
 
 	/** Toggle gravity in the local water simulation (0 = off, 1 = on). */
 	UFUNCTION(Exec)
@@ -327,6 +399,15 @@ public:
 	UFUNCTION(Exec)
 	void ExoWaterRiver();
 
+	/**
+	 * Teleport the local pawn to the nearest baseline waterfall cell (4 m hydrology scan within
+	 * 160 m of the player and spawn, then coarser 300 m / 600 m fallbacks) standing on the dry bank
+	 * facing the fall. Logs "ExoWaterWaterfall: teleporting to waterfall at (...)" or a warning when
+	 * none is found.
+	 */
+	UFUNCTION(Exec)
+	void ExoWaterWaterfall();
+
 	/** Teleport the local pawn to the terrain surface at horizontal world (X, Y), 140 cm above ground. */
 	UFUNCTION(Exec)
 	void ExoTeleport(float X, float Y);
@@ -345,6 +426,21 @@ public:
 protected:
 	// Input handlers (bound in SetupInputComponent)
 	void HandleToggleMenu();
+	void HandleUIToggleInventory();
+	void HandleUIBuildMenu();
+	void HandleUIChat();
+	void HandleUIHotbarKey(int32 Index);
+	void HandleUIHotbarPrev();
+	void HandleUIHotbarNext();
+	void HandleHotbarKey1() { HandleUIHotbarKey(0); }
+	void HandleHotbarKey2() { HandleUIHotbarKey(1); }
+	void HandleHotbarKey3() { HandleUIHotbarKey(2); }
+	void HandleHotbarKey4() { HandleUIHotbarKey(3); }
+	void HandleHotbarKey5() { HandleUIHotbarKey(4); }
+	void HandleHotbarKey6() { HandleUIHotbarKey(5); }
+	void HandleHotbarKey7() { HandleUIHotbarKey(6); }
+	void HandleHotbarKey8() { HandleUIHotbarKey(7); }
+	void HandleUIInteract();
 	void HandleToggleDebug();
 	void HandleToggleHud();
 	void HandleToggleDebugViewKey();
@@ -355,19 +451,40 @@ protected:
 	AExoWorldManager* GetWorldManager() const;
 	void UpdateWorldSync(float DeltaSeconds);
 	void UpdateVegSync(float DeltaSeconds);
+	void UpdateTreeSync(float DeltaSeconds);
 	void UpdateWaterSync(float DeltaSeconds);
 	void TickAxeTest();
 	void UpdatePing(float DeltaSeconds);
 	void ResetSyncState(uint32 NewSeed, bool bPinTracker);
 	void ResetVegSyncState(uint32 NewSeed);
+	void ResetTreeSyncState(uint32 NewSeed);
 	void ResetWaterSyncState(uint32 NewSeed);
 	/** Camera aim point: world-static hit along the view ray, or (when allowed) View + Dir * ForwardCm. */
 	bool ResolveAimPointCm(float MaxTraceCm, float ForwardFallbackCm, bool bAllowForwardFallback, FVector& OutAimCm) const;
+	/** ExoRaise/ExoWaterDam aim: ~600 cm camera trace, else 3 m ahead of the camera lowered 80 cm. */
+	bool ResolveRaiseAimPointCm(FVector& OutAimCm) const;
+	/** Host-only: issues Count stacked FillSphere soil ops upward from BaseCm; returns the ops applied. */
+	int32 PlaceSoilFillSpheres(const FVector& BaseCm, float RadiusCm, int32 Stacks, float HeightStepCm);
+	/** Host-only: issues Count stacked sphere dig ops upward from BaseCm; returns the ops applied. */
+	int32 PlaceSphereDigs(const FVector& BaseCm, float RadiusCm, int32 Stacks, float HeightStepCm);
 	/** Teleports the local pawn; FaceRotation (optional) sets the control rotation (e.g. facing the vista). */
 	void TeleportLocalPawnTo(const FVector& LocationCm, const FRotator* FaceRotation = nullptr);
 	void ApplyMenuInputMode();
 	void PrintMessage(const FString& Message, bool bToast = true, bool bWarning = false);
 	void RegenerateFromConsole(int32 Seed, bool bResetSave);
+
+	// Stage 4 components
+	UPROPERTY(VisibleAnywhere, Category = "ExoWorld|Stage4")
+	TObjectPtr<UExoInventoryComponent> Inventory;
+
+	UPROPERTY(VisibleAnywhere, Category = "ExoWorld|Stage4")
+	TObjectPtr<UExoChatComponent> Chat;
+
+	UPROPERTY(VisibleAnywhere, Category = "ExoWorld|Stage4")
+	TObjectPtr<UExoProfileComponent> Profile;
+
+	UPROPERTY(VisibleAnywhere, Category = "ExoWorld|Stage4")
+	TObjectPtr<UExoBuildComponent> BuildSystem;
 
 	// UI state
 	bool bMenuOpen = false;
@@ -406,6 +523,13 @@ protected:
 	bool bVegSyncInfoReceived = false;
 	double LastVegSyncRequestTimeSeconds = -1.0;
 	double LastVegSyncProgressTimeSeconds = -1.0;
+
+	// Client Black Alder tree sync state (Stage 4; snapshot + live reliable events, no sequence numbers)
+	uint32 ObservedTreeSeed = 0;
+	bool bTreeSyncRequested = false;
+	bool bTreeSyncComplete = false;
+	int32 TreeEventsReceived = 0;
+	double LastTreeSyncRequestTimeSeconds = -1.0;
 
 	// Client water sync state (Stage 3; independent sequence space from terrain and vegetation)
 	uint32 ObservedWaterSeed = 0;

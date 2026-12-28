@@ -464,3 +464,13 @@ import, the drop-in fallback is to point those entries at the generated files:
   terrain normal by the vegetation world actor).
 * `ExoVegetationSpecies.cpp` has no field for the simplified shrub collision radii; 55 cm (thicket) / 35 cm (tall) are documented
   conventions for gameplay code, not registry data.
+
+---
+
+## Stage 4 addendum (Agent ALDER) - superseded by `STAGE_4_TREES.md`
+
+The Stage 2 tree layer described in this document (Frostscape hemlock + procedural birch/oak/beech/conifer,
+M_ExoTree* materials, old tree placement) has been **removed**. All trees are now European Black Alders from the
+Content/BlackAlder pack rendered with the pack's SimpleWind meshes/materials and placed by
+`Source/ExoWorld/Trees/ExoTreeGenerator.cpp`. The old `UVegetationSubsystem` tree hooks are disabled (LF).
+See `STAGE_4_TREES.md` for the current architecture, placement rules, HP/yield tables and performance numbers.

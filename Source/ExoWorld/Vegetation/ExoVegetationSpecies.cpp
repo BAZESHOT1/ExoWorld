@@ -1,4 +1,5 @@
 ﻿#include "Vegetation/ExoVegetationSpecies.h"
+#include "UI/ExoLocalization.h"
 
 /**
  * Built-in Stage 2 species registry.
@@ -127,7 +128,9 @@ namespace
 		Def.WindSwayScale = InWindSwayScale;
 		Def.WindFlutterScale = InWindFlutterScale;
 		Def.bHasCollision = false;
-		Def.VariantCount = 2;
+		// Stage 4 (Agent LF): Light Foliage grass species map 4 mesh variants each (meadow also has
+		// the sparse decorative flower variant 4 = SM_Flowers_01, generated separately).
+		Def.VariantCount = 4;
 		Def.DensityWeight = InDensityWeight;
 		Def.VisualKey = InKey;
 		Def.AudioProfile = TEXT("grass");
@@ -303,6 +306,11 @@ FString FExoVegetationSpeciesRegistry::GetKey(EVegetationSpecies Species)
 
 FString FExoVegetationSpeciesRegistry::GetDisplayName(EVegetationSpecies Species)
 {
+	if (IsTree(Species))
+	{
+		// Stage 4: every tree in the world is a Black Alder from the Black Alder pack (Source/ExoWorld/Trees).
+		return ExoLoc::Tr(TEXT("Ольха чёрная"), TEXT("Black Alder"));
+	}
 	return Get(Species).DisplayName;
 }
 

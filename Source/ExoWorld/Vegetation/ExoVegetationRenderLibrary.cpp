@@ -3,7 +3,9 @@
 #include "Core/ExoLog.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/FileHelper.h"
@@ -340,6 +342,180 @@ void FExoVegetationRenderLibrary::Reload()
 	LoadManifestLocked(Cache);
 }
 
+// ============================================================================
+// Stage 4 (Agent LF): Light Foliage pack mapping table
+// ============================================================================
+
+namespace
+{
+	using FLFEntry = ExoLightFoliage::FEntry;
+
+	FLFEntry MakeLF(const TCHAR* MeshName, float Scale, bool bDry = false, bool bFlower = false)
+	{
+		FLFEntry E;
+		E.MeshName = MeshName;
+		E.EntryScale = Scale;
+		E.GroundOffsetCm = 0.0f;
+		E.bDryGrass = bDry;
+		E.bFlower = bFlower;
+		return E;
+	}
+
+	/**
+	 * Measured pack bounds (probe: Scripts/vegetation/build_light_foliage_assets.py docs / STAGE_4_VEGETATION.md):
+	 *   grass heights  SM_Grass_01 54, 02 96, 03 109, 04 67, 05 55, 06 89, 07 66, 08 83 cm
+	 *   bush heights   SM_Bush_01 155, 02 195, 03 177, 04 120, 05 155; SM_Shrub_01 163, SM_Shrub_02 321
+	 *   flowers        SM_Flowers_01 91 cm
+	 * Grass is mapped by measured height: meadow = the short/medium clumps, tall = the four tallest,
+	 * dry = short/medium clumps tinted straw (derived MIs). Shrubs are mapped by size using EntryScale.
+	 */
+	const TArray<FLFEntry>& GetLFEntriesForSpecies(EVegetationSpecies Species)
+	{
+		static const TArray<FLFEntry> Empty;
+		switch (Species)
+		{
+		case EVegetationSpecies::GrassMeadow:
+		{
+			// Variants 0..3 = meadow clumps, variant 4 = sparse decorative flowers (see generator).
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Grass_01"), 1.00f),
+				MakeLF(TEXT("SM_Grass_05"), 1.00f),
+				MakeLF(TEXT("SM_Grass_04"), 1.00f),
+				MakeLF(TEXT("SM_Grass_07"), 1.00f),
+				MakeLF(TEXT("SM_Flowers_01"), 0.85f, false, true),
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::GrassTall:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Grass_03"), 1.00f),
+				MakeLF(TEXT("SM_Grass_02"), 1.00f),
+				MakeLF(TEXT("SM_Grass_06"), 1.00f),
+				MakeLF(TEXT("SM_Grass_08"), 1.00f),
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::GrassDry:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Grass_07"), 1.00f, true),
+				MakeLF(TEXT("SM_Grass_04"), 1.00f, true),
+				MakeLF(TEXT("SM_Grass_08"), 1.00f, true),
+				MakeLF(TEXT("SM_Grass_01"), 1.00f, true),
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::ShrubLow:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Bush_04"), 0.62f), // 120 -> 74 cm, ~136 cm wide
+				MakeLF(TEXT("SM_Bush_03"), 0.55f), // 177 -> 97 cm, ~101 cm wide
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::ShrubThicket:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Bush_01"), 0.80f), // 155 -> 124 cm, ~180x220 cm
+				MakeLF(TEXT("SM_Bush_05"), 0.80f), // 155 -> 124 cm, variant texture
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::ShrubTall:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Bush_02"), 0.92f),   // 195 -> 180 cm, wide
+				MakeLF(TEXT("SM_Shrub_02"), 0.55f),  // 321 -> 177 cm, tall shrub
+			};
+			return Entries;
+		}
+		case EVegetationSpecies::ShrubBroad:
+		{
+			static const TArray<FLFEntry> Entries = {
+				MakeLF(TEXT("SM_Shrub_01"), 0.85f),  // 163 -> 138 cm, 310x334 cm
+				MakeLF(TEXT("SM_Bush_04"), 1.15f),   // 120 -> 138 cm, ~252 cm broad
+			};
+			return Entries;
+		}
+		default:
+			// Trees: the old tree layer is disabled (Agent ALDER owns the new Black Alder system).
+			return Empty;
+		}
+	}
+
+	bool IsMappedSourceMaterial(const FString& Suffix, bool& bOutIsGrass)
+	{
+		bOutIsGrass = false;
+		if (Suffix.StartsWith(TEXT("Grass_")))
+		{
+			bOutIsGrass = true;
+			const FString Num = Suffix.RightChop(6);
+			for (const TCHAR* N : { TEXT("01"), TEXT("02"), TEXT("03"), TEXT("04"), TEXT("05"), TEXT("06"), TEXT("07"), TEXT("08") })
+			{
+				if (Num == N)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+		for (const TCHAR* N : { TEXT("01"), TEXT("02"), TEXT("03"), TEXT("04"), TEXT("05") })
+		{
+			if (Suffix == FString(TEXT("Bush_")) + N)
+			{
+				return true;
+			}
+		}
+		return Suffix == TEXT("Shrub") || Suffix == TEXT("Branch") || Suffix == TEXT("Flower_01") || Suffix == TEXT("Flower_02");
+	}
+}
+
+TArray<ExoLightFoliage::FEntry> FExoVegetationRenderLibrary::GetLightFoliageEntries(EVegetationSpecies Species)
+{
+	return GetLFEntriesForSpecies(Species);
+}
+
+FString FExoVegetationRenderLibrary::GetLightFoliageMeshPath(const ExoLightFoliage::FEntry& Entry)
+{
+	if (Entry.MeshName == nullptr || Entry.MeshName[0] == 0)
+	{
+		return FString();
+	}
+	return FString::Printf(TEXT("%s/%s.%s"), ExoLightFoliage::MeshDir, Entry.MeshName, Entry.MeshName);
+}
+
+FString FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(const FString& SourceMaterialName, bool bDryGrass, bool bFar)
+{
+	// SourceMaterialName is the asset name of a material slot's default material, e.g. "MI_Grass_04".
+	FString Suffix = SourceMaterialName;
+	if (Suffix.StartsWith(TEXT("MI_")))
+	{
+		Suffix.RightChopInline(3);
+	}
+	bool bIsGrass = false;
+	if (Suffix.IsEmpty() || !IsMappedSourceMaterial(Suffix, bIsGrass))
+	{
+		return FString();
+	}
+	FString Derived = TEXT("MI_LF_");
+	if (bDryGrass && bIsGrass)
+	{
+		Derived += TEXT("Dry_");
+	}
+	Derived += Suffix;
+	if (bFar)
+	{
+		Derived += TEXT("_Far");
+	}
+	return FString::Printf(TEXT("%s/%s.%s"), ExoLightFoliage::DerivedMaterialDir, *Derived, *Derived);
+}
+
+bool FExoVegetationRenderLibrary::IsLightFoliageMesh(const FString& MeshPath)
+{
+	return MeshPath.StartsWith(TEXT("/Game/Light_Foliage/"));
+}
+
 bool FExoVegetationRenderLibrary::HasManifest()
 {
 	EnsureLoaded();
@@ -421,4 +597,93 @@ UStaticMesh* FExoVegetationRenderLibrary::LoadMesh(const FString& MeshPath)
 	// Quiet + no-warn: missing vegetation assets are expected (species without art) and handled by the caller.
 	// Game thread only (UObject loading). The library cache itself never caches UObject pointers.
 	return LoadObject<UStaticMesh>(nullptr, *MeshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+// ============================================================================
+// Stage 2.5: Frostscape-native mesh material overrides (calm wind on our masters)
+// ============================================================================
+
+namespace
+{
+	UMaterialInterface* LoadVegOverrideMaterial(const TCHAR* Path)
+	{
+		return LoadObject<UMaterialInterface>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+	}
+}
+
+bool FExoVegetationRenderLibrary::IsFrostscapeOverrideMesh(const FString& MeshPath)
+{
+	if (MeshPath.IsEmpty())
+	{
+		return false;
+	}
+	const FString BaseName = FPaths::GetBaseFilename(MeshPath);
+	return BaseName.StartsWith(TEXT("SM_Hemlock")) || BaseName.StartsWith(TEXT("SM_Fern")) || BaseName.StartsWith(TEXT("SM_Bush"));
+}
+
+int32 FExoVegetationRenderLibrary::ApplyFrostscapeMaterialOverrides(UStaticMeshComponent* Component)
+{
+	if (Component == nullptr)
+	{
+		return 0;
+	}
+	UStaticMesh* Mesh = Component->GetStaticMesh();
+	if (Mesh == nullptr)
+	{
+		return 0;
+	}
+	const FString MeshName = Mesh->GetName();
+	const bool bHemlock = MeshName.StartsWith(TEXT("SM_Hemlock"));
+	const bool bFern = MeshName.StartsWith(TEXT("SM_Fern"));
+	const bool bBush = MeshName.StartsWith(TEXT("SM_Bush"));
+	if (!bHemlock && !bFern && !bBush)
+	{
+		return 0;
+	}
+
+	// Our calm-wind material instances (built by Scripts/vegetation/import_vegetation_assets.py).
+	UMaterialInterface* LeafMI = nullptr;
+	UMaterialInterface* BarkMI = nullptr;
+	if (bHemlock)
+	{
+		LeafMI = LoadVegOverrideMaterial(TEXT("/Game/Materials/Vegetation/MI_Foliage_hemlock.MI_Foliage_hemlock"));
+		BarkMI = LoadVegOverrideMaterial(TEXT("/Game/Materials/Vegetation/MI_Bark_hemlock.MI_Bark_hemlock"));
+	}
+	else if (bFern)
+	{
+		LeafMI = LoadVegOverrideMaterial(TEXT("/Game/Materials/Vegetation/MI_Foliage_fern.MI_Foliage_fern"));
+	}
+	else
+	{
+		LeafMI = LoadVegOverrideMaterial(TEXT("/Game/Materials/Vegetation/MI_Foliage_bush.MI_Foliage_bush"));
+		BarkMI = LoadVegOverrideMaterial(TEXT("/Game/Materials/Vegetation/MI_Bark_bush.MI_Bark_bush"));
+	}
+
+	int32 Overridden = 0;
+	const TArray<FStaticMaterial>& Materials = Mesh->GetStaticMaterials();
+	for (int32 Index = 0; Index < Materials.Num(); ++Index)
+	{
+		const FName SlotFName = Materials[Index].MaterialSlotName.IsNone() ? Materials[Index].ImportedMaterialSlotName : Materials[Index].MaterialSlotName;
+		const FString Slot = SlotFName.ToString().ToLower();
+		if (Slot.Contains(TEXT("snow")))
+		{
+			continue; // native snow slot stays (invisible while MPC_Season.WinterAmount == 0, no wind)
+		}
+		UMaterialInterface* NewMaterial = nullptr;
+		if (Slot.Contains(TEXT("leaf")))
+		{
+			NewMaterial = LeafMI; // 'Leafs' on Frostscape meshes
+		}
+		else if (Slot.Contains(TEXT("bark")) || Slot.Contains(TEXT("wood")) || Slot.Contains(TEXT("stem")) || Slot.Contains(TEXT("trunk")))
+		{
+			NewMaterial = BarkMI;
+		}
+		if (NewMaterial == nullptr)
+		{
+			continue;
+		}
+		Component->SetMaterial(Index, NewMaterial);
+		++Overridden;
+	}
+	return Overridden;
 }

@@ -12,11 +12,14 @@
 #include "Vegetation/ExoVegetationTypes.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/WindDirectionalSourceComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/WindDirectionalSource.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Stats/Stats.h"
@@ -349,6 +352,18 @@ void UExoWindSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bFrostscapeSeasonZeroed = false;
 	NextFrostscapeLookupRealTime = 0.0;
 
+	// Stage 4 Light Foliage wind bridge state.
+	FoliageMIDs.Reset();
+	WindSourceActor = nullptr;
+	NextFoliageMIDUpdateRealTime = 0.0;
+	NextWindSourceLookupRealTime = 0.0;
+	LastWindSourceYawDegrees = -99999.0f;
+	LastWindSourceSpeed = -1.0f;
+	LastWindSourceStrength = -1.0f;
+	LastWindSourceMinGust = -1.0f;
+	LastWindSourceMaxGust = -1.0f;
+	bLoggedWindSource = false;
+
 	// Preload MPC_ExoWind quietly. Missing assets are tolerated: the model keeps running and Tick retries lazily.
 	TryResolveWindCollection();
 	TryResolveFrostscapeWindCollection();
@@ -359,6 +374,8 @@ void UExoWindSubsystem::Deinitialize()
 	WindCollection = nullptr;
 	FrostscapeWindCollection = nullptr;
 	FrostscapeSeasonCollection = nullptr;
+	FoliageMIDs.Reset();
+	WindSourceActor = nullptr; // owned by the world; destroyed with it
 	bInitializedForWorld = false;
 	bHasOverride = false;
 	Super::Deinitialize();
@@ -566,6 +583,169 @@ bool UExoWindSubsystem::TryResolveWindCollection()
 	return false;
 }
 
+void UExoWindSubsystem::RegisterFoliageMID(UMaterialInstanceDynamic* MID, float BaseWindPower, float BaseWindSpeed)
+{
+	if (MID == nullptr)
+	{
+		return;
+	}
+	for (FFoliageWindMID& Existing : FoliageMIDs)
+	{
+		if (Existing.MID.Get() == MID)
+		{
+			Existing.BasePower = FMath::Max(0.0f, BaseWindPower);
+			Existing.BaseSpeed = FMath::Max(0.05f, BaseWindSpeed);
+			return;
+		}
+	}
+	FFoliageWindMID Entry;
+	Entry.MID = MID;
+	Entry.BasePower = FMath::Max(0.0f, BaseWindPower);
+	Entry.BaseSpeed = FMath::Max(0.05f, BaseWindSpeed);
+	FoliageMIDs.Add(Entry);
+	// Apply immediately so a freshly created component never renders with a stale/default wind.
+	NextFoliageMIDUpdateRealTime = 0.0;
+	PushToLightFoliageWind();
+}
+
+// ============================================================================
+// Stage 4 Light Foliage wind bridge (Agent LF)
+// ============================================================================
+// The Light Foliage pack master material (M_Master_Foliage) has two WPO wind branches:
+//   * Grass=True (pack MI_Grass_* / MI_Bush_*) -> SimpleGrassWind engine function with the scalar
+//     material parameters WindPower (amplitude) and WindSpeed (phase speed). Our derived MIs under
+//     /Game/Vegetation/LF use this branch for every foliage piece (including shrub/branch/flower).
+//   * Grass=False -> MaterialExpressionSpeedTree nodes, which read the engine's global SpeedTree wind
+//     uniform buffer. That buffer is driven by the scene's directional wind sources
+//     (FScene::GetDirectionalWindParameters -> AWindDirectionalSource). The pack meshes carry no
+//     SpeedTreeWind data, so this branch evaluates to zero on them, but we still keep one hidden
+//     directional wind source in sync with UExoWindSubsystem for completeness / future SpeedTree meshes.
+// Wind sources in the scene also feed the pack's own far ring static variants when applicable.
+
+void UExoWindSubsystem::EnsureWindDirectionalSource()
+{
+	if (WindSourceActor)
+	{
+		if (IsValid(WindSourceActor))
+		{
+			return;
+		}
+		WindSourceActor = nullptr;
+	}
+	UWorld* World = GetWorld();
+	if (!World || !World->HasBegunPlay())
+	{
+		return;
+	}
+	const double RealNow = FPlatformTime::Seconds();
+	if (RealNow < NextWindSourceLookupRealTime)
+	{
+		return;
+	}
+	NextWindSourceLookupRealTime = RealNow + 2.0;
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.ObjectFlags |= RF_Transient;
+	AWindDirectionalSource* Actor = World->SpawnActor<AWindDirectionalSource>(AWindDirectionalSource::StaticClass(), FVector::ZeroVector, FRotator(0.0f, State.DirectionDegrees, 0.0f), Params);
+	if (Actor)
+	{
+		Actor->SetActorHiddenInGame(true);
+		WindSourceActor = Actor;
+		LastWindSourceYawDegrees = State.DirectionDegrees;
+		LastWindSourceSpeed = -1.0f;
+		LastWindSourceStrength = -1.0f;
+		LastWindSourceMinGust = -1.0f;
+		LastWindSourceMaxGust = -1.0f;
+		if (!bLoggedWindSource)
+		{
+			bLoggedWindSource = true;
+			UE_LOG(LogExoWorld, Log, TEXT("ExoWind: Light Foliage SpeedTree wind source spawned (dir %.1f deg)."), State.DirectionDegrees);
+		}
+	}
+}
+
+void UExoWindSubsystem::PushToLightFoliageWind()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// ---- 1) SpeedTree global wind via a directional wind source (cheap; only on change) ----
+	EnsureWindDirectionalSource();
+	if (WindSourceActor)
+	{
+		if (UWindDirectionalSourceComponent* Comp = WindSourceActor->GetComponent())
+		{
+			// EffectiveStrength is 0..1.5 (steady 0.22..0.55 + gust * 0.55). Keep the SpeedTree wind
+			// calm: speed 0.36..0.85, source weight 0.55..0.95, gentle gust range.
+			const float Norm = FMath::Clamp(State.EffectiveStrength / 1.5f, 0.0f, 1.0f);
+			const float Strength = 0.55f + 0.40f * Norm;
+			const float Speed = 0.36f + 0.50f * Norm;
+			const float MinGust = 0.25f;
+			const float MaxGust = 0.45f + 0.30f * State.Gust;
+			if (!FMath::IsNearlyEqual(LastWindSourceYawDegrees, State.DirectionDegrees, 0.02f))
+			{
+				LastWindSourceYawDegrees = State.DirectionDegrees;
+				WindSourceActor->SetActorRotation(FRotator(0.0f, State.DirectionDegrees, 0.0f));
+			}
+			if (!FMath::IsNearlyEqual(LastWindSourceStrength, Strength, 0.002f))
+			{
+				LastWindSourceStrength = Strength;
+				Comp->SetStrength(Strength);
+			}
+			if (!FMath::IsNearlyEqual(LastWindSourceSpeed, Speed, 0.002f))
+			{
+				LastWindSourceSpeed = Speed;
+				Comp->SetSpeed(Speed);
+			}
+			if (!FMath::IsNearlyEqual(LastWindSourceMinGust, MinGust, 0.002f))
+			{
+				LastWindSourceMinGust = MinGust;
+				Comp->SetMinimumGustAmount(MinGust);
+			}
+			if (!FMath::IsNearlyEqual(LastWindSourceMaxGust, MaxGust, 0.002f))
+			{
+				LastWindSourceMaxGust = MaxGust;
+				Comp->SetMaximumGustAmount(MaxGust);
+			}
+		}
+	}
+
+	// ---- 2) Grass/bush MIDs: modulate WindPower / WindSpeed at ~20 Hz ----
+	const double RealNow = FPlatformTime::Seconds();
+	if (RealNow < NextFoliageMIDUpdateRealTime)
+	{
+		return;
+	}
+	NextFoliageMIDUpdateRealTime = RealNow + 0.05;
+	for (int32 Index = FoliageMIDs.Num() - 1; Index >= 0; --Index)
+	{
+		if (!FoliageMIDs[Index].MID.IsValid())
+		{
+			FoliageMIDs.RemoveAtSwap(Index, EAllowShrinking::No);
+		}
+	}
+	if (FoliageMIDs.Num() == 0)
+	{
+		return;
+	}
+	// Natural wind EffectiveStrength sits around 0.35..0.95; override values 0..1.5.
+	const float Norm = FMath::Clamp(State.EffectiveStrength / 1.5f, 0.0f, 1.0f);
+	// Calm: 0.45x base at zero wind, ~0.65x in a steady breeze, up to 1.20x in strong gusts.
+	const float PowerScale = 0.45f + 1.10f * Norm;
+	const float SpeedScale = 0.80f + 0.35f * Norm;
+	for (FFoliageWindMID& Entry : FoliageMIDs)
+	{
+		if (UMaterialInstanceDynamic* MID = Entry.MID.Get())
+		{
+			MID->SetScalarParameterValue(FName(TEXT("WindPower")), Entry.BasePower * PowerScale);
+			MID->SetScalarParameterValue(FName(TEXT("WindSpeed")), Entry.BaseSpeed * SpeedScale);
+		}
+	}
+}
+
 void UExoWindSubsystem::PushToMaterialParameterCollection()
 {
 	UWorld* World = GetWorld();
@@ -573,6 +753,9 @@ void UExoWindSubsystem::PushToMaterialParameterCollection()
 	{
 		return;
 	}
+
+	// Stage 4: Light Foliage pack wind (independent of MPC_ExoWind; driven even if the MPC is missing).
+	PushToLightFoliageWind();
 
 	if (!WindCollection && !TryResolveWindCollection())
 	{

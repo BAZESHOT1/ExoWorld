@@ -261,6 +261,56 @@
       "kind": "BC_ALPHA"
     },
     {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockLeaves_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockLeaves_N.png",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockLeaves_ARM.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockBark_D.png",
+      "kind": "BC"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockBark_N.png",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockBark_ARM.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_H",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_HemlockBark_H.png",
+      "kind": "DATA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_D",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_VegAtlas_D.png",
+      "kind": "BC_ALPHA"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_N",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_VegAtlas_N.png",
+      "kind": "N_DX"
+    },
+    {
+      "path": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_ARM",
+      "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\FrostscapeDerived\\T_FS_VegAtlas_ARM.png",
+      "kind": "DATA"
+    },
+    {
       "path": "/Game/Textures/Vegetation/common/T_VegFlatNormal",
       "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Vegetation\\Prepared\\Textures\\T_VegFlatNormal.png",
       "kind": "N_DX"
@@ -299,7 +349,7 @@
       "shading": "TWO_SIDED_FOLIAGE",
       "stats": {
         "vertex_instructions": 230,
-        "pixel_instructions": 284,
+        "pixel_instructions": 286,
         "samplers": 4,
         "pixel_samples": 3,
         "vertex_samples": 3
@@ -317,6 +367,23 @@
         "pixel_instructions": 306,
         "samplers": 4,
         "pixel_samples": 3,
+        "vertex_samples": 3
+      },
+      "compiled": true,
+      "compile_errors": []
+    },
+    "/Game/Materials/Vegetation/M_ExoGrassFar": {
+      "kind": "master",
+      "blend": "MASKED",
+      "two_sided": true,
+      "shading": "DEFAULT_LIT",
+      "far_lod": true,
+      "wpo": false,
+      "stats": {
+        "vertex_instructions": 158,
+        "pixel_instructions": 210,
+        "samplers": 2,
+        "pixel_samples": 1,
         "vertex_samples": 3
       },
       "compiled": true,
@@ -698,6 +765,11 @@
           0.85,
           1.05,
           0.55
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -738,6 +810,11 @@
           0.9,
           1.08,
           0.5
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -778,6 +855,11 @@
           0.92,
           1.06,
           0.48
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -818,6 +900,11 @@
           1.05,
           1.12,
           0.35
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -858,6 +945,11 @@
           1.0,
           1.1,
           0.4
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -898,6 +990,11 @@
           1.02,
           1.12,
           0.38
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -938,6 +1035,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -978,6 +1080,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -1018,6 +1125,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -1058,6 +1170,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -1098,6 +1215,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -1138,6 +1260,11 @@
           0.95,
           1.08,
           0.45
+        ],
+        "UVScale": [
+          1.0,
+          1.0,
+          1.0
         ]
       },
       "textures": {
@@ -1294,6 +1421,273 @@
         "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_dry_D",
         "NormalTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_N",
         "ARMTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_meadow_far": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrassFar",
+      "scalars": {
+        "OpacityMaskStrength": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.68,
+          1.15,
+          0.78
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_bermuda_01/T_grass_bermuda_01_D"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_tall_far": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrassFar",
+      "scalars": {
+        "OpacityMaskStrength": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.52,
+          0.82,
+          0.46
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_D"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Grass_dry_far": {
+      "parent": "/Game/Materials/Vegetation/M_ExoGrassFar",
+      "scalars": {
+        "OpacityMaskStrength": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.55
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.95,
+          1.05,
+          0.68
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/PH/grass_medium_02/T_grass_medium_02_dry_D"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_hemlock": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 4.0,
+        "HeightCm": 2100.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.15,
+        "BarkDetailStrength": 0.5,
+        "BarkDetailScale": 0.8,
+        "BarkRelief": 0.45,
+        "BarkInstanceVariation": 0.14,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          0.98,
+          0.95
+        ],
+        "BarkTileUV": [
+          5.0,
+          5.0,
+          1.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_D",
+        "NormalTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_N",
+        "ARMTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Bark_bush": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeBark",
+      "scalars": {
+        "SwayAmplitudeCm": 1.5,
+        "HeightCm": 190.0,
+        "BarkTextureScale": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.45,
+        "AOStrength": 0.8,
+        "BarkNormalStrength": 1.15,
+        "BarkDetailStrength": 0.4,
+        "BarkDetailScale": 0.8,
+        "BarkRelief": 0.35,
+        "BarkInstanceVariation": 0.14,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.95,
+          0.93,
+          0.88
+        ],
+        "BarkTileUV": [
+          5.0,
+          5.0,
+          1.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_D",
+        "NormalTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_N",
+        "ARMTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_ARM",
+        "HeightTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockBark_H"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_hemlock": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 15.0,
+        "HeightCm": 2100.0,
+        "FlutterAmplitudeCm": 1.8,
+        "FlutterFrequency": 2.8,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.42,
+        "AOStrength": 0.8,
+        "SubsurfaceStrength": 0.55,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.12,
+        "NormalStrength": 1.3,
+        "WindFadeStartCm": 4000.0,
+        "WindFadeEndCm": 10000.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "SubsurfaceTint": [
+          0.86,
+          1.05,
+          0.55
+        ],
+        "UVScale": [
+          2.0,
+          2.0,
+          1.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_D",
+        "NormalTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_N",
+        "ARMTex": "/Game/Textures/Vegetation/Frostscape/T_FS_HemlockLeaves_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_fern": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 8.0,
+        "HeightCm": 55.0,
+        "FlutterAmplitudeCm": 1.4,
+        "FlutterFrequency": 3.2,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.2,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          1.0,
+          1.02,
+          0.94
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ],
+        "UVScale": [
+          2.0,
+          2.0,
+          1.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_D",
+        "NormalTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_N",
+        "ARMTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_ARM"
+      }
+    },
+    "/Game/Materials/Vegetation/MI_Foliage_bush": {
+      "parent": "/Game/Materials/Vegetation/M_ExoTreeFoliage",
+      "scalars": {
+        "SwayAmplitudeCm": 10.0,
+        "HeightCm": 185.0,
+        "FlutterAmplitudeCm": 1.5,
+        "FlutterFrequency": 3.0,
+        "OpacityMaskStrength": 1.0,
+        "RoughnessScale": 1.0,
+        "RoughnessBias": 0.0,
+        "Desaturation": 0.0,
+        "AOAlbedoStrength": 0.35,
+        "AOStrength": 0.85,
+        "SubsurfaceStrength": 0.65,
+        "SubsurfaceAOStrength": 0.6,
+        "InstanceVariation": 0.2,
+        "TopLightBoost": 0.1,
+        "NormalStrength": 1.2,
+        "WindFadeStartCm": 2500.0,
+        "WindFadeEndCm": 8500.0,
+        "SwayFrequencyScale": 1.0
+      },
+      "vectors": {
+        "BaseColorTint": [
+          0.9,
+          0.93,
+          0.85
+        ],
+        "SubsurfaceTint": [
+          0.95,
+          1.08,
+          0.45
+        ],
+        "UVScale": [
+          2.0,
+          2.0,
+          1.0
+        ]
+      },
+      "textures": {
+        "BaseColorTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_D",
+        "NormalTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_N",
+        "ARMTex": "/Game/Textures/Vegetation/Frostscape/T_FS_VegAtlas_ARM"
       }
     }
   },
@@ -2789,18 +3183,18 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -19.58,
-          -19.8,
+          -17.57,
+          -16.58,
           -0.01
         ],
         "max": [
-          25.0,
-          25.66,
+          19.35,
+          18.07,
           42.0
         ],
         "size": [
-          44.6,
-          45.5,
+          36.9,
+          34.7,
           42.0
         ]
       },
@@ -2814,17 +3208,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "0de9af1c0f5c36b1db95294c7be93c86e6862ec2",
+      "source_sha1": "c02da85c48e5eb53786f74a16204cbf80a48f53b",
       "reused_import": true,
       "generated_manifest": {
         "height_cm_ue": 42.0,
-        "triangles_total": 119,
+        "triangles_total": 45,
         "triangles": {
-          "Foliage": 119
+          "Foliage": 45
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 119
+      "triangles_ue": 45
     },
     "SM_Grass_grass_meadow_1": {
       "asset": "SM_Grass_grass_meadow_1",
@@ -2838,18 +3232,18 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -28.46,
-          -16.57,
+          -19.02,
+          -22.73,
           -0.01
         ],
         "max": [
-          18.06,
-          16.86,
+          20.35,
+          26.26,
           48.0
         ],
         "size": [
-          46.5,
-          33.4,
+          39.4,
+          49.0,
           48.0
         ]
       },
@@ -2863,17 +3257,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "c6fd047df1463ea17a8bb4e04fea30a3b6d538b6",
+      "source_sha1": "6979d6278aed159a8134d31f2d7848a51eb14097",
       "reused_import": true,
       "generated_manifest": {
         "height_cm_ue": 48.0,
-        "triangles_total": 146,
+        "triangles_total": 60,
         "triangles": {
-          "Foliage": 146
+          "Foliage": 60
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 146
+      "triangles_ue": 60
     },
     "SM_Grass_grass_meadow_lod": {
       "asset": "SM_Grass_grass_meadow_lod",
@@ -2887,18 +3281,18 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -13.21,
-          -14.87,
-          -0.0
+          -12.48,
+          -12.93,
+          -0.03
         ],
         "max": [
-          11.47,
-          15.26,
+          26.77,
+          24.42,
           42.0
         ],
         "size": [
-          24.7,
-          30.1,
+          39.2,
+          37.4,
           42.0
         ]
       },
@@ -2912,17 +3306,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "4f02d7744e24267ed270de98680290be85e95282",
+      "source_sha1": "babe88fddad9bd7270f1e9defb122a54a3edcadb",
       "reused_import": true,
       "generated_manifest": {
         "height_cm_ue": 42.0,
-        "triangles_total": 30,
+        "triangles_total": 9,
         "triangles": {
-          "Foliage": 30
+          "Foliage": 9
         },
         "category": "grass_lod"
       },
-      "triangles_ue": 30
+      "triangles_ue": 9
     },
     "SM_Grass_grass_tall_0": {
       "asset": "SM_Grass_grass_tall_0",
@@ -2936,19 +3330,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -33.53,
-          -19.7,
-          -0.01
+          -26.29,
+          -22.07,
+          -0.02
         ],
         "max": [
-          30.18,
-          23.13,
-          94.57
+          28.74,
+          29.54,
+          95.0
         ],
         "size": [
-          63.7,
-          42.8,
-          94.6
+          55.0,
+          51.6,
+          95.0
         ]
       },
       "slots": [
@@ -2961,17 +3355,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "2030418e29c8d64b9e77ca5c3345825d108bae7c",
+      "source_sha1": "656b8335243fe63687c4aaafbc17a6ecc43c895d",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 94.6,
-        "triangles_total": 139,
+        "height_cm_ue": 95.0,
+        "triangles_total": 45,
         "triangles": {
-          "Foliage": 139
+          "Foliage": 45
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 139
+      "triangles_ue": 45
     },
     "SM_Grass_grass_tall_1": {
       "asset": "SM_Grass_grass_tall_1",
@@ -2985,19 +3379,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -38.49,
-          -23.78,
-          -0.01
+          -39.92,
+          -27.61,
+          -0.02
         ],
         "max": [
-          32.81,
-          32.23,
-          103.66
+          28.07,
+          22.57,
+          101.34
         ],
         "size": [
-          71.3,
-          56.0,
-          103.7
+          68.0,
+          50.2,
+          101.4
         ]
       },
       "slots": [
@@ -3010,17 +3404,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "c5b9713cd493d6b0dc2ea4d7d424092d5a6bf569",
+      "source_sha1": "652813577d702bbf803c1786de18d1c0ec7dc0ad",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 103.7,
-        "triangles_total": 173,
+        "height_cm_ue": 101.3,
+        "triangles_total": 69,
         "triangles": {
-          "Foliage": 173
+          "Foliage": 69
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 173
+      "triangles_ue": 69
     },
     "SM_Grass_grass_tall_lod": {
       "asset": "SM_Grass_grass_tall_lod",
@@ -3034,19 +3428,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -20.31,
-          -21.83,
+          -21.54,
+          -22.19,
           -0.02
         ],
         "max": [
-          26.88,
-          31.06,
-          95.17
+          26.69,
+          13.77,
+          95.0
         ],
         "size": [
-          47.2,
-          52.9,
-          95.2
+          48.2,
+          36.0,
+          95.0
         ]
       },
       "slots": [
@@ -3059,17 +3453,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "640e97e60d040f53920a187f4e98b2b975d8ea58",
+      "source_sha1": "522c4181f655862e167bbf292e1e947d3f1321d3",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 95.2,
-        "triangles_total": 34,
+        "height_cm_ue": 95.0,
+        "triangles_total": 11,
         "triangles": {
-          "Foliage": 34
+          "Foliage": 11
         },
         "category": "grass_lod"
       },
-      "triangles_ue": 34
+      "triangles_ue": 11
     },
     "SM_Grass_grass_dry_0": {
       "asset": "SM_Grass_grass_dry_0",
@@ -3083,19 +3477,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -15.29,
-          -16.06,
-          -0.0
+          -17.94,
+          -13.29,
+          -0.01
         ],
         "max": [
-          16.58,
-          14.67,
-          51.47
+          15.54,
+          14.97,
+          52.0
         ],
         "size": [
-          31.9,
-          30.7,
-          51.5
+          33.5,
+          28.3,
+          52.0
         ]
       },
       "slots": [
@@ -3108,17 +3502,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "7faf3f4b2257ac1c983b37975cacff44300c93ff",
+      "source_sha1": "a37b43496107b877a10e078db9819d71e4e0b77f",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 51.5,
-        "triangles_total": 86,
+        "height_cm_ue": 52.0,
+        "triangles_total": 40,
         "triangles": {
-          "Foliage": 86
+          "Foliage": 40
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 86
+      "triangles_ue": 40
     },
     "SM_Grass_grass_dry_1": {
       "asset": "SM_Grass_grass_dry_1",
@@ -3132,19 +3526,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -16.69,
-          -17.33,
-          -0.0
+          -18.94,
+          -21.77,
+          -0.01
         ],
         "max": [
-          20.55,
-          25.8,
-          68.7
+          16.64,
+          23.27,
+          67.1
         ],
         "size": [
-          37.2,
-          43.1,
-          68.7
+          35.6,
+          45.0,
+          67.1
         ]
       },
       "slots": [
@@ -3157,17 +3551,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "b734717491982776db94621006d03a02447d9a46",
+      "source_sha1": "901614c8e5e168c4e9122471acf290597546fee1",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 68.7,
-        "triangles_total": 115,
+        "height_cm_ue": 67.1,
+        "triangles_total": 59,
         "triangles": {
-          "Foliage": 115
+          "Foliage": 59
         },
         "category": "grass_detailed"
       },
-      "triangles_ue": 115
+      "triangles_ue": 59
     },
     "SM_Grass_grass_dry_lod": {
       "asset": "SM_Grass_grass_dry_lod",
@@ -3181,19 +3575,19 @@
       "ground_offset_cm": 0.0,
       "bounds_cm": {
         "min": [
-          -17.48,
-          -13.79,
-          -0.0
+          -22.62,
+          -18.82,
+          -0.01
         ],
         "max": [
-          15.07,
-          9.54,
-          51.63
+          6.21,
+          15.42,
+          52.0
         ],
         "size": [
-          32.5,
-          23.3,
-          51.6
+          28.8,
+          34.2,
+          52.0
         ]
       },
       "slots": [
@@ -3206,17 +3600,17 @@
       "nanite_requested": false,
       "nanite_mode": "unchanged",
       "nanite_enabled": false,
-      "source_sha1": "e0d38d39478ca368f08e6c7d621936b03a50237a",
+      "source_sha1": "cf2875a41648e0bc3a8902d1e2cceab0f1688e0c",
       "reused_import": true,
       "generated_manifest": {
-        "height_cm_ue": 51.6,
-        "triangles_total": 39,
+        "height_cm_ue": 52.0,
+        "triangles_total": 11,
         "triangles": {
-          "Foliage": 39
+          "Foliage": 11
         },
         "category": "grass_lod"
       },
-      "triangles_ue": 39
+      "triangles_ue": 11
     },
     "SM_Axe": {
       "asset": "SM_Axe",
@@ -3382,11 +3776,14 @@
       "used_with_nanite": false,
       "always_evaluate_world_position_offset": true,
       "max_world_position_offset_displacement": true
+    },
+    "M_ExoGrassFar": {
+      "used_with_nanite": false
     }
   },
   "generated_manifest": {
     "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
-    "revision": 3,
+    "revision": 4,
     "vertex_color_contract": {
       "tree_shrub": {
         "R": "sway weight 0 at base -> 1 at top / branch tips",
@@ -3396,7 +3793,7 @@
       },
       "grass": {
         "R": "height / bend weight 0 at root -> 1 at tip (HLSL_GRASS_WPO tip weight)",
-        "G": "per-blade variation / flutter phase 0.06..0.94, stratified across blades (M_ExoGrass colour variation)",
+        "G": "per-blade variation / flutter phase ~0.04..0.96, stratified across blades (M_ExoGrass colour variation)",
         "B": "blade shade / AO + colour variation: darker at root (0.64..0.90) -> brighter at tip (0.86..1.0) (M_ExoGrass AO / AO-albedo)",
         "A": "1"
       },
@@ -4047,7 +4444,7 @@
             "variant": 0,
             "file": "SM_Grass_grass_meadow_0.gltf",
             "asset": "SM_Grass_grass_meadow_0",
-            "triangles": 119,
+            "triangles": 45,
             "height_cm_ue": 42.0,
             "scale_range": [
               0.595,
@@ -4058,7 +4455,7 @@
             "variant": 1,
             "file": "SM_Grass_grass_meadow_1.gltf",
             "asset": "SM_Grass_grass_meadow_1",
-            "triangles": 146,
+            "triangles": 60,
             "height_cm_ue": 48.0,
             "scale_range": [
               0.521,
@@ -4070,7 +4467,7 @@
           {
             "file": "SM_Grass_grass_meadow_lod.gltf",
             "asset": "SM_Grass_grass_meadow_lod",
-            "triangles": 30,
+            "triangles": 9,
             "height_cm_ue": 42.0
           }
         ]
@@ -4085,33 +4482,33 @@
           22,
           35
         ],
-        "nominal_height_m": 1.037,
-        "nominal_height_cm_ue": 103.7,
+        "nominal_height_m": 1.013,
+        "nominal_height_cm_ue": 101.3,
         "suggested_scale_range": [
-          0.579,
-          1.157
+          0.592,
+          1.185
         ],
         "detailed": [
           {
             "variant": 0,
             "file": "SM_Grass_grass_tall_0.gltf",
             "asset": "SM_Grass_grass_tall_0",
-            "triangles": 139,
-            "height_cm_ue": 94.6,
+            "triangles": 45,
+            "height_cm_ue": 95.0,
             "scale_range": [
-              0.634,
-              1.269
+              0.632,
+              1.263
             ]
           },
           {
             "variant": 1,
             "file": "SM_Grass_grass_tall_1.gltf",
             "asset": "SM_Grass_grass_tall_1",
-            "triangles": 173,
-            "height_cm_ue": 103.7,
+            "triangles": 69,
+            "height_cm_ue": 101.3,
             "scale_range": [
-              0.579,
-              1.158
+              0.592,
+              1.184
             ]
           }
         ],
@@ -4119,8 +4516,8 @@
           {
             "file": "SM_Grass_grass_tall_lod.gltf",
             "asset": "SM_Grass_grass_tall_lod",
-            "triangles": 34,
-            "height_cm_ue": 95.2
+            "triangles": 11,
+            "height_cm_ue": 95.0
           }
         ]
       },
@@ -4134,33 +4531,33 @@
           20,
           35
         ],
-        "nominal_height_m": 0.687,
-        "nominal_height_cm_ue": 68.7,
+        "nominal_height_m": 0.671,
+        "nominal_height_cm_ue": 67.1,
         "suggested_scale_range": [
-          0.437,
-          1.019
+          0.447,
+          1.043
         ],
         "detailed": [
           {
             "variant": 0,
             "file": "SM_Grass_grass_dry_0.gltf",
             "asset": "SM_Grass_grass_dry_0",
-            "triangles": 86,
-            "height_cm_ue": 51.5,
+            "triangles": 40,
+            "height_cm_ue": 52.0,
             "scale_range": [
-              0.583,
-              1.36
+              0.577,
+              1.346
             ]
           },
           {
             "variant": 1,
             "file": "SM_Grass_grass_dry_1.gltf",
             "asset": "SM_Grass_grass_dry_1",
-            "triangles": 115,
-            "height_cm_ue": 68.7,
+            "triangles": 59,
+            "height_cm_ue": 67.1,
             "scale_range": [
-              0.437,
-              1.019
+              0.447,
+              1.043
             ]
           }
         ],
@@ -4168,8 +4565,8 @@
           {
             "file": "SM_Grass_grass_dry_lod.gltf",
             "asset": "SM_Grass_grass_dry_lod",
-            "triangles": 39,
-            "height_cm_ue": 51.6
+            "triangles": 11,
+            "height_cm_ue": 52.0
           }
         ]
       }
@@ -4179,7 +4576,7 @@
       "render_manifest_snippet can be merged/written to Content/Vegetation/render_manifest.json if the CC0 assets are not used for a species.",
       "Low LOD foliage (rev 3) uses 3D volumetric puffs: 6 cards on 6 differently oriented planes (3 orthogonal + 3 diagonal of a uniform random SO(3) rotation) = 12 tris per puff, UV 0..1 full tile, vertex normals = 68% puff-outward + 32% crown-outward; outer-shell puffs are brighter, interior filler puffs darker (AO in vertex colour B).",
       "Detailed foliage (rev 3): broadleaf leaf quads are 40-42% paired into crossed 3D rosettes (second quad rolled 55-95 deg around the leaf axis), vertex normals blended 58% crown-outward; conifer needles are 0.50 outward-normal blended with 30% rolled companion needles.",
-      "Grass clumps are procedural (Stage 2.5): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight.",
+      "Grass clumps are procedural (Stage 3.1 rev 4, light): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight. Detailed: 40-69 tris / 44-75 verts; low LOD: 9-11 tris / 15-17 verts; wider card-like blades keep the tuft silhouette. Vertex counts are in vertices_total per asset.",
       "Tree gameplay/chop note: visual trunk radius at 120/140/160 cm is recorded per tree asset in generation.trunk_r_cm_120/140/160 (Bark mesh is a clean closed tube above the low root flare)."
     ]
   },
@@ -4851,9 +5248,9 @@
     "SM_Grass_grass_tall_0": [
       {
         "role": "detailed[0]",
-        "nominal_cm": 103.7,
-        "height_cm": 94.6,
-        "scale": 1.096,
+        "nominal_cm": 101.3,
+        "height_cm": 95.0,
+        "scale": 1.066,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
       }
@@ -4861,9 +5258,9 @@
     "SM_Grass_grass_tall_1": [
       {
         "role": "detailed[1]",
-        "nominal_cm": 103.7,
-        "height_cm": 103.7,
-        "scale": 1.0,
+        "nominal_cm": 101.3,
+        "height_cm": 101.4,
+        "scale": 0.999,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
       }
@@ -4871,9 +5268,9 @@
     "SM_Grass_grass_tall_lod": [
       {
         "role": "low[0]",
-        "nominal_cm": 103.7,
-        "height_cm": 95.2,
-        "scale": 1.089,
+        "nominal_cm": 101.3,
+        "height_cm": 95.0,
+        "scale": 1.066,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_tall"
       }
@@ -4881,9 +5278,9 @@
     "SM_Grass_grass_dry_0": [
       {
         "role": "detailed[0]",
-        "nominal_cm": 68.7,
-        "height_cm": 51.5,
-        "scale": 1.334,
+        "nominal_cm": 67.1,
+        "height_cm": 52.0,
+        "scale": 1.29,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
       }
@@ -4891,8 +5288,8 @@
     "SM_Grass_grass_dry_1": [
       {
         "role": "detailed[1]",
-        "nominal_cm": 68.7,
-        "height_cm": 68.7,
+        "nominal_cm": 67.1,
+        "height_cm": 67.1,
         "scale": 1.0,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
@@ -4901,9 +5298,9 @@
     "SM_Grass_grass_dry_lod": [
       {
         "role": "low[0]",
-        "nominal_cm": 68.7,
-        "height_cm": 51.6,
-        "scale": 1.331,
+        "nominal_cm": 67.1,
+        "height_cm": 52.0,
+        "scale": 1.29,
         "ground_offset_cm": 0.0,
         "material": "/Game/Materials/Vegetation/MI_Grass_grass_dry"
       }
@@ -5145,19 +5542,19 @@
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0",
               "ground_offset_cm": 0.0,
-              "scale": 1.096
+              "scale": 1.066
             },
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1",
               "ground_offset_cm": 0.0,
-              "scale": 1.0
+              "scale": 0.999
             }
           ],
           "low": [
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod",
               "ground_offset_cm": 0.0,
-              "scale": 1.089
+              "scale": 1.066
             }
           ]
         },
@@ -5166,7 +5563,7 @@
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0",
               "ground_offset_cm": 0.0,
-              "scale": 1.334
+              "scale": 1.29
             },
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1",
@@ -5178,7 +5575,7 @@
             {
               "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod",
               "ground_offset_cm": 0.0,
-              "scale": 1.331
+              "scale": 1.29
             }
           ]
         }
@@ -5186,5 +5583,5 @@
     }
   },
   "errors": [],
-  "elapsed_s": 22.9
+  "elapsed_s": 39.9
 }

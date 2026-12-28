@@ -1,0 +1,2650 @@
+// ExoWorld UI — full-screen main menu / pause overlay widget (custom painted SLeafWidget).
+// Pages: Root (logo + Continue/Load/Network/Settings/Character/Exit), Saves, Settings (Graphics/Sound/Controls/
+// Network/Interface), Network (host/join), Character (name + accent), Pause. The live 3D world is the backdrop
+// (UExoUISubsystem owns the drifting menu camera); everything is drawn with the ExoUI design system.
+#include "CoreMinimal.h"
+
+#include "Engine/Texture2D.h"
+#include "Engine/World.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "GameFramework/GameStateBase.h"
+#include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/App.h"
+#include "Misc/Paths.h"
+#include "Stage4/ExoProfileComponent.h"
+#include "UI/ExoLocalization.h"
+#include "UI/ExoUIStyle.h"
+#include "UI/ExoUISubsystem.h"
+#include "UI/ExoUIWidgets.h"
+#include "Brushes/SlateImageBrush.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/DrawElements.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Widgets/SLeafWidget.h"
+
+#include "Character/ExoPlayerController.h"
+#include "Core/ExoWorldSettings.h"
+#include "Gameplay/ExoGameMode.h"
+#include "Rendering/ExoQualitySubsystem.h"
+#include "World/ExoWorldManager.h"
+
+namespace
+{
+	// ============================================================================ layout / drawing context
+	struct FCtx
+	{
+		FSlateWindowElementList& Out;
+		const FGeometry& Geo;
+		float S;
+		float W;
+		float H;
+		int32 Layer;
+	};
+
+	FORCEINLINE FLinearColor MulA(const FLinearColor& C, float A)
+	{
+		return FLinearColor(C.R, C.G, C.B, C.A * A);
+	}
+
+	FORCEINLINE FLinearColor MixC(const FLinearColor& A, const FLinearColor& B, float T)
+	{
+		return FLinearColor(A.R + (B.R - A.R) * T, A.G + (B.G - A.G) * T, A.B + (B.B - A.B) * T, A.A + (B.A - A.A) * T);
+	}
+
+	FORCEINLINE FLinearColor WhiteA(float A)
+	{
+		return FLinearColor(1.0f, 1.0f, 1.0f, A);
+	}
+
+	FORCEINLINE FLinearColor BlackA(float A)
+	{
+		return FLinearColor(0.0f, 0.0f, 0.0f, A);
+	}
+
+	void DlgRect(const FCtx& C, float X, float Y, float Wd, float Ht, const FLinearColor& Col)
+	{
+		ExoUI::DrawRect(C.Out, C.Layer, C.Geo, FVector2D(X, Y), FVector2D(Wd, Ht), Col);
+	}
+
+	void DlgRound(const FCtx& C, float X, float Y, float Wd, float Ht, float R, const FLinearColor& Fill,
+		const FLinearColor& Border = FLinearColor::Transparent, float BorderW = 0.0f)
+	{
+		ExoUI::DrawRounded(C.Out, C.Layer, C.Geo, FVector2D(X, Y), FVector2D(Wd, Ht), R, Fill, Border, BorderW);
+	}
+
+	void DlgShadow(const FCtx& C, float X, float Y, float Wd, float Ht, float R, float Spread, float Alpha)
+	{
+		ExoUI::DrawShadow(C.Out, C.Layer, C.Geo, FVector2D(X, Y), FVector2D(Wd, Ht), R, Spread, Alpha);
+	}
+
+	void DlgGrad(const FCtx& C, float X, float Y, float Wd, float Ht, const FLinearColor& A, const FLinearColor& B, bool bVertical, float R = 0.0f)
+	{
+		ExoUI::DrawGradient(C.Out, C.Layer, C.Geo, FVector2D(X, Y), FVector2D(Wd, Ht), A, B, bVertical, R);
+	}
+
+	void DlgLine(const FCtx& C, float X0, float Y0, float X1, float Y1, const FLinearColor& Col, float Thick)
+	{
+		ExoUI::DrawLine(C.Out, C.Layer, C.Geo, FVector2D(X0, Y0), FVector2D(X1, Y1), Col, Thick);
+	}
+
+	void DlgCircle(const FCtx& C, float CX, float CY, float R, const FLinearColor& Fill, const FLinearColor& Border = FLinearColor::Transparent, float BorderW = 0.0f)
+	{
+		ExoUI::DrawCircle(C.Out, C.Layer, C.Geo, FVector2D(CX, CY), R, Fill, Border, BorderW);
+	}
+
+	void DlgIcon(const FCtx& C, float CX, float CY, float Size, const TCHAR* Id, const FLinearColor& Col, float Thickness)
+	{
+		ExoUI::DrawIcon(C.Out, C.Layer, C.Geo, FVector2D(CX, CY), Size, FName(Id), Col, Thickness);
+	}
+
+	float DlgTextW(const FString& T, float Px, bool bBold)
+	{
+		return static_cast<float>(ExoUI::MeasureText(T, Px, bBold).X);
+	}
+
+	float DlgLineH(float Px, bool bBold)
+	{
+		// Height of a typical line box (capitals + descender) for vertical centering.
+		return static_cast<float>(ExoUI::MeasureText(TEXT("Йg"), Px, bBold).Y);
+	}
+
+	void DlgText(const FCtx& C, float X, float Y, float Px, const FString& T, const FLinearColor& Col, bool bBold = false, float Align = 0.0f, bool bShadow = false)
+	{
+		ExoUI::DrawText(C.Out, C.Layer, C.Geo, FVector2D(X, Y), T, Px, Col, bBold, Align, bShadow);
+	}
+
+	/** Draws text vertically centered on CenterY. X is the left / center / right anchor according to Align. */
+	void DlgTextMid(const FCtx& C, float X, float CenterY, float Px, const FString& T, const FLinearColor& Col, bool bBold = false, float Align = 0.0f, bool bShadow = false)
+	{
+		const float Hh = DlgLineH(Px, bBold);
+		ExoUI::DrawText(C.Out, C.Layer, C.Geo, FVector2D(X, CenterY - Hh * 0.5f), T, Px, Col, bBold, Align, bShadow);
+	}
+
+	FString FormatBytes(int64 Bytes)
+	{
+		if (Bytes >= 1024LL * 1024LL * 1024LL)
+		{
+			return FString::Printf(TEXT("%.2f GB"), static_cast<double>(Bytes) / (1024.0 * 1024.0 * 1024.0));
+		}
+		if (Bytes >= 1024LL * 1024LL)
+		{
+			return FString::Printf(TEXT("%.1f MB"), static_cast<double>(Bytes) / (1024.0 * 1024.0));
+		}
+		if (Bytes >= 1024LL)
+		{
+			return FString::Printf(TEXT("%.0f KB"), static_cast<double>(Bytes) / 1024.0);
+		}
+		return FString::Printf(TEXT("%lld B"), static_cast<long long>(Bytes));
+	}
+
+	// ============================================================================ procedural landscape thumbnails (saved worlds)
+	constexpr int32 GThumbW = 256;
+	constexpr int32 GThumbH = 144;
+	constexpr int32 GThumbCount = 4;
+
+	struct FThumbPalette
+	{
+		FLinearColor SkyTop, SkyHorizon, Sun, FarLight, FarDark, Near, Water, Ground;
+		float SunU, SunV;
+		float Phase;
+	};
+
+	struct FThumbState
+	{
+		TStrongObjectPtr<UTexture2D> Texture;
+		FSlateBrush Brush;
+		bool bBuilt = false;
+	};
+
+	FThumbState& GetThumbState()
+	{
+		static FThumbState* State = new FThumbState();
+		return *State;
+	}
+
+	FORCEINLINE float SmoothStep(float A, float B, float X)
+	{
+		const float T = FMath::Clamp((X - A) / (B - A), 0.0f, 1.0f);
+		return T * T * (3.0f - 2.0f * T);
+	}
+
+	FORCEINLINE float Ridge1(float U, float Phase)
+	{
+		return 0.5f + 0.30f * FMath::Sin(U * 9.0f + Phase) + 0.17f * FMath::Sin(U * 21.0f + Phase * 2.1f) + 0.07f * FMath::Sin(U * 47.0f + Phase * 3.7f);
+	}
+
+	FORCEINLINE float Ridge2(float U, float Phase)
+	{
+		return 0.5f + 0.34f * FMath::Sin(U * 6.1f + Phase * 1.3f + 1.0f) + 0.20f * FMath::Sin(U * 16.0f + Phase * 0.7f) + 0.06f * FMath::Sin(U * 39.0f + Phase);
+	}
+
+	void BuildThumbs(FThumbState& S)
+	{
+		if (S.bBuilt)
+		{
+			return;
+		}
+		S.bBuilt = true;
+
+		const FThumbPalette Pals[GThumbCount] = {
+			// 0 — golden sunset over a lake
+			{ FLinearColor(0.13f, 0.22f, 0.44f), FLinearColor(0.99f, 0.60f, 0.33f), FLinearColor(1.0f, 0.88f, 0.62f), FLinearColor(0.62f, 0.50f, 0.56f), FLinearColor(0.27f, 0.27f, 0.42f), FLinearColor(0.10f, 0.15f, 0.22f), FLinearColor(0.20f, 0.34f, 0.55f), FLinearColor(0.07f, 0.11f, 0.10f), 0.70f, 0.40f, 0.4f },
+			// 1 — clear day, green valley
+			{ FLinearColor(0.13f, 0.38f, 0.76f), FLinearColor(0.74f, 0.87f, 0.96f), FLinearColor(1.0f, 0.97f, 0.85f), FLinearColor(0.80f, 0.86f, 0.94f), FLinearColor(0.36f, 0.48f, 0.64f), FLinearColor(0.16f, 0.34f, 0.28f), FLinearColor(0.18f, 0.48f, 0.74f), FLinearColor(0.10f, 0.28f, 0.14f), 0.22f, 0.24f, 2.2f },
+			// 2 — violet dusk
+			{ FLinearColor(0.08f, 0.09f, 0.28f), FLinearColor(0.82f, 0.40f, 0.52f), FLinearColor(1.0f, 0.72f, 0.52f), FLinearColor(0.52f, 0.40f, 0.62f), FLinearColor(0.24f, 0.20f, 0.42f), FLinearColor(0.09f, 0.09f, 0.20f), FLinearColor(0.20f, 0.20f, 0.44f), FLinearColor(0.05f, 0.06f, 0.10f), 0.30f, 0.46f, 4.1f },
+			// 3 — teal dawn
+			{ FLinearColor(0.06f, 0.24f, 0.36f), FLinearColor(0.92f, 0.80f, 0.54f), FLinearColor(1.0f, 0.94f, 0.72f), FLinearColor(0.62f, 0.72f, 0.70f), FLinearColor(0.22f, 0.40f, 0.46f), FLinearColor(0.08f, 0.22f, 0.24f), FLinearColor(0.12f, 0.40f, 0.46f), FLinearColor(0.05f, 0.14f, 0.12f), 0.62f, 0.45f, 5.6f },
+		};
+
+		TArray<uint8> Pixels;
+		Pixels.SetNumZeroed(GThumbW * GThumbCount * GThumbH * 4);
+		const int32 AtlasW = GThumbW * GThumbCount;
+		const float Aspect = static_cast<float>(GThumbW) / static_cast<float>(GThumbH);
+
+		for (int32 V = 0; V < GThumbCount; ++V)
+		{
+			const FThumbPalette& P = Pals[V];
+			const float Horizon = 0.60f;
+			const float WaterLine = 0.735f;
+			for (int32 Y = 0; Y < GThumbH; ++Y)
+			{
+				const float Fy = static_cast<float>(Y) / static_cast<float>(GThumbH - 1);
+				for (int32 X = 0; X < GThumbW; ++X)
+				{
+					const float Fx = static_cast<float>(X) / static_cast<float>(GThumbW - 1);
+					const float Px = static_cast<float>(X) + 0.5f;
+					const float Py = static_cast<float>(Y) + 0.5f;
+
+					// --- sky + sun
+					FLinearColor Col = MixC(P.SkyTop, P.SkyHorizon, FMath::Pow(FMath::Clamp(Fy / Horizon, 0.0f, 1.0f), 1.7f));
+					const float Dx = (Fx - P.SunU) * Aspect;
+					const float Dy = (Fy - P.SunV);
+					const float SunD = FMath::Sqrt(Dx * Dx + Dy * Dy);
+					const float Glow = FMath::Exp(-SunD * 7.5f) * 0.50f + FMath::Exp(-SunD * 2.4f) * 0.20f;
+					Col = MixC(Col, P.Sun, FMath::Clamp(Glow, 0.0f, 1.0f));
+					const float Disc = 1.0f - SmoothStep(0.034f, 0.048f, SunD);
+					Col = MixC(Col, MixC(P.Sun, FLinearColor::White, 0.55f), Disc);
+					// thin cloud bands
+					const float Cloud = SmoothStep(0.55f, 0.95f, FMath::Sin(Fx * 7.0f + P.Phase + Fy * 9.0f) * 0.5f + 0.5f) * FMath::Clamp(1.0f - FMath::Abs(Fy - 0.34f) * 9.0f, 0.0f, 1.0f);
+					Col = MixC(Col, MixC(P.SkyHorizon, FLinearColor::White, 0.35f), Cloud * 0.22f);
+
+					// --- far mountains
+					const float R1 = FMath::Clamp(Ridge1(Fx, P.Phase), 0.0f, 1.0f);
+					const float FarTop = Horizon - 0.04f - 0.23f * R1;
+					if (Fy > FarTop)
+					{
+						const float Depth = FMath::Clamp((Fy - FarTop) / 0.24f, 0.0f, 1.0f);
+						FLinearColor Far = MixC(P.FarLight, P.FarDark, FMath::Pow(Depth, 0.7f));
+						// snow / lit faces near the peaks
+						const float Snow = FMath::Clamp(1.0f - Depth * 3.6f, 0.0f, 1.0f) * FMath::Clamp((R1 - 0.42f) * 2.2f, 0.0f, 1.0f);
+						Far = MixC(Far, MixC(P.FarLight, FLinearColor::White, 0.55f), Snow * 0.80f);
+						// haze near the base
+						Far = MixC(Far, P.SkyHorizon, FMath::Clamp((Depth - 0.55f) * 1.2f, 0.0f, 1.0f) * 0.35f);
+						Col = Far;
+					}
+
+					// --- near hills (down to the water line)
+					const float R2 = FMath::Clamp(Ridge2(Fx, P.Phase), 0.0f, 1.0f);
+					const float NearTop = Horizon + 0.015f - 0.12f * R2;
+					if (Fy > NearTop && Fy <= WaterLine)
+					{
+						const float Depth = FMath::Clamp((Fy - NearTop) / 0.14f, 0.0f, 1.0f);
+						FLinearColor Near = MixC(MixC(P.Near, P.SkyHorizon, 0.22f), P.Near, FMath::Pow(Depth, 0.6f));
+						Near = MixC(Near, P.Near * 0.62f, Depth * 0.5f);
+						Col = Near;
+					}
+
+					// --- lake
+					if (Fy > WaterLine)
+					{
+						const float Depth = FMath::Clamp((Fy - WaterLine) / (1.0f - WaterLine), 0.0f, 1.0f);
+						FLinearColor Water = MixC(MixC(P.Water, P.SkyHorizon, 0.42f), MulA(P.Water, 0.62f), FMath::Pow(Depth, 0.65f));
+						// sun reflection column with ripples
+						const float Column = FMath::Exp(-FMath::Abs(Fx - P.SunU) * 11.0f);
+						const float Ripple = 0.55f + 0.45f * FMath::Sin(Fy * 190.0f + FMath::Sin(Fx * 34.0f) * 2.0f);
+						Water = MixC(Water, P.Sun, FMath::Clamp(Column * Ripple * 0.62f, 0.0f, 1.0f));
+						// horizontal shimmer
+						const float Shimmer = FMath::Sin(Fy * 260.0f + Fx * 9.0f + P.Phase) * 0.5f + 0.5f;
+						Water = MixC(Water, MixC(P.Water, FLinearColor::White, 0.5f), Shimmer * 0.06f);
+						// shoreline darkening
+						Water = MixC(MulA(P.Near, 0.7f), Water, FMath::Clamp(Depth * 14.0f, 0.0f, 1.0f) * 0.6f + 0.4f);
+						Col = Water;
+					}
+
+					// --- foreground bank
+					const float GroundTop = WaterLine + 0.055f + 0.045f * FMath::Sin(Fx * 5.2f + P.Phase) + 0.022f * FMath::Sin(Fx * 13.0f + P.Phase * 2.0f);
+					if (Fy > GroundTop)
+					{
+						const float Depth = FMath::Clamp((Fy - GroundTop) / (1.0f - GroundTop + 0.001f), 0.0f, 1.0f);
+						FLinearColor G = MixC(MixC(P.Ground, P.Near, 0.35f), MulA(P.Ground, 0.55f), FMath::Pow(Depth, 0.8f));
+						// grass speckle
+						const float Speck = FMath::Sin(Fx * 120.0f + P.Phase * 4.0f) * FMath::Sin(Fy * 160.0f + P.Phase * 2.0f);
+						G = MixC(G, MixC(P.Ground, P.SkyHorizon, 0.35f), FMath::Clamp(Speck * 0.5f + 0.5f, 0.0f, 1.0f) * 0.10f * (1.0f - Depth));
+						Col = G;
+					}
+
+					// --- vignette + rounded corners
+					const float Vx = (Fx - 0.5f) * 2.0f;
+					const float Vy = (Fy - 0.5f) * 2.0f;
+					const float Vig = FMath::Clamp(1.0f - 0.28f * (Vx * Vx * 0.5f + Vy * Vy * 0.5f), 0.0f, 1.0f);
+					Col = FLinearColor(FMath::Clamp(Col.R * Vig, 0.0f, 1.0f), FMath::Clamp(Col.G * Vig, 0.0f, 1.0f), FMath::Clamp(Col.B * Vig, 0.0f, 1.0f), 1.0f);
+
+					// rounded rect SDF (radius 14) for anti-aliased corners
+					const float Hx = static_cast<float>(GThumbW) * 0.5f;
+					const float Hy = static_cast<float>(GThumbH) * 0.5f;
+					const float Qx = FMath::Abs(Px - Hx) - (Hx - 14.0f);
+					const float Qy = FMath::Abs(Py - Hy) - (Hy - 14.0f);
+					const float Sd = FMath::Sqrt(FMath::Max(Qx, 0.0f) * FMath::Max(Qx, 0.0f) + FMath::Max(Qy, 0.0f) * FMath::Max(Qy, 0.0f)) + FMath::Min(FMath::Max(Qx, Qy), 0.0f) - 14.0f;
+					const float Alpha = FMath::Clamp(0.5f - Sd, 0.0f, 1.0f);
+					if (Alpha <= 0.001f)
+					{
+						continue;
+					}
+
+					const int32 Ax = V * GThumbW + X;
+					uint8* Dst = &Pixels[(Y * AtlasW + Ax) * 4];
+					Dst[0] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Col.B * 255.0f), 0, 255));
+					Dst[1] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Col.G * 255.0f), 0, 255));
+					Dst[2] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Col.R * 255.0f), 0, 255));
+					Dst[3] = static_cast<uint8>(FMath::Clamp(FMath::RoundToInt(Alpha * 255.0f), 0, 255));
+				}
+			}
+		}
+
+		UTexture2D* Tex = UTexture2D::CreateTransient(AtlasW, GThumbH, PF_B8G8R8A8, NAME_None, MakeArrayView(Pixels.GetData(), Pixels.Num()));
+		if (!Tex)
+		{
+			return;
+		}
+		Tex->SRGB = true;
+		Tex->Filter = TextureFilter::TF_Bilinear;
+		Tex->AddressX = TextureAddress::TA_Clamp;
+		Tex->AddressY = TextureAddress::TA_Clamp;
+		Tex->UpdateResource();
+		S.Texture.Reset(Tex);
+
+		S.Brush = FSlateBrush();
+		S.Brush.DrawAs = ESlateBrushDrawType::Image;
+		S.Brush.Tiling = ESlateBrushTileType::NoTile;
+		S.Brush.ImageType = ESlateBrushImageType::FullColor;
+		S.Brush.ImageSize = FVector2D(AtlasW, GThumbH);
+		S.Brush.TintColor = FLinearColor::White;
+		S.Brush.SetResourceObject(Tex);
+	}
+
+	/** Draws a rounded landscape thumbnail (variant 0..3) stretched into the rect. */
+	void DrawThumb(const FCtx& C, float X, float Y, float Wd, float Ht, int32 Variant)
+	{
+		FThumbState& S = GetThumbState();
+		if (!S.bBuilt)
+		{
+			BuildThumbs(S);
+		}
+		if (!S.Texture.IsValid())
+		{
+			DlgRound(C, X, Y, Wd, Ht, 10.0f * C.S, FLinearColor(0.10f, 0.12f, 0.16f, 1.0f), ExoUI::ColBorder, 1.0f);
+			return;
+		}
+		const int32 V = ((Variant % GThumbCount) + GThumbCount) % GThumbCount;
+		const float AtlasW = static_cast<float>(GThumbW * GThumbCount);
+		const float Inset = 0.5f / AtlasW;
+		const float U0 = (static_cast<float>(V * GThumbW) / AtlasW) + Inset * 0.25f;
+		const float U1 = (static_cast<float>((V + 1) * GThumbW) / AtlasW) - Inset * 0.25f;
+		S.Brush.SetUVRegion(FBox2f(FVector2f(U0, 0.0f), FVector2f(U1, 1.0f)));
+		FSlateDrawElement::MakeBox(C.Out, C.Layer, C.Geo.ToPaintGeometry(FVector2f(Wd, Ht), FSlateLayoutTransform(FVector2f(X, Y))), &S.Brush, ESlateDrawEffect::None, FLinearColor::White);
+	}
+
+	int32 VariantForSlot(const FString& Slot)
+	{
+		uint32 Hash = 2166136261u;
+		for (int32 i = 0; i < Slot.Len(); ++i)
+		{
+			Hash ^= static_cast<uint32>(Slot[i]);
+			Hash *= 16777619u;
+		}
+		return static_cast<int32>(Hash % GThumbCount);
+	}
+
+	FString LocalizedKey(const TCHAR* Ru, const TCHAR* En)
+	{
+		return ExoLoc::Tr(Ru, En);
+	}
+
+	/** Localized format helpers (FString::Printf requires compile-time literal format strings). */
+	FString LocInt(const TCHAR* Ru, const TCHAR* En, int32 Value)
+	{
+		return ExoLoc::Tr(Ru, En).Replace(TEXT("%d"), *FString::FromInt(Value));
+	}
+
+	FString LocUInt(const TCHAR* Ru, const TCHAR* En, uint32 Value)
+	{
+		return ExoLoc::Tr(Ru, En).Replace(TEXT("%u"), *FString::Printf(TEXT("%u"), Value));
+	}
+
+	FString LocStr(const TCHAR* Ru, const TCHAR* En, const FString& Value)
+	{
+		return ExoLoc::Tr(Ru, En).Replace(TEXT("%s"), *Value);
+	}
+}
+
+// ============================================================================ widget
+class SExoMainMenu : public SLeafWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SExoMainMenu) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, UExoUISubsystem* InUI);
+
+	virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(1920.0f, 1080.0f); }
+	virtual bool SupportsKeyboardFocus() const override { return true; }
+	virtual bool ComputeVolatility() const override { return true; }
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual void OnMouseLeave(const FPointerEvent& MouseEvent) override;
+	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
+	virtual FReply OnKeyChar(const FGeometry& MyGeometry, const FCharacterEvent& InCharacterEvent) override;
+
+private:
+	enum class EHit : uint8
+	{
+		None, RootBtn, CloseBtn, BackBtn, SaveEntry, SaveDelete, SavePrimary, SettingsCat, QualityChip,
+		CyclerPrev, CyclerNext, Slider, Toggle, LangChip, SettingsReset, SettingsApply, TextField,
+		HostBtn, JoinBtn, AccentSwatch, CharSave, PauseBtn
+	};
+
+	enum class EField : uint8 { None = 0, Seed = 1, Slot = 2, IP = 3, Name = 4 };
+	enum class ESlider : int32 { None = -1, ViewDistance = 0, FOV = 1, Volume = 2 };
+
+	struct FHit
+	{
+		FSlateRect Rect;
+		EHit Type = EHit::None;
+		int32 Param = 0;
+	};
+
+	// ---- hit-testing helpers
+	void AddHit(float X, float Y, float Wd, float Ht, EHit Type, int32 Param);
+	bool IsHover(float X, float Y, float Wd, float Ht) const;
+	const FHit* FindHit(const FVector2D& P) const;
+	void ClearPressed() { PressedType = EHit::None; PressedParam = -1; PressedTime = 0.0; }
+
+	// ---- page entry / actions
+	void SyncPageState();
+	void OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage);
+	void HandleClick(const FHit& Hit);
+	void CycleControl(int32 ControlId, int32 Dir);
+	void ApplySliderFromMouse(const FHit& Hit, float LocalX);
+	void ResetDraft();
+	void ApplyDraft();
+	void SyncDraftFromUI();
+	void BuildResList(int32 CurX, int32 CurY);
+	void SetNotice(const FString& Text, bool bError, double Seconds = 3.2);
+	void SubmitActiveField();
+	int32 ResCount() const { return ResList.Num(); }
+
+	// ---- painting
+	void Paint(const FGeometry& Geo, FSlateWindowElementList& Out, int32 LayerId);
+	void PaintRoot(const FCtx& C);
+	void PaintSaves(const FCtx& C, float PX, float PY, float PW, float PH, float FY);
+	void PaintSettings(const FCtx& C, float PX, float PY, float PW, float PH, float FY);
+	void PaintNetwork(const FCtx& C, float PX, float PY, float PW, float PH, float FY);
+	void PaintCharacter(const FCtx& C, float PX, float PY, float PW, float PH, float FY);
+	void PaintPause(const FCtx& C);
+
+	// ---- shared widgets
+	void DrawLogo(const FCtx& C, float X, float Y, float Em, bool bArc) const;
+	void DrawPanelChrome(const FCtx& C, float PX, float PY, float PW, float PH, const TCHAR* IconId, const FString& Title);
+	void DrawMenuButton(const FCtx& C, float X, float Y, float Wd, float Ht, const TCHAR* IconId, const FString& Label,
+		bool bPrimary, bool bEnabled, bool bHover, float FontPx);
+	void DrawFooterButton(const FCtx& C, float X, float Y, float Wd, float Ht, const TCHAR* IconId, const FString& Label,
+		bool bPrimary, bool bEnabled, bool bHover, float FontPx = 18.0f);
+	void DrawSubpageBackdrop(const FCtx& C);
+	void DrawNotice(const FCtx& C, float CenterX, float CenterY);
+	void DrawField(const FCtx& C, float X, float Y, float Wd, float Ht, EField Field, const FString& Value, const FString& Placeholder, float FontPx);
+	void DrawCycler(const FCtx& C, float X, float Y, float Wd, float Ht, int32 ControlId, const FString& Value, float FontPx);
+	void DrawSliderRow(const FCtx& C, float LabelX, float TrackX, float TrackW, float ValueRightX, float CenterY, ESlider SliderId, const FString& Label, float Value01, const FString& ValueText);
+	void DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText);
+	void DrawChipButton(const FCtx& C, float X, float Y, float Wd, float Ht, const FString& Label, bool bActive, bool bHover, float FontPx);
+	FString GetNetStatus(FLinearColor& OutDot) const;
+	FString GetProfileName() const;
+
+	// ---- data
+	TWeakObjectPtr<UExoUISubsystem> UI;
+	TArray<FHit> Hits;
+	FVector2D MousePos = FVector2D(-10000.0, -10000.0);
+	EHit PressedType = EHit::None;
+	int32 PressedParam = -1;
+	double PressedTime = 0.0;
+	double LastClickTime = 0.0;
+	EHit LastClickType = EHit::None;
+	int32 LastClickParam = -1;
+	ESlider ActiveSlider = ESlider::None;
+	EField ActiveField = EField::None;
+	double CaretPhaseStart = 0.0;
+	float LastScale = 1.0f;
+
+	// page transition tracking
+	EExoUIState LastState = EExoUIState::Boot;
+	EExoMainMenuPage LastPage = EExoMainMenuPage::Root;
+	bool bLastPauseSearch = false;
+
+	// saves page
+	int32 SelectedSave = 0;
+	int32 SaveScroll = 0;
+
+	// settings draft
+	struct FSettingsDraft
+	{
+		int32 Category = 0;
+		int32 Quality = 1;
+		int32 ResIdx = 0;
+		int32 WindowMode = 1;
+		int32 Shadow = 2;
+		float ViewDistance = 1.0f;
+		int32 AA = 0;
+		float FOV = 92.0f;
+		float Volume = 80.0f;
+	};
+	FSettingsDraft Draft;
+	TArray<FIntPoint> ResList;
+
+	// text fields
+	FString SeedText = TEXT("12346");
+	FString SlotText = TEXT("MP_Server");
+	FString IpText;
+	FString NameText;
+
+	// character page
+	uint8 AccentIndex = 0;
+
+	// notice toast
+	FString NoticeText;
+	double NoticeUntil = 0.0;
+	bool bNoticeError = false;
+};
+
+// ============================================================================ construction
+
+void SExoMainMenu::Construct(const FArguments& InArgs, UExoUISubsystem* InUI)
+{
+	UI = InUI;
+	ResList = { FIntPoint(1280, 720), FIntPoint(1366, 768), FIntPoint(1600, 900), FIntPoint(1920, 1080), FIntPoint(2560, 1080), FIntPoint(2560, 1440), FIntPoint(3440, 1440), FIntPoint(3840, 2160) };
+}
+
+void SExoMainMenu::AddHit(float X, float Y, float Wd, float Ht, EHit Type, int32 Param)
+{
+	FHit H;
+	H.Rect = FSlateRect(X, Y, X + Wd, Y + Ht);
+	H.Type = Type;
+	H.Param = Param;
+	Hits.Add(H);
+}
+
+bool SExoMainMenu::IsHover(float X, float Y, float Wd, float Ht) const
+{
+	return MousePos.X >= X && MousePos.X <= X + Wd && MousePos.Y >= Y && MousePos.Y <= Y + Ht;
+}
+
+const SExoMainMenu::FHit* SExoMainMenu::FindHit(const FVector2D& P) const
+{
+	const float X = static_cast<float>(P.X);
+	const float Y = static_cast<float>(P.Y);
+	for (int32 i = Hits.Num() - 1; i >= 0; --i)
+	{
+		const FHit& H = Hits[i];
+		if (X >= H.Rect.Left && X <= H.Rect.Right && Y >= H.Rect.Top && Y <= H.Rect.Bottom)
+		{
+			return &H;
+		}
+	}
+	return nullptr;
+}
+
+// ============================================================================ mouse / keyboard
+
+FReply SExoMainMenu::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	const FVector2D Local = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
+	MousePos = Local;
+	if (ActiveSlider != ESlider::None && MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
+	{
+		for (const FHit& H : Hits)
+		{
+			if (H.Type == EHit::Slider && H.Param == static_cast<int32>(ActiveSlider))
+			{
+				ApplySliderFromMouse(H, static_cast<float>(Local.X));
+				break;
+			}
+		}
+		return FReply::Handled();
+	}
+	return FReply::Unhandled();
+}
+
+FReply SExoMainMenu::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return FReply::Unhandled();
+	}
+	const FVector2D Local = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
+	MousePos = Local;
+	const FKey Button = MouseEvent.GetEffectingButton();
+	const FHit* Hit = FindHit(Local);
+
+	if (Button == EKeys::RightMouseButton)
+	{
+		if (Hit && (Hit->Type == EHit::CyclerNext || Hit->Type == EHit::CyclerPrev))
+		{
+			CycleControl(Hit->Param, Hit->Type == EHit::CyclerNext ? -1 : 1);
+			return FReply::Handled();
+		}
+		return FReply::Handled();
+	}
+	if (Button != EKeys::LeftMouseButton)
+	{
+		return FReply::Unhandled();
+	}
+
+	const double Now = FPlatformTime::Seconds();
+	if (Hit)
+	{
+		if (Hit->Type == EHit::Slider)
+		{
+			ActiveSlider = static_cast<ESlider>(Hit->Param);
+			ApplySliderFromMouse(*Hit, static_cast<float>(Local.X));
+			ClearPressed();
+			return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+		}
+		// Double click on a save entry loads it right away.
+		if (Hit->Type == EHit::SaveEntry)
+		{
+			if (LastClickType == EHit::SaveEntry && LastClickParam == Hit->Param && (Now - LastClickTime) < 0.40)
+			{
+				SelectedSave = Hit->Param;
+				LastClickTime = 0.0;
+				LastClickType = EHit::None;
+				HandleClick(*Hit);
+				ClearPressed();
+				return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+			}
+			LastClickTime = Now;
+			LastClickType = EHit::SaveEntry;
+			LastClickParam = Hit->Param;
+		}
+		else
+		{
+			LastClickType = EHit::None;
+		}
+		if (Hit->Type == EHit::TextField)
+		{
+			ActiveField = static_cast<EField>(Hit->Param);
+			CaretPhaseStart = Now;
+		}
+		PressedType = Hit->Type;
+		PressedParam = Hit->Param;
+		PressedTime = Now;
+	}
+	else
+	{
+		PressedType = EHit::None;
+		PressedParam = -1;
+	}
+	return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+}
+
+FReply SExoMainMenu::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton)
+	{
+		return FReply::Handled();
+	}
+	const FVector2D Local = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
+	MousePos = Local;
+
+	if (ActiveSlider != ESlider::None)
+	{
+		ActiveSlider = ESlider::None;
+		return FReply::Handled();
+	}
+
+	if (PressedType != EHit::None)
+	{
+		const FHit* Hit = FindHit(Local);
+		const bool bSame = Hit && Hit->Type == PressedType && Hit->Param == PressedParam;
+		const bool bQuick = (FPlatformTime::Seconds() - PressedTime) < 1.5;
+		ClearPressed();
+		if (bSame && bQuick)
+		{
+			HandleClick(*Hit);
+		}
+	}
+	return FReply::Handled();
+}
+
+FReply SExoMainMenu::OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return FReply::Unhandled();
+	}
+	if (U->GetMenuPage() == EExoMainMenuPage::Saves && U->GetState() != EExoUIState::Paused)
+	{
+		const int32 Total = 1 + U->GetSaves().Num();
+		const int32 MaxScroll = FMath::Max(0, Total - 6);
+		SaveScroll = FMath::Clamp(SaveScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -1 : 1), 0, MaxScroll);
+		return FReply::Handled();
+	}
+	return FReply::Unhandled();
+}
+
+void SExoMainMenu::OnMouseLeave(const FPointerEvent& MouseEvent)
+{
+	MousePos = FVector2D(-10000.0, -10000.0);
+}
+
+FReply SExoMainMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return FReply::Unhandled();
+	}
+	const FKey Key = InKeyEvent.GetKey();
+	if (Key == EKeys::Escape)
+	{
+		ActiveSlider = ESlider::None;
+		U->OnEscape();
+		return FReply::Handled();
+	}
+	if (ActiveField != EField::None)
+	{
+		if (Key == EKeys::BackSpace)
+		{
+			FString* Buf = nullptr;
+			switch (ActiveField)
+			{
+			case EField::Seed: Buf = &SeedText; break;
+			case EField::Slot: Buf = &SlotText; break;
+			case EField::IP: Buf = &IpText; break;
+			case EField::Name: Buf = &NameText; break;
+			default: break;
+			}
+			if (Buf && Buf->Len() > 0)
+			{
+				Buf->LeftChopInline(1);
+			}
+			CaretPhaseStart = FPlatformTime::Seconds();
+			return FReply::Handled();
+		}
+		if (Key == EKeys::Enter)
+		{
+			SubmitActiveField();
+			return FReply::Handled();
+		}
+		if (Key == EKeys::Tab)
+		{
+			// Cycle through the editable fields of the current page.
+			const EExoMainMenuPage Page = U->GetMenuPage();
+			if (Page == EExoMainMenuPage::Network)
+			{
+				ActiveField = ActiveField == EField::Seed ? EField::Slot : (ActiveField == EField::Slot ? EField::IP : EField::Seed);
+			}
+			CaretPhaseStart = FPlatformTime::Seconds();
+			return FReply::Handled();
+		}
+		return FReply::Handled();
+	}
+	return FReply::Unhandled();
+}
+
+FReply SExoMainMenu::OnKeyChar(const FGeometry& MyGeometry, const FCharacterEvent& InCharacterEvent)
+{
+	if (ActiveField == EField::None)
+	{
+		return FReply::Unhandled();
+	}
+	const TCHAR Ch = InCharacterEvent.GetCharacter();
+	if (Ch < 32 || Ch == 127)
+	{
+		return FReply::Handled();
+	}
+	switch (ActiveField)
+	{
+	case EField::Seed:
+		if (Ch >= TEXT('0') && Ch <= TEXT('9') && SeedText.Len() < 10)
+		{
+			SeedText.AppendChar(Ch);
+		}
+		break;
+	case EField::Slot:
+		if (((Ch >= TEXT('0') && Ch <= TEXT('9')) || (Ch >= TEXT('A') && Ch <= TEXT('Z')) || (Ch >= TEXT('a') && Ch <= TEXT('z')) || Ch == TEXT('_') || Ch == TEXT('-')) && SlotText.Len() < 24)
+		{
+			SlotText.AppendChar(Ch);
+		}
+		break;
+	case EField::IP:
+		if (((Ch >= TEXT('0') && Ch <= TEXT('9')) || (Ch >= TEXT('A') && Ch <= TEXT('Z')) || (Ch >= TEXT('a') && Ch <= TEXT('z')) || Ch == TEXT('.') || Ch == TEXT(':') || Ch == TEXT('-')) && IpText.Len() < 48)
+		{
+			IpText.AppendChar(Ch);
+		}
+		break;
+	case EField::Name:
+		if (NameText.Len() < 20)
+		{
+			NameText.AppendChar(Ch);
+		}
+		break;
+	default:
+		break;
+	}
+	CaretPhaseStart = FPlatformTime::Seconds();
+	return FReply::Handled();
+}
+
+void SExoMainMenu::SubmitActiveField()
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const EField Field = ActiveField;
+	ActiveField = EField::None;
+	if (Field == EField::IP)
+	{
+		const FString Addr = IpText.TrimStartAndEnd();
+		if (Addr.IsEmpty())
+		{
+			SetNotice(LocalizedKey(TEXT("Введите адрес сервера"), TEXT("Enter a server address")), true);
+		}
+		else
+		{
+			U->JoinGame(Addr);
+		}
+	}
+	else if (Field == EField::Name)
+	{
+		U->ApplyCharacterProfile(NameText, AccentIndex);
+		SetNotice(LocalizedKey(TEXT("Профиль сохранён"), TEXT("Profile saved")), false);
+	}
+}
+
+// ============================================================================ page helpers
+
+void SExoMainMenu::SetNotice(const FString& Text, bool bError, double Seconds)
+{
+	NoticeText = Text;
+	bNoticeError = bError;
+	NoticeUntil = FPlatformTime::Seconds() + Seconds;
+}
+
+FString SExoMainMenu::GetProfileName() const
+{
+	if (UExoUISubsystem* U = UI.Get())
+	{
+		if (AExoPlayerController* PC = U->GetExoPC())
+		{
+			if (const UExoProfileComponent* Profile = PC->GetProfile())
+			{
+				const FString Name = Profile->GetEffectiveName();
+				if (!Name.IsEmpty())
+				{
+					return Name;
+				}
+			}
+		}
+	}
+	return LocalizedKey(TEXT("Выживший"), TEXT("Survivor"));
+}
+
+FString SExoMainMenu::GetNetStatus(FLinearColor& OutDot) const
+{
+	OutDot = ExoUI::ColGreen;
+	UExoUISubsystem* U = UI.Get();
+	UWorld* World = U ? U->GetWorld() : nullptr;
+	if (!World)
+	{
+		OutDot = ExoUI::ColTextFaint;
+		return LocalizedKey(TEXT("Неизвестно"), TEXT("Unknown"));
+	}
+	const ENetMode Mode = World->GetNetMode();
+	const int32 Players = World->GetGameState() ? World->GetGameState()->PlayerArray.Num() : 1;
+	if (Mode == NM_Standalone)
+	{
+		return LocalizedKey(TEXT("Локально"), TEXT("Local"));
+	}
+	if (Mode == NM_ListenServer)
+	{
+		return LocInt(TEXT("Хост · %d игроков"), TEXT("Host · %d players"), FMath::Max(1, Players));
+	}
+	if (Mode == NM_DedicatedServer)
+	{
+		return LocInt(TEXT("Сервер · %d игроков"), TEXT("Server · %d players"), Players);
+	}
+	if (Mode == NM_Client)
+	{
+		AExoPlayerController* PC = U->GetExoPC();
+		if (!PC || PC->GetNetConnection() == nullptr)
+		{
+			OutDot = ExoUI::ColRed;
+			return LocalizedKey(TEXT("Нет соединения"), TEXT("No connection"));
+		}
+		if (PC->PlayerState == nullptr)
+		{
+			OutDot = ExoUI::ColStatOrange;
+			return LocalizedKey(TEXT("Подключение…"), TEXT("Connecting…"));
+		}
+		OutDot = ExoUI::ColCyan;
+		return LocInt(TEXT("В сети · %d игроков"), TEXT("Online · %d players"), FMath::Max(1, Players));
+	}
+	OutDot = ExoUI::ColTextFaint;
+	return LocalizedKey(TEXT("Нет соединения"), TEXT("No connection"));
+}
+
+void SExoMainMenu::SyncDraftFromUI()
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const int32 CurX = U->GetSettingInt(TEXT("ResX"), 1920);
+	const int32 CurY = U->GetSettingInt(TEXT("ResY"), 1080);
+	BuildResList(CurX, CurY);
+	int32 ResIdx = 0;
+	for (int32 i = 0; i < ResList.Num(); ++i)
+	{
+		if (ResList[i].X == CurX && ResList[i].Y == CurY)
+		{
+			ResIdx = i;
+			break;
+		}
+	}
+	Draft.ResIdx = ResIdx;
+	Draft.Quality = FMath::Clamp(static_cast<int32>(U->GetQualityPreset()), 0, 3);
+	const int32 DefShadowQ = Draft.Quality <= 1 ? 0 : 2; // Medium/Low: VSM bias 2.0; High/Ultra: 0
+	const int32 DefAA = Draft.Quality <= 1 ? 1 : 0;      // Medium/Low: TAA; High/Ultra: TSR
+	Draft.WindowMode = FMath::Clamp(U->GetSettingInt(TEXT("WindowMode"), 1), 0, 2);
+	Draft.Shadow = FMath::Clamp(U->GetSettingInt(TEXT("ShadowQuality"), DefShadowQ), 0, 2);
+	Draft.ViewDistance = FMath::Clamp(U->GetSettingFloat(TEXT("ViewDistance"), Draft.Quality <= 1 ? 0.6f : 1.0f), 0.6f, 1.5f);
+	Draft.AA = U->GetSettingInt(TEXT("AA"), DefAA) ? 1 : 0;
+	Draft.FOV = FMath::Clamp(U->GetSettingFloat(TEXT("FOV"), 92.0f), 80.0f, 110.0f);
+	Draft.Volume = FMath::Clamp(U->GetSettingFloat(TEXT("Volume"), 80.0f), 0.0f, 100.0f);
+}
+
+void SExoMainMenu::BuildResList(int32 CurX, int32 CurY)
+{
+	const FIntPoint Cur(CurX, CurY);
+	if (!ResList.Contains(Cur))
+	{
+		ResList.Add(Cur);
+		ResList.Sort([](const FIntPoint& A, const FIntPoint& B)
+		{
+			return A.X != B.X ? A.X < B.X : A.Y < B.Y;
+		});
+	}
+}
+
+void SExoMainMenu::ResetDraft()
+{
+	const int32 KeepCategory = Draft.Category;
+	Draft = FSettingsDraft();
+	Draft.Category = KeepCategory;
+	for (int32 i = 0; i < ResList.Num(); ++i)
+	{
+		if (ResList[i].X == 1920 && ResList[i].Y == 1080)
+		{
+			Draft.ResIdx = i;
+			break;
+		}
+	}
+	ExoLoc::SetLanguage(EExoLanguage::Russian);
+	SetNotice(LocalizedKey(TEXT("Сброшено. Нажмите «Применить», чтобы сохранить."), TEXT("Reset. Press Apply to save.")), false);
+}
+
+void SExoMainMenu::ApplyDraft()
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const FIntPoint Res = ResList.IsValidIndex(Draft.ResIdx) ? ResList[Draft.ResIdx] : FIntPoint(1920, 1080);
+	U->ApplyQualityPreset(static_cast<EExoQualityPreset>(FMath::Clamp(Draft.Quality, 0, 3)));
+	U->ApplyDisplaySettings(Res.X, Res.Y, Draft.WindowMode, Draft.ViewDistance, Draft.Shadow, Draft.FOV);
+	U->SetSettingInt(TEXT("AA"), Draft.AA ? 1 : 0);
+	U->SetSettingFloat(TEXT("Volume"), Draft.Volume);
+	U->SaveUserSettings();
+	SetNotice(LocalizedKey(TEXT("Настройки применены"), TEXT("Settings applied")), false);
+}
+
+void SExoMainMenu::SyncPageState()
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	UWorld* World = U->GetWorld();
+	const bool bPauseSearch = U->GetState() == EExoUIState::Paused;
+	if (World && bPauseSearch && !bLastPauseSearch && ActiveField != EField::None)
+	{
+		ActiveField = EField::None;
+	}
+	bLastPauseSearch = bPauseSearch;
+
+	const EExoUIState St = U->GetState();
+	const EExoMainMenuPage Page = U->GetMenuPage();
+	if (St != LastState || Page != LastPage)
+	{
+		LastState = St;
+		LastPage = Page;
+		OnPageEntered(St, Page);
+	}
+}
+
+void SExoMainMenu::OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage)
+{
+	UExoUISubsystem* U = UI.Get();
+	ActiveSlider = ESlider::None;
+	ActiveField = EField::None;
+	ClearPressed();
+	NoticeText.Reset();
+	Hits.Reset();
+	if (!U)
+	{
+		return;
+	}
+
+	if (NewPage == EExoMainMenuPage::Saves && NewState != EExoUIState::Paused)
+	{
+		U->RefreshSaves();
+		SaveScroll = 0;
+		SelectedSave = U->GetSaves().Num() > 0 ? 1 : 0;
+	}
+	else if (NewPage == EExoMainMenuPage::Settings)
+	{
+		SyncDraftFromUI();
+	}
+	else if (NewPage == EExoMainMenuPage::Network)
+	{
+		SeedText = FString::FromInt(UExoWorldSettings::Get()->WorldSeed);
+		SlotText = TEXT("MP_Server");
+		ActiveField = EField::None;
+	}
+	else if (NewPage == EExoMainMenuPage::Character)
+	{
+		NameText = GetProfileName();
+		AccentIndex = 0;
+		if (AExoPlayerController* PC = U->GetExoPC())
+		{
+			if (const UExoProfileComponent* Profile = PC->GetProfile())
+			{
+				AccentIndex = static_cast<uint8>(Profile->AccentIndex % FMath::Max(1, ExoUI::NumAccents()));
+			}
+		}
+	}
+}
+
+void SExoMainMenu::CycleControl(int32 ControlId, int32 Dir)
+{
+	UExoUISubsystem* U = UI.Get();
+	switch (ControlId)
+	{
+	case 0: // resolution
+		if (ResList.Num() > 0)
+		{
+			Draft.ResIdx = (Draft.ResIdx + Dir + ResList.Num()) % ResList.Num();
+		}
+		break;
+	case 1: // window mode
+		Draft.WindowMode = (Draft.WindowMode + Dir + 3) % 3;
+		break;
+	case 2: // shadow quality
+		Draft.Shadow = (Draft.Shadow + Dir + 3) % 3;
+		break;
+	case 3: // anti-aliasing toggle
+		Draft.AA = Draft.AA ? 0 : 1;
+		break;
+	default:
+		break;
+	}
+}
+
+void SExoMainMenu::ApplySliderFromMouse(const FHit& Hit, float LocalX)
+{
+	const float TrackLeft = Hit.Rect.Left + 12.0f * LastScale;
+	const float TrackW = FMath::Max(1.0f, (Hit.Rect.Right - Hit.Rect.Left) - 24.0f * LastScale);
+	const float T = FMath::Clamp((LocalX - TrackLeft) / TrackW, 0.0f, 1.0f);
+	switch (static_cast<ESlider>(Hit.Param))
+	{
+	case ESlider::ViewDistance:
+		Draft.ViewDistance = FMath::Clamp(FMath::RoundToFloat((0.6f + T * 0.9f) * 100.0f) / 100.0f, 0.6f, 1.5f);
+		break;
+	case ESlider::FOV:
+		Draft.FOV = static_cast<float>(FMath::Clamp(FMath::RoundToInt(80.0f + T * 30.0f), 80, 110));
+		break;
+	case ESlider::Volume:
+		Draft.Volume = static_cast<float>(FMath::Clamp(FMath::RoundToInt(T * 100.0f), 0, 100));
+		break;
+	default:
+		break;
+	}
+}
+
+void SExoMainMenu::HandleClick(const FHit& Hit)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const EExoUIState St = U->GetState();
+	const EExoMainMenuPage BackPage = St == EExoUIState::Paused ? EExoMainMenuPage::Pause : EExoMainMenuPage::Root;
+
+	switch (Hit.Type)
+	{
+	case EHit::RootBtn:
+		switch (Hit.Param)
+		{
+		case 0: U->ContinueGame(); break;
+		case 1: U->SetMainMenuPage(EExoMainMenuPage::Saves); break;
+		case 2: U->SetMainMenuPage(EExoMainMenuPage::Network); break;
+		case 3: U->SetMainMenuPage(EExoMainMenuPage::Settings); break;
+		case 4: U->SetMainMenuPage(EExoMainMenuPage::Character); break;
+		case 5: U->QuitToDesktop(); break;
+		default: break;
+		}
+		break;
+
+	case EHit::CloseBtn:
+	case EHit::BackBtn:
+		ActiveField = EField::None;
+		U->SetMainMenuPage(BackPage);
+		break;
+
+	case EHit::PauseBtn:
+		ActiveField = EField::None;
+		switch (Hit.Param)
+		{
+		case 0: U->ResumeFromPause(); break;
+		case 1: U->SetMainMenuPage(EExoMainMenuPage::Settings); break;
+		case 2: U->SetMainMenuPage(EExoMainMenuPage::Character); break;
+		case 3: U->QuitToMainMenu(); break;
+		case 4: U->QuitToDesktop(); break;
+		default: break;
+		}
+		break;
+
+	case EHit::SaveEntry:
+	{
+		const int32 Total = 1 + U->GetSaves().Num();
+		SelectedSave = FMath::Clamp(Hit.Param, 0, FMath::Max(0, Total - 1));
+		break;
+	}
+	case EHit::SaveDelete:
+	{
+		const TArray<FExoSaveInfo>& Saves = U->GetSaves();
+		if (SelectedSave >= 1 && Saves.IsValidIndex(SelectedSave - 1))
+		{
+			const FString Slot = Saves[SelectedSave - 1].Slot;
+			U->DeleteSave(Slot);
+			U->RefreshSaves();
+			SelectedSave = U->GetSaves().Num() > 0 ? FMath::Min(SelectedSave, U->GetSaves().Num()) : 0;
+			SaveScroll = FMath::Clamp(SaveScroll, 0, FMath::Max(0, (1 + U->GetSaves().Num()) - 6));
+			SetNotice(LocStr(TEXT("Сохранение «%s» удалено"), TEXT("Save \"%s\" deleted"), Slot), false);
+		}
+		break;
+	}
+	case EHit::SavePrimary:
+	{
+		const TArray<FExoSaveInfo>& Saves = U->GetSaves();
+		if (SelectedSave == 0)
+		{
+			U->StartNewWorld();
+		}
+		else if (Saves.IsValidIndex(SelectedSave - 1))
+		{
+			U->LoadSave(Saves[SelectedSave - 1].Slot);
+		}
+		break;
+	}
+
+	case EHit::SettingsCat:
+		Draft.Category = FMath::Clamp(Hit.Param, 0, 4);
+		ActiveField = EField::None;
+		break;
+	case EHit::QualityChip:
+		Draft.Quality = FMath::Clamp(Hit.Param, 0, 3);
+		// Follow the preset's base renderer values (view distance / shadows / AA) until the user tunes them manually.
+		// Low 0.5→0.6 (slider floor), Medium 0.6 / shadow cheap(bias 2.0) / TAA, High & Ultra 1.0 / high shadows / TSR.
+		Draft.ViewDistance = Draft.Quality <= 1 ? 0.6f : 1.0f;
+		Draft.Shadow = Draft.Quality <= 1 ? 0 : 2;
+		Draft.AA = Draft.Quality <= 1 ? 1 : 0;
+		break;
+	case EHit::CyclerPrev:
+		CycleControl(Hit.Param, -1);
+		break;
+	case EHit::CyclerNext:
+		CycleControl(Hit.Param, 1);
+		break;
+	case EHit::Toggle:
+		if (Hit.Param == 0)
+		{
+			Draft.AA = Draft.AA ? 0 : 1;
+		}
+		break;
+	case EHit::LangChip:
+		ExoLoc::SetLanguage(Hit.Param == 1 ? EExoLanguage::English : EExoLanguage::Russian);
+		break;
+	case EHit::SettingsReset:
+		ResetDraft();
+		break;
+	case EHit::SettingsApply:
+		ApplyDraft();
+		break;
+
+	case EHit::TextField:
+		ActiveField = static_cast<EField>(Hit.Param);
+		CaretPhaseStart = FPlatformTime::Seconds();
+		break;
+
+	case EHit::HostBtn:
+	{
+		uint32 Seed = static_cast<uint32>(UExoWorldSettings::Get()->WorldSeed);
+		const FString Trimmed = SeedText.TrimStartAndEnd();
+		if (!Trimmed.IsEmpty())
+		{
+			const int64 Parsed = FCString::Atoi64(*Trimmed);
+			if (Parsed >= 0)
+			{
+				Seed = static_cast<uint32>(FMath::Min<int64>(Parsed, static_cast<int64>(MAX_uint32)));
+			}
+		}
+		const FString Slot = SlotText.TrimStartAndEnd().IsEmpty() ? FString(TEXT("MP_Server")) : SlotText.TrimStartAndEnd();
+		ActiveField = EField::None;
+		SetNotice(LocalizedKey(TEXT("Запуск сервера…"), TEXT("Starting server…")), false);
+		U->HostGame(Seed, Slot);
+		break;
+	}
+	case EHit::JoinBtn:
+	{
+		const FString Addr = IpText.TrimStartAndEnd();
+		ActiveField = EField::None;
+		if (Addr.IsEmpty())
+		{
+			SetNotice(LocalizedKey(TEXT("Введите адрес сервера, например 127.0.0.1:7777"), TEXT("Enter a server address, e.g. 127.0.0.1:7777")), true);
+		}
+		else
+		{
+			SetNotice(LocalizedKey(TEXT("Подключение…"), TEXT("Connecting…")), false);
+			U->JoinGame(Addr);
+		}
+		break;
+	}
+
+	case EHit::AccentSwatch:
+		AccentIndex = static_cast<uint8>(FMath::Clamp(Hit.Param, 0, ExoUI::NumAccents() - 1));
+		break;
+	case EHit::CharSave:
+		U->ApplyCharacterProfile(NameText, AccentIndex);
+		SetNotice(LocalizedKey(TEXT("Профиль сохранён"), TEXT("Profile saved")), false);
+		break;
+
+	default:
+		break;
+	}
+}
+
+// ============================================================================ paint entry
+
+int32 SExoMainMenu::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
+{
+	SExoMainMenu* Self = const_cast<SExoMainMenu*>(this);
+	Self->Paint(AllottedGeometry, OutDrawElements, LayerId);
+	return LayerId + 1;
+}
+
+void SExoMainMenu::Paint(const FGeometry& Geo, FSlateWindowElementList& Out, int32 LayerId)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	SyncPageState();
+
+	const FVector2D LocalSize = Geo.GetLocalSize();
+	const float S = static_cast<float>(ExoUI::Scale(LocalSize));
+	const float W = static_cast<float>(LocalSize.X);
+	const float H = static_cast<float>(LocalSize.Y);
+	if (W < 8.0f || H < 8.0f)
+	{
+		return;
+	}
+	LastScale = S;
+	Hits.Reset();
+
+	const FCtx C{ Out, Geo, S, W, H, LayerId };
+	const EExoUIState St = U->GetState();
+	const EExoMainMenuPage Page = U->GetMenuPage();
+
+	if (St == EExoUIState::Paused && Page == EExoMainMenuPage::Pause)
+	{
+		PaintPause(C);
+		return;
+	}
+	if (Page == EExoMainMenuPage::Root)
+	{
+		PaintRoot(C);
+		return;
+	}
+
+	// Sub-pages share the same backdrop + chrome.
+	DrawSubpageBackdrop(C);
+	const float PW = 1420.0f * S;
+	const float PH = 830.0f * S;
+	const float PX = (W - PW) * 0.55f;
+	const float PY = (H - PH) * 0.5f;
+	const float FY = PY + PH - 92.0f * S;
+
+	switch (Page)
+	{
+	case EExoMainMenuPage::Saves: PaintSaves(C, PX, PY, PW, PH, FY); break;
+	case EExoMainMenuPage::Settings: PaintSettings(C, PX, PY, PW, PH, FY); break;
+	case EExoMainMenuPage::Network: PaintNetwork(C, PX, PY, PW, PH, FY); break;
+	case EExoMainMenuPage::Character: PaintCharacter(C, PX, PY, PW, PH, FY); break;
+	default: break;
+	}
+}
+
+// ============================================================================ shared widgets
+
+void SExoMainMenu::DrawLogo(const FCtx& C, float X, float Y, float Em, bool bArc) const
+{
+	const FString Left = TEXT("Exo");
+	const FString Right = TEXT("World");
+	const float Wl = DlgTextW(Left, Em, true);
+	const float Wr = DlgTextW(Right, Em, true);
+	const float Tight = Em * 0.03f;
+	DlgText(C, X, Y, Em, Left, ExoUI::ColText, true, 0.0f, true);
+	DlgText(C, X + Wl - Tight, Y, Em, Right, ExoUI::ColAccent, true, 0.0f, true);
+	if (bArc)
+	{
+		const float TotalW = Wl + Wr - Tight;
+		const float CapTop = Y + Em * 0.215f;
+		const float Ax0 = X + TotalW * 0.105f;
+		const float Ax1 = X + TotalW * 0.60f;
+		const float Acx = (Ax0 + Ax1) * 0.5f;
+		const float Rx = (Ax1 - Ax0) * 0.5f;
+		const float Ry = Em * 0.30f;
+		const float Acy = CapTop + Em * 0.11f;
+		TArray<FVector2D> Pts;
+		Pts.Reserve(28);
+		for (int32 i = 0; i <= 26; ++i)
+		{
+			const float Ang = FMath::DegreesToRadians(FMath::Lerp(200.0f, 340.0f, static_cast<float>(i) / 26.0f));
+			Pts.Add(FVector2D(Acx + FMath::Cos(Ang) * Rx, Acy + FMath::Sin(Ang) * Ry));
+		}
+		const FCtx C2{ C.Out, C.Geo, C.S, C.W, C.H, C.Layer + 1 };
+		ExoUI::DrawLines(C2.Out, C2.Layer, C2.Geo, Pts, ExoUI::ColAccent, FMath::Max(2.0f, Em * 0.055f), false);
+	}
+}
+
+void SExoMainMenu::DrawPanelChrome(const FCtx& C, float PX, float PY, float PW, float PH, const TCHAR* IconId, const FString& Title)
+{
+	const float S = C.S;
+	DlgShadow(C, PX, PY, PW, PH, 18.0f * S, 30.0f * S, 0.60f);
+	DlgRound(C, PX, PY, PW, PH, 18.0f * S, FLinearColor(0.040f, 0.045f, 0.056f, 0.90f), WhiteA(0.10f), 1.0f);
+	// subtle top sheen (rounded so it never pokes past the panel corners)
+	DlgGrad(C, PX + 1.0f, PY + 1.0f, PW - 2.0f, 84.0f * S, WhiteA(0.05f), WhiteA(0.0f), true, 17.0f * S);
+
+	const int32 FgLayer = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+	DlgIcon(F, PX + 46.0f * S, PY + 42.0f * S, 28.0f * S, IconId, ExoUI::ColAccent, 2.0f * S);
+	DlgTextMid(F, PX + 76.0f * S, PY + 42.0f * S, 27.0f * S, Title, ExoUI::ColText, true);
+	DlgRect(F, PX + 1.0f, PY + 81.0f * S, PW - 2.0f, 1.0f, WhiteA(0.08f));
+
+	const float CB = 44.0f * S;
+	const float CX = PX + PW - 26.0f * S - CB;
+	const float CY = PY + 20.0f * S;
+	const bool bHover = IsHover(CX, CY, CB, CB);
+	if (bHover)
+	{
+		DlgRound(F, CX, CY, CB, CB, 10.0f * S, WhiteA(0.08f));
+	}
+	DlgIcon(F, CX + CB * 0.5f, CY + CB * 0.5f, 20.0f * S, TEXT("close"), bHover ? ExoUI::ColText : ExoUI::ColTextDim, 2.0f * S);
+	AddHit(CX, CY, CB, CB, EHit::CloseBtn, 0);
+}
+
+void SExoMainMenu::DrawMenuButton(const FCtx& C, float X, float Y, float Wd, float Ht, const TCHAR* IconId, const FString& Label,
+	bool bPrimary, bool bEnabled, bool bHover, float FontPx)
+{
+	const float S = C.S;
+	const float R = 8.0f * S;
+	const int32 FgLayer = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+
+	FLinearColor TextCol = ExoUI::ColText;
+	FLinearColor IconCol = ExoUI::ColText;
+	if (bPrimary)
+	{
+		if (!bEnabled)
+		{
+			DlgRound(C, X, Y, Wd, Ht, R, WhiteA(0.04f), WhiteA(0.06f), 1.0f);
+			TextCol = WhiteA(0.32f);
+			IconCol = WhiteA(0.32f);
+		}
+		else
+		{
+			DlgShadow(C, X, Y, Wd, Ht, R, 9.0f * S, bHover ? 0.45f : 0.30f);
+			const FLinearColor A = bHover ? FLinearColor(1.0f, 0.60f, 0.22f, 1.0f) : FLinearColor(1.0f, 0.53f, 0.15f, 1.0f);
+			const FLinearColor B = bHover ? FLinearColor(0.98f, 0.45f, 0.08f, 1.0f) : FLinearColor(0.93f, 0.39f, 0.03f, 1.0f);
+			DlgGrad(C, X, Y, Wd, Ht, A, B, true, R);
+			DlgRound(C, X, Y, Wd, Ht, R, FLinearColor::Transparent, WhiteA(0.20f), 1.0f);
+			TextCol = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+			IconCol = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+		}
+	}
+	else
+	{
+		const FLinearColor Fill = bHover && bEnabled ? FLinearColor(0.15f, 0.17f, 0.21f, 0.82f) : FLinearColor(0.055f, 0.063f, 0.078f, 0.72f);
+		const FLinearColor Border = bHover && bEnabled ? WhiteA(0.22f) : WhiteA(0.09f);
+		DlgRound(C, X, Y, Wd, Ht, R, bEnabled ? Fill : FLinearColor(Fill.R, Fill.G, Fill.B, 0.45f), Border, 1.0f);
+		if (!bEnabled)
+		{
+			TextCol = WhiteA(0.32f);
+			IconCol = WhiteA(0.28f);
+		}
+		else if (bHover)
+		{
+			TextCol = FLinearColor::White;
+			IconCol = FLinearColor::White;
+		}
+		else
+		{
+			IconCol = FLinearColor(0.82f, 0.84f, 0.88f, 1.0f);
+		}
+	}
+
+	const float IconCX = X + 28.0f * S;
+	const float IconCY = Y + Ht * 0.5f;
+	DlgIcon(F, IconCX, IconCY, 20.0f * S, IconId, IconCol, 1.9f * S);
+	DlgTextMid(F, X + 58.0f * S, IconCY, FontPx, Label, TextCol, true);
+	if (bPrimary && bEnabled)
+	{
+		// small chevron on the right edge for hierarchy
+		DlgIcon(F, X + Wd - 22.0f * S, IconCY, 14.0f * S, TEXT("chevron_right"), WhiteA(0.85f), 2.0f * S);
+	}
+}
+
+void SExoMainMenu::DrawFooterButton(const FCtx& C, float X, float Y, float Wd, float Ht, const TCHAR* IconId, const FString& Label,
+	bool bPrimary, bool bEnabled, bool bHover, float FontPx)
+{
+	DrawMenuButton(C, X, Y, Wd, Ht, IconId, Label, bPrimary, bEnabled, bHover, FontPx);
+}
+
+void SExoMainMenu::DrawSubpageBackdrop(const FCtx& C)
+{
+	UExoUISubsystem* U = UI.Get();
+	const float S = C.S, W = C.W, H = C.H;
+	if (U && U->GetState() == EExoUIState::Paused)
+	{
+		DlgRect(C, 0.0f, 0.0f, W, H, FLinearColor(0.015f, 0.02f, 0.03f, 0.62f));
+	}
+	// Left + bottom darkening so the world stays visible on the right but text is always readable.
+	DlgGrad(C, 0.0f, 0.0f, W * 0.56f, H, FLinearColor(0.012f, 0.016f, 0.025f, 0.80f), BlackA(0.0f), false, 0.0f);
+	DlgGrad(C, 0.0f, H * 0.66f, W, H * 0.34f, BlackA(0.0f), BlackA(0.50f), true, 0.0f);
+	DlgGrad(C, 0.0f, 0.0f, W, H * 0.16f, BlackA(0.32f), BlackA(0.0f), true, 0.0f);
+
+	const int32 FgLayer = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+
+	// Compact brand mark top-left.
+	const float Em = 40.0f * S;
+	const float LX = 44.0f * S;
+	const float LY = 40.0f * S;
+	DlgText(F, LX, LY, Em, TEXT("Exo"), ExoUI::ColText, true, 0.0f, true);
+	const float Wl = DlgTextW(TEXT("Exo"), Em, true);
+	DlgText(F, LX + Wl - Em * 0.03f, LY, Em, TEXT("World"), ExoUI::ColAccent, true, 0.0f, true);
+
+	// Bottom-left hint: [Esc] Назад + version.
+	const float VY = H - 46.0f * S;
+	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.4.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+
+	const FString Back = LocalizedKey(TEXT("Назад"), TEXT("Back"));
+	const float EscH = 30.0f * S;
+	const float EscW = 52.0f * S;
+	const float KeyY = VY - 44.0f * S;
+	DlgRound(F, LX, KeyY, EscW, EscH, 7.0f * S, FLinearColor(0.06f, 0.07f, 0.09f, 0.78f), WhiteA(0.16f), 1.0f);
+	DlgTextMid(F, LX + EscW * 0.5f, KeyY + EscH * 0.5f, 15.0f * S, TEXT("Esc"), ExoUI::ColText, true, 0.5f, true);
+	DlgTextMid(F, LX + EscW + 12.0f * S, KeyY + EscH * 0.5f, 17.0f * S, Back, ExoUI::ColTextDim, false, 0.0f, true);
+}
+
+void SExoMainMenu::DrawNotice(const FCtx& C, float CenterX, float CenterY)
+{
+	const double Now = FPlatformTime::Seconds();
+	if (NoticeText.IsEmpty() || Now > NoticeUntil)
+	{
+		return;
+	}
+	const float S = C.S;
+	const float Alpha = FMath::Clamp(static_cast<float>(NoticeUntil - Now) / 0.4f, 0.0f, 1.0f);
+	const float FontPx = 18.0f * S;
+	const float TW = DlgTextW(NoticeText, FontPx, true);
+	const float PW = TW + 64.0f * S;
+	const float PH = 44.0f * S;
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+	const FLinearColor Accent = bNoticeError ? ExoUI::ColRed : ExoUI::ColGreen;
+	DlgShadow(F, CenterX - PW * 0.5f, CenterY - PH * 0.5f, PW, PH, PH * 0.5f, 12.0f * S, 0.45f * Alpha);
+	DlgRound(F, CenterX - PW * 0.5f, CenterY - PH * 0.5f, PW, PH, PH * 0.5f, FLinearColor(0.035f, 0.04f, 0.05f, 0.95f * Alpha), MulA(Accent, 0.55f * Alpha), 1.5f);
+	DlgCircle(F, CenterX - PW * 0.5f + 22.0f * S, CenterY, 5.0f * S, MulA(Accent, Alpha));
+	DlgTextMid(F, CenterX + 10.0f * S, CenterY, FontPx, NoticeText, MulA(ExoUI::ColText, Alpha), true, 0.5f);
+}
+
+void SExoMainMenu::DrawField(const FCtx& C, float X, float Y, float Wd, float Ht, EField Field, const FString& Value, const FString& Placeholder, float FontPx)
+{
+	const float S = C.S;
+	const bool bActive = ActiveField == Field;
+	const bool bHover = IsHover(X, Y, Wd, Ht);
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+
+	DlgRound(C, X, Y, Wd, Ht, 10.0f * S, FLinearColor(0.02f, 0.025f, 0.032f, 0.72f),
+		bActive ? ExoUI::ColAccent : (bHover ? WhiteA(0.24f) : WhiteA(0.10f)), bActive ? 2.0f : 1.0f);
+
+	const float PadX = 16.0f * S;
+	const float MaxTextW = Wd - PadX * 2.0f - 6.0f * S;
+	const float MidY = Y + Ht * 0.5f;
+	if (Value.IsEmpty())
+	{
+		DlgTextMid(F, X + PadX, MidY, FontPx, Placeholder, ExoUI::ColTextFaint);
+	}
+	else
+	{
+		FString Shown = Value;
+		while (Shown.Len() > 1 && DlgTextW(Shown, FontPx, false) > MaxTextW)
+		{
+			Shown.RightChopInline(1);
+		}
+		DlgTextMid(F, X + PadX, MidY, FontPx, Shown, ExoUI::ColText);
+		if (bActive)
+		{
+			const double Phase = FMath::Fmod(FPlatformTime::Seconds() - CaretPhaseStart, 1.06);
+			if (Phase < 0.56)
+			{
+				const float CaretX = X + PadX + DlgTextW(Shown, FontPx, false) + 2.0f * S;
+				DlgRect(F, CaretX, MidY - FontPx * 0.62f, 2.0f * S, FontPx * 1.24f, ExoUI::ColAccent);
+			}
+		}
+	}
+	if (Value.IsEmpty() && bActive)
+	{
+		const double Phase = FMath::Fmod(FPlatformTime::Seconds() - CaretPhaseStart, 1.06);
+		if (Phase < 0.56)
+		{
+			DlgRect(F, X + PadX, MidY - FontPx * 0.62f, 2.0f * S, FontPx * 1.24f, ExoUI::ColAccent);
+		}
+	}
+	AddHit(X, Y, Wd, Ht, EHit::TextField, static_cast<int32>(Field));
+}
+
+void SExoMainMenu::DrawCycler(const FCtx& C, float X, float Y, float Wd, float Ht, int32 ControlId, const FString& Value, float FontPx)
+{
+	const float S = C.S;
+	const bool bHoverBox = IsHover(X, Y, Wd, Ht);
+	const bool bHoverL = IsHover(X, Y, 48.0f * S, Ht);
+	const bool bHoverR = IsHover(X + Wd - 48.0f * S, Y, 48.0f * S, Ht);
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+
+	DlgRound(C, X, Y, Wd, Ht, 10.0f * S, FLinearColor(0.05f, 0.058f, 0.072f, 0.72f),
+		bHoverBox ? WhiteA(0.22f) : WhiteA(0.10f), 1.0f);
+	// left / right chevrons
+	const float MidY = Y + Ht * 0.5f;
+	const FLinearColor ColL = bHoverL ? ExoUI::ColText : ExoUI::ColTextDim;
+	const FLinearColor ColR = bHoverR ? ExoUI::ColText : ExoUI::ColTextDim;
+	DlgIcon(F, X + 24.0f * S, MidY, 15.0f * S, TEXT("back"), ColL, 2.0f * S);
+	DlgIcon(F, X + Wd - 24.0f * S, MidY, 15.0f * S, TEXT("chevron_right"), ColR, 2.0f * S);
+	const FString Label = ExoUI::Ellipsize(Value, FontPx, true, Wd - 100.0f * S);
+	DlgTextMid(F, X + Wd * 0.5f, MidY, FontPx, Label, ExoUI::ColText, true, 0.5f);
+	AddHit(X, Y, 44.0f * S, Ht, EHit::CyclerPrev, ControlId);
+	AddHit(X + Wd - 44.0f * S, Y, 44.0f * S, Ht, EHit::CyclerNext, ControlId);
+	AddHit(X + 44.0f * S, Y, Wd - 88.0f * S, Ht, EHit::CyclerNext, ControlId);
+}
+
+void SExoMainMenu::DrawSliderRow(const FCtx& C, float LabelX, float TrackX, float TrackW, float ValueRightX, float CenterY, ESlider SliderId, const FString& Label, float Value01, const FString& ValueText)
+{
+	const float S = C.S;
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+	const float LabelPx = 19.0f * S;
+	const float ValPx = 18.0f * S;
+
+	DlgTextMid(F, LabelX, CenterY, LabelPx, Label, ExoUI::ColText, false);
+	DlgTextMid(F, ValueRightX, CenterY, ValPx, ValueText, ExoUI::ColText, true, 1.0f);
+
+	const float T = FMath::Clamp(Value01, 0.0f, 1.0f);
+	const float TrackH = 6.0f * S;
+	const float TrackY = CenterY - TrackH * 0.5f;
+	const float ThumbX = TrackX + TrackW * T;
+	const bool bHover = IsHover(TrackX - 12.0f * S, CenterY - 18.0f * S, TrackW + 24.0f * S, 36.0f * S) || ActiveSlider == SliderId;
+
+	DlgRound(F, TrackX, TrackY, TrackW, TrackH, TrackH * 0.5f, WhiteA(0.13f));
+	if (T > 0.001f)
+	{
+		DlgRound(F, TrackX, TrackY, FMath::Max(TrackH, TrackW * T), TrackH, TrackH * 0.5f, ExoUI::ColAccent);
+	}
+	const float ThumbR = (bHover ? 10.0f : 9.0f) * S;
+	DlgCircle(F, ThumbX, CenterY, ThumbR + 3.0f * S, MulA(ExoUI::ColAccent, 0.25f));
+	DlgCircle(F, ThumbX, CenterY, ThumbR, bHover ? ExoUI::ColAccentHi : ExoUI::ColAccent);
+	DlgCircle(F, ThumbX, CenterY, ThumbR * 0.42f, WhiteA(0.95f));
+
+	AddHit(TrackX - 12.0f * S, CenterY - 18.0f * S, TrackW + 24.0f * S, 36.0f * S, EHit::Slider, static_cast<int32>(SliderId));
+}
+
+void SExoMainMenu::DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText)
+{
+	const float S = C.S;
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+	const float PW = 58.0f * S;
+	const float PH = 30.0f * S;
+	const float PX = RightX - PW;
+	const float PY = CenterY - PH * 0.5f;
+	const bool bHover = IsHover(PX - 130.0f * S, CenterY - 20.0f * S, 130.0f * S + PW, 40.0f * S);
+
+	DlgRound(F, PX, PY, PW, PH, PH * 0.5f, bOn ? ExoUI::ColAccent : WhiteA(bHover ? 0.24f : 0.16f));
+	if (bOn)
+	{
+		DlgRound(F, PX, PY, PW, PH, PH * 0.5f, ExoUI::ColAccentHi, WhiteA(0.25f), 1.0f);
+	}
+	const float KnobX = bOn ? (PX + PW - PH * 0.5f) : (PX + PH * 0.5f);
+	DlgCircle(F, KnobX, CenterY, 11.0f * S, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+	DlgTextMid(F, PX - 16.0f * S, CenterY, 18.0f * S, ValueText, bHover ? ExoUI::ColText : ExoUI::ColTextDim, true, 1.0f);
+	AddHit(PX - 130.0f * S, CenterY - 20.0f * S, 130.0f * S + PW, 40.0f * S, EHit::Toggle, 0);
+}
+
+void SExoMainMenu::DrawChipButton(const FCtx& C, float X, float Y, float Wd, float Ht, const FString& Label, bool bActive, bool bHover, float FontPx)
+{
+	const float S = C.S;
+	const float R = 9.0f * S;
+	const int32 FgLayer = C.Layer + 2;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+	if (bActive)
+	{
+		DlgGrad(C, X, Y, Wd, Ht, FLinearColor(1.0f, 0.55f, 0.17f, 1.0f), FLinearColor(0.93f, 0.39f, 0.03f, 1.0f), true, R);
+		DlgRound(C, X, Y, Wd, Ht, R, FLinearColor::Transparent, WhiteA(0.22f), 1.0f);
+		DlgTextMid(F, X + Wd * 0.5f, Y + Ht * 0.5f, FontPx, Label, FLinearColor::White, true, 0.5f);
+	}
+	else
+	{
+		DlgRound(C, X, Y, Wd, Ht, R, bHover ? FLinearColor(0.15f, 0.17f, 0.21f, 0.85f) : FLinearColor(0.055f, 0.063f, 0.078f, 0.78f), bHover ? WhiteA(0.22f) : WhiteA(0.10f), 1.0f);
+		DlgTextMid(F, X + Wd * 0.5f, Y + Ht * 0.5f, FontPx, Label, bHover ? ExoUI::ColText : ExoUI::ColTextDim, !bHover ? false : true, 0.5f);
+	}
+}
+
+// ============================================================================ root page
+
+void SExoMainMenu::PaintRoot(const FCtx& C)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S, W = C.W, H = C.H;
+	const int32 FgLayer = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, FgLayer };
+
+	// Dark glass gradient over the live world on the left + bottom vignette.
+	DlgGrad(C, 0.0f, 0.0f, W * 0.64f, H, FLinearColor(0.012f, 0.016f, 0.026f, 0.88f), BlackA(0.0f), false, 0.0f);
+	DlgGrad(C, 0.0f, H * 0.58f, W, H * 0.42f, BlackA(0.0f), BlackA(0.55f), true, 0.0f);
+	DlgGrad(C, 0.0f, 0.0f, W, H * 0.20f, BlackA(0.36f), BlackA(0.0f), true, 0.0f);
+
+	// ---- buttons block (anchored bottom-left, like the reference)
+	const float X0 = 46.0f * S;
+	const float BtnW = 292.0f * S;
+	const float BtnH = 50.0f * S;
+	const float Gap = 9.0f * S;
+	const int32 NumBtns = 6;
+	const float BlockH = NumBtns * BtnH + (NumBtns - 1) * Gap;
+	const float BtnsY = H - 148.0f * S - BlockH;
+
+	// ---- logo
+	const float LogoEm = 90.0f * S;
+	DrawLogo(F, X0 - 6.0f * S, BtnsY - 110.0f * S, LogoEm, true);
+
+	// ---- profile chip above the version
+	const FString ProfileName = GetProfileName();
+	const float Pyr = H - 82.0f * S;
+	DlgCircle(F, X0 + 14.0f * S, Pyr, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.12f), 1.0f);
+	DlgIcon(F, X0 + 14.0f * S, Pyr, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
+	DlgTextMid(F, X0 + 38.0f * S, Pyr, 16.0f * S, ProfileName, ExoUI::ColTextDim, true, 0.0f, true);
+	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.4.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+
+	// ---- network status pill (top-right)
+	{
+		FLinearColor DotCol;
+		const FString Status = GetNetStatus(DotCol);
+		const float Px = 20.0f * S;
+		const float Tw = DlgTextW(Status, 16.0f * S, true);
+		const float PillH = 38.0f * S;
+		const float PillW = Px + 18.0f * S + 10.0f * S + Tw + 20.0f * S;
+		const float PillX = W - 44.0f * S - PillW;
+		const float PillY = 42.0f * S;
+		DlgShadow(F, PillX, PillY, PillW, PillH, PillH * 0.5f, 8.0f * S, 0.30f);
+		DlgRound(F, PillX, PillY, PillW, PillH, PillH * 0.5f, FLinearColor(0.045f, 0.05f, 0.064f, 0.80f), WhiteA(0.10f), 1.0f);
+		DlgCircle(F, PillX + Px, PillY + PillH * 0.5f, 8.0f * S, MulA(DotCol, 0.25f));
+		DlgCircle(F, PillX + Px, PillY + PillH * 0.5f, 4.5f * S, DotCol);
+		DlgIcon(F, PillX + Px + 20.0f * S, PillY + PillH * 0.5f, 17.0f * S, TEXT("wifi"), ExoUI::ColTextDim, 1.7f * S);
+		DlgTextMid(F, PillX + Px + 34.0f * S, PillY + PillH * 0.5f, 16.0f * S, Status, ExoUI::ColText, true, 0.0f, true);
+	}
+
+	// ---- main buttons
+	struct FBtnDef { const TCHAR* Icon; FString Label; bool bPrimary; bool bEnabled; };
+	const bool bHasSaves = U->HasAnySaves();
+	const FBtnDef Btns[NumBtns] = {
+		{ TEXT("play"), LocalizedKey(TEXT("Продолжить"), TEXT("Continue")), true, true },
+		{ TEXT("save"), LocalizedKey(TEXT("Загрузить"), TEXT("Load Game")), false, true },
+		{ TEXT("globe"), LocalizedKey(TEXT("Сетевая игра"), TEXT("Multiplayer")), false, true },
+		{ TEXT("gear"), LocalizedKey(TEXT("Настройки"), TEXT("Settings")), false, true },
+		{ TEXT("user"), LocalizedKey(TEXT("Персонаж"), TEXT("Character")), false, true },
+		{ TEXT("exit"), LocalizedKey(TEXT("Выход"), TEXT("Exit")), false, true },
+	};
+	(void)bHasSaves;
+	for (int32 i = 0; i < NumBtns; ++i)
+	{
+		const float Y = BtnsY + i * (BtnH + Gap);
+		const bool bHover = IsHover(X0, Y, BtnW, BtnH);
+		DrawMenuButton(F, X0, Y, BtnW, BtnH, Btns[i].Icon, Btns[i].Label, Btns[i].bPrimary, Btns[i].bEnabled, bHover, 19.0f * S);
+		AddHit(X0, Y, BtnW, BtnH, EHit::RootBtn, i);
+	}
+
+	// Subtle hint at the bottom-right.
+	DlgText(F, W - 44.0f * S, H - 46.0f * S, 14.0f * S, LocalizedKey(TEXT("ExoWorld · выживание на далёкой планете"), TEXT("ExoWorld · survival on a distant planet")), WhiteA(0.34f), false, 1.0f, true);
+}
+
+// ============================================================================ saves page
+
+void SExoMainMenu::PaintSaves(const FCtx& C, float PX, float PY, float PW, float PH, float FY)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S;
+	const TArray<FExoSaveInfo>& Saves = U->GetSaves();
+	DrawPanelChrome(C, PX, PY, PW, PH, TEXT("save"), LocalizedKey(TEXT("Сохранения"), TEXT("Saves")));
+
+	const int32 Fg = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
+
+	const float ContentX = PX + 26.0f * S;
+	const float ContentY = PY + 100.0f * S;
+	const float ContentB = FY - 14.0f * S;
+	const float ListW = 604.0f * S;
+	const float RowH = 88.0f * S;
+	const float RowGap = 10.0f * S;
+	const int32 VisibleRows = 6;
+	const int32 Total = 1 + Saves.Num();
+	const int32 MaxScroll = FMath::Max(0, Total - VisibleRows);
+	SaveScroll = FMath::Clamp(SaveScroll, 0, MaxScroll);
+	SelectedSave = FMath::Clamp(SelectedSave, 0, FMath::Max(0, Total - 1));
+
+	const float PrevX = ContentX + ListW + 28.0f * S;
+	const float PrevW = PX + PW - 26.0f * S - PrevX;
+	const float BigH = PrevW * 9.0f / 16.0f;
+
+	// ---- entry list
+	for (int32 Row = 0; Row < VisibleRows; ++Row)
+	{
+		const int32 Idx = SaveScroll + Row;
+		if (Idx >= Total)
+		{
+			break;
+		}
+		const float Y = ContentY + Row * (RowH + RowGap);
+		const bool bSel = Idx == SelectedSave;
+		const bool bHover = IsHover(ContentX, Y, ListW, RowH);
+
+		if (bSel)
+		{
+			DlgShadow(C, ContentX, Y, ListW, RowH, 12.0f * S, 10.0f * S, 0.40f);
+			DlgRound(C, ContentX, Y, ListW, RowH, 12.0f * S, FLinearColor(0.125f, 0.138f, 0.165f, 0.94f), ExoUI::ColAccent, 2.0f);
+		}
+		else
+		{
+			DlgRound(C, ContentX, Y, ListW, RowH, 12.0f * S,
+				bHover ? FLinearColor(0.10f, 0.11f, 0.135f, 0.86f) : FLinearColor(0.058f, 0.065f, 0.08f, 0.78f),
+				bHover ? WhiteA(0.20f) : WhiteA(0.08f), 1.0f);
+		}
+
+		const float ThX = ContentX + 14.0f * S;
+		const float ThY = Y + 12.0f * S;
+		const float ThW = 92.0f * S;
+		const float ThH = 64.0f * S;
+		FString Name;
+		FString Sub;
+		FString SizeStr;
+		if (Idx == 0)
+		{
+			DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.95f), WhiteA(bSel ? 0.30f : 0.10f), 1.0f);
+			DlgCircle(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 17.0f * S, MulA(ExoUI::ColAccent, 0.18f));
+			DlgIcon(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 22.0f * S, TEXT("plus"), ExoUI::ColAccent, 2.4f * S);
+			Name = LocalizedKey(TEXT("Новый мир"), TEXT("New world"));
+			Sub = LocalizedKey(TEXT("Создать новый мир"), TEXT("Create a new world"));
+		}
+		else
+		{
+			const FExoSaveInfo& Save = Saves[Idx - 1];
+			DrawThumb(F, ThX, ThY, ThW, ThH, VariantForSlot(Save.Slot));
+			DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor::Transparent, bSel ? ExoUI::ColAccent : WhiteA(0.14f), bSel ? 1.5f : 1.0f);
+			Name = Save.DisplayName;
+			Sub = Save.Modified.GetTicks() > 0 ? Save.Modified.ToString(TEXT("%d.%m.%Y  %H:%M")) : FString(TEXT("—"));
+			SizeStr = FormatBytes(Save.SizeBytes);
+		}
+
+		const float TextX = ContentX + 122.0f * S;
+		const float TextMaxW = ListW - 122.0f * S - 110.0f * S;
+		DlgTextMid(F, TextX, Y + 30.0f * S, 20.0f * S, ExoUI::Ellipsize(Name, 20.0f * S, true, TextMaxW), ExoUI::ColText, true);
+		DlgTextMid(F, TextX, Y + 58.0f * S, 15.0f * S, ExoUI::Ellipsize(Sub, 15.0f * S, false, TextMaxW), ExoUI::ColTextDim);
+		if (!SizeStr.IsEmpty())
+		{
+			DlgTextMid(F, ContentX + ListW - 16.0f * S, Y + 58.0f * S, 15.0f * S, SizeStr, ExoUI::ColTextDim, false, 1.0f);
+		}
+		AddHit(ContentX, Y, ListW, RowH, EHit::SaveEntry, Idx);
+	}
+
+	// empty state hint
+	if (Saves.Num() == 0)
+	{
+		const float EmptyY = ContentY + RowH + 46.0f * S;
+		DlgIcon(F, ContentX + ListW * 0.5f, EmptyY, 34.0f * S, TEXT("save"), WhiteA(0.22f), 2.0f * S);
+		DlgTextMid(F, ContentX + ListW * 0.5f, EmptyY + 44.0f * S, 19.0f * S, LocalizedKey(TEXT("Сохранений пока нет"), TEXT("No saves yet")), ExoUI::ColTextDim, true, 0.5f);
+		DlgTextMid(F, ContentX + ListW * 0.5f, EmptyY + 72.0f * S, 16.0f * S, LocalizedKey(TEXT("Выберите «Новый мир», чтобы начать приключение"), TEXT("Pick \"New world\" to start your adventure")), ExoUI::ColTextFaint, false, 0.5f);
+	}
+
+	// scrollbar when the list overflows
+	if (MaxScroll > 0)
+	{
+		const float BarX = ContentX + ListW + 8.0f * S;
+		const float BarY = ContentY;
+		const float BarH = VisibleRows * (RowH + RowGap) - RowGap;
+		const float TrackW = 5.0f * S;
+		DlgRound(C, BarX, BarY, TrackW, BarH, TrackW * 0.5f, WhiteA(0.06f));
+		const float ThumbH = FMath::Max(40.0f * S, BarH * static_cast<float>(VisibleRows) / static_cast<float>(Total));
+		const float ThumbY = BarY + (BarH - ThumbH) * (MaxScroll > 0 ? static_cast<float>(SaveScroll) / static_cast<float>(MaxScroll) : 0.0f);
+		DlgRound(C, BarX, ThumbY, TrackW, ThumbH, TrackW * 0.5f, MulA(ExoUI::ColAccent, 0.85f));
+	}
+
+	// ---- preview column
+	{
+		const FExoSaveInfo* SelSave = SelectedSave >= 1 ? &Saves[SelectedSave - 1] : nullptr;
+		DlgShadow(C, PrevX, ContentY, PrevW, BigH, 14.0f * S, 18.0f * S, 0.45f);
+		if (SelSave)
+		{
+			DrawThumb(F, PrevX, ContentY, PrevW, BigH, VariantForSlot(SelSave->Slot));
+			DlgRound(F, PrevX, ContentY, PrevW, BigH, 14.0f * S, FLinearColor::Transparent, WhiteA(0.14f), 1.0f);
+		}
+		else
+		{
+			DrawThumb(F, PrevX, ContentY, PrevW, BigH, 0);
+			DlgRound(F, PrevX, ContentY, PrevW, BigH, 14.0f * S, FLinearColor(0.02f, 0.025f, 0.035f, 0.45f), WhiteA(0.14f), 1.0f);
+			DlgCircle(F, PrevX + PrevW * 0.5f, ContentY + BigH * 0.5f, 46.0f * S, FLinearColor(0.03f, 0.035f, 0.045f, 0.82f), ExoUI::ColAccent, 2.5f * S);
+			DlgIcon(F, PrevX + PrevW * 0.5f, ContentY + BigH * 0.5f, 40.0f * S, TEXT("plus"), ExoUI::ColAccent, 3.2f * S);
+		}
+
+		float Y = ContentY + BigH + 26.0f * S;
+		if (SelSave)
+		{
+			DlgText(F, PrevX, Y, 30.0f * S, ExoUI::Ellipsize(SelSave->DisplayName, 30.0f * S, true, PrevW - 240.0f * S), ExoUI::ColText, true, 0.0f, true);
+			// chips: seed + format version
+			const FString SeedChip = LocUInt(TEXT("Сид %u"), TEXT("Seed %u"), SelSave->Seed);
+			const FString VerChip = SelSave->Version > 0 ? LocInt(TEXT("Формат v%d"), TEXT("Format v%d"), SelSave->Version) : FString(TEXT("—"));
+			const float ChipH = 30.0f * S;
+			const float ChipY = Y + 4.0f * S;
+			const float W1 = DlgTextW(SeedChip, 15.0f * S, true) + 28.0f * S;
+			const float W2 = DlgTextW(VerChip, 15.0f * S, true) + 28.0f * S;
+			DlgRound(F, PrevX + PrevW - W1 - W2 - 8.0f * S, ChipY, W1, ChipH, ChipH * 0.5f, FLinearColor(0.07f, 0.08f, 0.10f, 0.85f), WhiteA(0.12f), 1.0f);
+			DlgTextMid(F, PrevX + PrevW - W1 - W2 - 8.0f * S + W1 * 0.5f, ChipY + ChipH * 0.5f, 15.0f * S, SeedChip, ExoUI::ColText, true, 0.5f);
+			DlgRound(F, PrevX + PrevW - W2, ChipY, W2, ChipH, ChipH * 0.5f, FLinearColor(0.07f, 0.08f, 0.10f, 0.85f), WhiteA(0.12f), 1.0f);
+			DlgTextMid(F, PrevX + PrevW - W2 * 0.5f, ChipY + ChipH * 0.5f, 15.0f * S, VerChip, ExoUI::ColText, true, 0.5f);
+
+			Y += 52.0f * S;
+			const FString Line1 = LocStr(TEXT("Слот: %s"), TEXT("Slot: %s"), SelSave->Slot);
+			const FString Line2 = LocStr(TEXT("Последнее изменение: %s"), TEXT("Last modified: %s"),
+				SelSave->Modified.GetTicks() > 0 ? SelSave->Modified.ToString(TEXT("%d.%m.%Y в %H:%M")) : FString(TEXT("—")));
+			const FString Line3 = LocStr(TEXT("Размер на диске: %s"), TEXT("Size on disk: %s"), FormatBytes(SelSave->SizeBytes));
+			DlgText(F, PrevX, Y, 18.0f * S, Line1, ExoUI::ColTextDim);
+			Y += 30.0f * S;
+			DlgText(F, PrevX, Y, 18.0f * S, Line2, ExoUI::ColTextDim);
+			Y += 30.0f * S;
+			DlgText(F, PrevX, Y, 18.0f * S, Line3, ExoUI::ColTextDim);
+			Y += 38.0f * S;
+			DlgText(F, PrevX, Y, 16.0f * S, LocalizedKey(TEXT("Дважды щёлкните по сохранению, чтобы загрузить его."), TEXT("Double-click a save to load it.")), ExoUI::ColTextFaint);
+		}
+		else
+		{
+			DlgText(F, PrevX, Y, 30.0f * S, LocalizedKey(TEXT("Новый мир"), TEXT("New world")), ExoUI::ColText, true, 0.0f, true);
+			Y += 52.0f * S;
+			DlgText(F, PrevX, Y, 18.0f * S, LocalizedKey(TEXT("Чистый мир, сгенерированный с нуля процедурной планетой."), TEXT("A fresh world generated from scratch on a procedural planet.")), ExoUI::ColTextDim);
+			Y += 30.0f * S;
+			DlgText(F, PrevX, Y, 18.0f * S, LocalizedKey(TEXT("Горы, реки и озёра, руды, леса и заброшенные постройки."), TEXT("Mountains, rivers and lakes, ores, forests and abandoned structures.")), ExoUI::ColTextDim);
+			Y += 38.0f * S;
+			const FString SlotPreview = FString::Printf(TEXT("World_%s"), *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")));
+			DlgText(F, PrevX, Y, 16.0f * S, LocStr(TEXT("Слот будет создан автоматически: %s"), TEXT("The slot will be created automatically: %s"), SlotPreview), ExoUI::ColTextFaint);
+			Y += 28.0f * S;
+			DlgText(F, PrevX, Y, 16.0f * S, LocalizedKey(TEXT("Новый мир запустится сразу после нажатия «Создать мир»."), TEXT("The new world starts right after you press \"Create world\".")), ExoUI::ColTextFaint);
+		}
+	}
+
+	// ---- footer
+	const float BtnH = 48.0f * S;
+	const float FootY = FY + 22.0f * S;
+	{
+		const bool bHover = IsHover(PX + 26.0f * S, FootY, 176.0f * S, BtnH);
+		DrawFooterButton(F, PX + 26.0f * S, FootY, 176.0f * S, BtnH, TEXT("back"), LocalizedKey(TEXT("Назад"), TEXT("Back")), false, true, bHover, 18.0f * S);
+		AddHit(PX + 26.0f * S, FootY, 176.0f * S, BtnH, EHit::BackBtn, 0);
+	}
+	{
+		const float PrimW = 238.0f * S;
+		const float PrimX = PX + PW - 26.0f * S - PrimW;
+		const float DelX = PrimX - 14.0f * S - 192.0f * S;
+		const bool bHoverDel = IsHover(DelX, FootY, 192.0f * S, BtnH);
+		const bool bDelEnabled = SelectedSave >= 1;
+		// Delete: danger-tinted ghost
+		{
+			const FLinearColor Border = bHoverDel && bDelEnabled ? MulA(ExoUI::ColRed, 0.65f) : WhiteA(0.09f);
+			const FLinearColor Fill = bDelEnabled ? FLinearColor(0.10f, 0.06f, 0.06f, bHoverDel ? 0.85f : 0.55f) : FLinearColor(0.06f, 0.06f, 0.07f, 0.45f);
+			DlgRound(F, DelX, FootY, 192.0f * S, BtnH, 10.0f * S, Fill, Border, 1.0f);
+			const FLinearColor Col = bDelEnabled ? (bHoverDel ? ExoUI::ColRed : ExoUI::ColText) : WhiteA(0.30f);
+			DlgIcon(F, DelX + 28.0f * S, FootY + BtnH * 0.5f, 19.0f * S, TEXT("trash"), bDelEnabled ? (bHoverDel ? ExoUI::ColRed : ExoUI::ColTextDim) : WhiteA(0.28f), 1.9f * S);
+			DlgTextMid(F, DelX + 54.0f * S, FootY + BtnH * 0.5f, 18.0f * S, LocalizedKey(TEXT("Удалить"), TEXT("Delete")), Col, true);
+			AddHit(DelX, FootY, 192.0f * S, BtnH, EHit::SaveDelete, 0);
+		}
+		// Primary: Load / Create
+		const bool bHoverPrim = IsHover(PrimX, FootY, PrimW, BtnH);
+		const bool bNew = SelectedSave == 0;
+		DrawFooterButton(F, PrimX, FootY, PrimW, BtnH, bNew ? TEXT("plus") : TEXT("play"),
+			bNew ? LocalizedKey(TEXT("Создать мир"), TEXT("Create world")) : LocalizedKey(TEXT("Загрузить"), TEXT("Load")),
+			true, true, bHoverPrim, 18.0f * S);
+		AddHit(PrimX, FootY, PrimW, BtnH, EHit::SavePrimary, 0);
+	}
+
+	DrawNotice(C, PX + PW * 0.5f, FY - 6.0f * S);
+}
+
+// ============================================================================ settings page
+
+void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, float PH, float FY)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S;
+	DrawPanelChrome(C, PX, PY, PW, PH, TEXT("gear"), LocalizedKey(TEXT("Настройки"), TEXT("Settings")));
+
+	const int32 Fg = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
+
+	// QA: force a category for screenshots (Exo.UI.QASettingsCat 0..4).
+	int32 Cat = Draft.Category;
+	if (const IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("Exo.UI.QASettingsCat")))
+	{
+		const int32 QA = CV->GetInt();
+		if (QA >= 0 && QA <= 4)
+		{
+			Cat = QA;
+		}
+	}
+
+	// ---- sidebar
+	const float SideW = 262.0f * S;
+	const TCHAR* CatIcons[5] = { TEXT("gear"), TEXT("signal"), TEXT("grid"), TEXT("globe"), TEXT("chat") };
+	const FString CatNames[5] = {
+		LocalizedKey(TEXT("Графика"), TEXT("Graphics")),
+		LocalizedKey(TEXT("Звук"), TEXT("Sound")),
+		LocalizedKey(TEXT("Управление"), TEXT("Controls")),
+		LocalizedKey(TEXT("Сеть"), TEXT("Network")),
+		LocalizedKey(TEXT("Интерфейс"), TEXT("Interface")),
+	};
+	const float ItemX = PX + 14.0f * S;
+	const float ItemW = SideW - 28.0f * S;
+	const float ItemH = 50.0f * S;
+	const float ItemGap = 8.0f * S;
+	const float ItemY0 = PY + 102.0f * S;
+	DlgRect(F, PX + SideW, PY + 84.0f * S, 1.0f, PH - 84.0f * S - 92.0f * S, WhiteA(0.07f));
+	for (int32 i = 0; i < 5; ++i)
+	{
+		const float Y = ItemY0 + i * (ItemH + ItemGap);
+		if (i == 1 || i == 4)
+		{
+			DlgRect(F, PX + 26.0f * S, Y - ItemGap * 0.5f, SideW - 52.0f * S, 1.0f, WhiteA(0.07f));
+		}
+		const bool bActive = Cat == i;
+		const bool bHover = IsHover(ItemX, Y, ItemW, ItemH);
+		if (bActive)
+		{
+			// Gradient fill below the panel content layer so the icon + label (drawn at F) stay on top.
+			DlgShadow(C, ItemX, Y, ItemW, ItemH, 10.0f * S, 8.0f * S, 0.35f);
+			DlgGrad(C, ItemX, Y, ItemW, ItemH, FLinearColor(1.0f, 0.53f, 0.15f, 1.0f), FLinearColor(0.90f, 0.38f, 0.03f, 1.0f), true, 10.0f * S);
+			DlgRound(C, ItemX, Y, ItemW, ItemH, 10.0f * S, FLinearColor::Transparent, WhiteA(0.20f), 1.0f);
+			DlgIcon(F, ItemX + 32.0f * S, Y + ItemH * 0.5f, 21.0f * S, CatIcons[i], FLinearColor::White, 2.0f * S);
+			DlgTextMid(F, ItemX + 60.0f * S, Y + ItemH * 0.5f, 19.0f * S, CatNames[i], FLinearColor::White, true);
+		}
+		else
+		{
+			if (bHover)
+			{
+				DlgRound(F, ItemX, Y, ItemW, ItemH, 10.0f * S, WhiteA(0.07f));
+			}
+			DlgIcon(F, ItemX + 32.0f * S, Y + ItemH * 0.5f, 21.0f * S, CatIcons[i], bHover ? ExoUI::ColText : ExoUI::ColTextDim, 1.9f * S);
+			DlgTextMid(F, ItemX + 60.0f * S, Y + ItemH * 0.5f, 19.0f * S, CatNames[i], bHover ? ExoUI::ColText : ExoUI::ColTextDim, bHover);
+		}
+		AddHit(ItemX, Y, ItemW, ItemH, EHit::SettingsCat, i);
+	}
+
+	// ---- content area
+	const float ConX0 = PX + SideW + 30.0f * S;
+	const float ConX1 = PX + PW - 36.0f * S;
+	const float ConW = ConX1 - ConX0;
+	const float Top = PY + 104.0f * S;
+
+	if (Cat == 0)
+	{
+		// Graphics
+		DlgText(F, ConX0, Top, 17.0f * S, LocalizedKey(TEXT("Пресеты графики"), TEXT("Graphics presets")), ExoUI::ColTextDim);
+		const FString PresetNames[4] = {
+			LocalizedKey(TEXT("Низкий"), TEXT("Low")), LocalizedKey(TEXT("Средний"), TEXT("Medium")),
+			LocalizedKey(TEXT("Высокий"), TEXT("High")), LocalizedKey(TEXT("Ультра"), TEXT("Ultra")),
+		};
+		const float ChipW = 158.0f * S, ChipH = 44.0f * S, ChipGap = 12.0f * S;
+		const float ChipY = Top + 32.0f * S;
+		for (int32 i = 0; i < 4; ++i)
+		{
+			const float X = ConX0 + i * (ChipW + ChipGap);
+			DrawChipButton(F, X, ChipY, ChipW, ChipH, PresetNames[i], Draft.Quality == i, IsHover(X, ChipY, ChipW, ChipH), 18.0f * S);
+			AddHit(X, ChipY, ChipW, ChipH, EHit::QualityChip, i);
+		}
+
+		float Y = ChipY + ChipH + 22.0f * S;
+		DlgRect(F, ConX0, Y, ConW, 1.0f, WhiteA(0.07f));
+		Y += 12.0f * S;
+		const float RowH = 58.0f * S;
+		const float CtrlW = 360.0f * S;
+		const float CtrlX = ConX1 - CtrlW;
+
+		auto RowLabel = [&](int32 Row, const FString& Label)
+		{
+			const float Cy = Y + Row * RowH + RowH * 0.5f;
+			DlgTextMid(F, ConX0, Cy, 19.0f * S, Label, ExoUI::ColText);
+			return Cy;
+		};
+
+		// 0 — resolution
+		{
+			const float Cy = RowLabel(0, LocalizedKey(TEXT("Разрешение"), TEXT("Resolution")));
+			const FIntPoint Res = ResList.IsValidIndex(Draft.ResIdx) ? ResList[Draft.ResIdx] : FIntPoint(1920, 1080);
+			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 0, FString::Printf(TEXT("%d×%d"), Res.X, Res.Y), 18.0f * S);
+		}
+		// 1 — window mode
+		{
+			const float Cy = RowLabel(1, LocalizedKey(TEXT("Режим экрана"), TEXT("Window mode")));
+			const FString Modes[3] = { LocalizedKey(TEXT("Оконный"), TEXT("Windowed")), LocalizedKey(TEXT("Без рамки"), TEXT("Borderless")), LocalizedKey(TEXT("Полноэкранный"), TEXT("Fullscreen")) };
+			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 1, Modes[FMath::Clamp(Draft.WindowMode, 0, 2)], 18.0f * S);
+		}
+		// 2 — shadow quality
+		{
+			const float Cy = RowLabel(2, LocalizedKey(TEXT("Качество теней"), TEXT("Shadow quality")));
+			const FString Q[3] = { LocalizedKey(TEXT("Низкое"), TEXT("Low")), LocalizedKey(TEXT("Среднее"), TEXT("Medium")), LocalizedKey(TEXT("Высокое"), TEXT("High")) };
+			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 2, Q[FMath::Clamp(Draft.Shadow, 0, 2)], 18.0f * S);
+		}
+		// 3 — view distance
+		{
+			const float Cy = RowLabel(3, LocalizedKey(TEXT("Дальность прорисовки"), TEXT("View distance")));
+			const float T = FMath::Clamp((Draft.ViewDistance - 0.6f) / 0.9f, 0.0f, 1.0f);
+			DrawSliderRow(F, ConX0, CtrlX, 300.0f * S, ConX1, Cy, ESlider::ViewDistance, LocalizedKey(TEXT("Дальность прорисовки"), TEXT("View distance")), T, FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Draft.ViewDistance * 100.0f)));
+		}
+		// 4 — anti-aliasing
+		{
+			const float Cy = RowLabel(4, LocalizedKey(TEXT("Сглаживание (TAA / TSR)"), TEXT("Anti-aliasing (TAA / TSR)")));
+			DrawToggle(F, ConX1, Cy, Draft.AA != 0, Draft.AA != 0 ? FString(TEXT("TAA")) : FString(TEXT("TSR")));
+			(void)Cy;
+		}
+		// 5 — FOV
+		{
+			const float Cy = RowLabel(5, LocalizedKey(TEXT("Угол обзора (FOV)"), TEXT("Field of view (FOV)")));
+			const float T = FMath::Clamp((Draft.FOV - 80.0f) / 30.0f, 0.0f, 1.0f);
+			DrawSliderRow(F, ConX0, CtrlX, 300.0f * S, ConX1, Cy, ESlider::FOV, LocalizedKey(TEXT("Угол обзора (FOV)"), TEXT("Field of view (FOV)")), T, FString::Printf(TEXT("%d°"), FMath::RoundToInt(Draft.FOV)));
+		}
+
+		DlgText(F, ConX0, FY - 46.0f * S, 15.0f * S, LocalizedKey(TEXT("Пресет качества меняет детализацию мира, теней, воды и освещения. Остальные параметры применяются сразу."), TEXT("The quality preset changes world detail, shadows, water and lighting. Other options apply immediately.")), ExoUI::ColTextFaint);
+	}
+	else if (Cat == 1)
+	{
+		// Sound
+		const float Cy = Top + 28.0f * S;
+		const float TrackX = ConX0 + 250.0f * S;
+		const float TrackW = ConW - 250.0f * S - 92.0f * S;
+		DrawSliderRow(F, ConX0, TrackX, TrackW, ConX1, Cy, ESlider::Volume, LocalizedKey(TEXT("Общая громкость"), TEXT("Master volume")), Draft.Volume / 100.0f, FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Draft.Volume)));
+		DlgRect(F, ConX0, Cy + 40.0f * S, ConW, 1.0f, WhiteA(0.07f));
+
+		DlgIcon(F, ConX0 + 14.0f * S, Cy + 86.0f * S, 22.0f * S, TEXT("signal"), ExoUI::ColTextDim, 1.8f * S);
+		DlgTextMid(F, ConX0 + 40.0f * S, Cy + 86.0f * S, 18.0f * S, LocalizedKey(TEXT("Громкость применяется ко всем звукам игры и сохраняется между запусками."), TEXT("Volume applies to all game audio and is saved between sessions.")), ExoUI::ColTextDim);
+		DlgTextMid(F, ConX0 + 40.0f * S, Cy + 120.0f * S, 18.0f * S, LocalizedKey(TEXT("0% — полная тишина, 100% — исходная громкость."), TEXT("0% is muted, 100% is the original loudness.")), ExoUI::ColTextFaint);
+	}
+	else if (Cat == 2)
+	{
+		// Controls (read-only key list, two columns)
+		struct FKeyRow { const TCHAR* Key; const TCHAR* Ru; const TCHAR* En; };
+		static const FKeyRow Rows[] = {
+			{ TEXT("W A S D"), TEXT("Перемещение"), TEXT("Move") },
+			{ TEXT("Space"), TEXT("Прыжок"), TEXT("Jump") },
+			{ TEXT("Shift"), TEXT("Бег"), TEXT("Sprint") },
+			{ TEXT("Ctrl / C"), TEXT("Присесть"), TEXT("Crouch") },
+			{ TEXT("ЛКМ"), TEXT("Добыча и рубка"), TEXT("Mine / chop") },
+			{ TEXT("Колесо мыши"), TEXT("Выбор слота"), TEXT("Select hotbar slot") },
+			{ TEXT("Q"), TEXT("Сменить инструмент"), TEXT("Cycle tool") },
+			{ TEXT("F"), TEXT("Взаимодействие / питьё"), TEXT("Interact / drink") },
+			{ TEXT("L"), TEXT("Налобный фонарь"), TEXT("Headlamp") },
+			{ TEXT("1 – 8"), TEXT("Слоты быстрого доступа"), TEXT("Hotbar slots") },
+			{ TEXT("Tab"), TEXT("Канал чата (в чате)"), TEXT("Chat channel (in chat)") },
+			{ TEXT("I"), TEXT("Инвентарь и крафт"), TEXT("Inventory & crafting") },
+			{ TEXT("B"), TEXT("Меню строительства"), TEXT("Build menu") },
+			{ TEXT("R"), TEXT("Повернуть блок"), TEXT("Rotate block") },
+			{ TEXT("G"), TEXT("Сетка 1 м / 25 см"), TEXT("Grid 1 m / 25 cm") },
+			{ TEXT("V"), TEXT("Горизонтальная привязка"), TEXT("Horizontal snap") },
+			{ TEXT("Enter"), TEXT("Открыть чат"), TEXT("Open chat") },
+			{ TEXT("Esc"), TEXT("Пауза / назад"), TEXT("Pause / back") },
+			{ TEXT("F1"), TEXT("Скрыть HUD"), TEXT("Hide HUD") },
+			{ TEXT("F3"), TEXT("Отладочная панель"), TEXT("Debug overlay") },
+			{ TEXT("F4"), TEXT("Режим отладки"), TEXT("Debug view") },
+			{ TEXT("F5 / F12"), TEXT("Сохранение / скриншот"), TEXT("Save / screenshot") },
+		};
+		const int32 NumRows = UE_ARRAY_COUNT(Rows);
+		const int32 RowsPerCol = (NumRows + 1) / 2;
+		const float ColGap = 26.0f * S;
+		const float ColW = (ConW - ColGap) * 0.5f;
+		const float RowH = 41.0f * S;
+		for (int32 i = 0; i < NumRows; ++i)
+		{
+			const int32 Col = i / RowsPerCol;
+			const int32 Row = i % RowsPerCol;
+			const float X = ConX0 + Col * (ColW + ColGap);
+			const float Y = Top - 8.0f * S + Row * RowH;
+			// Translate key names that are Russian words.
+			FString ShownKey(Rows[i].Key);
+			if (ShownKey == TEXT("ЛКМ"))
+			{
+				ShownKey = LocalizedKey(TEXT("ЛКМ"), TEXT("LMB"));
+			}
+			else if (ShownKey == TEXT("Колесо мыши"))
+			{
+				ShownKey = LocalizedKey(TEXT("Колесо мыши"), TEXT("Mouse wheel"));
+			}
+			const float KeyPx = 15.0f * S;
+			const float ChipW = FMath::Max(46.0f * S, DlgTextW(ShownKey, KeyPx, true) + 24.0f * S);
+			const float ChipH = 30.0f * S;
+			const float Cy = Y + RowH * 0.5f - 2.0f * S;
+			DlgRound(F, X, Cy - ChipH * 0.5f, ChipW, ChipH, 7.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.85f), WhiteA(0.14f), 1.0f);
+			DlgTextMid(F, X + ChipW * 0.5f, Cy, KeyPx, ShownKey, ExoUI::ColText, true, 0.5f);
+			const FString Desc = ExoLoc::Tr(Rows[i].Ru, Rows[i].En);
+			DlgTextMid(F, X + ChipW + 14.0f * S, Cy, 17.0f * S, ExoUI::Ellipsize(Desc, 17.0f * S, false, ColW - ChipW - 16.0f * S), ExoUI::ColTextDim);
+		}
+		DlgText(F, ConX0, FY - 44.0f * S, 15.0f * S, LocalizedKey(TEXT("Назначения клавиш заданы в Config/DefaultInput.ini (только для чтения)."), TEXT("Key bindings come from Config/DefaultInput.ini (read-only).")), ExoUI::ColTextFaint);
+	}
+	else if (Cat == 3)
+	{
+		// Network info
+		AExoPlayerController* PC = U->GetExoPC();
+		AExoWorldManager* Manager = U->GetWorldManager();
+		UWorld* World = U->GetWorld();
+		FLinearColor DotCol;
+		const FString Status = GetNetStatus(DotCol);
+		const ENetMode Mode = World ? World->GetNetMode() : NM_Standalone;
+		FString ModeStr = LocalizedKey(TEXT("Автономная игра"), TEXT("Single-player"));
+		if (Mode == NM_ListenServer) { ModeStr = LocalizedKey(TEXT("Хост (listen-сервер)"), TEXT("Host (listen server)")); }
+		else if (Mode == NM_Client) { ModeStr = LocalizedKey(TEXT("Клиент"), TEXT("Client")); }
+		else if (Mode == NM_DedicatedServer) { ModeStr = LocalizedKey(TEXT("Выделенный сервер"), TEXT("Dedicated server")); }
+		const int32 Players = World && World->GetGameState() ? World->GetGameState()->PlayerArray.Num() : 1;
+		float PingMs = -1.0f;
+		if (PC && PC->PlayerState && Mode == NM_Client)
+		{
+			const float PingSec = PC->PlayerState->GetPingInMilliseconds();
+			if (FMath::IsFinite(PingSec) && PingSec > 0.0f)
+			{
+				PingMs = PingSec * 1000.0f;
+			}
+		}
+		const FString WorldStr = Manager ? FString::Printf(TEXT("%s · %s %u"), *Manager->GetSaveSlot(), *LocalizedKey(TEXT("сид"), TEXT("seed")), Manager->GetWorldSeed()) : FString(TEXT("—"));
+
+		struct FInfoRow { FString Label; FString Value; FLinearColor Dot; };
+		const TArray<FInfoRow> Info = {
+			{ LocalizedKey(TEXT("Псевдоним"), TEXT("Display name")), GetProfileName(), FLinearColor::Transparent },
+			{ LocalizedKey(TEXT("Состояние сети"), TEXT("Network status")), Status, DotCol },
+			{ LocalizedKey(TEXT("Режим сети"), TEXT("Network mode")), ModeStr, FLinearColor::Transparent },
+			{ LocalizedKey(TEXT("Игроков в сессии"), TEXT("Players in session")), FString::FromInt(FMath::Max(1, Players)), FLinearColor::Transparent },
+			{ LocalizedKey(TEXT("Задержка (пинг)"), TEXT("Latency (ping)")), PingMs >= 0.0f ? FString::Printf(TEXT("%.0f мс"), PingMs) : FString(TEXT("—")), FLinearColor::Transparent },
+			{ LocalizedKey(TEXT("Текущий мир"), TEXT("Current world")), WorldStr, FLinearColor::Transparent },
+		};
+		float Y = Top - 4.0f * S;
+		for (const FInfoRow& R : Info)
+		{
+			DlgRound(F, ConX0 - 12.0f * S, Y, ConW + 24.0f * S, 46.0f * S, 10.0f * S, FLinearColor(0.055f, 0.062f, 0.076f, 0.55f), WhiteA(0.06f), 1.0f);
+			DlgTextMid(F, ConX0 + 6.0f * S, Y + 23.0f * S, 18.0f * S, R.Label, ExoUI::ColTextDim);
+			const float ValW = DlgTextW(R.Value, 18.0f * S, true);
+			DlgTextMid(F, ConX1 - 6.0f * S, Y + 23.0f * S, 18.0f * S, R.Value, ExoUI::ColText, true, 1.0f);
+			if (R.Dot.A > 0.01f)
+			{
+				DlgCircle(F, ConX1 - 12.0f * S - ValW - 14.0f * S, Y + 23.0f * S, 5.0f * S, R.Dot);
+			}
+			Y += 54.0f * S;
+		}
+		const TArray<FString> Hints = {
+			LocalizedKey(TEXT("Создать сервер или подключиться к другу можно в главном меню: «Сетевая игра»."), TEXT("Hosting a server or joining a friend is available from the main menu: \"Multiplayer\".")),
+			LocalizedKey(TEXT("Для игры через интернет используйте RadminVPN или локальную сеть и указывайте адрес хоста: 7777."), TEXT("For online play use RadminVPN or a LAN and connect to the host address on port 7777.")),
+			LocalizedKey(TEXT("Выделенный сервер запускается скриптом Scripts/run_server.ps1 (порт 7777 по умолчанию)."), TEXT("A dedicated server runs via Scripts/run_server.ps1 (port 7777 by default).")),
+		};
+		Y += 4.0f * S;
+		for (const FString& Hint : Hints)
+		{
+			DlgCircle(F, ConX0 + 6.0f * S, Y + 9.0f * S, 3.0f * S, MulA(ExoUI::ColAccent, 0.85f));
+			DlgText(F, ConX0 + 20.0f * S, Y, 16.0f * S, ExoUI::Ellipsize(Hint, 16.0f * S, false, ConW - 24.0f * S), ExoUI::ColTextDim);
+			Y += 27.0f * S;
+		}
+	}
+	else
+	{
+		// Interface
+		DlgText(F, ConX0, Top, 17.0f * S, LocalizedKey(TEXT("Язык интерфейса"), TEXT("Interface language")), ExoUI::ColTextDim);
+		const FString Langs[2] = { LocalizedKey(TEXT("Русский"), TEXT("Русский")), TEXT("English") };
+		const float ChipW = 190.0f * S, ChipH = 46.0f * S, ChipGap = 12.0f * S;
+		const float ChipY = Top + 32.0f * S;
+		const int32 Active = ExoLoc::GetLanguage() == EExoLanguage::English ? 1 : 0;
+		for (int32 i = 0; i < 2; ++i)
+		{
+			const float X = ConX0 + i * (ChipW + ChipGap);
+			DrawChipButton(F, X, ChipY, ChipW, ChipH, Langs[i], Active == i, IsHover(X, ChipY, ChipW, ChipH), 18.0f * S);
+			AddHit(X, ChipY, ChipW, ChipH, EHit::LangChip, i);
+		}
+		const float HY = ChipY + ChipH + 16.0f * S;
+		DlgText(F, ConX0, HY, 16.0f * S, LocalizedKey(TEXT("Язык переключается сразу и сохраняется автоматически. Русский — основной, English — дополнительный."), TEXT("The language switches instantly and is saved automatically. Russian is primary, English is secondary.")), ExoUI::ColTextFaint);
+		DlgRect(F, ConX0, HY + 36.0f * S, ConW, 1.0f, WhiteA(0.07f));
+
+		// Live preview of the localized UI.
+		const float PY2 = HY + 56.0f * S;
+		DlgText(F, ConX0, PY2, 17.0f * S, LocalizedKey(TEXT("Предпросмотр"), TEXT("Preview")), ExoUI::ColTextDim);
+		const FString Sample = LocalizedKey(TEXT("Инвентарь"), TEXT("Inventory"));
+		const FString Tabs[3] = {
+			LocalizedKey(TEXT("Все"), TEXT("All")), LocalizedKey(TEXT("Крафт"), TEXT("Craft")), LocalizedKey(TEXT("Строительство"), TEXT("Build")),
+		};
+		DlgShadow(C, ConX0, PY2 + 30.0f * S, 520.0f * S, 196.0f * S, 14.0f * S, 14.0f * S, 0.40f);
+		DlgRound(F, ConX0, PY2 + 30.0f * S, 520.0f * S, 196.0f * S, 14.0f * S, FLinearColor(0.035f, 0.04f, 0.05f, 0.88f), WhiteA(0.10f), 1.0f);
+		DlgIcon(F, ConX0 + 34.0f * S, PY2 + 62.0f * S, 22.0f * S, TEXT("bag"), ExoUI::ColAccent, 2.0f * S);
+		DlgTextMid(F, ConX0 + 56.0f * S, PY2 + 62.0f * S, 21.0f * S, Sample, ExoUI::ColText, true);
+		float TX = ConX0 + 22.0f * S;
+		for (int32 i = 0; i < 3; ++i)
+		{
+			const float TW = DlgTextW(Tabs[i], 16.0f * S, true) + 26.0f * S;
+			if (i == 0)
+			{
+				DlgRound(F, TX, PY2 + 88.0f * S, TW, 30.0f * S, 8.0f * S, MulA(ExoUI::ColAccent, 0.18f));
+				DlgTextMid(F, TX + TW * 0.5f, PY2 + 103.0f * S, 16.0f * S, Tabs[i], ExoUI::ColAccent, true, 0.5f);
+			}
+			else
+			{
+				DlgTextMid(F, TX + TW * 0.5f, PY2 + 103.0f * S, 16.0f * S, Tabs[i], ExoUI::ColTextDim, false, 0.5f);
+			}
+			TX += TW + 6.0f * S;
+		}
+		DlgRect(F, ConX0 + 22.0f * S, PY2 + 126.0f * S, 476.0f * S, 1.0f, WhiteA(0.07f));
+		// sample item tiles
+		for (int32 i = 0; i < 4; ++i)
+		{
+			const float SlotX = ConX0 + 22.0f * S + i * 66.0f * S;
+			const float SlotY = PY2 + 140.0f * S;
+			DlgRound(F, SlotX, SlotY, 58.0f * S, 58.0f * S, 10.0f * S, ExoUI::ColSlot, i == 0 ? ExoUI::ColAccent : WhiteA(0.10f), i == 0 ? 1.5f : 1.0f);
+			static const TCHAR* Ids[4] = { TEXT("tool_pickaxe"), TEXT("wood_log"), TEXT("stone"), TEXT("gem") };
+			// Item icons are textured boxes: draw them one layer above the slot tiles.
+			ExoUI::DrawItemIcon(F.Out, F.Layer + 1, F.Geo, FVector2D(SlotX + 29.0f * S, SlotY + 29.0f * S), 46.0f * S, FName(Ids[i]), FLinearColor::White, 1.0f);
+		}
+		DlgTextMid(F, ConX0 + 310.0f * S, PY2 + 158.0f * S, 16.0f * S, LocalizedKey(TEXT("Камень"), TEXT("Stone")), ExoUI::ColText, true);
+		DlgTextMid(F, ConX0 + 310.0f * S, PY2 + 184.0f * S, 14.0f * S, LocalizedKey(TEXT("Природный материал"), TEXT("Natural material")), ExoUI::ColTextDim);
+	}
+
+	// ---- footer
+	const float BtnH = 48.0f * S;
+	const float FootY = FY + 22.0f * S;
+	{
+		const float ResetW = 196.0f * S;
+		const bool bHover = IsHover(PX + 26.0f * S, FootY, ResetW, BtnH);
+		DrawFooterButton(F, PX + 26.0f * S, FootY, ResetW, BtnH, TEXT("rotate"), LocalizedKey(TEXT("Сбросить"), TEXT("Reset")), false, true, bHover, 18.0f * S);
+		AddHit(PX + 26.0f * S, FootY, ResetW, BtnH, EHit::SettingsReset, 0);
+	}
+	{
+		const float ApplyW = 214.0f * S;
+		const float ApplyX = PX + PW - 26.0f * S - ApplyW;
+		const bool bHover = IsHover(ApplyX, FootY, ApplyW, BtnH);
+		DrawFooterButton(F, ApplyX, FootY, ApplyW, BtnH, TEXT("check"), LocalizedKey(TEXT("Применить"), TEXT("Apply")), true, true, bHover, 18.0f * S);
+		AddHit(ApplyX, FootY, ApplyW, BtnH, EHit::SettingsApply, 0);
+	}
+
+	DrawNotice(C, PX + PW * 0.5f + 150.0f * S, FY - 4.0f * S);
+}
+
+// ============================================================================ network page
+
+void SExoMainMenu::PaintNetwork(const FCtx& C, float PX, float PY, float PW, float PH, float FY)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S;
+	DrawPanelChrome(C, PX, PY, PW, PH, TEXT("globe"), LocalizedKey(TEXT("Сетевая игра"), TEXT("Multiplayer")));
+
+	const int32 Fg = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
+
+	const float CardY = PY + 104.0f * S;
+	const float CardH = 404.0f * S;
+	const float CardW = (PW - 52.0f * S - 24.0f * S) * 0.5f;
+	const float CardLX = PX + 26.0f * S;
+	const float CardRX = CardLX + CardW + 24.0f * S;
+
+	auto DrawCard = [&](float X, const FString& Title, const TCHAR* IconId)
+	{
+		DlgRound(C, X, CardY, CardW, CardH, 16.0f * S, FLinearColor(0.058f, 0.066f, 0.082f, 0.72f), WhiteA(0.09f), 1.0f);
+		DlgRound(F, X + 26.0f * S, CardY + 28.0f * S, 40.0f * S, 40.0f * S, 11.0f * S, MulA(ExoUI::ColAccent, 0.16f), MulA(ExoUI::ColAccentLine, 0.55f), 1.0f);
+		DlgIcon(F, X + 46.0f * S, CardY + 48.0f * S, 22.0f * S, IconId, ExoUI::ColAccent, 2.0f * S);
+		DlgTextMid(F, X + 80.0f * S, CardY + 48.0f * S, 24.0f * S, Title, ExoUI::ColText, true);
+	};
+
+	// ---- host card
+	DrawCard(CardLX, LocalizedKey(TEXT("Создать сервер"), TEXT("Host a server")), TEXT("globe"));
+	{
+		const float IX = CardLX + 28.0f * S;
+		const float IW = CardW - 56.0f * S;
+		DlgText(F, IX, CardY + 88.0f * S, 17.0f * S, LocalizedKey(TEXT("Откройте свой мир для друзей по RadminVPN или локальной сети."), TEXT("Open your world to friends over RadminVPN or LAN.")), ExoUI::ColTextDim);
+		DlgText(F, IX, CardY + 114.0f * S, 17.0f * S, LocalizedKey(TEXT("Сервер запустится в отдельном слоте с новым миром."), TEXT("The server starts in its own slot with a fresh world.")), ExoUI::ColTextDim);
+
+		const float FieldY = CardY + 178.0f * S;
+		const float SeedW = 248.0f * S;
+		const float SlotW = IW - SeedW - 18.0f * S;
+		DlgText(F, IX, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Сид мира"), TEXT("World seed")), ExoUI::ColTextDim);
+		DrawField(F, IX, FieldY, SeedW, 48.0f * S, EField::Seed, SeedText, TEXT("12346"), 19.0f * S);
+		DlgText(F, IX + SeedW + 18.0f * S, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Слот сохранения"), TEXT("Save slot")), ExoUI::ColTextDim);
+		DrawField(F, IX + SeedW + 18.0f * S, FieldY, SlotW, 48.0f * S, EField::Slot, SlotText, TEXT("MP_Server"), 19.0f * S);
+
+		const bool bHover = IsHover(IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S);
+		DrawFooterButton(F, IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S, TEXT("play"), LocalizedKey(TEXT("Запустить сервер"), TEXT("Start server")), true, true, bHover, 18.0f * S);
+		AddHit(IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S, EHit::HostBtn, 0);
+		DlgText(F, IX, CardY + 246.0f * S, 15.0f * S, LocalizedKey(TEXT("Слот: латиница, цифры, «_» и «-». Мир создаётся заново."), TEXT("Slot: letters, digits, \"_\" and \"-\". The world is regenerated.")), ExoUI::ColTextFaint);
+	}
+
+	// ---- join card
+	DrawCard(CardRX, LocalizedKey(TEXT("Подключиться"), TEXT("Join a server")), TEXT("signal"));
+	{
+		const float IX = CardRX + 28.0f * S;
+		const float IW = CardW - 56.0f * S;
+		DlgText(F, IX, CardY + 88.0f * S, 17.0f * S, LocalizedKey(TEXT("Введите адрес сервера в формате IP:порт."), TEXT("Enter the server address as IP:port.")), ExoUI::ColTextDim);
+		DlgText(F, IX, CardY + 114.0f * S, 17.0f * S, LocalizedKey(TEXT("Хост должен заранее запустить сервер или игру по сети."), TEXT("The host must already be running a server or LAN game.")), ExoUI::ColTextDim);
+
+		DlgText(F, IX, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Адрес сервера"), TEXT("Server address")), ExoUI::ColTextDim);
+		DrawField(F, IX, CardY + 178.0f * S, IW, 48.0f * S, EField::IP, IpText, TEXT("127.0.0.1:7777"), 19.0f * S);
+
+		const bool bHover = IsHover(IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S);
+		DrawFooterButton(F, IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S, TEXT("globe"), LocalizedKey(TEXT("Подключиться"), TEXT("Connect")), true, true, bHover, 18.0f * S);
+		AddHit(IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S, EHit::JoinBtn, 0);
+		DlgText(F, IX, CardY + 246.0f * S, 15.0f * S, LocalizedKey(TEXT("Пример: 192.168.0.10:7777 или 26.12.34.56:7777 (RadminVPN)."), TEXT("Example: 192.168.0.10:7777 or 26.12.34.56:7777 (RadminVPN).")), ExoUI::ColTextFaint);
+	}
+
+	// ---- hints block
+	const float HintY = CardY + CardH + 22.0f * S;
+	const float HintH = FY - 12.0f * S - HintY;
+	DlgRound(C, PX + 26.0f * S, HintY, PW - 52.0f * S, HintH, 16.0f * S, FLinearColor(0.03f, 0.035f, 0.045f, 0.55f), WhiteA(0.07f), 1.0f);
+	const FString Hints[4] = {
+		LocalizedKey(TEXT("Для игры через интернет используйте RadminVPN: создайте сеть, подключитесь к ней и введите IP-адрес хоста."), TEXT("For online play use RadminVPN: create a network, join it and enter the host's IP address.")),
+		LocalizedKey(TEXT("Хост нажимает «Запустить сервер», друзья подключаются по адресу <IP хоста>:7777 (порт по умолчанию)."), TEXT("The host presses \"Start server\"; friends connect to <host IP>:7777 (default port).")),
+		LocalizedKey(TEXT("Выделенный сервер запускается скриптом Scripts/run_server.ps1 в режиме -server (без окна, порт 7777)."), TEXT("A dedicated server runs via Scripts/run_server.ps1 in -server mode (headless, port 7777).")),
+		LocalizedKey(TEXT("Прогресс сохраняется в слоте MP_Server; при каждом запуске сервера мир создаётся заново."), TEXT("Progress is saved in the MP_Server slot; each server start generates the world anew.")),
+	};
+	const TCHAR* HintIcons[4] = { TEXT("warning"), TEXT("globe"), TEXT("signal"), TEXT("save") };
+	float HY = HintY + 22.0f * S;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		if (HY + 20.0f * S > HintY + HintH - 10.0f * S)
+		{
+			break;
+		}
+		DlgIcon(F, PX + 26.0f * S + 34.0f * S, HY + 11.0f * S, 20.0f * S, HintIcons[i], i == 0 ? ExoUI::ColAccent : ExoUI::ColTextDim, 1.9f * S);
+		DlgTextMid(F, PX + 26.0f * S + 58.0f * S, HY + 11.0f * S, 17.0f * S, ExoUI::Ellipsize(Hints[i], 17.0f * S, false, PW - 52.0f * S - 90.0f * S), i == 0 ? ExoUI::ColText : ExoUI::ColTextDim);
+		HY += 34.0f * S;
+	}
+
+	DrawNotice(C, PX + PW * 0.5f, PY + PH - 40.0f * S);
+}
+
+// ============================================================================ character page
+
+void SExoMainMenu::PaintCharacter(const FCtx& C, float PX, float PY, float PW, float PH, float FY)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S;
+	DrawPanelChrome(C, PX, PY, PW, PH, TEXT("user"), LocalizedKey(TEXT("Персонаж"), TEXT("Character")));
+
+	const int32 Fg = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
+	const FLinearColor Accent = ExoUI::AccentForIndex(AccentIndex);
+	const FLinearColor AccentLight = MixC(Accent, FLinearColor::White, 0.22f);
+	const FLinearColor AccentDark = MixC(Accent, FLinearColor(0.0f, 0.0f, 0.0f, 1.0f), 0.42f);
+
+	// ---- preview card
+	const float CardX = PX + 36.0f * S;
+	const float CardY = PY + 104.0f * S;
+	const float CardW = 494.0f * S;
+	const float CardH = 598.0f * S;
+	DlgShadow(C, CardX, CardY, CardW, CardH, 18.0f * S, 18.0f * S, 0.45f);
+	DlgGrad(C, CardX, CardY, CardW, CardH, FLinearColor(0.085f, 0.10f, 0.14f, 0.95f), FLinearColor(0.035f, 0.04f, 0.055f, 0.95f), true, 18.0f * S);
+	DlgRound(C, CardX, CardY, CardW, CardH, 18.0f * S, FLinearColor::Transparent, WhiteA(0.10f), 1.0f);
+
+	const float CX = CardX + CardW * 0.5f;
+	const float RingCY = CardY + 250.0f * S;
+	DlgCircle(F, CX, RingCY, 168.0f * S, MulA(Accent, 0.05f), MulA(Accent, 0.32f), 2.0f * S);
+	DlgCircle(F, CX, RingCY, 128.0f * S, FLinearColor::Transparent, MulA(Accent, 0.16f), 1.5f * S);
+	// decorative ticks around the outer ring
+	for (int32 i = 0; i < 24; ++i)
+	{
+		const float A = FMath::DegreesToRadians(static_cast<float>(i) * 15.0f);
+		const float R0 = 178.0f * S;
+		const float R1 = (i % 6 == 0) ? 190.0f * S : 185.0f * S;
+		DlgLine(F, CX + FMath::Cos(A) * R0, RingCY + FMath::Sin(A) * R0, CX + FMath::Cos(A) * R1, RingCY + FMath::Sin(A) * R1, MulA(Accent, i % 6 == 0 ? 0.55f : 0.25f), 2.0f * S);
+	}
+
+	// ---- silhouette (accent coloured, primitive shapes)
+	const float BaseY = CardY + 506.0f * S;
+	// floor shadow
+	DlgRound(F, CX - 118.0f * S, BaseY - 8.0f * S, 236.0f * S, 28.0f * S, 14.0f * S, BlackA(0.42f));
+	// backpack behind shoulders
+	DlgRound(F, CX - 104.0f * S, BaseY - 286.0f * S, 208.0f * S, 96.0f * S, 30.0f * S, AccentDark);
+	// legs
+	DlgRound(F, CX - 72.0f * S, BaseY - 84.0f * S, 60.0f * S, 82.0f * S, 16.0f * S, AccentDark);
+	DlgRound(F, CX + 12.0f * S, BaseY - 84.0f * S, 60.0f * S, 82.0f * S, 16.0f * S, AccentDark);
+	DlgRound(F, CX - 78.0f * S, BaseY - 14.0f * S, 72.0f * S, 20.0f * S, 9.0f * S, MixC(AccentDark, FLinearColor::Black, 0.25f));
+	DlgRound(F, CX + 6.0f * S, BaseY - 14.0f * S, 72.0f * S, 20.0f * S, 9.0f * S, MixC(AccentDark, FLinearColor::Black, 0.25f));
+	// arms
+	DlgRound(F, CX - 116.0f * S, BaseY - 288.0f * S, 38.0f * S, 176.0f * S, 19.0f * S, AccentDark);
+	DlgRound(F, CX + 78.0f * S, BaseY - 288.0f * S, 38.0f * S, 176.0f * S, 19.0f * S, AccentDark);
+	// torso
+	DlgRound(F, CX - 82.0f * S, BaseY - 302.0f * S, 164.0f * S, 232.0f * S, 58.0f * S, Accent);
+	DlgRound(F, CX - 82.0f * S, BaseY - 302.0f * S, 164.0f * S, 232.0f * S, 58.0f * S, FLinearColor::Transparent, MulA(AccentLight, 0.55f), 2.0f * S);
+	// chest panel
+	DlgRound(F, CX - 44.0f * S, BaseY - 236.0f * S, 88.0f * S, 86.0f * S, 16.0f * S, AccentDark, MulA(AccentLight, 0.35f), 1.5f * S);
+	DlgCircle(F, CX - 16.0f * S, BaseY - 198.0f * S, 7.0f * S, AccentLight);
+	DlgRound(F, CX + 2.0f * S, BaseY - 204.0f * S, 30.0f * S, 10.0f * S, 5.0f * S, MulA(AccentLight, 0.75f));
+	DlgRound(F, CX - 30.0f * S, BaseY - 176.0f * S, 60.0f * S, 8.0f * S, 4.0f * S, MulA(AccentLight, 0.45f));
+	// belt
+	DlgRect(F, CX - 82.0f * S, BaseY - 92.0f * S, 164.0f * S, 14.0f * S, AccentDark);
+	DlgRound(F, CX - 12.0f * S, BaseY - 96.0f * S, 24.0f * S, 22.0f * S, 5.0f * S, AccentLight);
+	// shoulder pads
+	DlgRound(F, CX - 104.0f * S, BaseY - 300.0f * S, 52.0f * S, 40.0f * S, 18.0f * S, AccentLight);
+	DlgRound(F, CX + 52.0f * S, BaseY - 300.0f * S, 52.0f * S, 40.0f * S, 18.0f * S, AccentLight);
+	// neck
+	DlgRect(F, CX - 22.0f * S, BaseY - 318.0f * S, 44.0f * S, 26.0f * S, AccentDark);
+	// head + visor
+	const float HeadCY = BaseY - 362.0f * S;
+	DlgCircle(F, CX, HeadCY, 58.0f * S, AccentLight);
+	DlgCircle(F, CX, HeadCY, 58.0f * S, FLinearColor::Transparent, MulA(FLinearColor::White, 0.30f), 2.0f * S);
+	DlgRound(F, CX - 38.0f * S, HeadCY - 16.0f * S, 76.0f * S, 32.0f * S, 16.0f * S, FLinearColor(0.045f, 0.055f, 0.075f, 0.96f));
+	DlgRound(F, CX - 26.0f * S, HeadCY - 10.0f * S, 30.0f * S, 7.0f * S, 3.5f * S, MulA(AccentLight, 0.80f));
+	// antenna
+	DlgLine(F, CX + 42.0f * S, HeadCY - 42.0f * S, CX + 54.0f * S, HeadCY - 70.0f * S, AccentLight, 3.0f * S);
+	DlgCircle(F, CX + 55.0f * S, HeadCY - 73.0f * S, 6.0f * S, AccentLight);
+
+	// name under the silhouette
+	DlgTextMid(F, CX, CardY + CardH - 34.0f * S, 23.0f * S, ExoUI::Ellipsize(NameText.TrimStartAndEnd().IsEmpty() ? GetProfileName() : NameText, 23.0f * S, true, CardW - 60.0f * S), ExoUI::ColText, true, 0.5f, true);
+
+	// ---- right column
+	const float RX = CardX + CardW + 46.0f * S;
+	const float RW = PX + PW - 40.0f * S - RX;
+
+	DlgText(F, RX, PY + 122.0f * S, 18.0f * S, LocalizedKey(TEXT("Имя персонажа"), TEXT("Character name")), ExoUI::ColTextDim);
+	DrawField(F, RX, PY + 152.0f * S, RW - 96.0f * S, 56.0f * S, EField::Name, NameText, LocalizedKey(TEXT("Выживший"), TEXT("Survivor")), 22.0f * S);
+	DlgTextMid(F, RX + RW, PY + 180.0f * S, 15.0f * S, FString::Printf(TEXT("%d / 20"), FMath::Min(20, NameText.Len())), ExoUI::ColTextFaint, false, 1.0f);
+
+	DlgText(F, RX, PY + 244.0f * S, 18.0f * S, LocalizedKey(TEXT("Акцентный цвет"), TEXT("Accent colour")), ExoUI::ColTextDim);
+	const int32 NumAcc = ExoUI::NumAccents();
+	for (int32 i = 0; i < NumAcc; ++i)
+	{
+		const float SX = RX + 36.0f * S + i * 86.0f * S;
+		const float SY = PY + 326.0f * S;
+		const bool bSel = static_cast<int32>(AccentIndex) == i;
+		const bool bHover = IsHover(SX - 34.0f * S, SY - 34.0f * S, 68.0f * S, 68.0f * S);
+		const FLinearColor Col = ExoUI::AccentForIndex(static_cast<uint8>(i));
+		if (bSel)
+		{
+			DlgCircle(F, SX, SY, 38.0f * S, MulA(Col, 0.18f), FLinearColor::White, 3.0f * S);
+		}
+		else if (bHover)
+		{
+			DlgCircle(F, SX, SY, 36.0f * S, FLinearColor::Transparent, WhiteA(0.55f), 2.0f * S);
+		}
+		DlgCircle(F, SX, SY, 27.0f * S, MulA(Col, bHover || bSel ? 1.0f : 0.88f));
+		if (bSel)
+		{
+			DlgIcon(F, SX, SY, 22.0f * S, TEXT("check"), FLinearColor(0.04f, 0.045f, 0.05f, 0.92f), 3.0f * S);
+		}
+		AddHit(SX - 34.0f * S, SY - 34.0f * S, 68.0f * S, 68.0f * S, EHit::AccentSwatch, i);
+	}
+	DlgCircle(F, RX + 14.0f * S, PY + 404.0f * S, 7.0f * S, Accent);
+	DlgTextMid(F, RX + 30.0f * S, PY + 404.0f * S, 21.0f * S, FString(ExoUI::AccentName(AccentIndex)), ExoUI::ColText, true);
+
+	DlgText(F, RX, PY + 438.0f * S, 17.0f * S, LocalizedKey(TEXT("Имя и цвет видны другим игрокам в чате и списке игроков."), TEXT("Your name and colour are visible to other players in chat and the player list.")), ExoUI::ColTextDim);
+
+	// chat preview
+	DlgText(F, RX, PY + 492.0f * S, 16.0f * S, LocalizedKey(TEXT("Предпросмотр в чате"), TEXT("Chat preview")), ExoUI::ColTextFaint);
+	const float PillY = PY + 518.0f * S;
+	DlgRound(F, RX, PillY, RW, 54.0f * S, 12.0f * S, FLinearColor(0.05f, 0.057f, 0.07f, 0.80f), WhiteA(0.09f), 1.0f);
+	{
+		const float MidY = PillY + 27.0f * S;
+		float TX = RX + 18.0f * S;
+		const FString Time = TEXT("[12:00]");
+		DlgTextMid(F, TX, MidY, 17.0f * S, Time, ExoUI::ColTextFaint);
+		TX += DlgTextW(Time, 17.0f * S, false) + 10.0f * S;
+		const FString ShownName = NameText.TrimStartAndEnd().IsEmpty() ? GetProfileName() : NameText.TrimStartAndEnd();
+		const FString ClippedName = ExoUI::Ellipsize(ShownName, 17.0f * S, true, RW * 0.4f);
+		DlgTextMid(F, TX, MidY, 17.0f * S, ClippedName, MixC(Accent, FLinearColor::White, 0.25f), true);
+		TX += DlgTextW(ClippedName, 17.0f * S, true) + 6.0f * S;
+		DlgTextMid(F, TX, MidY, 17.0f * S, LocalizedKey(TEXT(": Привет, мир! Как дела на планете?"), TEXT(": Hello, world! How is the planet treating you?")), ExoUI::ColText);
+	}
+
+	// ---- footer
+	const float BtnH = 48.0f * S;
+	const float FootY = FY + 22.0f * S;
+	{
+		const bool bHover = IsHover(PX + 26.0f * S, FootY, 176.0f * S, BtnH);
+		DrawFooterButton(F, PX + 26.0f * S, FootY, 176.0f * S, BtnH, TEXT("back"), LocalizedKey(TEXT("Назад"), TEXT("Back")), false, true, bHover, 18.0f * S);
+		AddHit(PX + 26.0f * S, FootY, 176.0f * S, BtnH, EHit::BackBtn, 0);
+	}
+	{
+		const float PrimW = 226.0f * S;
+		const float PrimX = PX + PW - 26.0f * S - PrimW;
+		const bool bHover = IsHover(PrimX, FootY, PrimW, BtnH);
+		DrawFooterButton(F, PrimX, FootY, PrimW, BtnH, TEXT("check"), LocalizedKey(TEXT("Сохранить"), TEXT("Save")), true, true, bHover, 18.0f * S);
+		AddHit(PrimX, FootY, PrimW, BtnH, EHit::CharSave, 0);
+	}
+
+	DrawNotice(C, PX + PW * 0.5f, FY - 6.0f * S);
+}
+
+// ============================================================================ pause page
+
+void SExoMainMenu::PaintPause(const FCtx& C)
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	const float S = C.S, W = C.W, H = C.H;
+	const int32 Fg = C.Layer + 1;
+	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
+
+	// Dim the paused world; the HUD stays visible underneath.
+	DlgRect(C, 0.0f, 0.0f, W, H, FLinearColor(0.012f, 0.016f, 0.026f, 0.62f));
+	DlgGrad(C, 0.0f, 0.0f, W * 0.58f, H, FLinearColor(0.010f, 0.014f, 0.022f, 0.86f), BlackA(0.0f), false, 0.0f);
+	DlgGrad(C, 0.0f, H * 0.62f, W, H * 0.38f, BlackA(0.0f), BlackA(0.45f), true, 0.0f);
+
+	// Panel on the left, anchored like the reference main menu.
+	const float PanelW = 568.0f * S;
+	const float PanelH = 604.0f * S;
+	const float PX = 46.0f * S;
+	const float PY = (H - PanelH) * 0.5f;
+
+	DlgShadow(C, PX, PY, PanelW, PanelH, 22.0f * S, 30.0f * S, 0.60f);
+	DlgRound(C, PX, PY, PanelW, PanelH, 22.0f * S, FLinearColor(0.040f, 0.045f, 0.056f, 0.92f), WhiteA(0.10f), 1.0f);
+	DlgGrad(C, PX + 1.0f, PY + 1.0f, PanelW - 2.0f, 124.0f * S, WhiteA(0.05f), WhiteA(0.0f), true, 21.0f * S);
+
+	// Logo
+	DrawLogo(F, PX + 36.0f * S, PY + 30.0f * S, 58.0f * S, true);
+
+	// Profile row (right of the logo area)
+	{
+		const FString ProfileName = GetProfileName();
+		const float Pw = DlgTextW(ProfileName, 16.0f * S, true);
+		const float Y = PY + 92.0f * S;
+		const float PXr = PX + PanelW - 38.0f * S;
+		DlgRound(F, PXr - Pw - 44.0f * S, Y - 15.0f * S, Pw + 44.0f * S, 30.0f * S, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.10f), 1.0f);
+		DlgIcon(F, PXr - Pw - 26.0f * S, Y, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
+		DlgTextMid(F, PXr - 10.0f * S, Y, 16.0f * S, ProfileName, ExoUI::ColText, true, 1.0f);
+	}
+
+	// Subtitle with the pause state
+	DlgTextMid(F, PX + 38.0f * S, PY + 128.0f * S, 17.0f * S, LocalizedKey(TEXT("ПАУЗА"), TEXT("PAUSED")), ExoUI::ColAccent, true);
+	DlgRect(F, PX + 36.0f * S, PY + 150.0f * S, PanelW - 72.0f * S, 1.0f, WhiteA(0.08f));
+
+	// Buttons
+	const float BtnX = PX + 36.0f * S;
+	const float BtnW = PanelW - 72.0f * S;
+	const float BtnH = 52.0f * S;
+	const float Gap = 10.0f * S;
+	const float StartY = PY + 170.0f * S;
+	struct FPauseBtn { const TCHAR* Icon; FString Label; bool bPrimary; };
+	const FPauseBtn Btns[5] = {
+		{ TEXT("play"), LocalizedKey(TEXT("Продолжить"), TEXT("Resume")), true },
+		{ TEXT("gear"), LocalizedKey(TEXT("Настройки"), TEXT("Settings")), false },
+		{ TEXT("user"), LocalizedKey(TEXT("Персонаж"), TEXT("Character")), false },
+		{ TEXT("save"), LocalizedKey(TEXT("Сохранить и выйти в меню"), TEXT("Save & quit to menu")), false },
+		{ TEXT("exit"), LocalizedKey(TEXT("Выход"), TEXT("Exit")), false },
+	};
+	for (int32 i = 0; i < 5; ++i)
+	{
+		const float Y = StartY + i * (BtnH + Gap);
+		const bool bHover = IsHover(BtnX, Y, BtnW, BtnH);
+		DrawMenuButton(F, BtnX, Y, BtnW, BtnH, Btns[i].Icon, Btns[i].Label, Btns[i].bPrimary, true, bHover, 19.0f * S);
+		AddHit(BtnX, Y, BtnW, BtnH, EHit::PauseBtn, i);
+	}
+
+	// World info line at the bottom of the panel
+	{
+		AExoWorldManager* Manager = U->GetWorldManager();
+		const FString SlotStr = Manager ? Manager->GetSaveSlot() : FString(TEXT("—"));
+		const FString Info = Manager
+			? FString::Printf(TEXT("%s: %s  ·  %s %u"), *LocalizedKey(TEXT("Мир"), TEXT("World")), *SlotStr, *LocalizedKey(TEXT("сид"), TEXT("seed")), Manager->GetWorldSeed())
+			: FString(TEXT("—"));
+		DlgTextMid(F, PX + 38.0f * S, PY + PanelH - 32.0f * S, 15.0f * S, ExoUI::Ellipsize(Info, 15.0f * S, false, PanelW - 76.0f * S), ExoUI::ColTextFaint);
+	}
+}
+
+// ============================================================================ factory
+
+namespace ExoUI
+{
+	TSharedRef<SWidget> CreateMainMenuWidget(UExoUISubsystem* UISubsystem)
+	{
+		return SNew(SExoMainMenu, UISubsystem);
+	}
+}

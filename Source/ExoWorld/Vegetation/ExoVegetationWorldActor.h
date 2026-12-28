@@ -6,6 +6,8 @@
 #include "ExoVegetationWorldActor.generated.h"
 
 class UHierarchicalInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UStaticMesh;
 
 struct FExoVegetationVisualStats
@@ -26,16 +28,32 @@ struct FExoVegetationVisualStats
 	}
 };
 
+/** One plant to batch-add into the HISM components (Stage 4: chunk visual builds use AddInstances batches). */
+struct FExoVegetationVisualItem
+{
+	uint64 PlantId = 0;
+	EVegetationSpecies Species = EVegetationSpecies::GrassMeadow;
+	uint8 Variant = 0;
+	/** Base transform at the terrain contact point (location / yaw+tilt rotation / spawn scale). */
+	FTransform Transform = FTransform::Identity;
+};
+
 /**
- * Single world actor owning all HISM components for trees, shrubs and grass (Stage 2).
+ * Single world actor owning all HISM components for shrubs and grass (Stage 4 Light Foliage).
  *
- * No actor is created per blade, leaf or plant. The actor reads Content/Vegetation/render_manifest.json
- * (written by the asset pipeline) and lazily creates one detailed and one low-detail HISM per
- * species/variant. Detailed components render up to a LOD switch distance, low-detail components
- * take over from there to the far cull distance, cross-fading with dithered LOD transitions.
+ * Stage 4 (Agent LF):
+ *  - Grass + shrub/small-plant species render the user-provided Light Foliage pack meshes
+ *    (/Game/Light_Foliage/Meshes) with the pack master material (M_Master_Foliage) through derived
+ *    material instances under /Game/Vegetation/LF (MI_LF_* near, MI_LF_*_Far for the far ring).
+ *  - Old trees are removed from this system (Agent ALDER owns the new Black Alder tree system):
+ *    AddTreeVisuals is a no-op and tree species have no Light Foliage mapping entries.
+ *  - Instance insertion is batched: AddGrassBatch / AddShrubBatch issue ONE HISM AddInstances call
+ *    per (species, variant, LOD) group per chunk instead of one AddInstance per plant (hitch fix).
+ *  - Near grass/shrub components use MIDs driven by UExoWindSubsystem (WindPower / WindSpeed
+ *    material parameters of the pack master); the far ring is static (no WPO, no SSS).
  *
- * The class owns a stable visual-handle table: Add*Visuals returns opaque uint64 handles which are
- * stored by the vegetation subsystem per chunk and removed with RemoveVisuals / RemoveAll.
+ * The class owns a stable visual-handle table: Add*Visuals / Add*Batch return opaque uint64 handles
+ * which are stored by the vegetation subsystem per chunk and removed with RemoveVisuals / RemoveAll.
  * Removal uses HISM swap-remove internally while patching moved-instance indices, so handles remain
  * valid until removed regardless of removal order.
  *
@@ -51,13 +69,23 @@ class EXOWORLD_API AExoVegetationWorldActor : public AActor
 public:
 	AExoVegetationWorldActor();
 
-	/** Loads render_manifest.json and prepares components. Returns number of species with a valid detailed mesh. */
+	/** Validates the Light Foliage mapping and prepares components. Returns number of species with a loadable mesh. */
 	int32 InitializeVisuals();
 
-	/** Adds detailed + low-LOD instances of a tree. Returns visual handles to later pass to RemoveVisuals. */
+	/** Old tree layer is disabled: kept as a compiling no-op for callers (Agent ALDER owns new trees). */
 	void AddTreeVisuals(uint64 PlantId, EVegetationSpecies Species, uint8 Variant, const FTransform& BaseTransform, TArray<uint64>& OutVisualHandles);
+	/** Adds detailed + low-LOD instances of one shrub. Appends visual handles (detailed then low) to OutVisualHandles. */
 	void AddShrubVisuals(uint64 PlantId, EVegetationSpecies Species, uint8 Variant, const FTransform& BaseTransform, TArray<uint64>& OutVisualHandles);
+	/** Adds detailed + low-LOD instances of one grass clump. Appends visual handles (detailed then low) to OutVisualHandles. */
 	void AddGrassVisuals(uint64 PlantId, EVegetationSpecies Species, uint8 Variant, const FTransform& BaseTransform, TArray<uint64>& OutVisualHandles);
+
+	/**
+	 * Stage 4 hitch fix: batch-add grass for a whole chunk. One AddInstances call per (species,
+	 * variant, LOD) group. OutDetailed/OutLow are aligned 1:1 with Items (0 = no visual for that item).
+	 */
+	void AddGrassBatch(const TArray<FExoVegetationVisualItem>& Items, TArray<uint64>& OutDetailed, TArray<uint64>& OutLow);
+	/** Batch-add shrubs for a whole chunk. OutHandlesPerItem[i] holds the handles of Items[i]. */
+	void AddShrubBatch(const TArray<FExoVegetationVisualItem>& Items, TArray<TArray<uint64>>& OutHandlesPerItem);
 
 	/** Removes one visual instance previously returned by Add*Visuals. */
 	void RemoveVisual(uint64 VisualHandle);
@@ -71,15 +99,15 @@ public:
 	double GetLastAddMilliseconds() const { return LastAddMs; }
 
 private:
-	/** Camera-distance thresholds (cm) of the two-tier visual LOD for trees, shrubs and grass. */
+	/** Camera-distance thresholds (cm) of the two-tier visual LOD for shrabs and grass (trees unused). */
 	struct FLodDistances
 	{
 		float TreeDetailedCm = 9500.0f;
 		float TreeFarCm = 22000.0f;
-		float ShrubDetailedCm = 5500.0f;
-		float ShrubFarCm = 14000.0f;
-		float GrassDetailedCm = 3200.0f;
-		float GrassFarCm = 9500.0f;
+		float ShrubDetailedCm = 4200.0f;
+		float ShrubFarCm = 11000.0f;
+		float GrassDetailedCm = 1900.0f;
+		float GrassFarCm = 5500.0f;
 	};
 
 	/**
@@ -90,9 +118,12 @@ private:
 	struct FVisualComponent
 	{
 		TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Component = nullptr;
-		EVegetationKind Kind = EVegetationKind::Tree;
+		EVegetationKind Kind = EVegetationKind::Grass;
 		uint8 bLow = 0;
+		bool bLightFoliage = false;
 		TArray<uint64> IndexToHandle;
+		/** Near-only wind MIDs created for this component (owned by ActiveMIDs as well). */
+		TArray<TObjectPtr<UMaterialInstanceDynamic>> WindMIDs;
 	};
 
 	/** Live visual handle. ComponentIndex/InstanceIndex are patched whenever HISM swap-removes. */
@@ -101,20 +132,24 @@ private:
 		int32 ComponentIndex = INDEX_NONE;
 		int32 InstanceIndex = INDEX_NONE;
 		uint64 PlantId = 0;
-		EVegetationKind Kind = EVegetationKind::Tree;
+		EVegetationKind Kind = EVegetationKind::Grass;
 		uint8 bLow = 0;
 	};
 
-	/** Shared body of AddTreeVisuals / AddShrubVisuals / AddGrassVisuals. Appends 0..2 handles to OutVisualHandles. */
+	/** Shared body of AddShrubVisuals / AddGrassVisuals. Appends 0..2 handles to OutVisualHandles. */
 	void AddVisualPair(EVegetationKind ExpectedKind, uint64 PlantId, EVegetationSpecies Species, uint8 Variant, const FTransform& BaseTransform, TArray<uint64>& OutVisualHandles);
 	/** Adds one instance (detailed or low) and returns its handle, or 0 when no valid mesh/component exists. */
 	uint64 AddInstanceInternal(uint64 PlantId, EVegetationSpecies Species, uint8 Variant, bool bLow, const FTransform& BaseTransform);
-	/** Finds or lazily creates the HISM component for (species, resolved manifest entry, lod). */
+	/** Batch body shared by AddGrassBatch / AddShrubBatch. */
+	void AddVisualBatch(EVegetationKind ExpectedKind, const TArray<FExoVegetationVisualItem>& Items, TArray<uint64>* OutDetailedOrNull, TArray<uint64>* OutLowOrNull, TArray<TArray<uint64>>* OutHandlesPerItemOrNull);
+	/** Finds or lazily creates the HISM component for (species, resolved mapping entry, lod). */
 	int32 EnsureComponent(EVegetationSpecies Species, uint8 Variant, bool bLow, float& OutGroundOffsetCm, float& OutScale);
-	/** Maps a requested variant to the canonical manifest entry index used by GetMeshEntry (clamped/fallback). */
+	/** Maps a requested variant to the canonical Light Foliage mapping entry index (INDEX_NONE = no mesh). */
 	int32 ResolveEntryIndex(EVegetationSpecies Species, uint8 Variant, bool bLow) const;
-	/** Quiet LoadObject with a negative cache for missing assets. */
+	/** Quiet LoadObject with a negative cache for missing meshes. */
 	UStaticMesh* LoadMeshCached(const FString& MeshPath);
+	/** Quiet LoadObject with a cache for derived / pack material instances. */
+	UMaterialInterface* LoadMaterialCached(const FString& MaterialPath);
 	/** Applies SetCullDistances for the component's category and lod from Lods. */
 	void ApplyCullDistances(FVisualComponent& Record) const;
 	/** Destroys every HISM component (full reset for InitializeVisuals). */
@@ -126,10 +161,18 @@ private:
 	TMap<uint32, int32> ComponentLookup;
 	/** VisualHandle -> live instance location. */
 	TMap<uint64, FHandleRecord> Handles;
-	/** (species, variant, lod) -> resolved manifest entry index (INDEX_NONE = no mesh). */
+	/** (species, variant, lod) -> resolved mapping entry index (INDEX_NONE = no mesh). */
 	mutable TMap<uint32, int32> ResolvedEntryCache;
 	/** Mesh paths that failed to load; stops repeated LoadObject attempts for the same missing asset. */
 	TSet<FString> FailedMeshPaths;
+	/** Material paths that failed to load. */
+	TSet<FString> FailedMaterialPaths;
+	/** Loaded materials (pack/derived), kept alive by this UPROPERTY. */
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> MaterialCache;
+	/** All wind MIDs created for near components (kept alive; registered with UExoWindSubsystem). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInstanceDynamic>> ActiveMIDs;
 	FLodDistances Lods;
 	/** Monotonic handle counter, never reset for the lifetime of the actor (stale handles stay invalid). */
 	uint64 NextHandle = 1;
@@ -137,8 +180,8 @@ private:
 	int32 NumSpeciesWithDetailedMesh = 0;
 	/** One-shot diagnostics latch for GetVisualStats when a HISM instance count disagrees with IndexToHandle. */
 	mutable bool bWarnedMirrorDesync = false;
-	/** One-shot log latch: WPO disabled on Frostscape-native (pack Pivot Painter 2.0 wind) components. */
-	bool bLoggedFrostscapeWindDisabled = false;
+	/** One-shot material log latch (derived / fallback per mesh family). */
+	TSet<FName> LoggedMaterialKinds;
 
 	/** Snapshot of the last GetVisualStats() call (kept for debugger inspection). */
 	mutable FExoVegetationVisualStats Stats;

@@ -67,7 +67,19 @@ namespace ExoVegGenDetail
 	 * cap rarely/never truncates a chunk and density scaling stays a strict subset (no order-
 	 * dependent cut-off when Params.GrassDensity is lowered).
 	 */
-	constexpr int32 MaxGrassPerChunk = 3800;
+	constexpr int32 MaxGrassPerChunk = 1600;
+
+	/**
+	 * Stage 4 (Agent LF) Light Foliage grass density: the pack clumps are 0.8-2.2 m wide (vs the old
+	 * 0.42-1.04 m procedural clumps), so acceptance is scaled down to 0.22 to keep the same fractional
+	 * ground coverage with ~4.5x fewer, much larger clumps. Applied inside ComputeGrassAccept so the
+	 * pre-roll, exact acceptance, density strict-subset semantics and the dig-refresh determinism are
+	 * unchanged (same IDs/fields, only thinner).
+	 */
+	constexpr float LightFoliageGrassDensityScale = 0.22f;
+
+	/** Stage 4: fraction of lush meadow tufts that become decorative SM_Flowers_01 (deterministic). */
+	constexpr float LightFoliageFlowerFraction = 0.065f;
 
 	/** Max acceptance clamp values (also keep counts inside the documented targets). */
 	constexpr float MaxTreeAccept = 0.62f;
@@ -133,11 +145,25 @@ namespace ExoVegGenDetail
 		bool bCheckNormalLineSupport;
 		/** Bisection steps of the top-surface search (bracket 50 cm: 10 -> 0.05 cm, 7 -> 0.4 cm). */
 		int32 BisectIters;
+		/** Stage 3.2 grass: slope-aware embedding Embed = EmbedCm + min(EmbedSlopeMaxCm, SlopeTan * EmbedSlopeRadiusCm). */
+		float EmbedSlopeRadiusCm;
+		float EmbedSlopeMaxCm;
+		/** Stage 3.2 grass: clump footprint support (0 radius disables): 4 diagonal corners on the tilted base plane. */
+		float FootprintRadiusCm;
+		float FootprintAirMarginCm;
+		float FootprintRiseMaxCm;
 	};
 
-	constexpr FLayerProfile TreeProfile = { 0.75f, 5.0f, 1.5f, 90.0f, 55.0f, 12.0f, 60.0f, 6.0f, 50.0f, 55.0f, true, 10 };
-	constexpr FLayerProfile ShrubProfile = { 1.00f, 4.0f, 1.5f, 45.0f, 50.0f, 12.0f, 55.0f, 6.0f, 45.0f, 50.0f, false, 10 };
-	constexpr FLayerProfile GrassProfile = { 0.85f, 3.0f, 1.5f, 15.0f, 30.0f, 4.0f, 25.0f, 1.0f, 0.0f, 0.0f, false, 7 };
+	constexpr FLayerProfile TreeProfile = { 0.75f, 5.0f, 1.5f, 90.0f, 55.0f, 12.0f, 60.0f, 6.0f, 50.0f, 55.0f, true, 10, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	constexpr FLayerProfile ShrubProfile = { 1.00f, 4.0f, 1.5f, 45.0f, 50.0f, 12.0f, 55.0f, 6.0f, 45.0f, 50.0f, false, 10, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	/**
+	 * Grass (Stage 3.2 surface-hugging tufts): max slope tan 0.80, base embedded 4 cm + slopeTan*30
+	 * (capped 16 cm extra, i.e. up to 20 cm on steep banks), support probe 22 cm deep, and a clump
+	 * footprint check at 55 cm radius (Stage 4 Light Foliage clumps are 0.8-1.6 m wide, half-footprint
+	 * up to ~0.78 m at spawn scale): the 4 diagonal corners of the tilted base plane must be within
+	 * 3 cm of (or below) the ground, and the ground may not rise more than 24 cm through the footprint.
+	 */
+	constexpr FLayerProfile GrassProfile = { 0.80f, 4.0f, 1.5f, 22.0f, 30.0f, 4.0f, 25.0f, 1.0f, 0.0f, 0.0f, false, 7, 30.0f, 16.0f, 55.0f, 3.0f, 24.0f };
 
 	// ------------------------------------------------------------------ small math helpers
 
@@ -510,7 +536,7 @@ namespace ExoVegGenDetail
 	{
 		const float Density = FMath::Clamp(Ctx.Params.GrassDensity, 0.0f, 1.0f);
 		const float Accept = GrassBiomeFactor(BE, bSandy) * TurfGrassResponse(Turf.Green, Turf.Dry)
-			* TurfClumpFactor(Turf.Clump, NZ) * Density;
+			* TurfClumpFactor(Turf.Clump, NZ) * Density * LightFoliageGrassDensityScale;
 		return FMath::Clamp(Accept, 0.0f, MaxGrassAccept);
 	}
 
@@ -943,6 +969,11 @@ namespace ExoVegGenDetail
 			return false;
 		}
 
+		// Stage 3.2: slope-aware embed. On a slope the clump is tilted to the surface normal, so the
+		// base plane stays parallel to the ground; the extra embed (up to EmbedSlopeMaxCm) sinks the
+		// wide clump footprint into the bank so no corner can hover over downhill ground.
+		const float Embed = P.EmbedCm + FMath::Min(P.EmbedSlopeMaxCm, SlopeTan * P.EmbedSlopeRadiusCm);
+
 		// Keep the embedded base inside the owning chunk's horizontal bounds (it only drifts by a
 		// few cm along the normal; the ownership decision itself was made on the anchor XY).
 		const double MinX = Ctx.OriginXd + 0.25;
@@ -954,7 +985,7 @@ namespace ExoVegGenDetail
 		const double MinZ = Ctx.OriginZd + 0.01;
 
 		const FVector P0(static_cast<double>(AnchorX), static_cast<double>(AnchorY), static_cast<double>(SurfZ));
-		FVector B = P0 - N * static_cast<double>(P.EmbedCm);
+		FVector B = P0 - N * static_cast<double>(Embed);
 		B.X = FMath::Clamp(B.X, MinX, MaxX);
 		B.Y = FMath::Clamp(B.Y, MinY, MaxY);
 		B.Z = FMath::Max(B.Z, MinZ);
@@ -965,7 +996,7 @@ namespace ExoVegGenDetail
 			const float SB = Ctx.SdfAt(B);
 			const float S5 = Ctx.SdfAt(B + FVector(0.0, 0.0, 5.0));
 			const float S15 = Ctx.SdfAt(B + FVector(0.0, 0.0, 15.0));
-			if (SB > 1.0f || SB < -(P.EmbedCm + 12.0f))
+			if (SB > 1.0f || SB < -(Embed + 12.0f))
 			{
 				break; // would float in air or is pushed too deep into rock
 			}
@@ -1005,6 +1036,44 @@ namespace ExoVegGenDetail
 		if (!bOk)
 		{
 			return false;
+		}
+
+		// Stage 3.2 footprint support (grass, and any profile with FootprintRadiusCm > 0): the wide
+		// clump footprint must rest on ground. The 4 diagonal corners of the tilted base plane
+		// (perpendicular to the surface normal through B) are probed in the same trilinear SDF:
+		//  - if the ground drops away under a corner the SDF at that plane point becomes air
+		//    (positive > FootprintAirMarginCm) -> the clump would hover over the edge / air -> reject;
+		//  - if the ground rises steeply through the footprint the SDF becomes very negative
+		//    (below -(Embed + FootprintRiseMaxCm)) -> clump buried in a bank / wall -> reject.
+		if (P.FootprintRadiusCm > 0.0f)
+		{
+			const float PlaneFx = static_cast<float>(N.X / N.Z);
+			const float PlaneFy = static_cast<float>(N.Y / N.Z);
+			const float Diag = P.FootprintRadiusCm * 0.70710678f;
+			const float Bx = static_cast<float>(B.X);
+			const float By = static_cast<float>(B.Y);
+			const float Bz = static_cast<float>(B.Z);
+			const float MinCx = Ctx.OriginX + 5.0f;
+			const float MaxCx = Ctx.OriginX + Ctx.ChunkCm - 5.0f;
+			const float MinCy = Ctx.OriginY + 5.0f;
+			const float MaxCy = Ctx.OriginY + Ctx.ChunkCm - 5.0f;
+			for (int32 Corner = 0; Corner < 4; ++Corner)
+			{
+				const float Sx = (Corner == 0 || Corner == 3) ? 1.0f : -1.0f;
+				const float Sy = (Corner == 0 || Corner == 1) ? 1.0f : -1.0f;
+				const float Cx = FMath::Clamp(AnchorX + Sx * Diag, MinCx, MaxCx);
+				const float Cy = FMath::Clamp(AnchorY + Sy * Diag, MinCy, MaxCy);
+				const float ZPlane = Bz - PlaneFx * (Cx - Bx) - PlaneFy * (Cy - By);
+				const float Sc = Ctx.SdfAt(Cx, Cy, ZPlane);
+				if (Sc > P.FootprintAirMarginCm)
+				{
+					return false; // gap under the clump corner (bank / cliff edge / overhang)
+				}
+				if (Sc < -(Embed + P.FootprintRiseMaxCm))
+				{
+					return false; // ground wall rises through the clump footprint
+				}
+			}
 		}
 
 		Out.Pos = B;
@@ -1151,6 +1220,11 @@ namespace ExoVegGenDetail
 
 	void GenerateTrees(const FVegContext& Ctx, FExoVegetationChunkData& Out, int32* BiomeCounts, int32& OutBiomeTotal)
 	{
+		// Stage 4 (Agent LF): the old tree layer is disabled. All old trees (Frostscape hemlock,
+		// procedural birch/oak/beech/conifer) are removed from the old vegetation system; Agent ALDER
+		// owns the new Black Alder tree system under Source/ExoWorld/Trees (its own generator/actors).
+		// Kept as an empty hook so tree-related call sites / signatures keep compiling.
+#if 0 // Stage 4: old tree generation disabled (Agent ALDER owns the new Trees/ system)
 		const float Density = FMath::Clamp(Ctx.Params.TreeDensity, 0.0f, 1.0f);
 		const int32 Ix0 = FMath::FloorToInt32(Ctx.OriginXd / static_cast<double>(TreeCellCm)) - 1;
 		const int32 Iy0 = FMath::FloorToInt32(Ctx.OriginYd / static_cast<double>(TreeCellCm)) - 1;
@@ -1268,6 +1342,8 @@ namespace ExoVegGenDetail
 				Out.Trees.Add(Spawn);
 			}
 		}
+	}
+#endif // Stage 4: old tree generation disabled
 	}
 
 	// ------------------------------------------------------------------ shrubs
@@ -1388,10 +1464,130 @@ namespace ExoVegGenDetail
 
 	// ------------------------------------------------------------------ grass
 
-	void GenerateGrass(const FVegContext& Ctx, FExoVegetationChunkData& Out)
+	/** Jittered world anchor of one 50 cm grass grid cell (pure function of seed + cell). */
+	FORCEINLINE void GrassAnchorForCell(uint32 Seed, int32 Cx, int32 Cy, double& OutXd, double& OutYd)
+	{
+		const uint32 HAnchor = HashCell(Seed, SaltGrassAnchor, Cx, Cy);
+		const float Jx = 0.12f + 0.76f * HashToUnit01(SubHash(HAnchor, 0x51u));
+		const float Jy = 0.12f + 0.76f * HashToUnit01(SubHash(HAnchor, 0x52u));
+		OutXd = (static_cast<double>(Cx) + static_cast<double>(Jx)) * static_cast<double>(GrassCellCm);
+		OutYd = (static_cast<double>(Cy) + static_cast<double>(Jy)) * static_cast<double>(GrassCellCm);
+	}
+
+	/**
+	 * Evaluates one 50 cm grass candidate cell against the context's terrain (SDF grid + materials)
+	 * and climate cache. Pure deterministic function of (Ctx, Cx, Cy): returns true and fills
+	 * OutSpawn when the cell carries a tuft. Shared by the full-chunk pass (GenerateGrass) and the
+	 * terrain-edit refresh (GenerateGrassCellsForChunk), so a regenerated cell produces the identical
+	 * plant (ID, position, species, look) for the same terrain.
+	 */
+	bool EvaluateGrassCell(const FVegContext& Ctx, int32 Cx, int32 Cy, FExoGrassSpawn& OutSpawn)
 	{
 		const float Density = FMath::Clamp(Ctx.Params.GrassDensity, 0.0f, 1.0f);
 		if (Density <= 0.0f)
+		{
+			return false;
+		}
+		double AXd = 0.0, AYd = 0.0;
+		GrassAnchorForCell(Ctx.Seed, Cx, Cy, AXd, AYd);
+		if (!Ctx.OwnsXY(AXd, AYd))
+		{
+			return false;
+		}
+		const float AX = static_cast<float>(AXd);
+		const float AY = static_cast<float>(AYd);
+
+		const FExoSurfaceSample S = SampleClimate(Ctx.Climate, AX, AY);
+		const FCellNoise NZ = SampleCellNoise(Ctx.Seed, AX, AY);
+		const FBiomeEval BE = EvalBiome(S, NZ.Forest, NZ.Edge);
+
+		// 1. Cheap pre-roll: flat soil at climate height is an upper bound of the exact green turf
+		//    (slope, altitude fade and sand can only lower Green). Most bare-dirt cells are rejected
+		//    here before paying for the SDF surface resolve.
+		const ExoTurf::FSample PreTurf = SampleTurfPre(Ctx, S, AX, AY);
+		const float PreAccept = ComputeGrassAccept(Ctx, BE, NZ, PreTurf, false);
+		if (!(PreAccept > 0.0f))
+		{
+			return false;
+		}
+		const float Roll = HashToUnit01(HashCell(Ctx.Seed, SaltGrassRoll, Cx, Cy));
+		if (!(Roll < PreAccept))
+		{
+			return false;
+		}
+
+		// 2. Exact surface: SDF top crossing, normal/slope, surface-hugging embed + footprint support,
+		//    top material, then the same turf model evaluated on the real surface.
+		FResolvedSurface RS;
+		if (!ResolveSurface(Ctx, AX, AY, GrassProfile, RS))
+		{
+			return false;
+		}
+
+		const uint8 Mat = GetTopMaterial(Ctx, static_cast<float>(RS.Pos.X), static_cast<float>(RS.Pos.Y), RS.SurfZ);
+		const bool bSandy = Mat == static_cast<uint8>(EExoMaterial::Sand);
+		if (!bSandy && Mat != static_cast<uint8>(EExoMaterial::Soil))
+		{
+			return false; // no grass on stone, rock, ore or air
+		}
+		const ExoTurf::FSample Turf = SampleTurfExact(Ctx, static_cast<float>(RS.Pos.X), static_cast<float>(RS.Pos.Y), RS, Mat);
+
+		// 3. Stage 3.2: thin grass on steep slopes (wide clump footprints would overhang / erode):
+		//    slope tan 0.45 -> 1.0, 0.70 -> 0.44, 0.80 -> 0.30. Exact <= Pre is preserved (factor <= 1).
+		const float SlopeThin = 1.0f - 0.70f * SmoothStepF(0.45f, 0.80f, RS.SlopeTan);
+		const float ExactAccept = FMath::Min(ComputeGrassAccept(Ctx, BE, NZ, Turf, bSandy) * SlopeThin, PreAccept);
+		if (!(Roll < ExactAccept))
+		{
+			return false;
+		}
+
+		const float SpeciesRoll = HashToUnit01(HashCell(Ctx.Seed, SaltGrassSpecies, Cx, Cy));
+		const EVegetationSpecies Species = SelectGrassSpecies(BE, S, NZ, Turf, bSandy, SpeciesRoll);
+		const FExoSpeciesDef& Def = FExoVegetationSpeciesRegistry::Get(Species);
+		const uint32 HLook = HashCell(Ctx.Seed, SaltGrassLook, Cx, Cy);
+		const float RandColor = HashToUnit01(SubHash(HLook, 1u));
+		const float RandScale = HashToUnit01(SubHash(HLook, 2u));
+		const float Yaw = 360.0f * HashToUnit01(SubHash(HLook, 3u));
+		uint8 Variant = static_cast<uint8>(SubHash(HLook, 4u) % static_cast<uint32>(FMath::Max(1, Def.VariantCount)));
+		// Stage 4 (Agent LF): sparse decorative flowers (SM_Flowers_01) as a cheap variant of lush
+		// meadow grass: deterministic hash in the look stream (independent of density), species stays
+		// GrassMeadow so species mix / biome logic is unchanged; variant 4 maps to the flower mesh.
+		if (Species == EVegetationSpecies::GrassMeadow && !bSandy && Turf.Green >= 0.55f && Turf.Dry <= 0.35f
+			&& HashToUnit01(SubHash(HLook, 5u)) < LightFoliageFlowerFraction)
+		{
+			Variant = 4;
+		}
+
+		// Per-plant look: thick clumps / lush spots are taller and fuller, gaps thin. Stage 4 Light
+		// Foliage clumps are already 0.8-2.2 m wide, so the spawn scale range is tightened to
+		// 0.72..1.20 (was 0.80..1.45 for the old small procedural clumps). The colour variation
+		// leans straw in dry patches and towards deep green in lush clumps.
+		const float ClumpNorm = Clamp01((Turf.Clump - 0.15f) / 0.70f);
+		const float Lush01 = SmoothStepF(0.35f, 0.90f, Turf.Green) * (1.0f - 0.60f * Clamp01(Turf.Dry));
+		const float FineClump = SmoothStepF(0.30f, 0.80f, NZ.Fine);
+		const float Scale = FMath::Clamp(0.70f + 0.20f * ClumpNorm + 0.20f * RandScale + 0.14f * Lush01 + 0.08f * FineClump, 0.72f, 1.20f);
+		const float ColorVariation = Clamp01(0.12f + 0.34f * ClumpNorm + 0.36f * Clamp01(Turf.Dry) + 0.26f * RandColor + 0.10f * NZ.Fine);
+
+		OutSpawn = FExoGrassSpawn();
+		OutSpawn.Species = Species;
+		OutSpawn.Variant = Variant;
+		OutSpawn.PosCm = RS.Pos;
+		OutSpawn.SurfaceNormal = RS.Normal; // Stage 3.2: HISM instance is tilted to the terrain surface
+		OutSpawn.CellX = Cx;
+		OutSpawn.CellY = Cy;
+		OutSpawn.YawDegrees = Yaw;
+		OutSpawn.Scale = Scale;
+		OutSpawn.ColorVariation = ColorVariation;
+		OutSpawn.ChunkCoord = Ctx.Coord;
+		const int32 CellZ = FMath::FloorToInt(static_cast<float>(RS.Pos.Z) / GrassCellCm);
+		OutSpawn.Id = ExoVegetationId::MakeId(Ctx.Seed, Ctx.Coord, static_cast<uint8>(EVegetationKind::Grass),
+			IdCellCoord(Cx), IdCellCoord(Cy), CellZ, static_cast<uint8>(Species), Variant);
+		return true;
+	}
+
+	void GenerateGrass(const FVegContext& Ctx, FExoVegetationChunkData& Out)
+	{
+		if (FMath::Clamp(Ctx.Params.GrassDensity, 0.0f, 1.0f) <= 0.0f)
 		{
 			return;
 		}
@@ -1400,97 +1596,133 @@ namespace ExoVegGenDetail
 		const int32 Ix1 = FMath::FloorToInt32((Ctx.OriginXd + Ctx.ChunkSize) / static_cast<double>(GrassCellCm)) + 1;
 		const int32 Iy1 = FMath::FloorToInt32((Ctx.OriginYd + Ctx.ChunkSize) / static_cast<double>(GrassCellCm)) + 1;
 
+		FExoGrassSpawn Spawn;
 		for (int32 Cy = Iy0; Cy <= Iy1; ++Cy)
 		{
 			for (int32 Cx = Ix0; Cx <= Ix1; ++Cx)
 			{
-				const uint32 HAnchor = HashCell(Ctx.Seed, SaltGrassAnchor, Cx, Cy);
-				const float Jx = 0.12f + 0.76f * HashToUnit01(SubHash(HAnchor, 0x51u));
-				const float Jy = 0.12f + 0.76f * HashToUnit01(SubHash(HAnchor, 0x52u));
-				const double AXd = (static_cast<double>(Cx) + static_cast<double>(Jx)) * static_cast<double>(GrassCellCm);
-				const double AYd = (static_cast<double>(Cy) + static_cast<double>(Jy)) * static_cast<double>(GrassCellCm);
-				if (!Ctx.OwnsXY(AXd, AYd))
+				if (!EvaluateGrassCell(Ctx, Cx, Cy, Spawn))
 				{
 					continue;
 				}
-				const float AX = static_cast<float>(AXd);
-				const float AY = static_cast<float>(AYd);
-
-				const FExoSurfaceSample S = SampleClimate(Ctx.Climate, AX, AY);
-				const FCellNoise NZ = SampleCellNoise(Ctx.Seed, AX, AY);
-				const FBiomeEval BE = EvalBiome(S, NZ.Forest, NZ.Edge);
-
-				// 1. Cheap pre-roll: flat soil at climate height is an upper bound of the exact green
-				//    turf (slope, altitude fade and sand can only lower Green). Most bare-dirt cells
-				//    are rejected here before paying for the SDF surface resolve.
-				const ExoTurf::FSample PreTurf = SampleTurfPre(Ctx, S, AX, AY);
-				const float PreAccept = ComputeGrassAccept(Ctx, BE, NZ, PreTurf, false);
-				if (!(PreAccept > 0.0f))
-				{
-					continue;
-				}
-				const float Roll = HashToUnit01(HashCell(Ctx.Seed, SaltGrassRoll, Cx, Cy));
-				if (!(Roll < PreAccept))
-				{
-					continue;
-				}
-
-				// 2. Exact surface: SDF top crossing, normal/slope, top material, then the same turf
-				//    model evaluated on the real surface. Exact <= Pre is enforced by min().
-				FResolvedSurface RS;
-				if (!ResolveSurface(Ctx, AX, AY, GrassProfile, RS))
-				{
-					continue;
-				}
-
-				const uint8 Mat = GetTopMaterial(Ctx, static_cast<float>(RS.Pos.X), static_cast<float>(RS.Pos.Y), RS.SurfZ);
-				const bool bSandy = Mat == static_cast<uint8>(EExoMaterial::Sand);
-				if (!bSandy && Mat != static_cast<uint8>(EExoMaterial::Soil))
-				{
-					continue; // no grass on stone, rock, ore or air
-				}
-				const ExoTurf::FSample Turf = SampleTurfExact(Ctx, static_cast<float>(RS.Pos.X), static_cast<float>(RS.Pos.Y), RS, Mat);
-				const float ExactAccept = FMath::Min(ComputeGrassAccept(Ctx, BE, NZ, Turf, bSandy), PreAccept);
-				if (!(Roll < ExactAccept))
-				{
-					continue;
-				}
-
-				const float SpeciesRoll = HashToUnit01(HashCell(Ctx.Seed, SaltGrassSpecies, Cx, Cy));
-				const EVegetationSpecies Species = SelectGrassSpecies(BE, S, NZ, Turf, bSandy, SpeciesRoll);
-				const FExoSpeciesDef& Def = FExoVegetationSpeciesRegistry::Get(Species);
-				const uint32 HLook = HashCell(Ctx.Seed, SaltGrassLook, Cx, Cy);
-				const float RandColor = HashToUnit01(SubHash(HLook, 1u));
-				const float RandScale = HashToUnit01(SubHash(HLook, 2u));
-				const float Yaw = 360.0f * HashToUnit01(SubHash(HLook, 3u));
-				const uint8 Variant = static_cast<uint8>(SubHash(HLook, 4u) % static_cast<uint32>(FMath::Max(1, Def.VariantCount)));
-
-				// Per-plant look: thick clumps / lush spots are taller and fuller, gaps thin; Stage 3.1
-				// widens the range to 0.80..1.45 so procedural clumps cover more ground. The colour
-				// variation leans straw in dry patches and towards deep green in lush clumps, with a
-				// per-plant random term so neighbouring tufts differ.
-				const float ClumpNorm = Clamp01((Turf.Clump - 0.15f) / 0.70f);
-				const float Lush01 = SmoothStepF(0.35f, 0.90f, Turf.Green) * (1.0f - 0.60f * Clamp01(Turf.Dry));
-				const float FineClump = SmoothStepF(0.30f, 0.80f, NZ.Fine);
-				const float Scale = FMath::Clamp(0.82f + 0.24f * ClumpNorm + 0.24f * RandScale + 0.16f * Lush01 + 0.10f * FineClump, 0.80f, 1.45f);
-				const float ColorVariation = Clamp01(0.12f + 0.34f * ClumpNorm + 0.36f * Clamp01(Turf.Dry) + 0.26f * RandColor + 0.10f * NZ.Fine);
-
-				FExoGrassSpawn Spawn;
-				Spawn.Species = Species;
-				Spawn.Variant = Variant;
-				Spawn.PosCm = RS.Pos;
-				Spawn.YawDegrees = Yaw;
-				Spawn.Scale = Scale;
-				Spawn.ColorVariation = ColorVariation;
-				Spawn.ChunkCoord = Ctx.Coord;
-				const int32 CellZ = FMath::FloorToInt(static_cast<float>(RS.Pos.Z) / GrassCellCm);
-				Spawn.Id = ExoVegetationId::MakeId(Ctx.Seed, Ctx.Coord, static_cast<uint8>(EVegetationKind::Grass),
-					IdCellCoord(Cx), IdCellCoord(Cy), CellZ, static_cast<uint8>(Species), Variant);
 				Out.Grass.Add(Spawn);
 				if (Out.Grass.Num() >= MaxGrassPerChunk)
 				{
 					return;
 				}
+			}
+		}
+	}
+
+	/** Regenerates grass for cells whose jittered anchor lies inside WorldBox (terrain-edit refresh). */
+	void GenerateGrassCellsInBox(const FVegContext& Ctx, const FBox2D& WorldBox, TArray<FExoGrassSpawn>& Out)
+	{
+		if (FMath::Clamp(Ctx.Params.GrassDensity, 0.0f, 1.0f) <= 0.0f)
+		{
+			return;
+		}
+		const int32 Ix0 = FMath::FloorToInt32(static_cast<float>(WorldBox.Min.X) / GrassCellCm) - 1;
+		const int32 Ix1 = FMath::FloorToInt32(static_cast<float>(WorldBox.Max.X) / GrassCellCm) + 1;
+		const int32 Iy0 = FMath::FloorToInt32(static_cast<float>(WorldBox.Min.Y) / GrassCellCm) - 1;
+		const int32 Iy1 = FMath::FloorToInt32(static_cast<float>(WorldBox.Max.Y) / GrassCellCm) + 1;
+		FExoGrassSpawn Spawn;
+		for (int32 Cy = Iy0; Cy <= Iy1; ++Cy)
+		{
+			for (int32 Cx = Ix0; Cx <= Ix1; ++Cx)
+			{
+				double AXd = 0.0, AYd = 0.0;
+				GrassAnchorForCell(Ctx.Seed, Cx, Cy, AXd, AYd);
+				if (AXd < static_cast<double>(WorldBox.Min.X) || AXd > static_cast<double>(WorldBox.Max.X)
+					|| AYd < static_cast<double>(WorldBox.Min.Y) || AYd > static_cast<double>(WorldBox.Max.Y))
+				{
+					continue;
+				}
+				if (EvaluateGrassCell(Ctx, Cx, Cy, Spawn))
+				{
+					Out.Add(Spawn);
+				}
+			}
+		}
+	}
+
+	/** Fills a vegetation context for one chunk layer (shared by GenerateChunk and the edit refresh). */
+	void InitVegContext(FVegContext& Ctx, const FIntVector& Coord, const FExoChunkData& Terrain, const FExoWorldGenerator& WorldGenerator, const FExoVegetationGenParams& Params)
+	{
+		Ctx.Terrain = &Terrain;
+		Ctx.World = &WorldGenerator;
+		Ctx.Params = Params;
+		Ctx.Seed = Params.Seed;
+		Ctx.Coord = Coord;
+		Ctx.Cells = Terrain.Cells;
+		Ctx.Dim = Terrain.Dim();
+		Ctx.Voxel = Terrain.VoxelSizeCm;
+		Ctx.ChunkCm = static_cast<float>(Terrain.Cells) * Terrain.VoxelSizeCm;
+		Ctx.ChunkSize = static_cast<double>(Terrain.Cells) * static_cast<double>(Terrain.VoxelSizeCm);
+		const FVector Origin = Terrain.GetOriginCm();
+		Ctx.OriginXd = Origin.X;
+		Ctx.OriginYd = Origin.Y;
+		Ctx.OriginZd = Origin.Z;
+		Ctx.OriginX = static_cast<float>(Origin.X);
+		Ctx.OriginY = static_cast<float>(Origin.Y);
+		Ctx.OriginZ = static_cast<float>(Origin.Z);
+		Ctx.Sdf = Terrain.Sdf.GetData();
+		Ctx.Mat = Terrain.Material.GetData();
+	}
+
+	/** Topmost solid sample per column; returns false when this chunk layer has no air/solid surface crossing. */
+	bool BuildColumnTop(FVegContext& Ctx)
+	{
+		const int32 Dim = Ctx.Dim;
+		Ctx.ColTop.SetNumUninitialized(Dim * Dim);
+		bool bHasSurfaceCrossing = false;
+		for (int32 Ix = 0; Ix < Dim; ++Ix)
+		{
+			for (int32 Iy = 0; Iy < Dim; ++Iy)
+			{
+				const int16* Col = Ctx.Sdf + (Ix * Dim + Iy) * Dim;
+				int32 Top = -1;
+				for (int32 Iz = Dim - 1; Iz >= 0; --Iz)
+				{
+					if (Col[Iz] < 0)
+					{
+						Top = Iz;
+						break;
+					}
+				}
+				Ctx.ColTop[Ix * Dim + Iy] = static_cast<int16>(Top);
+				// A crossing belongs to this chunk layer when the topmost solid sample is a real /
+				// ghost sample with an air sample above it inside this grid (indices 1..Dim-2).
+				if (Top >= 1 && Top <= Dim - 2)
+				{
+					bHasSurfaceCrossing = true;
+				}
+			}
+		}
+		return bHasSurfaceCrossing;
+	}
+
+	/** World-aligned climate cache covering [MinX..MaxX] x [MinY..MaxY] expanded by MarginCm. */
+	void BuildClimateGrid(FVegContext& Ctx, double MinX, double MinY, double MaxX, double MaxY, double MarginCm)
+	{
+		FClimateGrid& G = Ctx.Climate;
+		G.Step = ClimateStepCm;
+		const double StepD = static_cast<double>(ClimateStepCm);
+		const int32 NX0 = FMath::FloorToInt32((MinX - MarginCm) / StepD);
+		const int32 NY0 = FMath::FloorToInt32((MinY - MarginCm) / StepD);
+		const int32 NX1 = FMath::FloorToInt32((MaxX + MarginCm) / StepD) + 1;
+		const int32 NY1 = FMath::FloorToInt32((MaxY + MarginCm) / StepD) + 1;
+		G.NodeX0 = NX0;
+		G.NodeY0 = NY0;
+		G.NX = NX1 - NX0 + 1;
+		G.NY = NY1 - NY0 + 1;
+		G.Samples.SetNumUninitialized(G.NX * G.NY);
+		for (int32 Ix = 0; Ix < G.NX; ++Ix)
+		{
+			const float Wx = static_cast<float>(static_cast<double>(NX0 + Ix) * StepD);
+			for (int32 Iy = 0; Iy < G.NY; ++Iy)
+			{
+				const float Wy = static_cast<float>(static_cast<double>(NY0 + Iy) * StepD);
+				G.Samples[Ix * G.NY + Iy] = Ctx.World->SampleSurface(Wx, Wy);
 			}
 		}
 	}
@@ -1503,6 +1735,36 @@ namespace ExoVegGenDetail
 EVegetationBiome FExoVegetationGenerator::ClassifyBiome(const FExoSurfaceSample& Surface, float ForestNoise, float EdgeNoise)
 {
 	return ExoVegGenDetail::EvalBiome(Surface, ForestNoise, EdgeNoise).Biome;
+}
+
+void FExoVegetationGenerator::GetGrassCellAnchor(uint32 Seed, int32 CellX, int32 CellY, double& OutX, double& OutY)
+{
+	ExoVegGenDetail::GrassAnchorForCell(Seed, CellX, CellY, OutX, OutY);
+}
+
+void FExoVegetationGenerator::GenerateGrassCellsForChunk(const FIntVector& Coord, const FExoChunkData& Terrain, const FExoWorldGenerator& WorldGenerator, const FExoVegetationGenParams& Params, const FBox2D& WorldXYBox, TArray<FExoGrassSpawn>& Out)
+{
+	using namespace ExoVegGenDetail;
+	Out.Reset();
+	if (!Terrain.IsAllocated() || Terrain.Cells <= 0 || !(Terrain.VoxelSizeCm > 0.0f) || FMath::Clamp(Params.GrassDensity, 0.0f, 1.0f) <= 0.0f)
+	{
+		return;
+	}
+	const FVector Origin = Terrain.GetOriginCm();
+	const double Margin = static_cast<double>(Terrain.Cells) * static_cast<double>(Terrain.VoxelSizeCm) - 1.0;
+	if (WorldXYBox.Max.X < Origin.X || WorldXYBox.Min.X > Origin.X + Margin || WorldXYBox.Max.Y < Origin.Y || WorldXYBox.Min.Y > Origin.Y + Margin)
+	{
+		return; // box does not overlap this chunk column
+	}
+	FVegContext Ctx;
+	InitVegContext(Ctx, Coord, Terrain, WorldGenerator, Params);
+	if (!BuildColumnTop(Ctx))
+	{
+		return;
+	}
+	// The climate cache only needs to bracket the requested box (+ one 4 m lattice step).
+	BuildClimateGrid(Ctx, static_cast<double>(WorldXYBox.Min.X), static_cast<double>(WorldXYBox.Min.Y), static_cast<double>(WorldXYBox.Max.X), static_cast<double>(WorldXYBox.Max.Y), 400.0);
+	GenerateGrassCellsInBox(Ctx, WorldXYBox, Out);
 }
 
 void FExoVegetationGenerator::GenerateChunk(const FIntVector& Coord, const FExoChunkData& Terrain, const FExoWorldGenerator& WorldGenerator, const FExoVegetationGenParams& Params, FExoVegetationChunkData& Out)
@@ -1521,113 +1783,30 @@ void FExoVegetationGenerator::GenerateChunk(const FIntVector& Coord, const FExoC
 	}
 
 	FVegContext Ctx;
-	Ctx.Terrain = &Terrain;
-	Ctx.World = &WorldGenerator;
-	Ctx.Params = Params;
-	Ctx.Seed = Params.Seed;
-	Ctx.Coord = Coord;
-	Ctx.Cells = Terrain.Cells;
-	Ctx.Dim = Terrain.Dim();
-	Ctx.Voxel = Terrain.VoxelSizeCm;
-	Ctx.ChunkCm = static_cast<float>(Terrain.Cells) * Terrain.VoxelSizeCm;
-	Ctx.ChunkSize = static_cast<double>(Terrain.Cells) * static_cast<double>(Terrain.VoxelSizeCm);
-	const FVector Origin = Terrain.GetOriginCm();
-	Ctx.OriginXd = Origin.X;
-	Ctx.OriginYd = Origin.Y;
-	Ctx.OriginZd = Origin.Z;
-	Ctx.OriginX = static_cast<float>(Origin.X);
-	Ctx.OriginY = static_cast<float>(Origin.Y);
-	Ctx.OriginZ = static_cast<float>(Origin.Z);
-	Ctx.Sdf = Terrain.Sdf.GetData();
-	Ctx.Mat = Terrain.Material.GetData();
+	InitVegContext(Ctx, Coord, Terrain, WorldGenerator, Params);
 
 	// 1. Column top scan (also the fast reject for all-air / all-solid / sub-surface chunks).
-	const int32 Dim = Ctx.Dim;
-	Ctx.ColTop.SetNumUninitialized(Dim * Dim);
-	bool bHasSurfaceCrossing = false;
-	for (int32 Ix = 0; Ix < Dim; ++Ix)
-	{
-		for (int32 Iy = 0; Iy < Dim; ++Iy)
-		{
-			const int16* Col = Ctx.Sdf + (Ix * Dim + Iy) * Dim;
-			int32 Top = -1;
-			for (int32 Iz = Dim - 1; Iz >= 0; --Iz)
-			{
-				if (Col[Iz] < 0)
-				{
-					Top = Iz;
-					break;
-				}
-			}
-			Ctx.ColTop[Ix * Dim + Iy] = static_cast<int16>(Top);
-			// A crossing belongs to this chunk layer when the topmost solid sample is a real /
-			// ghost sample with an air sample above it inside this grid (indices 1..Dim-2).
-			if (Top >= 1 && Top <= Dim - 2)
-			{
-				bHasSurfaceCrossing = true;
-			}
-		}
-	}
-	if (!bHasSurfaceCrossing)
+	if (!BuildColumnTop(Ctx))
 	{
 		Out.GenerationMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
 		return;
 	}
 
 	// 2. World-aligned climate cache: one SampleSurface() per node, bilinearly interpolated later.
-	{
-		FClimateGrid& G = Ctx.Climate;
-		G.Step = ClimateStepCm;
-		const double StepD = static_cast<double>(ClimateStepCm);
-		const int32 NX0 = FMath::FloorToInt32((Ctx.OriginXd - ClimateMarginCm) / StepD);
-		const int32 NY0 = FMath::FloorToInt32((Ctx.OriginYd - ClimateMarginCm) / StepD);
-		const int32 NX1 = FMath::FloorToInt32((Ctx.OriginXd + Ctx.ChunkSize + ClimateMarginCm) / StepD) + 1;
-		const int32 NY1 = FMath::FloorToInt32((Ctx.OriginYd + Ctx.ChunkSize + ClimateMarginCm) / StepD) + 1;
-		G.NodeX0 = NX0;
-		G.NodeY0 = NY0;
-		G.NX = NX1 - NX0 + 1;
-		G.NY = NY1 - NY0 + 1;
-		G.Samples.SetNumUninitialized(G.NX * G.NY);
-		for (int32 Ix = 0; Ix < G.NX; ++Ix)
-		{
-			const float Wx = static_cast<float>(static_cast<double>(NX0 + Ix) * StepD);
-			for (int32 Iy = 0; Iy < G.NY; ++Iy)
-			{
-				const float Wy = static_cast<float>(static_cast<double>(NY0 + Iy) * StepD);
-				G.Samples[Ix * G.NY + Iy] = WorldGenerator.SampleSurface(Wx, Wy);
-			}
-		}
-	}
+	BuildClimateGrid(Ctx, Ctx.OriginXd, Ctx.OriginYd, Ctx.OriginXd + Ctx.ChunkSize, Ctx.OriginYd + Ctx.ChunkSize, ClimateMarginCm);
 
-	Out.Trees.Reserve(16);
+	Out.Trees.Reserve(0);
 	Out.Shrubs.Reserve(40);
-	Out.Grass.Reserve(3072);
+	Out.Grass.Reserve(1024);
 
-	// 3. Layers. Trees also accumulate the biome histogram of the chunk.
-	int32 BiomeCounts[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-	int32 BiomeTotal = 0;
-	GenerateTrees(Ctx, Out, BiomeCounts, BiomeTotal);
-
-	if (BiomeTotal > 0)
-	{
-		int32 Best = -1;
-		for (int32 I = 0; I < 9; ++I)
-		{
-			if (BiomeCounts[I] > Best)
-			{
-				Best = BiomeCounts[I];
-				Out.Biome = static_cast<EVegetationBiome>(I);
-			}
-		}
-	}
-	else
-	{
-		const float CenterX = Ctx.OriginX + 0.5f * Ctx.ChunkCm;
-		const float CenterY = Ctx.OriginY + 0.5f * Ctx.ChunkCm;
-		const FExoSurfaceSample S = SampleClimate(Ctx.Climate, CenterX, CenterY);
-		const FCellNoise NZ = SampleCellNoise(Ctx.Seed, CenterX, CenterY);
-		Out.Biome = EvalBiome(S, NZ.Forest, NZ.Edge).Biome;
-	}
+	// 3. Layers. Stage 4 (Agent LF): the old tree layer is disabled (GenerateTrees is an empty hook;
+	// Agent ALDER owns the new Black Alder tree system). The chunk biome label is evaluated at the
+	// chunk centre from the climate/noise fields (previously the mode of the tree-cell histogram).
+	const float CenterX = Ctx.OriginX + 0.5f * Ctx.ChunkCm;
+	const float CenterY = Ctx.OriginY + 0.5f * Ctx.ChunkCm;
+	const FExoSurfaceSample CenterSurface = SampleClimate(Ctx.Climate, CenterX, CenterY);
+	const FCellNoise CenterNoise = SampleCellNoise(Ctx.Seed, CenterX, CenterY);
+	Out.Biome = EvalBiome(CenterSurface, CenterNoise.Forest, CenterNoise.Edge).Biome;
 
 	GenerateShrubs(Ctx, Out);
 

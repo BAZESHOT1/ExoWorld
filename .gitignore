@@ -40,8 +40,16 @@ SourceArt/Downloads/
 Content/Frostscape/
 Content/FogArea/
 Content/PebblesStonePack/
+# "Light Foliage" pack added by the user (Content/Light_Foliage, third-party asset pack)
+Content/Light_Foliage/
+# "European Black Alder" trees pack (Content/BlackAlder) + Megaplant presets (Content/MSPresets)
+Content/BlackAlder/
+Content/MSPresets/
 # derived linear copies of the Pebbles pack grass maps (recreated by import_assets.py)
 Content/Textures/turf/T_Grass_4K_*
+# derived Frostscape textures (recreated by Scripts/vegetation/make_frostscape_derived_textures.py)
+Content/Textures/Vegetation/Frostscape/
+SourceArt/Vegetation/FrostscapeDerived/
 
 # Large raw third-party source art that the fetch scripts can re-download
 SourceArt/Textures/*/
@@ -51,3 +59,5 @@ SourceArt/Vegetation/Prepared/
 # Local QA / scratch
 Tools/WaterHarness/obj/
 Tools/WaterHarness/bin/
+# extra intermediate QA screenshots kept on disk only (curated screenshots live in Docs/Screenshots/)
+Docs/Screenshots/_qa_extra/

@@ -91,8 +91,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Save")
 	float AutoSaveIntervalSeconds = 20.0f;
 
+	/**
+	 * Default quality preset (Stage 3.1): Medium is the default — 100 FPS @ 1080p target on the QA machine with a
+	 * 100 % screen percentage (see STAGE_3_1_PERFORMANCE.md). Overridable per launch with ?Quality=Low|Medium|High|Ultra
+	 * (or -Quality=...) and live with the Exo.Quality console variable / ExoQuality command.
+	 * Drives chunk view radius (ExoChunkSubsystem), vegetation density + LOD distances (ExoVegetationSubsystem)
+	 * and, through UExoQualitySubsystem, the renderer and water cvars.
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Quality")
-	EExoQualityPreset Quality = EExoQualityPreset::High;
+	EExoQualityPreset Quality = EExoQualityPreset::Medium;
 
 	UPROPERTY(Config, EditAnywhere, Category = "Physics")
 	int32 InstabilityRadiusCells = 4;

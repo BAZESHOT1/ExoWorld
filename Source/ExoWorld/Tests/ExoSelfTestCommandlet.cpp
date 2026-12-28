@@ -1,4 +1,4 @@
-#include "Tests/ExoSelfTestCommandlet.h"
+﻿#include "Tests/ExoSelfTestCommandlet.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoTypes.h"
 #include "Geology/ExoGeologyModel.h"
@@ -7,8 +7,17 @@
 #include "Mining/ExoStabilitySolver.h"
 #include "Networking/ExoDeltaBatcher.h"
 #include "Networking/ExoVegBatcher.h"
+#include "Stage4/ExoBuildingRegistry.h"
+#include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemRegistry.h"
+#include "Stage4/ExoProfileComponent.h"
 #include "Vegetation/ExoVegetationGenerator.h"
+#include "Vegetation/ExoVegetationRenderLibrary.h"
 #include "Vegetation/ExoVegetationSpecies.h"
+#include "Trees/ExoTreeGenerator.h"
+#include "Trees/ExoTreePersistence.h"
+#include "Trees/ExoTreeRegistry.h"
+#include "Trees/ExoTreeTypes.h"
 #include "Persistence/ExoWorldPersistence.h"
 #include "Voxel/ExoChunkMesher.h"
 #include "Voxel/ExoVoxelData.h"
@@ -476,6 +485,50 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(FExoVegetationSpeciesRegistry::IsTree(EVegetationSpecies::Spruce) && FExoVegetationSpeciesRegistry::IsShrub(EVegetationSpecies::ShrubLow) && FExoVegetationSpeciesRegistry::IsGrass(EVegetationSpecies::GrassMeadow),
 			TEXT("Vegetation species kinds classify trees/shrubs/grass"));
 
+		// Stage 4 (Agent LF): Light Foliage mapping table — all grass/shrub species map to pack
+		// meshes under /Game/Light_Foliage/Meshes, every old tree species maps to nothing, and the
+		// dry palette / far derived material paths resolve under /Game/Vegetation/LF.
+		{
+			bool bLFMapOk = true;
+			int32 LFEntries = 0;
+			int32 LFGrassEntries = 0;
+			int32 LFShrubEntries = 0;
+			bool bHasFlowerEntry = false;
+			bool bHasDryEntry = false;
+			for (int32 i = 0; i < FExoVegetationSpeciesRegistry::Num(); ++i)
+			{
+				const EVegetationSpecies Sp = static_cast<EVegetationSpecies>(i);
+				const TArray<ExoLightFoliage::FEntry> Entries = FExoVegetationRenderLibrary::GetLightFoliageEntries(Sp);
+				if (FExoVegetationSpeciesRegistry::IsTree(Sp))
+				{
+					bLFMapOk &= Entries.Num() == 0;
+					continue;
+				}
+				bLFMapOk &= Entries.Num() >= 2;
+				for (const ExoLightFoliage::FEntry& E : Entries)
+				{
+					const FString MeshPath = FExoVegetationRenderLibrary::GetLightFoliageMeshPath(E);
+					bLFMapOk &= MeshPath.StartsWith(TEXT("/Game/Light_Foliage/Meshes/SM_")) && FExoVegetationRenderLibrary::IsLightFoliageMesh(MeshPath) && E.EntryScale > 0.1f;
+					++LFEntries;
+					if (FExoVegetationSpeciesRegistry::IsGrass(Sp)) { ++LFGrassEntries; }
+					if (FExoVegetationSpeciesRegistry::IsShrub(Sp)) { ++LFShrubEntries; }
+					bHasFlowerEntry |= E.bFlower;
+					bHasDryEntry |= E.bDryGrass;
+				}
+			}
+			const FString GrassMat = FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(TEXT("MI_Grass_04"), false, false);
+			const FString DryFarMat = FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(TEXT("MI_Grass_04"), true, true);
+			const FString ShrubMat = FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(TEXT("MI_Shrub"), false, false);
+			const FString BranchMat = FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(TEXT("MI_Branch"), false, true);
+			bLFMapOk &= GrassMat == TEXT("/Game/Vegetation/LF/MI_LF_Grass_04.MI_LF_Grass_04");
+			bLFMapOk &= DryFarMat == TEXT("/Game/Vegetation/LF/MI_LF_Dry_Grass_04_Far.MI_LF_Dry_Grass_04_Far");
+			bLFMapOk &= ShrubMat == TEXT("/Game/Vegetation/LF/MI_LF_Shrub.MI_LF_Shrub");
+			bLFMapOk &= BranchMat == TEXT("/Game/Vegetation/LF/MI_LF_Branch_Far.MI_LF_Branch_Far");
+			bLFMapOk &= FExoVegetationRenderLibrary::GetLightFoliageMaterialPath(TEXT("MI_Unknown"), false, false).IsEmpty();
+			Check(bLFMapOk && LFGrassEntries >= 12 && LFShrubEntries >= 8 && bHasFlowerEntry && bHasDryEntry,
+				FString::Printf(TEXT("Light Foliage mapping covers grass/shrubs only: %d entries (%d grass, %d shrub, flower=%d, dry=%d), no old tree entries, derived MI paths resolve"), LFEntries, LFGrassEntries, LFShrubEntries, bHasFlowerEntry ? 1 : 0, bHasDryEntry ? 1 : 0));
+		}
+
 		FExoVegetationGenParams VegParams;
 		VegParams.Seed = 20261227u;
 		VegParams.ChunkCells = 32;
@@ -500,7 +553,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		bool bVegDeterministic = true;
 		int32 GrassSpeciesCounts[3] = { 0, 0, 0 };
 		int32 ShrubSpeciesCounts[4] = { 0, 0, 0, 0 };
+		int32 FlowersInGrass = 0;
 		int32 MaxGrassInChunk = 0, DenseGrassChunks = 0;
+		constexpr int32 DenseGrassChunkThreshold = 250; // Stage 4 Light Foliage: larger clumps, ~0.22x old count
 		TArray<FVector> GrassPositions;
 		GrassPositions.Reserve(20000);
 		double AnchorGreenSum = 0.0, AnchorDrySum = 0.0;
@@ -514,6 +569,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		int32 BestSubsetGrass = 0;
 		int32 SubsetMissing = 0, SubsetFieldMismatch = 0, SubsetNotSmaller = 0, ZeroDensityViolations = 0;
 		int32 SubsetFullGrass = 0, SubsetHalfGrass = 0;
+		// Stage 3.2 surface coupling: per-tuft normal / embed sanity + grass-after-dig regeneration test.
+		int32 GrassNormalBad = 0, GrassFloatingBad = 0;
+		double GrassEmbedSum = 0.0;
 
 		FExoChunkData VegTerrain;
 		FExoChunkData VegTerrainRepeat;
@@ -575,7 +633,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 					}
 
 					MaxGrassInChunk = FMath::Max(MaxGrassInChunk, VegOut.Grass.Num());
-					if (VegOut.Grass.Num() >= 1000)
+					if (VegOut.Grass.Num() >= DenseGrassChunkThreshold)
 					{
 						++DenseGrassChunks;
 					}
@@ -652,6 +710,26 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 						if (Grass.Species >= EVegetationSpecies::GrassMeadow && Grass.Species <= EVegetationSpecies::GrassDry)
 						{
 							++GrassSpeciesCounts[static_cast<int32>(Grass.Species) - static_cast<int32>(EVegetationSpecies::GrassMeadow)];
+						}
+						if (Grass.Species == EVegetationSpecies::GrassMeadow && Grass.Variant == 4)
+						{
+							++FlowersInGrass; // Stage 4: SM_Flowers_01 decorative variant in lush meadow
+						}
+						// Stage 3.2: tufts follow the surface: unit normal pointing up-ish and the base sits
+						// on / embedded in the ground (ResolveSurface enforces SDF(base) <= 1 cm; slope-aware
+						// embed >= ~4 cm), never hovering above the terrain.
+						{
+							const float NLen = static_cast<float>(Grass.SurfaceNormal.Size());
+							if (!(NLen > 0.99f && NLen < 1.01f) || Grass.SurfaceNormal.Z < 0.60 || Grass.SurfaceNormal.Z > 1.001)
+							{
+								++GrassNormalBad;
+							}
+							const float SdfBase = VegTerrain.SampleSdfCm(Grass.PosCm);
+							if (SdfBase > 1.5f)
+							{
+								++GrassFloatingBad;
+							}
+							GrassEmbedSum += FMath::Max(0.0f, -SdfBase);
 						}
 						// Green->grass correlation sample (every 2nd tuft): turf at the resolved tuft anchor.
 						if ((VegGrass & 1) == 0)
@@ -733,6 +811,153 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			}
 		}
 
+		// Stage 3.2: grass follows terrain edits. Dig a sphere at a grass tuft in the densest chunk,
+		// regenerate grass for the affected box on the post-dig SDF and verify: identical to a full
+		// GenerateChunk on the dug terrain, bit-deterministic, no tuft floating above the new surface
+		// or inside the carved air, untouched tufts outside the box keep their exact IDs.
+		bool bDigTested = false;
+		int32 DigNewGrass = 0, DigFloating = 0, DigInsideAir = 0, DigMismatchFull = 0, DigDeterminismBad = 0, DigDupIds = 0, DigUntouchedChanged = 0, DigLowered = 0, DigRemovedInBox = 0;
+		double DigRegenMs = 0.0;
+		if (bSubsetCoordValid)
+		{
+			FExoChunkData DugTerrain;
+			Generator.GenerateChunk(SubsetCoord, DugTerrain);
+			FExoVegetationChunkData Before;
+			FExoVegetationGenerator::GenerateChunk(SubsetCoord, DugTerrain, Generator, VegParams, Before);
+			if (Before.Grass.Num() > 0)
+			{
+				const double Extent = 3200.0;
+				const double CenterX = (static_cast<double>(SubsetCoord.X) + 0.5) * Extent;
+				const double CenterY = (static_cast<double>(SubsetCoord.Y) + 0.5) * Extent;
+				int32 TargetIndex = 0;
+				double BestDistSq = 1.0e30;
+				for (int32 i = 0; i < Before.Grass.Num(); ++i)
+				{
+					const double Dx = Before.Grass[i].PosCm.X - CenterX;
+					const double Dy = Before.Grass[i].PosCm.Y - CenterY;
+					const double DSq = Dx * Dx + Dy * Dy;
+					if (DSq < BestDistSq)
+					{
+						BestDistSq = DSq;
+						TargetIndex = i;
+					}
+				}
+				const FExoGrassSpawn Target = Before.Grass[TargetIndex];
+				FExoDigOp DigOp;
+				DigOp.Center = Target.PosCm + FVector(0, 0, 10.0);
+				DigOp.RadiusCm = 260.0f;
+				DigOp.Profile = static_cast<uint8>(EExoDigProfile::Sphere);
+				if (FExoVoxelOps::ApplyDigOp(DugTerrain, DigOp))
+				{
+					bDigTested = true;
+					FVector DigMin;
+					FVector DigMax;
+					FExoVoxelOps::GetDigBoundsCm(DigOp, DigMin, DigMax);
+					const FBox2D Box(
+						FVector2D(static_cast<float>(DigMin.X) - 250.0f, static_cast<float>(DigMin.Y) - 250.0f),
+						FVector2D(static_cast<float>(DigMax.X) + 250.0f, static_cast<float>(DigMax.Y) + 250.0f));
+					auto InBox = [&Box, &VegParams](const FExoGrassSpawn& G)
+					{
+						double AX = 0.0, AY = 0.0;
+						FExoVegetationGenerator::GetGrassCellAnchor(VegParams.Seed, G.CellX, G.CellY, AX, AY);
+						return AX >= static_cast<double>(Box.Min.X) && AX <= static_cast<double>(Box.Max.X)
+							&& AY >= static_cast<double>(Box.Min.Y) && AY <= static_cast<double>(Box.Max.Y);
+					};
+					TArray<FExoGrassSpawn> NewGrass;
+					TArray<FExoGrassSpawn> NewGrassRepeat;
+					const double TDig0 = FPlatformTime::Seconds();
+					FExoVegetationGenerator::GenerateGrassCellsForChunk(SubsetCoord, DugTerrain, Generator, VegParams, Box, NewGrass);
+					DigRegenMs = (FPlatformTime::Seconds() - TDig0) * 1000.0;
+					FExoVegetationGenerator::GenerateGrassCellsForChunk(SubsetCoord, DugTerrain, Generator, VegParams, Box, NewGrassRepeat);
+					DigNewGrass = NewGrass.Num();
+					if (NewGrass.Num() != NewGrassRepeat.Num())
+					{
+						++DigDeterminismBad;
+					}
+					for (int32 i = 0; i < FMath::Min(NewGrass.Num(), NewGrassRepeat.Num()); ++i)
+					{
+						const FExoGrassSpawn& A = NewGrass[i];
+						const FExoGrassSpawn& B = NewGrassRepeat[i];
+						if (A.Id != B.Id || A.Species != B.Species || A.Variant != B.Variant || !A.PosCm.Equals(B.PosCm, 0.001) || !A.SurfaceNormal.Equals(B.SurfaceNormal, 0.0001) || A.YawDegrees != B.YawDegrees || A.Scale != B.Scale || A.ColorVariation != B.ColorVariation)
+						{
+							++DigDeterminismBad;
+						}
+					}
+					// Must equal a full GenerateChunk on the dug terrain (same IDs / fields for the box cells).
+					FExoVegetationChunkData DugFull;
+					FExoVegetationGenerator::GenerateChunk(SubsetCoord, DugTerrain, Generator, VegParams, DugFull);
+					TMap<uint64, const FExoGrassSpawn*> FullInBox;
+					TSet<uint64> OldOutsideIds;
+					for (const FExoGrassSpawn& G : Before.Grass)
+					{
+						if (!InBox(G))
+						{
+							OldOutsideIds.Add(G.Id);
+						}
+					}
+					DigRemovedInBox = Before.Grass.Num() - OldOutsideIds.Num();
+					for (const FExoGrassSpawn& G : DugFull.Grass)
+					{
+						if (InBox(G))
+						{
+							FullInBox.Add(G.Id, &G);
+						}
+						else if (!OldOutsideIds.Contains(G.Id))
+						{
+							++DigUntouchedChanged; // outside-box grass changed after the dig (should be none)
+						}
+					}
+					int32 OldOutsideInFull = 0;
+					for (const FExoGrassSpawn& G : DugFull.Grass)
+					{
+						if (!InBox(G) && OldOutsideIds.Contains(G.Id))
+						{
+							++OldOutsideInFull;
+						}
+					}
+					DigUntouchedChanged += FMath::Abs(OldOutsideInFull - OldOutsideIds.Num());
+					if (FullInBox.Num() != NewGrass.Num())
+					{
+						++DigMismatchFull;
+					}
+					for (const FExoGrassSpawn& G : NewGrass)
+					{
+						if (OldOutsideIds.Contains(G.Id))
+						{
+							++DigDupIds;
+						}
+						const FExoGrassSpawn* const* Found = FullInBox.Find(G.Id);
+						if (!Found)
+						{
+							++DigMismatchFull;
+						}
+						else
+						{
+							const FExoGrassSpawn& F = **Found;
+							if (F.Species != G.Species || F.Variant != G.Variant || !F.PosCm.Equals(G.PosCm, 0.001) || !F.SurfaceNormal.Equals(G.SurfaceNormal, 0.0001) || F.YawDegrees != G.YawDegrees || F.Scale != G.Scale || F.ColorVariation != G.ColorVariation || F.ChunkCoord != G.ChunkCoord)
+							{
+								++DigMismatchFull;
+							}
+						}
+						if (DugTerrain.SampleSdfCm(G.PosCm) > 1.5f)
+						{
+							++DigFloating; // base must be on / embedded in the new terrain, not in air
+						}
+						if (FExoVoxelOps::DigShapeSignedDistanceCm(G.PosCm, DigOp) > 0.5f)
+						{
+							++DigInsideAir; // no tuft anchored inside the carved cavity air
+						}
+						const double Dx = G.PosCm.X - Target.PosCm.X;
+						const double Dy = G.PosCm.Y - Target.PosCm.Y;
+						if (Dx * Dx + Dy * Dy < 120.0 * 120.0 && G.PosCm.Z < Target.PosCm.Z - 30.0)
+						{
+							++DigLowered; // tufts regrown on the crater floor now sit below the old surface
+						}
+					}
+				}
+			}
+		}
+
 		// Green->grass correlation over random soil surface points in the central 2x2 chunk area:
 		// mean Green at grass anchors vs random soil, and 250 cm quadrat tuft counts on lush vs bare ground.
 		uint32 RandState = 0x5eed1234u;
@@ -795,26 +1020,33 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			VegChunks, VegTotalMs / FMath::Max(1, VegChunks), VegTrees, VegShrubs, VegGrass, MaxGrassInChunk, DenseGrassChunks, OwnershipBad, AirBad, GroundBad, SurfaceChecks);
 		UE_LOG(LogExoWorld, Display, TEXT("Vegetation green correlation: grass anchors %d mean Green %.3f (Dry %.3f, Green<0.05: %d = %.1f%%) vs random soil points %d mean Green %.3f | 250cm quadrats: lush(>=0.8) %.2f tufts (n=%d), mid %.2f (n=%d), bare(<0.03) %.2f (n=%d)"),
 			AnchorGreenSamples, GrassAnchorGreen, GrassAnchorDry, AnchorLowGreen, LowGreenFraction * 100.0, RandSamples, RandomGreen, LushQuadratMean, NumLushQuads, MidQuadratMean, NumMidQuads, BareQuadratMean, NumBareQuads);
-		UE_LOG(LogExoWorld, Display, TEXT("Vegetation mixing: grass meadow/tall/dry %d/%d/%d | shrubs low/thicket/tall/broad %d/%d/%d/%d, on green(>=0.35) %d, in lush(>=0.6) %d (small %d) | density subset: full %d, half %d grass"),
-			GrassSpeciesCounts[0], GrassSpeciesCounts[1], GrassSpeciesCounts[2], ShrubSpeciesCounts[0], ShrubSpeciesCounts[1], ShrubSpeciesCounts[2], ShrubSpeciesCounts[3],
+		UE_LOG(LogExoWorld, Display, TEXT("Vegetation mixing: grass meadow/tall/dry %d/%d/%d (flowers %d) | shrubs low/thicket/tall/broad %d/%d/%d/%d, on green(>=0.35) %d, in lush(>=0.6) %d (small %d) | density subset: full %d, half %d grass"),
+			GrassSpeciesCounts[0], GrassSpeciesCounts[1], GrassSpeciesCounts[2], FlowersInGrass, ShrubSpeciesCounts[0], ShrubSpeciesCounts[1], ShrubSpeciesCounts[2], ShrubSpeciesCounts[3],
 			ShrubsOnGreen, ShrubsInLushGreen, SmallShrubsInLushGreen, SubsetFullGrass, SubsetHalfGrass);
 
-		Check(VegTrees > 0 && VegShrubs > 0 && VegGrass > 0, TEXT("Deterministic vegetation generates trees, shrubs and grass around the spawn region"));
+		Check(VegTrees == 0 && VegShrubs > 0 && VegGrass > 0, FString::Printf(TEXT("Old tree layer disabled: 0 trees generated; shrubs %d and grass %d around the spawn region"), VegShrubs, VegGrass));
 		Check(DuplicateIds == 0, FString::Printf(TEXT("Vegetation IDs are unique across chunks (duplicates %d)"), DuplicateIds));
 		Check(OwnershipBad == 0, FString::Printf(TEXT("Every plant belongs to exactly one owning chunk/surface layer (violations %d)"), OwnershipBad));
-		Check(AirBad == 0 && GroundBad == 0 && SurfaceChecks > 0, FString::Printf(TEXT("Trees/shrubs sit on the real SDF surface, not in air or underground (air %d, ground %d of %d)"), AirBad, GroundBad, SurfaceChecks));
-		Check(bVegDeterministic, TEXT("Vegetation generation is bit-deterministic across repeated calls (trees, shrubs, grass)"));
-		Check(VegTrees > 15, FString::Printf(TEXT("Spawn region contains forest/woodland vegetation (%d trees over 50 candidate layers)"), VegTrees));
-		Check(VegGrass > 8000 && MaxGrassInChunk >= 1500 && DenseGrassChunks >= 3, FString::Printf(TEXT("Dense grass cover exists in open ground (%d tufts, max %d/chunk, %d dense chunks)"), VegGrass, MaxGrassInChunk, DenseGrassChunks));
-		Check(GrassSpeciesCounts[0] > 0 && GrassSpeciesCounts[1] > 0 && GrassSpeciesCounts[2] > 0, FString::Printf(TEXT("Grass species mix keeps meadow/tall/dry grasses present (%d/%d/%d)"), GrassSpeciesCounts[0], GrassSpeciesCounts[1], GrassSpeciesCounts[2]));
-		Check(AnchorGreenSamples > 500 && GrassAnchorGreen > 0.65 && GrassAnchorGreen > RandomGreen + 0.15 && LowGreenFraction < 0.08,
+		Check(AirBad == 0 && GroundBad == 0 && SurfaceChecks > 0, FString::Printf(TEXT("Shrubs sit on the real SDF surface, not in air or underground (air %d, ground %d of %d)"), AirBad, GroundBad, SurfaceChecks));
+		Check(bVegDeterministic, TEXT("Vegetation generation is bit-deterministic across repeated calls (shrubs, grass)"));
+		Check(VegTrees == 0, FString::Printf(TEXT("Spawn region contains no old tree spawns (%d trees over 50 candidate layers; new trees are Agent ALDER's Trees/ system)"), VegTrees));
+		Check(VegGrass > 1500 && MaxGrassInChunk >= 250 && DenseGrassChunks >= 2, FString::Printf(TEXT("Dense Light Foliage grass cover exists in open ground (%d clumps, max %d/chunk, %d dense chunks >= %d)"), VegGrass, MaxGrassInChunk, DenseGrassChunks, DenseGrassChunkThreshold));
+		Check(GrassSpeciesCounts[0] > 0 && GrassSpeciesCounts[1] > 0 && GrassSpeciesCounts[2] > 0 && FlowersInGrass > 0, FString::Printf(TEXT("Grass species mix keeps meadow/tall/dry grasses present with sparse decorative flowers (%d/%d/%d, flowers %d)"), GrassSpeciesCounts[0], GrassSpeciesCounts[1], GrassSpeciesCounts[2], FlowersInGrass));
+		Check(AnchorGreenSamples > 300 && GrassAnchorGreen > 0.65 && GrassAnchorGreen > RandomGreen + 0.15 && LowGreenFraction < 0.08,
 			FString::Printf(TEXT("Grass follows green ground: anchor Green %.3f vs random soil %.3f, only %.1f%% of tufts on bare ground (Green<0.05)"), GrassAnchorGreen, RandomGreen, LowGreenFraction * 100.0));
-		Check(NumLushQuads >= 20 && NumBareQuads >= 20 && LushQuadratMean >= 4.0 && BareQuadratMean <= 1.0 && LushQuadratMean > BareQuadratMean * 4.0,
-			FString::Printf(TEXT("Lush green ground is densely grassed while bare brown soil is nearly empty (250cm quadrats: %.2f vs %.2f tufts)"), LushQuadratMean, BareQuadratMean));
+		Check(NumLushQuads >= 20 && NumBareQuads >= 20 && LushQuadratMean >= 1.0 && BareQuadratMean <= 0.35 && LushQuadratMean > BareQuadratMean * 4.0,
+			FString::Printf(TEXT("Lush green ground is densely grassed while bare brown soil is nearly empty (250cm quadrats: %.2f vs %.2f clumps)"), LushQuadratMean, BareQuadratMean));
 		Check(bSubsetTested && SubsetMissing == 0 && SubsetFieldMismatch == 0 && SubsetNotSmaller == 0 && ZeroDensityViolations == 0 && SubsetHalfGrass > 0 && SubsetHalfGrass < SubsetFullGrass,
 			FString::Printf(TEXT("Density scale is a strict subset: grass density 0.5 keeps %d of %d tufts identically, scale 0 removes all (missing %d, mismatched %d)"), SubsetHalfGrass, SubsetFullGrass, SubsetMissing, SubsetFieldMismatch));
 		Check(VegShrubs > 40 && ShrubsOnGreen * 4 >= VegShrubs && ShrubsInLushGreen > 0 && SmallShrubsInLushGreen * 3 >= ShrubsInLushGreen,
 			FString::Printf(TEXT("Small shrubs blend into green grass (shrubs %d, on green %d, in lush green %d with %d low/broad small shrubs)"), VegShrubs, ShrubsOnGreen, ShrubsInLushGreen, SmallShrubsInLushGreen));
+		const double GrassEmbedMean = GrassEmbedSum / FMath::Max(1, VegGrass);
+		UE_LOG(LogExoWorld, Display, TEXT("Vegetation surface coupling: tufts %d, mean embed below surface %.2f cm, normal bad %d, floating %d | dig test: regen %.2f ms, box tufts %d (removed %d), lowered %d, floating %d, in-air %d, full-mismatch %d, determinism %d, dup %d, untouched-changed %d"),
+			VegGrass, GrassEmbedMean, GrassNormalBad, GrassFloatingBad, DigRegenMs, DigNewGrass, DigRemovedInBox, DigLowered, DigFloating, DigInsideAir, DigMismatchFull, DigDeterminismBad, DigDupIds, DigUntouchedChanged);
+		Check(GrassNormalBad == 0 && GrassFloatingBad == 0 && GrassEmbedMean > 3.0,
+			FString::Printf(TEXT("Grass tufts follow the terrain surface: unit normals and embedded bases (normal bad %d, floating %d, mean embed %.2f cm)"), GrassNormalBad, GrassFloatingBad, GrassEmbedMean));
+		Check(bDigTested && DigNewGrass > 0 && DigFloating == 0 && DigInsideAir == 0 && DigMismatchFull == 0 && DigDeterminismBad == 0 && DigDupIds == 0 && DigUntouchedChanged == 0,
+			FString::Printf(TEXT("Grass re-couples to the terrain after digging: %d tufts regenerated in %.2f ms, identical to full generation, none floating/in air, untouched IDs kept (mismatch %d, det %d, dup %d, changed %d)"), DigNewGrass, DigRegenMs, DigMismatchFull, DigDeterminismBad, DigDupIds, DigUntouchedChanged));
 
 		// Event batching / relevancy
 		TArray<FExoVegEvent> VegEvents;
@@ -1012,9 +1244,8 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			FString::Printf(TEXT("River surfaces stay below local terrain and lake bodies are flat (%d water cells, freeboard violations %d, lake steps %d)"),
 				FlowSum.WaterCells, FlowSum.FreeboardViolations, FlowSum.LakeLevelSteps));
 
-		// Lakes within ~2 km of spawn: 7x7 tile stats + CollectLakesInBox on a 2 km box.
+		// Lakes within ~2 km of spawn: tile stats, CollectLakesInBox determinism and detailed depth / radius info.
 		int32 LakeCells2K = 0, TilesWithLake = 0, LakeBodies2K = 0;
-		float MaxLakeDepth2K = 0.0f;
 		for (int32 ty = STY - 3; ty <= STY + 3; ++ty)
 		{
 			for (int32 tx = STX - 3; tx <= STX + 3; ++tx)
@@ -1023,7 +1254,6 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				DebugGetTileStats(HydroSeed, tx, ty, TS);
 				LakeCells2K += TS.LakeCells;
 				LakeBodies2K += TS.LakeBodies;
-				MaxLakeDepth2K = FMath::Max(MaxLakeDepth2K, TS.MaxLakeDepthCm);
 				TilesWithLake += TS.LakeCells > 0 ? 1 : 0;
 			}
 		}
@@ -1031,7 +1261,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		TArray<FDebugLake> LakesA, LakesB;
 		CollectLakesInBox(HydroSeed, LakeBox, LakesA);
 		CollectLakesInBox(HydroSeed, LakeBox, LakesB);
-		bool bLakesDet = LakesA.Num() == LakesB.Num();
+		bool bLakesDet = LakesA.Num() == LakesB.Num() && LakesA.Num() == LakesB.Num();
 		float MaxLakeRadius = 0.0f;
 		for (int32 k = 0; k < LakesA.Num() && k < LakesB.Num(); ++k)
 		{
@@ -1039,27 +1269,85 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				&& LakeBox.IsInside(LakesA[k].CenterCm) && LakesA[k].RadiusCm > 0.0f;
 			MaxLakeRadius = FMath::Max(MaxLakeRadius, LakesA[k].RadiusCm);
 		}
+		TArray<FDebugLakeInfo> LakeInfos;
+		DebugCollectLakeInfos(HydroSeed, LakeBox, LakeInfos);
+		float MaxLakeDepth2K = 0.0f;
+		float MaxDeepLakeRadius = 0.0f;
+		int32 DeepLakeCount = 0;
 		float NearestLakeDistCm = 1.0e30f;
-		FDebugLake NearestLake;
-		for (const FDebugLake& L : LakesA)
+		float NearestDeepDistCm = 1.0e30f;
+		FDebugLakeInfo NearestLake;
+		FDebugLakeInfo NearestDeepLake;
+		for (const FDebugLakeInfo& L : LakeInfos)
 		{
 			const float Dx = static_cast<float>(L.CenterCm.X - Spawn.X);
 			const float Dy = static_cast<float>(L.CenterCm.Y - Spawn.Y);
 			const float Dist = FMath::Sqrt(Dx * Dx + Dy * Dy);
+			MaxLakeDepth2K = FMath::Max(MaxLakeDepth2K, L.MaxDepthCm);
 			if (Dist < NearestLakeDistCm)
 			{
 				NearestLakeDistCm = Dist;
 				NearestLake = L;
 			}
+			if (L.MaxDepthCm >= 600.0f)
+			{
+				++DeepLakeCount;
+				MaxDeepLakeRadius = FMath::Max(MaxDeepLakeRadius, L.RadiusCm);
+				if (Dist < NearestDeepDistCm)
+				{
+					NearestDeepDistCm = Dist;
+					NearestDeepLake = L;
+				}
+			}
 		}
-		UE_LOG(LogExoWorld, Display, TEXT("Hydrology lakes (2 km box): %d lakes via CollectLakesInBox, %d lake cells in 7x7 tiles (%d tiles with lakes, %d tile-local lake bodies), max depth %.0f cm, max radius %.0f m; nearest lake centre (%.0f, %.0f) cm radius %.0f m surface %.0f cm, %.0f m from spawn"),
-			LakesA.Num(), LakeCells2K, TilesWithLake, LakeBodies2K, MaxLakeDepth2K, MaxLakeRadius * 0.01f,
-			LakesA.Num() > 0 ? NearestLake.CenterCm.X : 0.0, LakesA.Num() > 0 ? NearestLake.CenterCm.Y : 0.0,
-			NearestLake.RadiusCm * 0.01f, NearestLake.SurfaceZcm, NearestLakeDistCm * 0.01f);
+		UE_LOG(LogExoWorld, Display, TEXT("Hydrology lakes (2 km box): %d lakes via CollectLakesInBox, %d lake cells in 7x7 tiles (%d tiles with lakes, %d tile-local bodies); max depth %.0f cm, max radius %.0f m; deep lakes >= 6 m: %d (max radius %.0f m)"),
+			LakesA.Num(), LakeCells2K, TilesWithLake, LakeBodies2K, MaxLakeDepth2K, MaxLakeRadius * 0.01f, DeepLakeCount, MaxDeepLakeRadius * 0.01f);
+		UE_LOG(LogExoWorld, Display, TEXT("Hydrology lakes detail: nearest lake centre (%.0f, %.0f) cm, radius %.0f m, max depth %.0f cm, surface %.0f cm, %.0f m from spawn | nearest deep lake (>= 6 m): centre (%.0f, %.0f) cm, radius %.0f m, max depth %.0f cm, surface %.0f cm, %.0f m from spawn (shoreline ~%.0f m)"),
+			NearestLake.CenterCm.X, NearestLake.CenterCm.Y, NearestLake.RadiusCm * 0.01f, NearestLake.MaxDepthCm, NearestLake.SurfaceZcm, NearestLakeDistCm * 0.01f,
+			NearestDeepLake.CenterCm.X, NearestDeepLake.CenterCm.Y, NearestDeepLake.RadiusCm * 0.01f, NearestDeepLake.MaxDepthCm, NearestDeepLake.SurfaceZcm, NearestDeepDistCm * 0.01f,
+			FMath::Max(0.0f, NearestDeepDistCm - NearestDeepLake.RadiusCm * 1.15f) * 0.01f);
+		UE_LOG(LogExoWorld, Display, TEXT("Hydrology lake list: %s"), *([](const TArray<FDebugLakeInfo>& Infos)
+		{
+			FString S;
+			for (int32 k = 0; k < Infos.Num() && k < 12; ++k)
+			{
+				S += FString::Printf(TEXT("[c(%.0f,%.0f) r%.0f m d%.1f m lvl%.0f] "), Infos[k].CenterCm.X, Infos[k].CenterCm.Y, Infos[k].RadiusCm * 0.01f, Infos[k].MaxDepthCm * 0.01f, Infos[k].SurfaceZcm);
+			}
+			return S;
+		}(LakeInfos)));
 		Check(LakeCells2K > 0 && LakesA.Num() > 0 && bLakesDet, FString::Printf(TEXT("Lakes exist within ~2 km of spawn (%d lakes, %d lake cells) and CollectLakesInBox is deterministic"), LakesA.Num(), LakeCells2K));
+		Check(LakeInfos.Num() >= 1 && DeepLakeCount >= 1 && MaxLakeDepth2K >= 600.0f && MaxLakeRadius >= 6000.0f,
+			FString::Printf(TEXT("Deep/large lakes exist within ~2 km of spawn (max depth %.1f m, max radius %.0f m, %d lakes >= 6 m deep, deepest nearby at (%.0f, %.0f) cm)"),
+				MaxLakeDepth2K * 0.01f, MaxLakeRadius * 0.01f, DeepLakeCount, NearestDeepLake.CenterCm.X, NearestDeepLake.CenterCm.Y));
 
-		// Determinism after forced LRU eviction (70 fresh tiles far from spawn) + tile-edge samples.
-		for (int32 k = 0; k < 70; ++k)
+		// Waterfalls within a 9x9 tile block around the spawn tile (768 m radius around the tile, ~1 km around spawn).
+		TArray<FDebugWaterfall> Falls;
+		DebugCollectWaterfalls(HydroSeed, STX - 4, STX + 4, STY - 4, STY + 4, Falls);
+		int32 FallsNear = 0;
+		float NearestFallDistCm = 1.0e30f;
+		FDebugWaterfall NearestFall;
+		for (const FDebugWaterfall& F : Falls)
+		{
+			const float Dx = F.XCm - static_cast<float>(Spawn.X);
+			const float Dy = F.YCm - static_cast<float>(Spawn.Y);
+			const float Dist = FMath::Sqrt(Dx * Dx + Dy * Dy);
+			if (Dist <= 100000.0f)
+			{
+				++FallsNear;
+			}
+			if (Dist < NearestFallDistCm)
+			{
+				NearestFallDistCm = Dist;
+				NearestFall = F;
+			}
+		}
+		UE_LOG(LogExoWorld, Display, TEXT("Hydrology waterfalls (9x9 tiles): %d waterfall cells, %d within 1 km of spawn; nearest at (%.0f, %.0f) cm: top %.0f cm -> bottom %.0f cm (drop %.0f cm), %.0f m from spawn, cell (%d,%d)"),
+			Falls.Num(), FallsNear, NearestFall.XCm, NearestFall.YCm, NearestFall.TopZcm, NearestFall.BottomZcm, NearestFall.DropCm, NearestFallDistCm * 0.01f, NearestFall.GX, NearestFall.GY);
+		Check(Falls.Num() > 0 && FallsNear > 0 && NearestFall.DropCm >= 100.0f,
+			FString::Printf(TEXT("Waterfalls exist near spawn (%d cells in 9x9 tiles, %d within 1 km; nearest (%.0f, %.0f) cm, top %.0f -> bottom %.0f cm, drop %.0f cm)"),
+				Falls.Num(), FallsNear, NearestFall.XCm, NearestFall.YCm, NearestFall.TopZcm, NearestFall.BottomZcm, NearestFall.DropCm));
+		// Determinism after forced LRU eviction (100 fresh tiles far from spawn) + tile-edge samples.
+		for (int32 k = 0; k < 100; ++k)
 		{
 			FTileStats TS;
 			DebugGetTileStats(HydroSeed, STX + 60 + k, STY + 60, TS);
@@ -1199,6 +1487,929 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			}
 			Check(bSpawnDry && RingWater == 0 && RingWet == 0, FString::Printf(TEXT("Spawn point avoids rivers/lakes and wet banks within 9 m (centre wetness %.3f, ring water %d, ring wet %d)"), SpawnWet, RingWater, RingWet));
 		}
+	}
+
+	// ---------------------------------------------------------------- Stage 3: additive soil fill ops / dams (Agent A8)
+	{
+		// Profile decoding: 4/5 are additive fills, 3 and unknown values fall back to the safe Sphere dig.
+		FExoDigOp ProfileProbe;
+		ProfileProbe.Profile = static_cast<uint8>(EExoDigProfile::FillSphere);
+		const bool bFillSphereProfile = ProfileProbe.GetProfile() == EExoDigProfile::FillSphere && ProfileProbe.IsFillProfile();
+		ProfileProbe.Profile = static_cast<uint8>(EExoDigProfile::FillCapsule);
+		const bool bFillCapsuleProfile = ProfileProbe.GetProfile() == EExoDigProfile::FillCapsule && ProfileProbe.IsFillProfile();
+		ProfileProbe.Profile = static_cast<uint8>(EExoDigProfile::Directional);
+		const bool bDirNotFill = ProfileProbe.GetProfile() == EExoDigProfile::Directional && !ProfileProbe.IsFillProfile();
+		ProfileProbe.Profile = 3;
+		const bool bGapNotFill = ProfileProbe.GetProfile() == EExoDigProfile::Sphere && !ProfileProbe.IsFillProfile();
+		ProfileProbe.Profile = 250;
+		const bool bUnknownNotFill = ProfileProbe.GetProfile() == EExoDigProfile::Sphere && !ProfileProbe.IsFillProfile();
+		Check(bFillSphereProfile && bFillCapsuleProfile && bDirNotFill && bGapNotFill && bUnknownNotFill,
+			TEXT("Fill profiles decode from the raw byte (FillSphere=4, FillCapsule=5); gap/unknown values fall back to Sphere dig"));
+
+		// Client mining requests must never be able to create additive fill ops.
+		FExoDigOp ClientFillOp;
+		ClientFillOp.Center = FVector(100.0, 0.0, 0.0);
+		ClientFillOp.Axis = FVector(0.0, 0.0, -1.0);
+		ClientFillOp.RadiusCm = 90.0f;
+		ClientFillOp.Profile = static_cast<uint8>(EExoDigProfile::FillSphere);
+		FExoDigOp SanitizedOut;
+		const bool bMiningRejectsFillSphere = !FExoMiningTools::SanitizeClientDigOp(ClientFillOp, FVector::ZeroVector, 520.0f, 0, SanitizedOut);
+		ClientFillOp.Profile = static_cast<uint8>(EExoDigProfile::FillCapsule);
+		ClientFillOp.RadiusCm = 80.0f;
+		ClientFillOp.LengthCm = 200.0f;
+		const bool bMiningRejectsFillCapsule = !FExoMiningTools::SanitizeClientDigOp(ClientFillOp, FVector::ZeroVector, 520.0f, 2, SanitizedOut);
+		Check(bMiningRejectsFillSphere && bMiningRejectsFillCapsule, TEXT("Client mining sanitizer rejects FillSphere/FillCapsule profiles (fills are host-authoritative only)"));
+
+		auto MakeUniformChunk = [](int16 SdfUnits, EExoMaterial Mat) -> FExoChunkData
+		{
+			FExoChunkData D;
+			D.Allocate(16, 100.0f);
+			D.Coord = FIntVector(0, 0, 0);
+			for (int32 I = 0; I < D.Sdf.Num(); ++I)
+			{
+				D.Sdf[I] = SdfUnits;
+				D.Material[I] = static_cast<uint8>(Mat);
+			}
+			return D;
+		};
+		const int16 FillAirSdf = ExoSdf::CmToUnits(1000.0f); // +10 m of air
+		const int16 FillRockSdf = static_cast<int16>(-ExoSdf::CmToUnits(1000.0f)); // -10 m of solid
+
+		// 1) Synthetic all-air chunk: FillSphere grows solid Soil inside the shape only.
+		FExoChunkData FillAir = MakeUniformChunk(FillAirSdf, EExoMaterial::Air);
+		const FVector FillCenter = FillAir.GetSampleWorldPosCm(8, 8, 8); // world (700, 700, 700)
+		FExoDigOp FillSphereOp;
+		FillSphereOp.Center = FillCenter;
+		FillSphereOp.Axis = FVector(0.0, 0.0, 1.0);
+		FillSphereOp.RadiusCm = 230.0f;
+		FillSphereOp.LengthCm = 0.0f;
+		FillSphereOp.Profile = static_cast<uint8>(EExoDigProfile::FillSphere);
+		FillSphereOp.Seed = 11;
+		FillSphereOp.Sequence = 101;
+
+		FVector FillMin, FillMax;
+		FExoVoxelOps::GetDigBoundsCm(FillSphereOp, FillMin, FillMax);
+		const double FillPad = static_cast<double>(ExoWorldConst::DefaultVoxelSizeCm) + 2.0;
+		const bool bFillBoundsOk =
+			FMath::IsNearlyEqual(FillMin.X, FillCenter.X - 230.0 - FillPad, 0.01) && FMath::IsNearlyEqual(FillMax.X, FillCenter.X + 230.0 + FillPad, 0.01)
+			&& FMath::IsNearlyEqual(FillMin.Y, FillCenter.Y - 230.0 - FillPad, 0.01) && FMath::IsNearlyEqual(FillMax.Y, FillCenter.Y + 230.0 + FillPad, 0.01)
+			&& FMath::IsNearlyEqual(FillMin.Z, FillCenter.Z - 230.0 - FillPad, 0.01) && FMath::IsNearlyEqual(FillMax.Z, FillCenter.Z + 230.0 + FillPad, 0.01);
+		Check(bFillBoundsOk, TEXT("FillSphere bounds cover the sphere AABB plus one-sample padding"));
+
+		const bool bFillApplied = FExoVoxelOps::ApplyDigOp(FillAir, FillSphereOp);
+		const int16 FillCenterSdf = FillAir.GetSdf(8, 8, 8);
+		const uint8 FillCenterMat = FillAir.GetMaterial(8, 8, 8);
+		const int16 ExpectedFillCenterSdf = static_cast<int16>(-ExoSdf::CmToUnits(230.0f));
+		// Lattice neighbour (9,8,9): world (800,700,800), 141.4 cm from the centre (inside r=230).
+		const int16 ExpectedInsideSdf = static_cast<int16>(-ExoSdf::CmToUnits(FExoVoxelOps::DigShapeSignedDistanceCm(FillAir.GetSampleWorldPosCm(9, 8, 9), FillSphereOp)));
+		const int16 FillInsideSdf = FillAir.GetSdf(9, 8, 9);
+		const uint8 FillInsideMat = FillAir.GetMaterial(9, 8, 9);
+		// Far sample (14,14,14): world (1300,1300,1300), ~1039 cm from the centre: outside, untouched.
+		const int16 FillOutsideSdf = FillAir.GetSdf(14, 14, 14);
+		const uint8 FillOutsideMat = FillAir.GetMaterial(14, 14, 14);
+		Check(bFillApplied && FillCenterSdf == ExpectedFillCenterSdf && FillCenterMat == static_cast<uint8>(EExoMaterial::Soil),
+			FString::Printf(TEXT("FillSphere turns air into solid Soil (centre sdf %d units, expected %d)"), FillCenterSdf, ExpectedFillCenterSdf));
+		Check(FillInsideSdf < 0 && FillInsideSdf == ExpectedInsideSdf && FillInsideMat == static_cast<uint8>(EExoMaterial::Soil),
+			FString::Printf(TEXT("FillSphere SDF equals -shapeSdf inside the shape (sdf %d units at 141 cm from centre)"), FillInsideSdf));
+		Check(FillOutsideSdf == FillAirSdf && FillOutsideMat == static_cast<uint8>(EExoMaterial::Air),
+			TEXT("FillSphere leaves samples outside the shape untouched (still air)"));
+
+		const TArray<int16> FillSdfAfterOnce = FillAir.Sdf;
+		const TArray<uint8> FillMatAfterOnce = FillAir.Material;
+		const bool bFillSecondChanged = FExoVoxelOps::ApplyDigOp(FillAir, FillSphereOp);
+		Check(!bFillSecondChanged && FillAir.Sdf == FillSdfAfterOnce && FillAir.Material == FillMatAfterOnce,
+			TEXT("Fill op replay is idempotent (second apply changes nothing)"));
+
+		FExoChunkData FillDetA = MakeUniformChunk(FillAirSdf, EExoMaterial::Air);
+		FExoChunkData FillDetB = MakeUniformChunk(FillAirSdf, EExoMaterial::Air);
+		FExoVoxelOps::ApplyDigOp(FillDetA, FillSphereOp);
+		FExoVoxelOps::ApplyDigOp(FillDetB, FillSphereOp);
+		Check(FillDetA.Sdf == FillDetB.Sdf && FillDetA.Material == FillDetB.Material && FillDetA.Sdf == FillSdfAfterOnce && FillDetA.Material == FillMatAfterOnce,
+			TEXT("Fill op is deterministic across independent chunks"));
+
+		// 2) FillCapsule geometry: 200 cm capsule along +Z, radius 120, centred at sample (8,8,8) (world 700,700,700).
+		FExoChunkData FillCap = MakeUniformChunk(FillAirSdf, EExoMaterial::Air);
+		FExoDigOp FillCapOp = FillSphereOp;
+		FillCapOp.Profile = static_cast<uint8>(EExoDigProfile::FillCapsule);
+		FillCapOp.RadiusCm = 120.0f;
+		FillCapOp.LengthCm = 200.0f;
+		FillCapOp.Axis = FVector(0.0, 0.0, 1.0);
+		FVector FillCapMin, FillCapMax;
+		FExoVoxelOps::GetDigBoundsCm(FillCapOp, FillCapMin, FillCapMax);
+		const bool bCapBoundsOk = FillCapMin.Z <= 700.0 - 100.0 - 120.0 && FillCapMax.Z >= 700.0 + 100.0 + 120.0
+			&& FillCapMin.X <= 700.0 - 120.0 && FillCapMax.X >= 700.0 + 120.0;
+		const bool bCapChanged = FExoVoxelOps::ApplyDigOp(FillCap, FillCapOp);
+		const int16 CapMidSdf = FillCap.GetSdf(8, 8, 8);     // world (700,700,700): full radius 120 -> -307 units
+		const int16 CapTopEndSdf = FillCap.GetSdf(8, 8, 9);  // world (700,700,800): on the top axis end -> -307 units
+		const int16 CapNearTopSdf = FillCap.GetSdf(8, 8, 10); // world (700,700,900): 100 cm beyond the top end -> -20 cm = -51 units
+		const int16 CapOutsideSdf = FillCap.GetSdf(8, 8, 11); // world (700,700,1000): 200 cm beyond the end -> air
+		const int16 CapLatInSdf = FillCap.GetSdf(9, 8, 8);    // world (800,700,700): 100 cm lateral -> -51 units
+		const int16 CapLatOutSdf = FillCap.GetSdf(10, 8, 8);  // world (900,700,700): 200 cm lateral -> air
+		const bool bCapValuesOk = CapMidSdf == static_cast<int16>(-ExoSdf::CmToUnits(120.0f)) && CapTopEndSdf == CapMidSdf
+			&& CapNearTopSdf == static_cast<int16>(-ExoSdf::CmToUnits(20.0f)) && CapLatInSdf == CapNearTopSdf;
+		const bool bCapMatsOk = FillCap.GetMaterial(8, 8, 8) == static_cast<uint8>(EExoMaterial::Soil)
+			&& FillCap.GetMaterial(8, 8, 10) == static_cast<uint8>(EExoMaterial::Soil)
+			&& FillCap.GetMaterial(8, 8, 11) == static_cast<uint8>(EExoMaterial::Air)
+			&& FillCap.GetMaterial(10, 8, 8) == static_cast<uint8>(EExoMaterial::Air);
+		Check(bCapBoundsOk && bCapChanged && bCapValuesOk && bCapMatsOk && CapOutsideSdf == FillAirSdf && CapLatOutSdf == FillAirSdf,
+			FString::Printf(TEXT("FillCapsule fills along its axis and rounds the caps (mid %d, end %d, near-top %d, lateral-in %d, outside %d units)"),
+				CapMidSdf, CapTopEndSdf, CapNearTopSdf, CapLatInSdf, CapOutsideSdf));
+
+		// 3) Material preservation: air layer (z index >= 9) over solid Stone (z index <= 8).
+		FExoChunkData FillPreserve = MakeUniformChunk(FillRockSdf, EExoMaterial::Stone);
+		for (int32 X = 0; X < FillPreserve.Dim(); ++X)
+		{
+			for (int32 Y = 0; Y < FillPreserve.Dim(); ++Y)
+			{
+				for (int32 Z = 9; Z < FillPreserve.Dim(); ++Z)
+				{
+					FillPreserve.SetSample(X, Y, Z, FillAirSdf, static_cast<uint8>(EExoMaterial::Air));
+				}
+			}
+		}
+		FExoDigOp PreserveOp = FillSphereOp;
+		PreserveOp.Center = FVector(700.0, 700.0, 800.0); // sample lattice point (8,8,9), just inside the air layer
+		const bool bPreserveChanged = FExoVoxelOps::ApplyDigOp(FillPreserve, PreserveOp);
+		// (7,7,9) world (600,600,800): air, 141 cm from the centre -> newly solid Soil.
+		// (7,7,7) world (600,600,700): Stone, 173 cm from the centre (inside the fill shape), but its
+		// existing solid distance (10 m) is deeper than the fill, so SDF and material stay untouched.
+		const int16 NewSolidSdf = FillPreserve.GetSdf(7, 7, 9);
+		const uint8 NewSolidMat = FillPreserve.GetMaterial(7, 7, 9);
+		const int16 OldStoneSdf = FillPreserve.GetSdf(7, 7, 7);
+		const uint8 OldStoneMat = FillPreserve.GetMaterial(7, 7, 7);
+		Check(bPreserveChanged && NewSolidSdf < 0 && NewSolidMat == static_cast<uint8>(EExoMaterial::Soil)
+			&& OldStoneMat == static_cast<uint8>(EExoMaterial::Stone) && OldStoneSdf == FillRockSdf,
+			TEXT("Fill assigns Soil only to newly solidified samples; already-solid Stone keeps its material and SDF"));
+
+		// 4) Generated chunk: fill sphere in the air above the terrain -> solid Soil; replay deterministic.
+		FExoChunkData FillBase;
+		Generator.GenerateChunk(Coord, FillBase);
+		int32 FillAirX = INDEX_NONE, FillAirY = INDEX_NONE, FillAirZ = INDEX_NONE;
+		for (int32 Iz = FillBase.Dim() - 3; Iz >= 2 && FillAirZ == INDEX_NONE; --Iz)
+		{
+			for (int32 Iy = 2; Iy < FillBase.Dim() - 2 && FillAirZ == INDEX_NONE; ++Iy)
+			{
+				for (int32 Ix = 2; Ix < FillBase.Dim() - 2; ++Ix)
+				{
+					if (FillBase.GetSdf(Ix, Iy, Iz) > 400 && FillBase.GetMaterial(Ix, Iy, Iz) == static_cast<uint8>(EExoMaterial::Air))
+					{
+						FillAirX = Ix;
+						FillAirY = Iy;
+						FillAirZ = Iz;
+						break;
+					}
+				}
+			}
+		}
+		FExoDigOp GenFillOp;
+		GenFillOp.Center = FillBase.GetSampleWorldPosCm(FMath::Max(FillAirX, 2), FMath::Max(FillAirY, 2), FMath::Max(FillAirZ, 2));
+		GenFillOp.Axis = FVector(0.0, 0.0, 1.0);
+		GenFillOp.RadiusCm = 150.0f;
+		GenFillOp.LengthCm = 0.0f;
+		GenFillOp.Profile = static_cast<uint8>(EExoDigProfile::FillSphere);
+		GenFillOp.Seed = 3;
+		GenFillOp.Sequence = 7;
+		FExoChunkData GenFillDirect = FillBase;
+		FExoChunkData GenFillReplay = FillBase;
+		const bool bGenFillChanged = FExoVoxelOps::ApplyDigOp(GenFillDirect, GenFillOp);
+		const bool bGenFillReplayChanged = FExoVoxelOps::ApplyDigOp(GenFillReplay, GenFillOp);
+		const bool bGenFillIdempotent = !FExoVoxelOps::ApplyDigOp(GenFillReplay, GenFillOp);
+		const int16 GenFillSdf = FillAirZ != INDEX_NONE ? GenFillDirect.GetSdf(FillAirX, FillAirY, FillAirZ) : 0;
+		const uint8 GenFillMat = FillAirZ != INDEX_NONE ? GenFillDirect.GetMaterial(FillAirX, FillAirY, FillAirZ) : 0;
+		// Two samples (200 cm) laterally from the centre are outside r=150: unchanged base air.
+		const int16 GenOutsideBaseSdf = FillAirZ != INDEX_NONE ? FillBase.GetSdf(FillAirX - 2, FillAirY, FillAirZ) : 0;
+		const int16 GenOutsideSdf = FillAirZ != INDEX_NONE ? GenFillDirect.GetSdf(FillAirX - 2, FillAirY, FillAirZ) : 0;
+		Check(FillAirZ != INDEX_NONE && bGenFillChanged && bGenFillReplayChanged && bGenFillIdempotent && GenFillSdf < 0
+			&& GenFillMat == static_cast<uint8>(EExoMaterial::Soil) && GenOutsideSdf == GenOutsideBaseSdf && GenOutsideSdf > 0
+			&& GenFillDirect.Sdf == GenFillReplay.Sdf && GenFillDirect.Material == GenFillReplay.Material,
+			FString::Printf(TEXT("Generated chunk: fill sphere in air becomes solid Soil, replay idempotent and deterministic (sdf %d units)"), GenFillSdf));
+
+		// 5) Fill sphere straddling the west/east chunk boundary: both sides fill identically and all
+		//    overlapping sample planes (k = 0..2) match in SDF and material.
+		FExoChunkData FillEastBase;
+		Generator.GenerateChunk(Coord + FIntVector(1, 0, 0), FillEastBase);
+		FExoChunkData FillWest = FillBase;
+		FExoChunkData FillEastChunk = FillEastBase;
+		int32 FillSeamIz = INDEX_NONE;
+		for (int32 Iz = FillWest.Dim() - 3; Iz >= 2 && FillSeamIz == INDEX_NONE; --Iz)
+		{
+			if (FillWest.GetSdf(FillWest.Cells + 1, 17, Iz) > 300 && FillWest.GetMaterial(FillWest.Cells + 1, 17, Iz) == static_cast<uint8>(EExoMaterial::Air))
+			{
+				FillSeamIz = Iz;
+			}
+		}
+		FExoDigOp SeamFillOp = GenFillOp;
+		SeamFillOp.Center = FillWest.GetSampleWorldPosCm(FillWest.Cells + 1, 17, FillSeamIz != INDEX_NONE ? FillSeamIz : 30);
+		SeamFillOp.RadiusCm = 130.0f;
+		SeamFillOp.Sequence = 8;
+		const bool bFillWestChanged = FExoVoxelOps::ApplyDigOp(FillWest, SeamFillOp);
+		const bool bFillEastChanged = FExoVoxelOps::ApplyDigOp(FillEastChunk, SeamFillOp);
+		bool bFillSeamOk = true;
+		for (int32 k = 0; k < 3 && bFillSeamOk; ++k)
+		{
+			for (int32 y = 0; y < FillWest.Dim() && bFillSeamOk; ++y)
+			{
+				for (int32 z = 0; z < FillWest.Dim(); ++z)
+				{
+					if (FillWest.GetSdf(FillWest.Cells + k, y, z) != FillEastChunk.GetSdf(k, y, z)
+						|| FillWest.GetMaterial(FillWest.Cells + k, y, z) != FillEastChunk.GetMaterial(k, y, z))
+					{
+						bFillSeamOk = false;
+						break;
+					}
+				}
+			}
+		}
+		const bool bFillSeamSolid = FillSeamIz != INDEX_NONE
+			&& FillWest.GetSdf(FillWest.Cells + 1, 17, FillSeamIz) < 0
+			&& FillWest.GetMaterial(FillWest.Cells + 1, 17, FillSeamIz) == static_cast<uint8>(EExoMaterial::Soil)
+			&& FillEastChunk.GetSdf(1, 17, FillSeamIz) < 0
+			&& FillEastChunk.GetMaterial(1, 17, FillSeamIz) == static_cast<uint8>(EExoMaterial::Soil);
+		Check(FillSeamIz != INDEX_NONE && bFillWestChanged && bFillEastChanged && bFillSeamOk && bFillSeamSolid,
+			TEXT("Fill across a chunk boundary fills both chunks identically (shared planes match in SDF and material)"));
+
+		// 6) Persistence round-trip: FillSphere + FillCapsule survive the chunk delta file (v3 layout,
+		//    Profile byte carries 4/5) and the reloaded ops replay to the identical chunk.
+		const FString FillRoot = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SelfTestFill"));
+		FExoWorldPersistence FillPersistence;
+		FString FillError;
+		const bool bFillSlotOpened = FillPersistence.Open(FillRoot, TEXT("SelfTestFill"), 20261227u, 32, 100.0f, true, &FillError);
+		FExoDigOp GenFillCapOp;
+		GenFillCapOp.Center = GenFillOp.Center;
+		GenFillCapOp.Axis = FVector(0.0, 0.0, 1.0);
+		GenFillCapOp.RadiusCm = 80.0f;
+		GenFillCapOp.LengthCm = 160.0f;
+		GenFillCapOp.Profile = static_cast<uint8>(EExoDigProfile::FillCapsule);
+		GenFillCapOp.Seed = 5;
+		GenFillCapOp.Sequence = 9;
+		TArray<FExoDigOp> FillOpsToSave;
+		FillOpsToSave.Add(GenFillOp);
+		FillOpsToSave.Add(SeamFillOp);
+		FillOpsToSave.Add(GenFillCapOp);
+		const bool bFillSaved = bFillSlotOpened && FillPersistence.SaveChunkOps(Coord, FillOpsToSave);
+		TArray<FExoDigOp> FillLoaded;
+		const bool bFillLoaded = bFillSaved && FillPersistence.LoadChunkOps(Coord, FillLoaded);
+		const bool bFillRoundTrip = bFillLoaded && FillLoaded.Num() == 3
+			&& FillLoaded[0].Profile == static_cast<uint8>(EExoDigProfile::FillSphere) && FillLoaded[0].Sequence == 7
+			&& FillLoaded[1].Profile == static_cast<uint8>(EExoDigProfile::FillSphere) && FillLoaded[1].Sequence == 8
+			&& FillLoaded[2].Profile == static_cast<uint8>(EExoDigProfile::FillCapsule) && FillLoaded[2].Sequence == 9
+			&& FMath::IsNearlyEqual(FillLoaded[2].RadiusCm, 80.0f) && FMath::IsNearlyEqual(FillLoaded[2].LengthCm, 160.0f)
+			&& FMath::IsNearlyEqual(static_cast<float>(FillLoaded[1].Center.X), static_cast<float>(SeamFillOp.Center.X), 1.0f);
+		Check(bFillRoundTrip, FString::Printf(TEXT("Fill ops reload with Profile/Length/Sequence preserved (chunk v3 layout unchanged; %s)"), *FillError));
+		FillPersistence.Close();
+		IFileManager::Get().DeleteDirectory(*FillRoot, false, true);
+
+		FExoChunkData FillReplayChunk;
+		FExoChunkData FillDirectChunk;
+		Generator.GenerateChunk(Coord, FillReplayChunk);
+		Generator.GenerateChunk(Coord, FillDirectChunk);
+		for (const FExoDigOp& Op : FillLoaded)
+		{
+			FExoVoxelOps::ApplyDigOp(FillReplayChunk, Op);
+		}
+		for (const FExoDigOp& Op : FillOpsToSave)
+		{
+			FExoVoxelOps::ApplyDigOp(FillDirectChunk, Op);
+		}
+		Check(bFillLoaded && FillReplayChunk.Sdf == FillDirectChunk.Sdf && FillReplayChunk.Material == FillDirectChunk.Material,
+			TEXT("Reloaded fill ops replay to the identical chunk as the direct in-memory ops"));
+	}
+
+	// ---------------------------------------------------------------- Stage 4: gameplay core (items/inventory/crafting/building) (Agent CORE)
+	{
+		// --- item registry: 24 required ids, valid definitions, localized names/descriptions, fallbacks
+		const TArray<FExoItemDef>& Items = ExoItems::All();
+		const TArray<FExoCraftRecipe>& Recipes = ExoItems::Recipes();
+		const TCHAR* RequiredItems[] = {
+			TEXT("soil"), TEXT("sand"), TEXT("stone"), TEXT("wood_log"), TEXT("plank"), TEXT("stick"), TEXT("plant_fiber"),
+			TEXT("iron_ore"), TEXT("copper_ore"), TEXT("gold_ore"), TEXT("silver_ore"), TEXT("uranium_ore"), TEXT("cobalt_ore"),
+			TEXT("philonite_ore"), TEXT("iron_ingot"), TEXT("copper_ingot"), TEXT("nail"), TEXT("frame"), TEXT("wood_block_item"),
+			TEXT("stone_block_item"), TEXT("tool_axe"), TEXT("tool_pickaxe"), TEXT("tool_mallet"), TEXT("water_skin")
+		};
+		int32 MissingItems = 0;
+		for (const TCHAR* Id : RequiredItems)
+		{
+			if (!ExoItems::Find(FName(Id)))
+			{
+				++MissingItems;
+			}
+		}
+		int32 BadItemDefs = 0;
+		TSet<FName> SeenItemIds;
+		for (const FExoItemDef& Def : Items)
+		{
+			SeenItemIds.Add(Def.Id);
+			if (Def.Id.IsNone() || Def.Name.IsEmpty() || Def.Description.IsEmpty() || Def.IconId.IsNone() || Def.MaxStack < 1
+				|| !(Def.MassKg > 0.0f) || !FMath::IsFinite(Def.Tint.R) || !FMath::IsFinite(Def.Tint.G) || !FMath::IsFinite(Def.Tint.B)
+				|| static_cast<uint8>(Def.Category) > static_cast<uint8>(EExoItemCategory::Misc)
+				|| Def.Name == Def.Id.ToString())
+			{
+				++BadItemDefs;
+			}
+		}
+		Check(Items.Num() >= 24 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines >= 24 items incl. all required ids (%d items, %d missing)"), Items.Num(), MissingItems));
+		Check(BadItemDefs == 0 && SeenItemIds.Num() == Items.Num(), FString::Printf(TEXT("Stage 4 core: item definitions valid (unique ids, localized name != id, description, icon, mass, max stack, tint; %d bad)"), BadItemDefs));
+		const FString StoneName = ExoItems::DisplayName(FName(TEXT("stone")));
+		const bool bItemLabelsOk = !StoneName.IsEmpty() && !ExoItems::Description(FName(TEXT("stone"))).IsEmpty()
+			&& ExoItems::DisplayName(FName(TEXT("no_such_item"))) == TEXT("no_such_item")
+			&& ExoItems::Find(FName(TEXT("no_such_item"))) == nullptr
+			&& !ExoItems::CategoryLabel(EExoItemCategory::Resource).IsEmpty() && !ExoItems::CategoryLabel(EExoItemCategory::Ore).IsEmpty()
+			&& !ExoItems::CategoryLabel(EExoItemCategory::Component).IsEmpty() && !ExoItems::CategoryLabel(EExoItemCategory::Tool).IsEmpty()
+			&& !ExoItems::CategoryLabel(EExoItemCategory::Misc).IsEmpty();
+		Check(bItemLabelsOk, FString::Printf(TEXT("Stage 4 core: localized item name/description/category labels resolve (%s) and unknown ids fall back to the raw id"), *StoneName));
+
+		// --- recipes: all ingredients/results resolve, yields + categories match the contract
+		int32 BadRecipes = 0;
+		for (const FExoCraftRecipe& R : Recipes)
+		{
+			if (!ExoItems::Find(R.ResultItemId) || R.ResultCount < 1 || R.Ingredients.Num() == 0 || R.Category.IsEmpty()
+				|| R.Description.IsEmpty() || ExoItems::RecipeCategoryLabel(R).IsEmpty() || ExoItems::FindRecipe(R.Id) != &R)
+			{
+				++BadRecipes;
+			}
+			for (const FExoCraftIngredient& Ing : R.Ingredients)
+			{
+				if (!ExoItems::Find(Ing.ItemId) || Ing.Count < 1)
+				{
+					++BadRecipes;
+				}
+			}
+		}
+		Check(Recipes.Num() >= 11 && BadRecipes == 0 && ExoItems::FindRecipe(FName(TEXT("no_such_recipe"))) == nullptr,
+			FString::Printf(TEXT("Stage 4 core: %d recipes resolve (results + ingredients + localized category labels), unknown recipe returns null"), Recipes.Num()));
+
+		struct FExpectedIngredient
+		{
+			const TCHAR* Item;
+			int32 Count;
+		};
+		auto RecipeYields = [](const TCHAR* RecipeId, const TCHAR* ResultId, int32 ResultCount, std::initializer_list<FExpectedIngredient> Expected) -> bool
+		{
+			const FExoCraftRecipe* R = ExoItems::FindRecipe(FName(RecipeId));
+			if (!R || R->ResultItemId != FName(ResultId) || R->ResultCount != ResultCount || R->Ingredients.Num() != static_cast<int32>(Expected.size()))
+			{
+				return false;
+			}
+			for (const FExpectedIngredient& E : Expected)
+			{
+				bool bFound = false;
+				for (const FExoCraftIngredient& Ing : R->Ingredients)
+				{
+					if (Ing.ItemId == FName(E.Item) && Ing.Count == E.Count)
+					{
+						bFound = true;
+						break;
+					}
+				}
+				if (!bFound)
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+		const bool bRecipeTableOk =
+			RecipeYields(TEXT("plank"), TEXT("plank"), 2, { {TEXT("wood_log"), 1} })
+			&& RecipeYields(TEXT("stick"), TEXT("stick"), 2, { {TEXT("plank"), 1} })
+			&& RecipeYields(TEXT("frame"), TEXT("frame"), 1, { {TEXT("plank"), 2}, {TEXT("stick"), 2} })
+			&& RecipeYields(TEXT("wood_block_item"), TEXT("wood_block_item"), 1, { {TEXT("plank"), 4} })
+			&& RecipeYields(TEXT("stone_block_item"), TEXT("stone_block_item"), 1, { {TEXT("stone"), 4} })
+			&& RecipeYields(TEXT("iron_ingot"), TEXT("iron_ingot"), 1, { {TEXT("iron_ore"), 2} })
+			&& RecipeYields(TEXT("copper_ingot"), TEXT("copper_ingot"), 1, { {TEXT("copper_ore"), 2} })
+			&& RecipeYields(TEXT("nail"), TEXT("nail"), 4, { {TEXT("iron_ingot"), 1} })
+			&& RecipeYields(TEXT("tool_mallet"), TEXT("tool_mallet"), 1, { {TEXT("plank"), 2}, {TEXT("stone"), 1} })
+			&& RecipeYields(TEXT("tool_axe"), TEXT("tool_axe"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2} })
+			&& RecipeYields(TEXT("tool_pickaxe"), TEXT("tool_pickaxe"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 3} });
+		Check(bRecipeTableOk, TEXT("Stage 4 core: recipe table matches the contract (plank x2, stick x2, frame, wood/stone blocks, ingots, nail x4, mallet, axe, pickaxe)"));
+
+		// --- building registry: 6 blocks with resolving costs, sizes and categories
+		const TArray<FExoBuildBlockDef>& Blocks = ExoBuilding::Blocks();
+		int32 BadBlocks = 0;
+		for (const FExoBuildBlockDef& B : Blocks)
+		{
+			if (B.Id.IsNone() || B.Name.IsEmpty() || B.Description.IsEmpty() || B.IconId.IsNone() || !(B.SizeCm > 0.0f) || B.Cost.Num() == 0
+				|| !FMath::IsFinite(B.Tint.R) || !FMath::IsFinite(B.Tint.G) || !FMath::IsFinite(B.Tint.B))
+			{
+				++BadBlocks;
+			}
+			for (const FExoCraftIngredient& Cost : B.Cost)
+			{
+				if (!ExoItems::Find(Cost.ItemId) || Cost.Count < 1)
+				{
+					++BadBlocks;
+				}
+			}
+		}
+		auto BlockDefined = [](const TCHAR* Id, float Size, EExoBuildCategory Category, const TCHAR* CostItem, int32 CostCount) -> bool
+		{
+			const FExoBuildBlockDef* D = ExoBuilding::Find(FName(Id));
+			return D && FMath::IsNearlyEqual(D->SizeCm, Size) && D->Category == Category && D->Cost.Num() == 1
+				&& D->Cost[0].ItemId == FName(CostItem) && D->Cost[0].Count == CostCount;
+		};
+		const bool bBlockTableOk = Blocks.Num() == 6
+			&& BlockDefined(TEXT("wood_block"), 100.0f, EExoBuildCategory::Wood, TEXT("plank"), 4)
+			&& BlockDefined(TEXT("wood_panel"), 50.0f, EExoBuildCategory::Wood, TEXT("plank"), 2)
+			&& BlockDefined(TEXT("stone_block"), 100.0f, EExoBuildCategory::Stone, TEXT("stone"), 4)
+			&& BlockDefined(TEXT("stone_brick"), 25.0f, EExoBuildCategory::Stone, TEXT("stone"), 1)
+			&& BlockDefined(TEXT("frame_block"), 100.0f, EExoBuildCategory::Frame, TEXT("frame"), 2)
+			&& BlockDefined(TEXT("frame_small"), 50.0f, EExoBuildCategory::Frame, TEXT("frame"), 1)
+			&& !ExoBuilding::CategoryLabel(EExoBuildCategory::Wood).IsEmpty() && !ExoBuilding::CategoryLabel(EExoBuildCategory::Stone).IsEmpty()
+			&& !ExoBuilding::CategoryLabel(EExoBuildCategory::Frame).IsEmpty()
+			&& ExoBuilding::DisplayName(FName(TEXT("no_such_block"))) == TEXT("no_such_block");
+		Check(BadBlocks == 0 && bBlockTableOk, FString::Printf(TEXT("Stage 4 core: building registry defines the 6 contract blocks with resolving costs, sizes, icons and category labels (%d blocks, %d bad)"), Blocks.Num(), BadBlocks));
+
+		// --- inventory: default state works without BeginPlay/world
+		UExoInventoryComponent* Inv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		bool bInvInitOk = Inv && Inv->GetSlotCount() == 48 && Inv->GetSlots().Num() == 48 && Inv->GetSelectedHotbar() == 0 && Inv->FindFirstEmptySlot() == 0;
+		for (int32 I = 0; Inv && I < 48; ++I)
+		{
+			bInvInitOk = bInvInitOk && Inv->GetSlot(I).IsEmpty();
+		}
+		for (int32 I = 0; Inv && I < 8; ++I)
+		{
+			bInvInitOk = bInvInitOk && Inv->GetHotbarSlot(I) == INDEX_NONE && Inv->GetHotbarStack(I).IsEmpty();
+		}
+		Check(bInvInitOk && Inv->CountItem(FName(TEXT("stone"))) == 0 && Inv->GetTotalMassKg() == 0.0f,
+			TEXT("Stage 4 core: default-constructed inventory has 48 empty slots, 8 unbound hotbar cells, selected 0 and zero mass (no world/BeginPlay required)"));
+
+		// --- grant: stack merge + overflow + unknown item rejection
+		const int32 RemainderStone = Inv->GrantItem(FName(TEXT("stone")), 120);
+		const bool bGrantOk = RemainderStone == 0 && Inv->CountItem(FName(TEXT("stone"))) == 120 && Inv->GetSlot(0).ItemId == FName(TEXT("stone"))
+			&& Inv->GetSlot(0).Count == 99 && Inv->GetSlot(1).Count == 21 && Inv->GetTotalMassKg() > 0.0f && Inv->FindSlotWithItem(FName(TEXT("stone"))) == 0;
+		for (int32 I = 0; I < 46; ++I)
+		{
+			Inv->GrantItem(FName(TEXT("soil")), 99);
+		}
+		const int32 Overflow = Inv->GrantItem(FName(TEXT("soil")), 50);
+		const int32 UnknownRemainder = Inv->GrantItem(FName(TEXT("no_such_item")), 5);
+		Check(bGrantOk && Inv->FindFirstEmptySlot() == INDEX_NONE && Overflow == 50 && Inv->CountItem(FName(TEXT("soil"))) == 46 * 99 && UnknownRemainder == 5 && Inv->CountItem(FName(TEXT("no_such_item"))) == 0,
+			TEXT("Stage 4 core: GrantItem merges stacks up to MaxStack, spills to new slots, returns overflow (50) when full and rejects unknown items"));
+
+		// --- consume: atomic across stacks, fails cleanly when short
+		UExoInventoryComponent* Inv2 = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		Inv2->GrantItem(FName(TEXT("wood_log")), 130); // slot0 = 99, slot1 = 31
+		const bool bConsumeOk = Inv2->ConsumeItem(FName(TEXT("wood_log")), 100) && Inv2->CountItem(FName(TEXT("wood_log"))) == 30
+			&& Inv2->GetSlot(0).Count == 30 && Inv2->GetSlot(1).IsEmpty();
+		const bool bConsumeFail = !Inv2->ConsumeItem(FName(TEXT("wood_log")), 31) && Inv2->CountItem(FName(TEXT("wood_log"))) == 30
+			&& !Inv2->ConsumeItem(FName(TEXT("stone")), 1) && Inv2->ConsumeItem(FName(TEXT("wood_log")), 0);
+		Check(bConsumeOk && bConsumeFail, TEXT("Stage 4 core: ConsumeItem removes across stacks (100 of 130 leaves 30) and rejects insufficient amounts without changing state"));
+
+		// --- move / swap / split / merge / hotbar bindings
+		UExoInventoryComponent* Inv3 = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		Inv3->GrantItem(FName(TEXT("plank")), 40); // slot 0
+		Inv3->GrantItem(FName(TEXT("stick")), 10); // slot 1
+		Inv3->AssignHotbar_Server(0, 0);
+		Inv3->MoveSlot_Server(0, 5); // move to an empty slot: hotbar binding follows
+		const bool bMoveOk = Inv3->GetSlot(0).IsEmpty() && Inv3->GetSlot(5).ItemId == FName(TEXT("plank")) && Inv3->GetSlot(5).Count == 40 && Inv3->GetHotbarSlot(0) == 5;
+		Inv3->MoveSlot_Server(1, 5); // different items -> swap, hotbar binding follows
+		const bool bSwapOk = Inv3->GetSlot(5).ItemId == FName(TEXT("stick")) && Inv3->GetSlot(5).Count == 10
+			&& Inv3->GetSlot(1).ItemId == FName(TEXT("plank")) && Inv3->GetSlot(1).Count == 40 && Inv3->GetHotbarSlot(0) == 1;
+		Inv3->SplitSlot_Server(1, -1); // half of 40 -> first empty slot 0
+		const bool bSplitHalfOk = Inv3->GetSlot(1).Count == 20 && Inv3->GetSlot(0).ItemId == FName(TEXT("plank")) && Inv3->GetSlot(0).Count == 20;
+		Inv3->MoveSlot_Server(0, 1); // merge identical stacks: 20 + 20 = 40
+		const bool bMergeOk = Inv3->GetSlot(1).Count == 40 && Inv3->GetSlot(0).IsEmpty();
+		Inv3->MoveSlot_Server(1, 1);
+		Inv3->MoveSlot_Server(-1, 3);
+		Inv3->MoveSlot_Server(1, 999); // invalid indices are no-ops
+		Inv3->SplitSlot_Server(1, 5); // explicit split count: 35 + 5
+		const bool bSplitExplicitOk = Inv3->GetSlot(1).Count == 35 && Inv3->GetSlot(0).Count == 5 && Inv3->GetSlot(0).ItemId == FName(TEXT("plank"));
+		Inv3->AssignHotbar_Server(1, 1);
+		Inv3->AssignHotbar_Server(2, 0);
+		Inv3->SwapHotbar_Server(1, 2);
+		const bool bHotbarSwapOk = Inv3->GetHotbarSlot(1) == 0 && Inv3->GetHotbarSlot(2) == 1
+			&& Inv3->GetHotbarStack(1).ItemId == FName(TEXT("plank")) && Inv3->GetHotbarStack(1).Count == 5;
+		Inv3->PreviewSelectHotbar(4);
+		const bool bSelectOk = Inv3->GetSelectedHotbar() == 4 && Inv3->GetSelectedHotbarStack().IsEmpty();
+		Inv3->AssignHotbar_Server(3, 1); // slot 1 was bound to cell 2 -> cells swap (cell 2 takes old cell 3 = empty)
+		const bool bRebindOk = Inv3->GetHotbarSlot(3) == 1 && Inv3->GetHotbarSlot(2) == INDEX_NONE && Inv3->GetHotbarSlot(1) == 0;
+		Inv3->AssignHotbar_Server(3, INDEX_NONE);
+		Inv3->PreviewSelectHotbar(99); // invalid selection ignored
+		Check(bMoveOk && bSwapOk && bSplitHalfOk && bMergeOk && bSplitExplicitOk && bHotbarSwapOk && bSelectOk && bRebindOk
+			&& Inv3->GetHotbarSlot(3) == INDEX_NONE && Inv3->GetSelectedHotbar() == 4,
+			TEXT("Stage 4 core: MoveSlot (move/swap/merge), SplitSlot (half + explicit), AssignHotbar (bind/rebind swap/clear), SwapHotbar and hotbar selection all behave"));
+
+		// --- drop: without a world the items leave the slot (pickup spawning only happens in a live world)
+		UExoInventoryComponent* Inv4 = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		Inv4->GrantItem(FName(TEXT("stone")), 10);
+		Inv4->DropSlot_Server(0, 4);
+		const bool bDropPartial = Inv4->GetSlot(0).Count == 6;
+		Inv4->DropSlot_Server(0, -1);
+		const bool bDropAll = Inv4->GetSlot(0).IsEmpty() && Inv4->CountItem(FName(TEXT("stone"))) == 0;
+		Inv4->DropSlot_Server(0, 1);
+		Inv4->DropSlot_Server(99, 1);
+		Check(bDropPartial && bDropAll, TEXT("Stage 4 core: DropSlot removes the requested amount or the whole stack and ignores empty/invalid slots"));
+
+		// --- crafting: atomic validation, chains, insufficient resources rejected without partial consumption
+		UExoInventoryComponent* Inv5 = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		const bool bCraftRejectedEmpty = !Inv5->Craft_Server(TEXT("tool_axe"), 1) && !Inv5->Craft_Server(TEXT("no_such_recipe"), 1)
+			&& !Inv5->Craft_Server(TEXT("plank"), 0) && !Inv5->Craft_Server(TEXT("plank"), 100000) && Inv5->FindFirstEmptySlot() == 0;
+		Inv5->GrantItem(FName(TEXT("wood_log")), 3);
+		const bool bPlankCraft = Inv5->Craft_Server(TEXT("plank"), 2) && Inv5->CountItem(FName(TEXT("wood_log"))) == 1 && Inv5->CountItem(FName(TEXT("plank"))) == 4;
+		const bool bStickCraft = Inv5->Craft_Server(TEXT("stick"), 1) && Inv5->CountItem(FName(TEXT("plank"))) == 3 && Inv5->CountItem(FName(TEXT("stick"))) == 2;
+		Inv5->GrantItem(FName(TEXT("iron_ingot")), 3);
+		const bool bAxeCraft = Inv5->Craft_Server(TEXT("tool_axe"), 1) && Inv5->CountItem(FName(TEXT("tool_axe"))) == 1
+			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("iron_ingot"))) == 1;
+		const bool bNailCraft = Inv5->Craft_Server(TEXT("nail"), 1) && Inv5->CountItem(FName(TEXT("nail"))) == 4 && Inv5->CountItem(FName(TEXT("iron_ingot"))) == 0;
+		const bool bCraftRejectedShort = !Inv5->Craft_Server(TEXT("tool_pickaxe"), 1) && Inv5->CountItem(FName(TEXT("tool_pickaxe"))) == 0
+			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("plank"))) == 3 && Inv5->CountItem(FName(TEXT("nail"))) == 4;
+		const FExoCraftRecipe* FrameRecipe = ExoItems::FindRecipe(FName(TEXT("frame")));
+		const FExoCraftRecipe* StickRecipe = ExoItems::FindRecipe(FName(TEXT("stick")));
+		const bool bCanCraftFlags = FrameRecipe && StickRecipe && !Inv5->CanCraft(*FrameRecipe, 1) && Inv5->CanCraft(*StickRecipe, 1) && !Inv5->CanCraft(*StickRecipe, 4);
+		Check(bCraftRejectedEmpty && bPlankCraft && bStickCraft && bAxeCraft && bNailCraft && bCraftRejectedShort && bCanCraftFlags,
+			TEXT("Stage 4 core: CraftServer crafts chains atomically (3 logs -> 4 planks -> axe + nails), rejects unknown/zero/overflow counts and leaves state untouched when short"));
+
+		// --- JSON export/import round-trip (slots + hotbar + selection) and corrupt input handling
+		UExoInventoryComponent* Dst = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		const FString Json5 = Inv5->ExportStateJson();
+		const bool bImportCounts = Dst->ImportStateJson(Json5) && Dst->CountItem(FName(TEXT("tool_axe"))) == 1
+			&& Dst->CountItem(FName(TEXT("plank"))) == 3 && Dst->CountItem(FName(TEXT("nail"))) == 4
+			&& Dst->CountItem(FName(TEXT("stick"))) == 0 && Dst->CountItem(FName(TEXT("wood_log"))) == 1;
+		bool bSlotsEqual = true;
+		for (int32 I = 0; I < 48; ++I)
+		{
+			bSlotsEqual = bSlotsEqual && Dst->GetSlot(I).ItemId == Inv5->GetSlot(I).ItemId && Dst->GetSlot(I).Count == Inv5->GetSlot(I).Count;
+		}
+		const bool bHotbarRoundTrip = Dst->ImportStateJson(Inv3->ExportStateJson())
+			&& Dst->GetSelectedHotbar() == Inv3->GetSelectedHotbar()
+			&& Dst->GetHotbarStack(1).ItemId == Inv3->GetHotbarStack(1).ItemId && Dst->GetHotbarStack(1).Count == Inv3->GetHotbarStack(1).Count
+			&& Dst->GetHotbarStack(2).Count == Inv3->GetHotbarStack(2).Count
+			&& Dst->GetHotbarSlot(3) == Inv3->GetHotbarSlot(3) && Dst->GetHotbarSlot(5) == Inv3->GetHotbarSlot(5);
+		const bool bReimportStable = Dst->ImportStateJson(Dst->ExportStateJson()) && Dst->CountItem(FName(TEXT("plank"))) == 40;
+		const bool bImportRejectsGarbage = !Dst->ImportStateJson(TEXT("not json")) && !Dst->ImportStateJson(TEXT("{}")) && !Dst->ImportStateJson(FString())
+			&& Dst->CountItem(FName(TEXT("plank"))) == 40;
+		Check(bImportCounts && bSlotsEqual && bHotbarRoundTrip && bReimportStable && bImportRejectsGarbage,
+			TEXT("Stage 4 core: inventory JSON export/import round-trips slots, hotbar and selection; corrupt payloads are rejected without changing state"));
+
+		// --- profile: sanitised display name, accent clamp, drink cooldown, damage floor
+		UExoProfileComponent* Prof = NewObject<UExoProfileComponent>(GetTransientPackage());
+		const bool bProfDefaults = Prof && FMath::IsNearlyEqual(Prof->Health, 100.0f) && FMath::IsNearlyEqual(Prof->Water, 100.0f)
+			&& FMath::IsNearlyEqual(Prof->Energy, 100.0f) && Prof->GetHealth01() == 1.0f && !Prof->GetEffectiveName().IsEmpty();
+		Prof->RequestSetProfile(FString(TEXT("  ")) + FString::Chr(1) + FString(TEXT("  Alice   Wonderland   The Third  ")), 99);
+		const FString CleanName = Prof->DisplayName;
+		const bool bNameSanitized = CleanName == TEXT("Alice Wonderland The") && CleanName.Len() == 20 && Prof->AccentIndex == 5 && Prof->GetEffectiveName() == CleanName;
+		Prof->RequestSetProfile(FString(TEXT("   ")) + FString::Chr(7), 2);
+		const bool bNameFallback = !Prof->DisplayName.IsEmpty() && Prof->DisplayName != TEXT("   ") && Prof->AccentIndex == 2 && !Prof->GetEffectiveName().IsEmpty();
+		Prof->Water = 50.0f;
+		const bool bDrinkOk = Prof->Server_Drink() && FMath::IsNearlyEqual(Prof->Water, 80.0f);
+		const bool bDrinkCoolingDown = !Prof->Server_Drink() && FMath::IsNearlyEqual(Prof->Water, 80.0f);
+		Prof->Server_TakeDamage(30.0f, TEXT("self-test"));
+		const bool bDamageOk = FMath::IsNearlyEqual(Prof->Health, 70.0f);
+		Prof->Server_TakeDamage(500.0f, TEXT("self-test"));
+		const bool bHealthFloor = FMath::IsNearlyEqual(Prof->Health, 1.0f) && Prof->GetHealth01() > 0.0f;
+		Check(bProfDefaults && bNameSanitized && bNameFallback && bDrinkOk && bDrinkCoolingDown && bDamageOk && bHealthFloor,
+			TEXT("Stage 4 core: profile sanitises names (trim/control chars/20-char cap/fallback), clamps accent, enforces drink cooldown and 30-water restore, keeps health floor at 1.0"));
+
+		// --- voxel hook: ApplyDigOp reports removed solid samples per material (out-param + thread-local capture)
+		FExoChunkData VoxBase;
+		Generator.GenerateChunk(Coord, VoxBase);
+		const FVector VoxOrigin = VoxBase.GetOriginCm();
+		double DigZ = VoxOrigin.Z + 1600.0;
+		for (int32 Try = 0; Try < 40; ++Try)
+		{
+			const FVector Probe(VoxOrigin.X + 1600.0, VoxOrigin.Y + 1600.0, VoxOrigin.Z + 1500.0 + Try * 50.0);
+			if (VoxBase.SampleSdfCm(Probe) < -100.0f)
+			{
+				DigZ = Probe.Z;
+				break;
+			}
+		}
+		FExoDigOp VoxDig;
+		VoxDig.Center = FVector(VoxOrigin.X + 1600.0, VoxOrigin.Y + 1600.0, DigZ);
+		VoxDig.Axis = FVector(0.0, 0.0, -1.0);
+		VoxDig.RadiusCm = 220.0f;
+		VoxDig.Profile = static_cast<uint8>(EExoDigProfile::Sphere);
+
+		FExoChunkData VoxAfter = VoxBase;
+		int32 RemovedByMat[16];
+		FMemory::Memset(RemovedByMat, 0xAB, sizeof(RemovedByMat));
+		const bool bVoxChanged = FExoVoxelOps::ApplyDigOp(VoxAfter, VoxDig, RemovedByMat);
+		int32 ExpectedByMat[16] = {};
+		int32 ExpectedTotal = 0;
+		for (int32 I = 0; I < VoxBase.Sdf.Num(); ++I)
+		{
+			if (VoxBase.Sdf[I] < 0 && VoxAfter.Sdf[I] >= 0)
+			{
+				++ExpectedTotal;
+				const uint8 Mat = VoxBase.Material[I];
+				if (Mat < 16)
+				{
+					++ExpectedByMat[Mat];
+				}
+			}
+		}
+		int32 ReportedTotal = 0;
+		int32 DistinctMaterials = 0;
+		bool bRemovedCountsMatch = true;
+		for (int32 M = 0; M < 16; ++M)
+		{
+			ReportedTotal += RemovedByMat[M];
+			DistinctMaterials += ExpectedByMat[M] > 0 ? 1 : 0;
+			bRemovedCountsMatch = bRemovedCountsMatch && RemovedByMat[M] == ExpectedByMat[M];
+		}
+		Check(bVoxChanged && ExpectedTotal > 0 && ReportedTotal == ExpectedTotal && bRemovedCountsMatch,
+			FString::Printf(TEXT("Stage 4 core: ApplyDigOp reports removed solid samples per material (%d samples across %d material(s))"), ReportedTotal, DistinctMaterials));
+
+		FExoChunkData VoxCaptured = VoxBase;
+		FExoVoxelOps::BeginRemovedCountCapture();
+		FExoVoxelOps::ApplyDigOp(VoxCaptured, VoxDig);
+		int32 CaptureCounts[16] = {};
+		FExoVoxelOps::EndRemovedCountCapture(CaptureCounts);
+		FExoChunkData VoxAfterCapture = VoxBase;
+		const bool bNullOutParamOk = FExoVoxelOps::ApplyDigOp(VoxAfterCapture, VoxDig, nullptr) && VoxAfterCapture.Sdf == VoxAfter.Sdf && VoxAfterCapture.Material == VoxAfter.Material;
+		bool bCaptureMatches = true;
+		for (int32 M = 0; M < 16; ++M)
+		{
+			bCaptureMatches = bCaptureMatches && CaptureCounts[M] == RemovedByMat[M];
+		}
+		Check(bNullOutParamOk && bCaptureMatches,
+			TEXT("Stage 4 core: thread-local removed-count capture matches the out-param counts for the world manager, and the out-param is optional"));
+	}
+
+
+	// ---------------------------------------------------------------- Stage 4: Black Alder trees (Agent ALDER)
+	{
+		const uint32 TreeSeed = 20261227u;
+
+		// ---- 1) registry: 20 pack variants (9 forest + 5 field + 6 sapling), valid tables
+		bool bRegistryOk = (FExoTreeRegistry::Num() == 20) && !FExoTreeRegistry::GetSpeciesDisplayName().IsEmpty();
+		int32 CountForest = 0, CountField = 0, CountSapling = 0;
+		for (int32 V = 0; V < FExoTreeRegistry::Num(); ++V)
+		{
+			const uint8 Variant = static_cast<uint8>(V);
+			const FExoTreeVariantDef& Def = FExoTreeRegistry::Get(Variant);
+			CountForest += Def.Category == EExoTreeCategory::Forest ? 1 : 0;
+			CountField += Def.Category == EExoTreeCategory::Field ? 1 : 0;
+			CountSapling += Def.Category == EExoTreeCategory::Sapling ? 1 : 0;
+			const bool bOne = Def.Index == Variant && Def.Key.Len() > 3 && Def.MeshPath.Contains(TEXT("/Game/BlackAlder/Geometry/SimpleWind/SM_BlackAlder_"))
+				&& Def.MeshPath.EndsWith(Def.AssetName + TEXT(".") + TEXT("SM_BlackAlder_") + Def.AssetName)
+				&& Def.MeshHeightCm > 50.0f && Def.MeshCrownRadiusCm > 20.0f
+				&& Def.ScaleMax > Def.ScaleMin && Def.ScaleMin >= 0.5f && Def.ScaleMax <= 1.6f
+				&& Def.BaseHealth >= 20.0f && Def.BaseHealth <= 200.0f
+				&& Def.WoodMin >= 1 && Def.WoodMax >= Def.WoodMin && Def.WoodMax <= 6
+				&& FExoTreeRegistry::TrunkRadiusAtZ(Variant, 1.0f, 80.0f) > 1.0f
+				&& FExoTreeRegistry::FindByAssetName(Def.AssetName) == V;
+			bRegistryOk &= bOne;
+		}
+		Check(bRegistryOk && CountForest == 9 && CountField == 5 && CountSapling == 6,
+			FString::Printf(TEXT("Stage 4 trees: registry defines the 20 Black Alder variants from the pack (forest %d, field %d, sapling %d) with valid paths/scales/HP/wood tables"), CountForest, CountField, CountSapling));
+
+		// ---- 2) HP & wood yield tables
+		bool bHpYieldOk = true;
+		uint64 YieldHash = 0x1234567ULL;
+		for (int32 V = 0; V < FExoTreeRegistry::Num(); ++V)
+		{
+			const uint8 Variant = static_cast<uint8>(V);
+			const FExoTreeVariantDef& Def = FExoTreeRegistry::Get(Variant);
+			const float HpMin = FExoTreeRegistry::ComputeMaxHealth(Variant, Def.ScaleMin);
+			const float HpMax = FExoTreeRegistry::ComputeMaxHealth(Variant, Def.ScaleMax);
+			bHpYieldOk &= HpMin >= 20.0f && HpMax <= 200.0f && HpMax >= HpMin;
+			for (int32 i = 0; i < 64; ++i)
+			{
+				YieldHash = ExoTreeIds::Mix64(YieldHash + static_cast<uint64>(i));
+				const int32 Y = FExoTreeRegistry::ComputeWoodYield(YieldHash, Variant, Def.ScaleMax);
+				bHpYieldOk &= (Y >= Def.WoodMin && Y <= Def.WoodMax);
+				if (Def.IsSapling())
+				{
+					bHpYieldOk &= (Y >= 1 && Y <= 2 && HpMax <= 60.0f);
+				}
+				else
+				{
+					bHpYieldOk &= (Y >= 4 && Y <= 6 && HpMax >= 50.0f);
+				}
+			}
+		}
+		const FExoItemDef* WoodLog = ExoItems::Find(FName(TEXT("wood_log")));
+		Check(bHpYieldOk && WoodLog != nullptr,
+			TEXT("Stage 4 trees: HP per variant scales with size (25..165, saplings <= 60), deterministic wood_log yield is 4-6 for mature trees and 1-2 for saplings, wood_log item resolves"));
+
+		// ---- 2b) F-harvest table on felled trunks
+		bool bLogsTableOk = true;
+		int32 BigCount = 0, SmallMatureCount = 0, SaplingCount = 0;
+		for (int32 V = 0; V < FExoTreeRegistry::Num(); ++V)
+		{
+			const FExoTreeVariantDef& Def = FExoTreeRegistry::Get(static_cast<uint8>(V));
+			const int32 L = FExoTreeRegistry::ComputeHarvestLogs(static_cast<uint8>(V), Def.ScaleMax);
+			if (Def.IsSapling())
+			{
+				bLogsTableOk &= (L >= 1 && L <= 2);
+				++SaplingCount;
+			}
+			else
+			{
+				bLogsTableOk &= (L == 3 || L == 4);
+				BigCount += L == 4 ? 1 : 0;
+				SmallMatureCount += L == 3 ? 1 : 0;
+			}
+		}
+		Check(bLogsTableOk && BigCount >= 5 && SmallMatureCount >= 3 && SaplingCount == 6
+			&& FExoTreeRegistry::ComputeHarvestLogs(FExoTreeRegistry::FindByAssetName(TEXT("Sapling_06")), 1.0f) == 2
+			&& FExoTreeRegistry::ComputeHarvestLogs(FExoTreeRegistry::FindByAssetName(TEXT("Forest_01")), 1.0f) == 4,
+			FString::Printf(TEXT("Stage 4 trees: felled trunks yield 3-4 F-harvest logs (big %d / small mature %d), Sapling_06 yields 2 and small saplings 1 (%d sapling variants)"), BigCount, SmallMatureCount, SaplingCount));
+
+		// ---- 3) deterministic placement: same seed -> identical list, different seed -> different
+		FExoTreeGenParams GenParams;
+		GenParams.Seed = TreeSeed;
+		const FVector TreeSpawn = Generator.FindSpawnPointCm();
+		GenParams.SpawnClearPos = TreeSpawn;
+		const FIntPoint TreeSpawnChunk = FExoTreeGenerator::WorldToChunkXY(TreeSpawn);
+
+		TArray<FExoTreeGenEntry> RepA, RepB, RepOther;
+		FExoTreeGenerator::GenerateChunk(Generator, GenParams, FIntPoint(3, -2), RepA);
+		FExoTreeGenerator::GenerateChunk(Generator, GenParams, FIntPoint(3, -2), RepB);
+		FExoTreeGenParams OtherSeedParams = GenParams;
+		OtherSeedParams.Seed = TreeSeed + 17u;
+		FExoTreeGenerator::GenerateChunk(Generator, OtherSeedParams, FIntPoint(3, -2), RepOther);
+		bool bSame = RepA.Num() == RepB.Num() && RepA.Num() > 0;
+		for (int32 i = 0; bSame && i < RepA.Num(); ++i)
+		{
+			bSame &= RepA[i].Id == RepB[i].Id && RepA[i].Variant == RepB[i].Variant && RepA[i].Pos.Equals(RepB[i].Pos, 0.001) && RepA[i].Yaw == RepB[i].Yaw && RepA[i].Scale == RepB[i].Scale;
+		}
+		bool bSeedDiffers = (RepA.Num() != RepOther.Num());
+		int32 OverlapIds = 0;
+		for (const FExoTreeGenEntry& A : RepA)
+		{
+			for (const FExoTreeGenEntry& B : RepOther)
+			{
+				OverlapIds += (A.Id == B.Id) ? 1 : 0;
+			}
+		}
+		bSeedDiffers |= (OverlapIds == 0);
+		Check(bSame && bSeedDiffers, FString::Printf(TEXT("Stage 4 trees: generator is deterministic for (seed, chunk) (%d trees identical) and a different seed yields a different forest (%d shared ids)"), RepA.Num(), OverlapIds));
+
+		// ---- 4) placement rules over a 7x7 chunk region around the spawn
+		int32 NumGen = 0, NumForest = 0, NumField = 0, NumSapling = 0, NumInWater = 0, NumFloating = 0, NumOutside = 0, NumTooClose = 0, NumSpawnBlocked = 0;
+		int32 MaxPerChunk = 0, ChunksWithTrees = 0;
+		TSet<uint64> SeenIds;
+		bool bSpacingOk = true;
+		TSet<int32> VariantSeen;
+		for (int32 Cy = TreeSpawnChunk.Y - 3; Cy <= TreeSpawnChunk.Y + 3; ++Cy)
+		{
+			for (int32 Cx = TreeSpawnChunk.X - 3; Cx <= TreeSpawnChunk.X + 3; ++Cx)
+			{
+				TArray<FExoTreeGenEntry> Entries;
+				FExoTreeGenerator::GenerateChunk(Generator, GenParams, FIntPoint(Cx, Cy), Entries);
+				MaxPerChunk = FMath::Max(MaxPerChunk, Entries.Num());
+				ChunksWithTrees += Entries.Num() > 0 ? 1 : 0;
+				const double MinX = static_cast<double>(Cx) * FExoTreeGenerator::ChunkSizeCm;
+				const double MinY = static_cast<double>(Cy) * FExoTreeGenerator::ChunkSizeCm;
+				for (int32 i = 0; i < Entries.Num(); ++i)
+				{
+					const FExoTreeGenEntry& E = Entries[i];
+					++NumGen;
+					SeenIds.Add(E.Id);
+					VariantSeen.Add(E.Variant);
+					const FExoTreeVariantDef& Def = FExoTreeRegistry::Get(E.Variant);
+					if (Def.Category == EExoTreeCategory::Forest) { ++NumForest; }
+					else if (Def.Category == EExoTreeCategory::Field) { ++NumField; }
+					else { ++NumSapling; }
+
+					if (E.Pos.X < MinX || E.Pos.X >= MinX + FExoTreeGenerator::ChunkSizeCm || E.Pos.Y < MinY || E.Pos.Y >= MinY + FExoTreeGenerator::ChunkSizeCm)
+					{
+						++NumOutside;
+					}
+					// Never in water or on the carved bank: the candidate and a 300 cm ring must be dry.
+					if (ExoHydrology::SampleColumn(TreeSeed, static_cast<float>(E.Pos.X), static_cast<float>(E.Pos.Y)).Type != EExoWaterBody::None
+						|| FExoTreeGenerator::HasWaterInRing(TreeSeed, static_cast<float>(E.Pos.X), static_cast<float>(E.Pos.Y), 300.0f))
+					{
+						++NumInWater;
+					}
+					// Grounded on the natural terrain surface (embedded 3 cm).
+					const float GroundZ = Generator.GetHeightCm(static_cast<float>(E.Pos.X), static_cast<float>(E.Pos.Y));
+					if (FMath::Abs((static_cast<float>(E.Pos.Z) + 3.0f) - GroundZ) > 0.5f)
+					{
+						++NumFloating;
+					}
+					// Spawn clearing.
+					if (E.Id != 0 && FVector::Dist2D(E.Pos, TreeSpawn) < (Def.IsSapling() ? 165.0f : FExoTreeGenerator::SpawnClearRadiusCm - 1.0f))
+					{
+						++NumSpawnBlocked;
+					}
+					// Spacing within the chunk.
+					for (int32 j = i + 1; j < Entries.Num(); ++j)
+					{
+						if (FVector::Dist2D(Entries[i].Pos, Entries[j].Pos) < FExoTreeGenerator::MinSpacingCm - 0.01f || Entries[i].Id == Entries[j].Id)
+						{
+							bSpacingOk = false;
+						}
+					}
+					for (int32 j = i + 1; j < Entries.Num(); ++j)
+					{
+						if (FVector::Dist2D(Entries[i].Pos, Entries[j].Pos) < 200.0f)
+						{
+							++NumTooClose;
+						}
+					}
+				}
+			}
+		}
+		Check(NumGen > 30 && NumGen == SeenIds.Num() && NumGen <= 49 * 25 && NumOutside == 0 && bSpacingOk && NumTooClose == 0,
+			FString::Printf(TEXT("Stage 4 trees: 49-chunk survey generated %d unique trees inside chunk bounds (max %d/chunk, %d chunks populated), pairwise spacing >= %.0f cm respected"), NumGen, MaxPerChunk, ChunksWithTrees, FExoTreeGenerator::MinSpacingCm));
+		Check(NumInWater == 0 && NumFloating == 0 && NumSpawnBlocked == 0,
+			FString::Printf(TEXT("Stage 4 trees: no tree in water or on a carved bank (%d), all sit on the terrain surface (%d floating), spawn clearing respected (%d too close)"), NumInWater, NumFloating, NumSpawnBlocked));
+		Check(NumForest > 0 && NumField > 0 && NumSapling > 0 && VariantSeen.Num() >= 12,
+			FString::Printf(TEXT("Stage 4 trees: biome rules place alder groves and hill forest (forest %d, field %d, sapling %d, %d distinct variants in the survey)"), NumForest, NumField, NumSapling, VariantSeen.Num()));
+
+		// ---- 5) axe trace math: exact trunk hit, miss, aim assist
+		const FVector TrunkBase(1000.0, 2000.0, 300.0);
+		const FVector RayOrigin = TrunkBase + FVector(-380.0, 0.0, 120.0);
+		ExoTreeMath::FTrunkHit TrunkHit;
+		const bool bExactHit = ExoTreeMath::RayVsTrunk(RayOrigin, FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 400.0f, TrunkHit)
+			&& FMath::Abs(TrunkHit.T - 350.0f) < 0.5f && FMath::Abs(TrunkHit.Point.X - (TrunkBase.X - 30.0)) < 0.5f;
+		const bool bMissFar = !ExoTreeMath::RayVsTrunk(RayOrigin, FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 300.0f, TrunkHit); // out of reach
+		const bool bMissHigh = !ExoTreeMath::RayVsTrunk(RayOrigin + FVector(0, 0, 200.0), FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 600.0f, TrunkHit);
+		const bool bMissSide = !ExoTreeMath::RayVsTrunk(RayOrigin, FVector(0, 1, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 300.0f, TrunkHit);
+		// Aim assist: ray parallel to +X passing 70 cm beside the trunk axis (within 120 cm assist, outside the 30 cm trunk).
+		float AssistT = 0.0f;
+		ExoTreeMath::FTrunkHit AssistHit;
+		const bool bAssistHit = ExoTreeMath::AimAssistTrunk(RayOrigin + FVector(0, 70.0, 0), FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 300.0f, 120.0f, AssistT, AssistHit);
+		const bool bAssistPointOnTrunk = bAssistHit && FMath::Abs(FVector::Dist2D(AssistHit.Point, TrunkBase) - 30.0f) < 0.5f && AssistHit.Normal.X < -0.9f && AssistHit.Normal.Y > 0.1f;
+		float NoAssistT = 0.0f;
+		ExoTreeMath::FTrunkHit NoAssistHit;
+		const bool bAssistReject = !ExoTreeMath::AimAssistTrunk(RayOrigin + FVector(0, 160.0, 0), FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 300.0f, 120.0f, NoAssistT, NoAssistHit);
+		const bool bAssistTooFar = !ExoTreeMath::AimAssistTrunk(RayOrigin + FVector(0, 70.0, 0), FVector(1, 0, 0), TrunkBase, 30.0f, 20.0f, 170.0f, 250.0f, 120.0f, NoAssistT, NoAssistHit);
+		Check(bExactHit && bMissFar && bMissHigh && bMissSide && bAssistHit && bAssistPointOnTrunk && bAssistReject && bAssistTooFar,
+			TEXT("Stage 4 trees: axe trace hit/miss geometry (exact cylinder hit at t=350 cm, reach/height/side misses) and aim assist (70 cm offset snaps to the near trunk surface, 160 cm offset and out-of-reach rays rejected)"));
+
+		// ---- 6) terrain-aware rest pose and fall interpolation
+		const FVector RestBase(500.0, -300.0, 120.0);
+		const float RestYaw = 35.0f;
+		const float RestHeight = 1200.0f;
+		const float RestRadius = 28.0f;
+		auto FlatGround = [](float /*Along*/) { return 120.0f; };
+		auto UpHillGround = [](float Along) { return 120.0f + 0.22f * Along; };
+		auto DownHillGround = [](float Along) { return 120.0f - 0.10f * Along; };
+		FVector FlatLoc, UpLoc, DownLoc;
+		FRotator FlatRot, UpRot, DownRot;
+		ExoTreeMath::ComputeRestPose(RestBase, RestYaw, RestHeight, RestRadius, FlatGround, FlatLoc, FlatRot);
+		ExoTreeMath::ComputeRestPose(RestBase, RestYaw, RestHeight, RestRadius, UpHillGround, UpLoc, UpRot);
+		ExoTreeMath::ComputeRestPose(RestBase, RestYaw, RestHeight, RestRadius, DownHillGround, DownLoc, DownRot);
+		const float FlatTheta = ExoTreeMath::ThetaFromRestRotation(FlatRot);
+		const float UpTheta = ExoTreeMath::ThetaFromRestRotation(UpRot);
+		const float DownTheta = ExoTreeMath::ThetaFromRestRotation(DownRot);
+		// Rest pose: the fall direction is preserved (vertical plane through FallYaw) and flat ground lies at ~90 deg.
+		const FVector FlatAxis = FlatRot.RotateVector(FVector::UpVector);
+		const FVector ExpectedDir = FRotator(0.0f, RestYaw, 0.0f).Vector();
+		const bool bFlatOk = FMath::Abs(FlatTheta - 90.0f) < 3.0f && FVector::DotProduct(FVector(FlatAxis.X, FlatAxis.Y, 0.0).GetSafeNormal(), ExpectedDir) > 0.999f;
+		// Uphill ground tilts the trunk up (theta < 90), downhill lets it point down (theta > 90).
+		const bool bSlopesOk = UpTheta < 86.0f && DownTheta > 92.0f && FMath::Abs(UpTheta - FlatTheta) > 2.0f;
+		// Fall pose at U=1 equals the rest pose exactly; U=0 is upright at the base.
+		FVector Pose0Loc, Pose1Loc;
+		FRotator Pose0Rot, Pose1Rot;
+		ExoTreeMath::ComputeFallPose(RestBase, RestYaw, RestRadius, UpTheta, 0.0f, 2.15f, Pose0Loc, Pose0Rot);
+		ExoTreeMath::ComputeFallPose(RestBase, RestYaw, RestRadius, UpTheta, 1.0f, 2.15f, Pose1Loc, Pose1Rot);
+		const bool bPoseEndpoints = Pose0Loc.Equals(RestBase, 0.01) && FMath::Abs(Pose0Rot.Pitch) + FMath::Abs(Pose0Rot.Yaw) + FMath::Abs(Pose0Rot.Roll) < 0.05f
+			&& Pose1Loc.Equals(UpLoc, 0.05) && Pose1Rot.Equals(UpRot, 0.05);
+		const float FallDurShort = ExoTreeMath::FallDurationSeconds(200.0f);
+		const float FallDurTall = ExoTreeMath::FallDurationSeconds(2100.0f);
+		Check(bFlatOk && bSlopesOk && bPoseEndpoints && FallDurShort >= 1.5f && FallDurTall <= 2.8f && FallDurTall > FallDurShort,
+			FString::Printf(TEXT("Stage 4 trees: terrain-aware rest pose (flat %.1f deg, uphill %.1f deg, downhill %.1f deg), fall pose U=1 matches rest exactly and duration scales with height (%.2f..%.2f s)"), FlatTheta, UpTheta, DownTheta, FallDurShort, FallDurTall));
+
+		// ---- 7) persistence record encode/decode roundtrip + file IO
+		TArray<FExoTreeMod> SaveMods;
+		{
+			FExoTreeMod A;
+			A.TreeId = 0x1122334455667788ULL; A.Variant = 3; A.State = EExoTreeState::Damaged; A.Health = 62.5f; A.MaxHealth = 105.0f; A.Stage = 2;
+			A.HitZ = 104.25f; A.HitYaw = -137.5f; A.FallYaw = 0.0f; A.BasePos = FVector(1234.5, -987.25, 456.75); A.Yaw = 211.0f; A.Scale = 1.037f;
+			SaveMods.Add(A);
+			FExoTreeMod B;
+			B.TreeId = 0xDEADBEEFCAFEBABEULL; B.Variant = 11; B.State = EExoTreeState::Felled; B.Health = 0.0f; B.MaxHealth = 122.0f; B.Stage = 4;
+			B.HitZ = 61.5f; B.HitYaw = 42.0f; B.FallYaw = 222.0f; B.BasePos = FVector(-40.0, 80.0, 56.0); B.Yaw = 17.0f; B.Scale = 0.91f;
+			B.bHasRest = true; B.RestLoc = FVector(-41.5, 79.25, 62.5); B.RestRot = FRotator(-1.75f, 222.0f, 0.25f);
+			B.LogsTotal = 4; B.LogsRemaining = 1; B.bPileLooted = false;
+			SaveMods.Add(B);
+			FExoTreeMod C;
+			C.TreeId = 0xF00DCAFE00000001ULL; C.Variant = 16; C.State = EExoTreeState::Harvested; C.Health = 0.0f; C.MaxHealth = 35.0f; C.Stage = 4;
+			C.FallYaw = 15.0f; C.BasePos = FVector(10.0, 20.0, 30.0); C.Yaw = 5.0f; C.Scale = 1.0f;
+			C.bHasRest = true; C.RestLoc = FVector(11.0, 21.0, 32.0); C.RestRot = FRotator(0.0f, 15.0f, 0.0f);
+			C.LogsTotal = 2; C.LogsRemaining = 0; C.bPileLooted = true;
+			SaveMods.Add(C);
+		}
+		const FString TreeSaveText = ExoTreePersistence::Serialize(TreeSeed, SaveMods);
+		TArray<FExoTreeMod> LoadedMods;
+		const bool bParseOk = ExoTreePersistence::Parse(TreeSaveText, TreeSeed, LoadedMods) && LoadedMods.Num() == 3;
+		bool bRoundTrip = bParseOk;
+		if (bParseOk)
+		{
+			bRoundTrip &= LoadedMods[0].TreeId == SaveMods[0].TreeId && LoadedMods[0].State == SaveMods[0].State && FMath::Abs(LoadedMods[0].Health - SaveMods[0].Health) < 0.01f
+				&& FMath::Abs(LoadedMods[0].HitZ - SaveMods[0].HitZ) < 0.01f && FMath::Abs(LoadedMods[0].BasePos.X - SaveMods[0].BasePos.X) < 0.01f && !LoadedMods[0].bHasRest;
+			bRoundTrip &= LoadedMods[1].TreeId == SaveMods[1].TreeId && LoadedMods[1].State == EExoTreeState::Felled && LoadedMods[1].bHasRest
+				&& FMath::Abs(LoadedMods[1].RestLoc.Z - SaveMods[1].RestLoc.Z) < 0.01f && FMath::Abs(LoadedMods[1].RestRot.Yaw - SaveMods[1].RestRot.Yaw) < 0.01f
+				&& FMath::Abs(LoadedMods[1].FallYaw - SaveMods[1].FallYaw) < 0.01f && FMath::Abs(LoadedMods[1].Scale - SaveMods[1].Scale) < 0.001f;
+			bRoundTrip &= LoadedMods[1].LogsTotal == 4 && LoadedMods[1].LogsRemaining == 1 && !LoadedMods[1].bPileLooted;
+			bRoundTrip &= LoadedMods[2].TreeId == SaveMods[2].TreeId && LoadedMods[2].State == EExoTreeState::Harvested && LoadedMods[2].LogsRemaining == 0
+				&& LoadedMods[2].LogsTotal == 2 && LoadedMods[2].bPileLooted && LoadedMods[2].bHasRest;
+		}
+		TArray<FExoTreeMod> DummyMods;
+		const bool bWrongSeedRejected = !ExoTreePersistence::Parse(TreeSaveText, TreeSeed + 1u, DummyMods);
+		const bool bGarbageRejected = !ExoTreePersistence::Parse(TEXT("not a tree journal\nR zzz\n"), TreeSeed, DummyMods);
+		const FString TreeTestPath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Selftest/trees_selftest.exot"));
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(TreeTestPath), true);
+		const bool bFileSave = ExoTreePersistence::SaveToFile(TreeTestPath, TreeSeed, SaveMods);
+		TArray<FExoTreeMod> FileMods;
+		const bool bFileLoad = bFileSave && ExoTreePersistence::LoadFromFile(TreeTestPath, TreeSeed, FileMods) && FileMods.Num() == 3 && FileMods[1].TreeId == SaveMods[1].TreeId && FileMods[2].State == EExoTreeState::Harvested;
+		IFileManager::Get().Delete(*TreeTestPath, false, true, true);
+		Check(bRoundTrip && bWrongSeedRejected && bGarbageRejected && bFileLoad,
+			TEXT("Stage 4 trees: trees.exot journal round-trips (Damaged + Felled with rest pose + harvest counts, Harvested/looted record; floats within 0.01), rejects foreign seeds/garbage and saves/loads through the file API"));
 	}
 
 	UE_LOG(LogExoWorld, Display, TEXT("=== Self-test finished: %d checks, %d failures ==="), GChecks, GFailures);

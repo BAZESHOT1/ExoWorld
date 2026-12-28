@@ -1,0 +1,18 @@
+{
+  "T_WaterNormal_A": {
+    "md5": "ebd9c1b98fefae395d5b8ae93cf531e7",
+    "kind": "N_DX"
+  },
+  "T_WaterNormal_B": {
+    "md5": "fee13e5181e7c1c0c93c982b4fd068d0",
+    "kind": "N_DX"
+  },
+  "T_WaterFoam": {
+    "md5": "33bb0532be6ecba5e01f989f7abcd984",
+    "kind": "DATA_RGBA"
+  },
+  "T_WaterDetail": {
+    "md5": "31443612a420750b7d32a833864179d9",
+    "kind": "DATA_RGB"
+  }
+}

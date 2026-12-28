@@ -4,7 +4,9 @@
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
+#include "Core/ExoTypes.h"
 #include "Core/ExoWorldSettings.h"
+#include "Rendering/ExoQualitySubsystem.h"
 #include "Rendering/ExoWorldEnvironment.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
@@ -69,7 +71,18 @@ AExoGameMode::AExoGameMode()
 	PlayerControllerClass = AExoPlayerController::StaticClass();
 	HUDClass = AExoHUD::StaticClass();
 	bStartPlayersAsSpectators = false;
-	bPauseable = false;
+	// Pause menu (Stage 4 UI): standalone sessions pause the world while the pause page is open.
+	bPauseable = true;
+}
+
+bool AExoGameMode::ShouldSkipMainMenu() const
+{
+	const ENetMode NetMode = GetNetMode();
+	if (NetMode == NM_Client || NetMode == NM_DedicatedServer)
+	{
+		return true;
+	}
+	return bSkipMenuOption;
 }
 
 void AExoGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
@@ -79,8 +92,9 @@ void AExoGameMode::InitGame(const FString& MapName, const FString& Options, FStr
 	ResolveConfiguration(Options);
 
 	const ENetMode NetMode = GetNetMode();
-	UE_LOG(LogExoWorld, Log, TEXT("AExoGameMode::InitGame map='%s' options='%s' -> seed=%u slot='%s' resetSave=%d netMode=%d"),
-		*MapName, *Options, ConfiguredSeed, *ConfiguredSaveSlot, bResetSave ? 1 : 0, static_cast<int32>(NetMode));
+	UE_LOG(LogExoWorld, Log, TEXT("AExoGameMode::InitGame map='%s' options='%s' -> seed=%u slot='%s' resetSave=%d quality=%s%s netMode=%d"),
+		*MapName, *Options, ConfiguredSeed, *ConfiguredSaveSlot, bResetSave ? 1 : 0,
+		UExoQualitySubsystem::PresetName(ConfiguredQuality), bQualityFromOption ? TEXT(" (option)") : TEXT(" (settings)"), static_cast<int32>(NetMode));
 
 	// Clients never run the game mode's world bootstrap; only the authority (standalone / listen / dedicated).
 	if (NetMode != NM_Client)
@@ -142,6 +156,47 @@ void AExoGameMode::ResolveConfiguration(const FString& Options)
 	if (FParse::Param(CommandLine, TEXT("ResetSave")))
 	{
 		bReset = true;
+	}
+
+	// Stage 4: main menu is shown by default on standalone/listen startup; ?SkipMenu=1 / -ExoSkipMenu goes straight
+	// into gameplay (QA scripts, tests, quick resume).
+	bool bSkipMenu = false;
+	const FString SkipMenuOption = ParseExoOption(NormalizedOptions, TEXT("SkipMenu"));
+	if (!SkipMenuOption.IsEmpty())
+	{
+		bSkipMenu = ParseBoolOption(SkipMenuOption);
+	}
+	if (FParse::Param(CommandLine, TEXT("ExoSkipMenu")))
+	{
+		bSkipMenu = true;
+	}
+	bSkipMenuOption = bSkipMenu;
+
+	// 3) Quality preset: URL ?Quality=Low|Medium|High|Ultra (or 0..3), command line -Quality=... overrides it.
+	//    The resolved preset is written into the UExoWorldSettings CDO BEFORE the world boots so that chunk view
+	//    radius (ExoChunkSubsystem) and vegetation density / LOD distances (ExoVegetationSubsystem) are generated
+	//    for that preset; UExoQualitySubsystem applies the renderer + water cvars when the world begins play.
+	//    The Exo.Quality console variable (0..3, default -1) can still override the preset live / from -ExecCmds.
+	EExoQualityPreset Quality = Settings ? Settings->Quality : EExoQualityPreset::Medium;
+	bool bQualityOption = false;
+	const FString QualityOption = ParseExoOption(NormalizedOptions, TEXT("Quality"));
+	if (!QualityOption.IsEmpty() && UExoQualitySubsystem::ParsePreset(QualityOption, Quality))
+	{
+		bQualityOption = true;
+	}
+	FString CmdQuality;
+	if (FParse::Value(CommandLine, TEXT("-Quality="), CmdQuality) && UExoQualitySubsystem::ParsePreset(CmdQuality, Quality))
+	{
+		bQualityOption = true;
+	}
+	ConfiguredQuality = Quality;
+	bQualityFromOption = bQualityOption;
+	if (bQualityFromOption)
+	{
+		if (UExoWorldSettings* MutableSettings = GetMutableDefault<UExoWorldSettings>())
+		{
+			MutableSettings->Quality = ConfiguredQuality;
+		}
 	}
 
 	// Seeds are uint32 world identifiers. Keep the full unsigned 32-bit range but reject negative input.

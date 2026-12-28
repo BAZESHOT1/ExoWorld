@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ExoWorld Stage 3 - water asset pipeline (idempotent, Unreal Engine 5.9 editor Python).
+"""ExoWorld Stage 4 - water asset pipeline (idempotent, Unreal Engine 5.9 editor Python).
 
 Run through the shared UE-Python wrapper (adds -AllowCommandletRendering so materials really compile):
     powershell -ExecutionPolicy Bypass -File Scripts/water/run_water_assets.ps1
@@ -18,20 +18,25 @@ What it builds
    /Game/Water/Textures/T_WaterNormal_B       512 normal map (DirectX, TC_Normalmap) - fine cross ripples
    /Game/Water/Textures/T_WaterFoam          1024 RGBA linear mask (R bubbles, G flow streaks, B cloud, A caustic lace)
    /Game/Water/Textures/T_WaterDetail         512 RGB linear pack (R low cloud, G mid noise, B sparkle peaks)
-2. /Game/Water/M_ExoWater                    master material: Translucent, DefaultLit, TLM_Surface, TwoSided,
-                                             physical refraction (IOR pin), dual scrolling normal maps, depth colour
-                                             ramp, shore/flow/waterfall foam, Fresnel, sparkle, DepthFade shoreline.
+2. /Game/Water/M_ExoWater                    master material: Translucent DefaultLit TLM_Surface, TwoSided,
+                                             physical refraction (IOR pin faded out at the waterline), dual scrolling
+                                             normal maps over the analytic surface normal, real-depth shoreline foam
+                                             (SceneDepth - PixelDepth), depth absorption colour ramp, flow/waterfall
+                                             whitewater, Fresnel opacity, DepthFade shoreline.
 3. /Game/Water/MI_Water_Lake | MI_Water_River | MI_Water_Waterfall   material instances (see MESH/MATERIAL CONTRACT).
 4. SourceArt/Water/build_report.json + Saved/water_tools/build_report.json   compile + instruction/sampler stats.
 
 Vertex / UV contract (must match ExoWaterRenderer.cpp):
     UV0 = world position in metres: flat quads (X/100, Y/100); waterfall quads (horizontal metres, -Z/100)
     UV1 = flow direction (unit XY from water velocity; lake = wind drift direction)
-    UV2 = (SpeedCmS / 200, column depth in metres)
-    VertexColor = (R = ShallowFoam01 shoreline hint, G = Waterfall01, B = BodyType01 (0 lake / 1 river+waterfall), A = 1)
+    UV2 = (SpeedCmS / 200, water depth in metres)
+    VertexColor = (R = ShallowFoam01 shoreline/shallow/lip hint, G = Waterfall01, B = BodyType01 (0 lake / 1 river+waterfall),
+                   A = 1 on flat quads; 0 at the lip -> 1 at the plunge on waterfall drop faces)
+    Normal = analytic water-surface normal (slope tilt) on flat quads; outward horizontal normal on drop faces.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -154,9 +159,31 @@ def configure_texture(tex, kind: str) -> None:
 def import_textures() -> dict:
     EAL.make_directory(TEX_DIR)
     out = {}
+    manifest_path = SRC_DIR / ".import_manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        manifest = {}
     for src_name, dest_name, kind in TEX_SPECS:
         src = SRC_DIR / src_name
         asset_path = f"{TEX_DIR}/{dest_name}"
+        digest = hashlib.md5(src.read_bytes()).hexdigest()
+        existing = None
+        try:
+            existing = EAL.load_asset(asset_path)
+        except Exception:  # noqa: BLE001
+            existing = None
+        prev = manifest.get(dest_name, {})
+        # Stage 4: skip re-importing / re-saving a texture whose source PNG is unchanged; running game instances
+        # memory-map the existing .uasset files and would block SavePackage (sharing violation).
+        if isinstance(existing, unreal.Texture2D) and prev.get("md5") == digest and prev.get("kind") == kind:
+            tex = existing
+            size = [int(tex.blueprint_get_size_x()), int(tex.blueprint_get_size_y())]
+            out[dest_name] = tex
+            REPORT["textures"].append({"path": asset_path, "source": str(src.relative_to(ROOT)), "kind": kind, "size": size, "reused": True})
+            REPORT["texture_sources"][asset_path] = "SourceArt/Water/" + src_name + " (original procedural CC0)"
+            log(f"Reused {asset_path} ({kind}, {size[0]}x{size[1]}, unchanged source)")
+            continue
         task = unreal.AssetImportTask()
         task.set_editor_property("filename", str(src))
         task.set_editor_property("destination_path", TEX_DIR)
@@ -176,6 +203,11 @@ def import_textures() -> dict:
         configure_texture(tex, kind)
         if not save_asset(tex, asset_path):
             raise RuntimeError(f"Could not save {asset_path}")
+        manifest[dest_name] = {"md5": digest, "kind": kind}
+        try:
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
         size = [int(tex.blueprint_get_size_x()), int(tex.blueprint_get_size_y())]
         out[dest_name] = tex
         REPORT["textures"].append({"path": asset_path, "source": str(src.relative_to(ROOT)), "kind": kind, "size": size})
@@ -256,6 +288,10 @@ class Graph:
 
 
 # HLSL snippets --------------------------------------------------------------
+HLSL_REAL_DEPTH = """// Real water thickness along the view ray in metres: opaque scene depth behind the water minus the water surface depth.
+float d = (SceneDepth - PixDepth) * 0.01;
+return clamp(d, 0.0, 60.0);"""
+
 HLSL_UV_A = """// Layer A UV: metres * WaveScale, drifting along FlowDir with a small cross component.
 float2 fdir = FlowDir;
 float2 perp = float2(-fdir.y, fdir.x);
@@ -290,8 +326,7 @@ return lerp(uvFlat, uvWf, saturate(WFG));"""
 
 HLSL_UV_FF = """// Flow-streak UV. The FoamTex G streaks are elongated along V.
 //  Flat water: rotate the basis so V runs along FlowDir (across = perpendicular, compressed along the flow).
-//  Waterfall faces (VC.G = 1): V must be the vertical fall axis (UV0.y = -Z m) - the horizontal FlowDir has no
-//  component along UV0 on a drop face, which used to sample a single constant row (white vertical barcode).
+//  Waterfall faces (VC.G = 1): V is the vertical fall axis (UV0.y = -Z m) - scrolling streaks down the drop.
 float2 fdir = FlowDir;
 float2 across = float2(-fdir.y, fdir.x);
 float2 uvFlat = float2(dot(UV0, across) * FoamScale * 2.4, dot(UV0, fdir) * FoamScale * 0.55);
@@ -303,7 +338,7 @@ return uv;"""
 HLSL_UV_DIST = """// Distortion added to the normal UVs (detail R/G low-mid noise, slow drift).
 return (Detail.rg - 0.5) * WaveDistort + (Detail.gb - 0.5) * WaveDistort * 0.35;"""
 
-HLSL_NORMALS = """// Dual-layer wave normal -> world space; waterfall branch perturbs around the horizontal face normal.
+HLSL_NORMALS = """// Dual-layer wave normal over the analytic geometric surface normal; waterfall branch perturbs around the face normal.
 float3 a = nA * 2.0 - 1.0;
 float3 b = nB * 2.0 - 1.0;
 float3 aw = nAW * 2.0 - 1.0;
@@ -311,118 +346,148 @@ float3 bw = nBW * 2.0 - 1.0;
 float wf = saturate(VCG);
 float l2 = saturate(L2);
 float2 xy = a.xy * Str + b.xy * (StrB * l2);
-float nz = sqrt(saturate(1.0 - dot(xy, xy) * 0.50));
-float3 nFlat = normalize(float3(xy, max(nz, 0.35)));
-
+xy /= max(1.0, length(xy) * 1.15);
+float3 wn = normalize(WN + float3(0.0, 0.0, 0.0001));
+float nz = sqrt(saturate(1.0 - dot(xy, xy) * 0.62));
+// Flat water: slope of the interpolated mesh surface (WN, sanitised in the renderer) + wave normals.
+float3 nFlat = normalize(float3(wn.x * GeoStr * 1.25 + xy.x, wn.y * GeoStr * 1.25 + xy.y, max(wn.z, 0.35) * max(nz, 0.25)));
+// Safe tangent basis: with a near-vertical WN cross(up, nf) would be the zero vector -> normalize() NaN (the old
+// white-out). Pick X as reference when WN is near-vertical, up otherwise (waterfall faces have a horizontal WN).
 float3 up = float3(0.0, 0.0, 1.0);
-float3 nf = normalize(WN + up * 0.0001);
-// Safe tangent basis: on flat quads WN is +Z, so cross(up, nf) is the zero vector -> normalize() would be NaN
-// (NaN normals produced salt-and-pepper pixels whose bloom flooded the screen white). Pick X as reference when WN
-// is near-vertical, up otherwise (waterfall faces have a horizontal WN).
-float3 refAxis = (abs(WN.z) > 0.7) ? float3(1.0, 0.0, 0.0) : up;
+float3 nf = normalize(wn + up * 0.0001);
+float3 refAxis = (abs(wn.z) > 0.7) ? float3(1.0, 0.0, 0.0) : up;
 float3 T = normalize(cross(refAxis, nf));
 float3 B = cross(nf, T);
 float2 wxy = aw.xy * (Str * 1.15) + bw.xy * (StrB * l2);
+wxy /= max(1.0, length(wxy) * 1.1);
 float3 nWf = normalize(nf * (1.0 + 0.30 * aw.z) + T * wxy.x + B * (wxy.y * 1.35));
-return normalize(lerp(nFlat, nWf, wf));"""
+return normalize(lerp(nFlat, nWf, wf) + float3(0.0, 0.0, 0.0001));"""
 
-HLSL_FOAM = """// Foam = shore bubbles (vertex shallow hint + Voronoi web, broken by cloud noise) + flow streaks/lace that only
-// appear where the water is actually moving (>= ~40 cm/s) + waterfall whitewater. Calm lake water gets almost no
-// flow foam, so no regular dot grid.
+HLSL_FRESNEL = """// Schlick Fresnel from the perturbed world normal and the camera vector (F0 ~ 0.02 for water).
+float3 Nn = normalize(N + float3(0.0, 0.0, 0.0001));
+float c = saturate(dot(Nn, normalize(Parameters.CameraVector)));
+float f = 1.0 - c;
+float f2 = f * f;
+float f5 = f2 * f2 * f;
+return saturate(F0 + (1.0 - F0) * f5);"""
+
+HLSL_FOAM = """// Soft, layered foam:
+//  1) true shoreline ring from the real water thickness (SceneDepth - PixelDepth) broken up by foam web/cloud/lace,
+//  2) light broken foam where the vertex hint says shallow shelf / rim / waterfall lip,
+//  3) flow streaks only where the water really moves (0 below ~40 cm/s, full from ~100 cm/s),
+//  4) waterfall whitewater (scrolling streaks + web + lace). No hard white stripe, calm lakes get no flow foam.
 float wf = saturate(VCG);
-float shallow = saturate(VCR);
 float sp = saturate(Speed01);
+float shallowV = saturate(VCR);
+float web = FoamS.r;
+float cloud = FoamS.b;
 
-float edge = shallow * 1.30 * EdgeStrength - 0.52;
-edge = saturate(edge + (FoamS.r - 0.42) * 0.85 + (FoamS.b - 0.50) * 0.70);
-float edgeFoam = smoothstep(0.24, 0.74, edge);
+float shoreBand = 1.0 - smoothstep(0.0, max(ShoreDepth, 0.002), RealDepth);
+float patches = smoothstep(0.20, 0.80, 0.55 * cloud + 0.45 * FoamS.a + (FoamFlow.g - 0.35) * 0.40);
+float shoreSrc = shoreBand * (0.18 + 0.72 * web + 0.35 * (cloud - 0.50)) * (0.45 + 0.75 * patches);
+float shoreFoam = smoothstep(0.22, 0.86, shoreSrc) * ShoreStrength;
 
-float flowing = saturate((sp - 0.20) * 2.2);          // 0 below 40 cm/s, 1 from ~97 cm/s
-float flowAmt = flowing * saturate(0.85 + 0.15 * VCB);
-float streakSrc = FoamFlow.g * (0.55 + 0.45 * FoamFlow.r);
-float streak = smoothstep(FlowThresh, 0.97, streakSrc) * flowAmt;
-float lace = smoothstep(0.68, 0.97, FoamS.a) * flowAmt * 0.40;
-float riverFoam = max(streak, lace);
+float rim = smoothstep(0.80, 1.0, shallowV);
+float rimFoam = rim * smoothstep(0.40, 0.95, 0.26 + 0.52 * web + 0.34 * cloud) * 0.25 * EdgeStrength;
 
-// Waterfall whitewater: churning streak texture + cellular bubble web (FoamS.r) + caustic lace (FoamS.a) with aerated
-// teal water showing between the white patches. UV_FF/UV_F scroll down the drop faces.
-float wfSrc = 0.34 + 0.34 * FoamFlow.g + 0.42 * (FoamS.r - 0.35) + 0.30 * FoamS.a + 0.30 * (FoamS.b - 0.50);
-float wfFoam = wf * smoothstep(0.22, 0.92, wfSrc);
+float flowing = saturate((sp - 0.26) * 2.2);       // 0 below ~52 cm/s, half at ~75 cm/s, full from ~97 cm/s
+float flowAmt = flowing * saturate(0.90 + 0.10 * VCB);
+float streakSrc = FoamFlow.g * (0.62 + 0.38 * FoamFlow.r);
+float streak = smoothstep(FlowThresh, 0.98, streakSrc + (cloud - 0.5) * 0.14) * flowAmt;
+float flowLace = smoothstep(0.74, 0.98, FoamS.a) * flowAmt * 0.25;
+float riverFoam = max(streak, flowLace);
 
-float f = max(max(edgeFoam * (1.0 - 0.65 * wf), riverFoam), wfFoam);
+float wfSrc = 0.36 + 0.36 * FoamFlow.g + 0.34 * (FoamS.r - 0.35) + 0.22 * FoamS.a + 0.26 * (cloud - 0.50);
+float wfFoam = wf * smoothstep(0.16, 0.88, wfSrc);
+
+float f = max(max(shoreFoam, rimFoam * (1.0 - 0.75 * wf)), max(riverFoam, wfFoam));
 return saturate(f * FoamStrength);"""
 
-HLSL_COLOR = """// Depth absorption ramp (shallow turquoise -> deep teal), cloud variation, aerated waterfall lift, foam white.
-float t = 1.0 - exp(-saturate(DepthM / max(AbsDepth, 0.05)) * 2.8);
+HLSL_COLOR = """// Depth absorption ramp (turquoise shallow -> deep blue-green), cloud variation, shallow caustic shimmer, aerated
+// waterfall lift, foam white. Optical depth = real thickness along the view ray, capped by the simulated column depth.
+float wf = saturate(WFG);
+float depthCol = max(min(DepthM, RealDepth), 0.0);
+float t = 1.0 - exp(-depthCol / max(AbsDepth, 0.05) * 2.6);
 float3 water = lerp(TintShallow, TintDeep, t);
-water *= 0.86 + 0.28 * Cloud;
-water = lerp(water, TintShallow * 1.15, saturate(WFG) * 0.55);
-float3 foamCol = FoamColor * (0.78 + 0.22 * Cloud);
+water *= 0.88 + 0.24 * Cloud;
+float shallow = saturate(1.0 - depthCol / 1.4);
+water += TintShallow * (Caustic * CausticStrength * shallow * 0.55);
+water = lerp(water, TintShallow * 1.10, wf * 0.55);
+float3 foamCol = FoamColor * (0.80 + 0.20 * Cloud);
 return lerp(water, foamCol, saturate(Foam));"""
 
-HLSL_OPACITY = """// Opacity: shallow water is clearer, deep water more opaque; fresnel adds a modest grazing reflectivity
-// (capped, so the surface never turns into an opaque mirror); DepthFade fades the clear body into the bank
-// while foam stays solid to hide the waterline seam.
-float th = saturate(DepthM / 0.65);
-float op = BaseOpacity * lerp(0.62, 1.0, th);
-op = lerp(op, 0.94, saturate(Foam));
-op = lerp(op, max(op, 0.80), saturate(Fres) * 0.20);
-op = lerp(op * DF, 1.0, saturate(Foam * 1.15));
+HLSL_OPACITY = """// Opacity: shallow water is clearer, deep water more opaque; Fresnel pushes grazing pixels toward an opaque
+// reflector (so the lit specular/sky reflection reads strongly); DepthFade fades the clear body into the bank
+// while foam stays solid. Waterfall drop faces fade slightly at the plunge (VC.A -> 1 at the bottom).
+float depthCol = max(min(DepthM, RealDepth), 0.0);
+float th = saturate(depthCol / 0.70);
+float op = BaseOpacity * lerp(0.42, 1.0, th);
+op = lerp(op, min(op + 0.30, 0.97), saturate(Foam));
+op = lerp(op, max(op, 0.93), saturate(Fres) * FresnelOp);
+op = lerp(op * DF, 1.0, saturate(Foam * 1.2));
+float plunge = smoothstep(0.80, 1.0, VCA) * saturate(VCG);
+op *= lerp(1.0, 0.45, plunge);
 return saturate(op);"""
 
 HLSL_ROUGH = """return saturate(lerp(Rough, FoamRough, saturate(Foam)));"""
 
-HLSL_SPEC = """// Clear water is a weak dielectric reflector (Specular ~0.28-0.30 => F0 ~ 0.022-0.024); foam is matte.
+HLSL_SPEC = """// Clear water is a weak dielectric reflector: Specular 0.35 => F0 = 0.16 * 0.35^2 ~ 0.02. Foam is matte.
 return saturate(lerp(Spec, 0.12, saturate(Foam)));"""
 
-HLSL_FRESNEL = """// Schlick-style grazing factor from the perturbed world normal and the camera vector.
-float c = saturate(dot(normalize(N), normalize(Parameters.CameraVector)));
-float f = 1.0 - c;
-f *= f;
-f *= f;
-return saturate(f);"""
+HLSL_REFRA = """// Physical IOR refraction faded to 1.0 at the waterline (very shallow water) so the bend never samples across the
+// bank / screen edge there; full RefractionStrength from RefrFade metres of real water thickness.
+float w = smoothstep(0.0, max(RefrFade, 0.01), RealDepth);
+return lerp(1.0, RefrStrength, w);"""
 
-HLSL_EMISSIVE = """// Foam self-lift is off by default (FoamEmissive = 0); the sparkle term is a tiny sub-LDR sheen so it can
-// never add a bloom-amplified white blob. Sun glints come from the lit specular lobe, not from emissive.
+HLSL_EMISSIVE = """// Foam self-lift is off by default (FoamEmissive = 0); the sparkle term is a tiny sub-LDR sheen so it never
+// blooms into a white blob. Sun glints come from the lit specular lobe, not from emissive.
+float wf = saturate(WFG);
 float3 foamGlow = FoamColor * (Foam * FoamEmissive);
-float tw = Spark * (0.15 + 0.85 * Fres) * (1.0 - 0.7 * saturate(WFG)) * (Sparkle * 0.010);
-return foamGlow + FoamColor * tw;"""
+float tw = Spark * (0.15 + 0.85 * Fres) * (1.0 - 0.7 * wf) * (Sparkle * 0.008);
+float plunge = 1.0 - 0.35 * wf * smoothstep(0.82, 1.0, VCA);
+return foamGlow + FoamColor * tw * plunge;"""
 
 
 # Scalar defaults on the master (lake-leaning neutral values; instances override).
-# Stage 3 visual fix (white-out): the sun is 60000 lux, so mirror-smooth water with Specular 0.72 and
-# Roughness 0.03 produced a screen-filling GGX sun lobe (peak ~1/(pi*alpha^2), alpha = roughness^2) that
-# bloomed into a white wall. Water is a weak dielectric reflector: Specular 0.28-0.32 (F0 ~ 0.022-0.026),
-# Roughness 0.12-0.22, no emissive sparkle/foam lift.
+# White-out guard (Stage 3): the sun is 60000 lux, so clear water is a weak dielectric reflector:
+# Specular 0.35 => F0 ~ 0.02, Roughness 0.085-0.18, no emissive foam/sparkle lift. Stage 4: soft real-depth
+# shoreline foam, refraction faded at the waterline, Fresnel opacity boost, geo-normal tilt.
 SCALAR_DEFAULTS = {
     "WaveScale": 0.05,
     "WaveSpeedA": 0.06,
     "WaveSpeedB": 0.09,
     "SpeedScale": 0.7,
     "FlowStrength": 0.5,
-    "NormalStrength": 0.55,
-    "NormalStrengthB": 0.34,
+    "NormalStrength": 0.52,
+    "NormalStrengthB": 0.32,
     "SecondLayerStrength": 1.0,
+    "GeoNormalStrength": 1.0,
     "WaveDistort": 0.035,
     "DetailScale": 0.06,
-    "SparkleStrength": 0.2,
-    "AbsorptionDepth": 4.0,
-    "BaseOpacity": 0.72,
-    "FoamStrength": 0.70,
+    "SparkleStrength": 0.15,
+    "AbsorptionDepth": 3.4,
+    "BaseOpacity": 0.76,
+    "FresnelOpacity": 0.50,
+    "FresnelF0": 0.02,
+    "FoamStrength": 0.62,
     "FoamScale": 0.32,
     "FoamEdgeStrength": 1.0,
     "FlowFoamThreshold": 0.58,
     "FoamRoughness": 0.50,
-    "Roughness": 0.13,
-    "Specular": 0.32,
+    "Roughness": 0.085,
+    "Specular": 0.35,
     "RefractionStrength": 1.33,
+    "RefractionDepthFade": 20.0,
     "DepthFadeDistance": 14.0,
     "FoamEmissive": 0.0,
+    "ShoreFoamDepth": 3.0,
+    "ShoreFoamStrength": 0.85,
+    "CausticStrength": 0.30,
 }
 VECTOR_DEFAULTS = {
-    "TintShallow": (0.02, 0.17, 0.18),
-    "TintDeep": (0.004, 0.03, 0.05),
-    "FoamColor": (0.82, 0.87, 0.90),
+    "TintShallow": (0.024, 0.160, 0.155),
+    "TintDeep": (0.004, 0.028, 0.048),
+    "FoamColor": (0.84, 0.89, 0.92),
 }
 
 
@@ -477,40 +542,45 @@ def build_master(textures: dict, do_compile: bool = True):
             pass
 
     g = Graph(mat)
-    # --- Vertex inputs ------------------------------------------------------
-    uv0 = g.expr("TextureCoordinate", -3600, 1200, coordinate_index=0)
-    uv1 = g.expr("TextureCoordinate", -3600, 1320, coordinate_index=1)
-    uv2 = g.expr("TextureCoordinate", -3600, 1440, coordinate_index=2)
-    vc = g.expr("VertexColor", -3600, 1560)
-    wn = g.expr("VertexNormalWS", -3600, 1680)
-    time = g.expr("Time", -3600, 1800)
+    # --- Vertex / scene inputs ----------------------------------------------
+    uv0 = g.expr("TextureCoordinate", -4200, 1200, coordinate_index=0)
+    uv1 = g.expr("TextureCoordinate", -4200, 1320, coordinate_index=1)
+    uv2 = g.expr("TextureCoordinate", -4200, 1440, coordinate_index=2)
+    vc = g.expr("VertexColor", -4200, 1560)
+    wn = g.expr("VertexNormalWS", -4200, 1680)
+    time = g.expr("Time", -4200, 1800)
+    scene_depth = g.expr("SceneDepth", -4200, 1900)
+    pixel_depth = g.expr("PixelDepth", -4200, 2020)
 
     # --- Parameters ---------------------------------------------------------
     P = {}
-    y = -1500
+    y = -1800
     for pname, default in SCALAR_DEFAULTS.items():
-        P[pname] = g.scalar(pname, default, -3600, y)
-        y += 70
+        P[pname] = g.scalar(pname, default, -4200, y)
+        y += 66
     V = {}
-    y = -320
+    y = -420
     for pname, default in VECTOR_DEFAULTS.items():
-        V[pname] = g.vector(pname, default, -3600, y)
+        V[pname] = g.vector(pname, default, -4200, y)
         y += 130
 
+    # Real water thickness along the view ray (metres).
+    c_rd = g.custom(-3850, 1950, HLSL_REAL_DEPTH, ["SceneDepth", "PixDepth"], "FLOAT1", "Real Water Depth m")
+    g.link(scene_depth, ["", "Depth"], c_rd, "SceneDepth")
+    g.link(pixel_depth, [""], c_rd, "PixDepth")
+
     # UV2 split -> Speed01 (x), DepthM (y)
-    c_uv2 = g.custom(-3150, 1900, "return float2(UV2.x, UV2.y);", ["UV2"], "FLOAT2", "UV2 Speed/Depth")
+    c_uv2 = g.custom(-3150, 2100, "return float2(UV2.x, UV2.y);", ["UV2"], "FLOAT2", "UV2 Speed/Depth")
     g.link(uv2, "", c_uv2, "UV2")
-    c_speed = g.custom(-2900, 1850, "return UV2D.x;", ["UV2D"], "FLOAT1", "Speed01")
+    c_speed = g.custom(-2900, 2050, "return UV2D.x;", ["UV2D"], "FLOAT1", "Speed01")
     g.link(c_uv2, "", c_speed, "UV2D")
-    c_depth = g.custom(-2900, 1950, "return UV2D.y;", ["UV2D"], "FLOAT1", "DepthM")
+    c_depth = g.custom(-2900, 2150, "return UV2D.y;", ["UV2D"], "FLOAT1", "DepthM")
     g.link(c_uv2, "", c_depth, "UV2D")
 
     # --- UV builders --------------------------------------------------------
     def uv_node(x, y, code, inputs, desc):
-        n = g.custom(x, y, code, inputs, "FLOAT2", desc)
-        return n
+        return g.custom(x, y, code, inputs, "FLOAT2", desc)
 
-    # Inputs common to UV nodes
     def link_uv_common(n, with_fdir=True, with_speed=True):
         g.link(uv0, "", n, "UV0")
         if with_fdir:
@@ -576,7 +646,6 @@ def build_master(textures: dict, do_compile: bool = True):
     g.link(s_det, ["RGB", "RGBA"], n_dist, "Detail")
     g.link(P["WaveDistort"], "", n_dist, "WaveDistort")
 
-    # Distort layer A/B UVs by adding n_dist
     def add_dist(src_uv, x, y, desc):
         n = g.custom(x, y, "return UV + Dist;", ["UV", "Dist"], "FLOAT2", desc)
         g.link(src_uv, "", n, "UV")
@@ -604,7 +673,7 @@ def build_master(textures: dict, do_compile: bool = True):
 
     # --- Normals ------------------------------------------------------------
     c_nrm = g.custom(-1150, 700, HLSL_NORMALS,
-                     ["nA", "nB", "nAW", "nBW", "WN", "VCG", "Str", "StrB", "L2"], "FLOAT3", "Water World Normal")
+                     ["nA", "nB", "nAW", "nBW", "WN", "VCG", "Str", "StrB", "L2", "GeoStr"], "FLOAT3", "Water World Normal")
     g.link(s_na, ["RGB", "RGBA"], c_nrm, "nA")
     g.link(s_nb, ["RGB", "RGBA"], c_nrm, "nB")
     g.link(s_naw, ["RGB", "RGBA"], c_nrm, "nAW")
@@ -614,37 +683,48 @@ def build_master(textures: dict, do_compile: bool = True):
     g.link(P["NormalStrength"], "", c_nrm, "Str")
     g.link(P["NormalStrengthB"], "", c_nrm, "StrB")
     g.link(P["SecondLayerStrength"], "", c_nrm, "L2")
+    g.link(P["GeoNormalStrength"], "", c_nrm, "GeoStr")
     g.out(c_nrm, "", MP.MP_NORMAL)
 
     # --- Fresnel ------------------------------------------------------------
-    c_fres = g.custom(-1150, 950, HLSL_FRESNEL, ["N"], "FLOAT1", "Water Fresnel")
+    c_fres = g.custom(-1150, 950, HLSL_FRESNEL, ["N", "F0"], "FLOAT1", "Water Fresnel")
     g.link(c_nrm, "", c_fres, "N")
+    g.link(P["FresnelF0"], "", c_fres, "F0")
 
     # --- Foam ---------------------------------------------------------------
-    c_foam = g.custom(-850, 1150, HLSL_FOAM,
-                      ["FoamS", "FoamFlow", "VCR", "VCG", "VCB", "Speed01", "FoamStrength", "EdgeStrength", "FlowThresh"],
+    c_foam = g.custom(-850, 1250, HLSL_FOAM,
+                      ["FoamS", "FoamFlow", "VCR", "VCG", "VCB", "VCA", "Speed01", "FoamStrength", "EdgeStrength", "FlowThresh",
+                       "RealDepth", "ShoreDepth", "ShoreStrength"],
                       "FLOAT1", "Water Foam")
     g.link(s_foam, ["RGBA", "RGB"], c_foam, "FoamS")
     g.link(s_foamf, ["RGBA", "RGB"], c_foam, "FoamFlow")
     g.link(vc, "R", c_foam, "VCR")
     g.link(vc, "G", c_foam, "VCG")
     g.link(vc, "B", c_foam, "VCB")
+    g.link(vc, "A", c_foam, "VCA")
     g.link(c_speed, "", c_foam, "Speed01")
     g.link(P["FoamStrength"], "", c_foam, "FoamStrength")
     g.link(P["FoamEdgeStrength"], "", c_foam, "EdgeStrength")
     g.link(P["FlowFoamThreshold"], "", c_foam, "FlowThresh")
+    g.link(c_rd, "", c_foam, "RealDepth")
+    g.link(P["ShoreFoamDepth"], "", c_foam, "ShoreDepth")
+    g.link(P["ShoreFoamStrength"], "", c_foam, "ShoreStrength")
 
     # --- Base colour --------------------------------------------------------
     c_col = g.custom(-500, 0, HLSL_COLOR,
-                     ["TintShallow", "TintDeep", "FoamColor", "DepthM", "Foam", "Cloud", "WFG", "AbsDepth"], "FLOAT3", "Water BaseColor")
+                     ["TintShallow", "TintDeep", "FoamColor", "DepthM", "RealDepth", "Foam", "Cloud", "WFG", "AbsDepth",
+                      "Caustic", "CausticStrength"], "FLOAT3", "Water BaseColor")
     g.link(V["TintShallow"], ["RGB", "RGBA"], c_col, "TintShallow")
     g.link(V["TintDeep"], ["RGB", "RGBA"], c_col, "TintDeep")
     g.link(V["FoamColor"], ["RGB", "RGBA"], c_col, "FoamColor")
     g.link(c_depth, "", c_col, "DepthM")
+    g.link(c_rd, "", c_col, "RealDepth")
     g.link(c_foam, "", c_col, "Foam")
     g.link(s_foam, "B", c_col, "Cloud")
     g.link(vc, "G", c_col, "WFG")
     g.link(P["AbsorptionDepth"], "", c_col, "AbsDepth")
+    g.link(s_foam, "A", c_col, "Caustic")
+    g.link(P["CausticStrength"], "", c_col, "CausticStrength")
     g.out(c_col, "", MP.MP_BASE_COLOR)
 
     # --- Depth fade ---------------------------------------------------------
@@ -655,23 +735,28 @@ def build_master(textures: dict, do_compile: bool = True):
         warn(f"DepthFade FadeDistance pin not linked ({exc}); using fade_distance_default")
 
     # --- Opacity ------------------------------------------------------------
-    c_op = g.custom(-150, 400, HLSL_OPACITY, ["BaseOpacity", "DepthM", "Foam", "DF", "Fres"], "FLOAT1", "Water Opacity")
+    c_op = g.custom(-150, 450, HLSL_OPACITY,
+                    ["BaseOpacity", "DepthM", "RealDepth", "Foam", "Fres", "DF", "FresnelOp", "VCG", "VCA"], "FLOAT1", "Water Opacity")
     g.link(P["BaseOpacity"], "", c_op, "BaseOpacity")
     g.link(c_depth, "", c_op, "DepthM")
+    g.link(c_rd, "", c_op, "RealDepth")
     g.link(c_foam, "", c_op, "Foam")
-    g.link(df, "", c_op, "DF")
     g.link(c_fres, "", c_op, "Fres")
+    g.link(df, "", c_op, "DF")
+    g.link(P["FresnelOpacity"], "", c_op, "FresnelOp")
+    g.link(vc, "G", c_op, "VCG")
+    g.link(vc, "A", c_op, "VCA")
     g.out(c_op, "", MP.MP_OPACITY)
 
     # --- Roughness / Specular ----------------------------------------------
-    c_rough = g.custom(-150, 600, HLSL_ROUGH, ["Rough", "FoamRough", "Foam"], "FLOAT1", "Water Roughness")
+    c_rough = g.custom(-150, 650, HLSL_ROUGH, ["Rough", "FoamRough", "Foam"], "FLOAT1", "Water Roughness")
     g.link(P["Roughness"], "", c_rough, "Rough")
     g.link(P["FoamRoughness"], "", c_rough, "FoamRough")
     g.link(c_foam, "", c_rough, "Foam")
     g.out(c_rough, "", MP.MP_ROUGHNESS)
 
     if hasattr(MP, "MP_SPECULAR"):
-        c_spec = g.custom(-150, 750, HLSL_SPEC, ["Spec", "Foam"], "FLOAT1", "Water Specular")
+        c_spec = g.custom(-150, 800, HLSL_SPEC, ["Spec", "Foam"], "FLOAT1", "Water Specular")
         g.link(P["Specular"], "", c_spec, "Spec")
         g.link(c_foam, "", c_spec, "Foam")
         g.out(c_spec, "", MP.MP_SPECULAR)
@@ -680,7 +765,7 @@ def build_master(textures: dict, do_compile: bool = True):
 
     # --- Emissive -----------------------------------------------------------
     c_em = g.custom(-150, 1300, HLSL_EMISSIVE,
-                    ["FoamColor", "Foam", "FoamEmissive", "Spark", "Fres", "Sparkle", "WFG"], "FLOAT3", "Water Emissive")
+                    ["FoamColor", "Foam", "FoamEmissive", "Spark", "Fres", "Sparkle", "WFG", "VCA"], "FLOAT3", "Water Emissive")
     g.link(V["FoamColor"], ["RGB", "RGBA"], c_em, "FoamColor")
     g.link(c_foam, "", c_em, "Foam")
     g.link(P["FoamEmissive"], "", c_em, "FoamEmissive")
@@ -688,20 +773,29 @@ def build_master(textures: dict, do_compile: bool = True):
     g.link(c_fres, "", c_em, "Fres")
     g.link(P["SparkleStrength"], "", c_em, "Sparkle")
     g.link(vc, "G", c_em, "WFG")
+    g.link(vc, "A", c_em, "VCA")
     g.out(c_em, "", MP.MP_EMISSIVE_COLOR)
 
-    # --- Refraction (physical IOR) ------------------------------------------
+    # --- Refraction (physical IOR, faded out at the waterline) --------------
     mp_refr = getattr(MP, "MP_REFRACTION", None)
     if mp_refr is not None:
-        g.out(P["RefractionStrength"], "", mp_refr)
+        c_refr = g.custom(-150, 1450, HLSL_REFRA, ["RefrStrength", "RealDepth", "RefrFade"], "FLOAT1", "Water Refraction IOR")
+        g.link(P["RefractionStrength"], "", c_refr, "RefrStrength")
+        g.link(c_rd, "", c_refr, "RealDepth")
+        g.link(P["RefractionDepthFade"], "", c_refr, "RefrFade")
+        g.out(c_refr, "", mp_refr)
     else:
         warn("MP_REFRACTION not available in this engine build")
 
-    # --- Layout + compile ---------------------------------------------------
+    # --- Layout + save + compile check --------------------------------------
     try:
         MEL.layout_material_expressions(mat)
     except Exception as exc:  # noqa: BLE001
         warn(f"layout_material_expressions skipped: {exc}")
+
+    # Save the graph first (shader compilation is only needed for the compile check/report and runs after the
+    # package is safely on disk, so a running game instance grabbing a lock later cannot leave us unsaved).
+    save_asset(mat, path)
 
     if do_compile:
         try:
@@ -725,50 +819,62 @@ def build_master(textures: dict, do_compile: bool = True):
                 log(f"[compile] {path}: OK errors=0 stats={stats}")
         except Exception as exc:  # noqa: BLE001
             error(f"{path} compile check failed: {exc}")
+        # Save again after compilation so the asset carries the compiled shader-map state (without this the
+        # game recompiles the material at first launch, which takes minutes on the QA machine).
+        save_asset(mat, path)
 
-    save_asset(mat, path)
     return mat
 
 
 # ===========================================================================
 # 3. Material instances
 # ===========================================================================
-COMMON_INS = {
-    "NormalStrengthB": 0.32,
+COMMON_SCALARS = {
+    "SecondLayerStrength": 1.0,
+    "FoamEmissive": 0.0,
+    "FoamRoughness": 0.50,
+    "FresnelF0": 0.02,
+    "WaveDistort": 0.035,
 }
 
 INSTANCES = {
     "MI_Water_Lake": {
-        "vectors": {"TintShallow": (0.020, 0.18, 0.19), "TintDeep": (0.004, 0.030, 0.055)},
+        "vectors": {"TintShallow": (0.022, 0.155, 0.160), "TintDeep": (0.004, 0.028, 0.048)},
         "scalars": {
             "WaveScale": 0.045, "WaveSpeedA": 0.050, "WaveSpeedB": 0.080, "SpeedScale": 0.6, "FlowStrength": 0.35,
-            "NormalStrength": 0.55, "NormalStrengthB": 0.34, "SecondLayerStrength": 1.0, "WaveDistort": 0.035,
-            "DetailScale": 0.05, "SparkleStrength": 0.15, "AbsorptionDepth": 4.0, "BaseOpacity": 0.74,
-            "FoamStrength": 0.55, "FoamScale": 0.32, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.58,
-            "FoamRoughness": 0.50, "Roughness": 0.115, "Specular": 0.32, "RefractionStrength": 1.33,
-            "DepthFadeDistance": 16.0, "FoamEmissive": 0.0,
+            "NormalStrength": 0.52, "NormalStrengthB": 0.32, "SecondLayerStrength": 1.0, "GeoNormalStrength": 1.0,
+            "WaveDistort": 0.035, "DetailScale": 0.05, "SparkleStrength": 0.15, "AbsorptionDepth": 3.4,
+            "BaseOpacity": 0.76, "FresnelOpacity": 0.50, "FresnelF0": 0.02,
+            "FoamStrength": 0.62, "FoamScale": 0.32, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.58,
+            "FoamRoughness": 0.50, "Roughness": 0.085, "Specular": 0.35,
+            "RefractionStrength": 1.33, "RefractionDepthFade": 20.0, "DepthFadeDistance": 16.0, "FoamEmissive": 0.0,
+            "ShoreFoamDepth": 3.0, "ShoreFoamStrength": 0.85, "CausticStrength": 0.30,
         },
     },
     "MI_Water_River": {
-        "vectors": {"TintShallow": (0.030, 0.19, 0.165), "TintDeep": (0.007, 0.045, 0.040)},
+        "vectors": {"TintShallow": (0.020, 0.118, 0.108), "TintDeep": (0.005, 0.030, 0.032)},
         "scalars": {
             "WaveScale": 0.10, "WaveSpeedA": 0.10, "WaveSpeedB": 0.15, "SpeedScale": 1.0, "FlowStrength": 1.15,
-            "NormalStrength": 0.78, "NormalStrengthB": 0.48, "SecondLayerStrength": 1.0, "WaveDistort": 0.04,
-            "DetailScale": 0.08, "SparkleStrength": 0.20, "AbsorptionDepth": 1.1, "BaseOpacity": 0.84,
-            "FoamStrength": 0.70, "FoamScale": 0.60, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.64,
-            "FoamRoughness": 0.50, "Roughness": 0.14, "Specular": 0.32, "RefractionStrength": 1.33,
-            "DepthFadeDistance": 12.0, "FoamEmissive": 0.0,
+            "NormalStrength": 0.72, "NormalStrengthB": 0.44, "SecondLayerStrength": 1.0, "GeoNormalStrength": 1.0,
+            "WaveDistort": 0.04, "DetailScale": 0.08, "SparkleStrength": 0.20, "AbsorptionDepth": 1.0,
+            "BaseOpacity": 0.86, "FresnelOpacity": 0.50, "FresnelF0": 0.02,
+            "FoamStrength": 0.58, "FoamScale": 0.60, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.72,
+            "FoamRoughness": 0.50, "Roughness": 0.10, "Specular": 0.35,
+            "RefractionStrength": 1.33, "RefractionDepthFade": 16.0, "DepthFadeDistance": 12.0, "FoamEmissive": 0.0,
+            "ShoreFoamDepth": 2.5, "ShoreFoamStrength": 0.88, "CausticStrength": 0.22,
         },
     },
     "MI_Water_Waterfall": {
-        "vectors": {"TintShallow": (0.16, 0.27, 0.28), "TintDeep": (0.05, 0.09, 0.11)},
+        "vectors": {"TintShallow": (0.13, 0.23, 0.25), "TintDeep": (0.045, 0.08, 0.095)},
         "scalars": {
             "WaveScale": 0.12, "WaveSpeedA": 0.35, "WaveSpeedB": 0.50, "SpeedScale": 1.0, "FlowStrength": 1.2,
-            "NormalStrength": 0.95, "NormalStrengthB": 0.65, "SecondLayerStrength": 1.0, "WaveDistort": 0.05,
-            "DetailScale": 0.10, "SparkleStrength": 0.25, "AbsorptionDepth": 0.9, "BaseOpacity": 0.80,
-            "FoamStrength": 0.85, "FoamScale": 0.85, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.45,
-            "FoamRoughness": 0.50, "Roughness": 0.22, "Specular": 0.28, "RefractionStrength": 1.33,
-            "DepthFadeDistance": 10.0, "FoamEmissive": 0.0,
+            "NormalStrength": 0.95, "NormalStrengthB": 0.62, "SecondLayerStrength": 1.0, "GeoNormalStrength": 0.5,
+            "WaveDistort": 0.05, "DetailScale": 0.10, "SparkleStrength": 0.20, "AbsorptionDepth": 0.9,
+            "BaseOpacity": 0.82, "FresnelOpacity": 0.30, "FresnelF0": 0.02,
+            "FoamStrength": 0.80, "FoamScale": 0.85, "FoamEdgeStrength": 1.0, "FlowFoamThreshold": 0.50,
+            "FoamRoughness": 0.50, "Roughness": 0.18, "Specular": 0.32,
+            "RefractionStrength": 1.33, "RefractionDepthFade": 10.0, "DepthFadeDistance": 10.0, "FoamEmissive": 0.0,
+            "ShoreFoamDepth": 1.5, "ShoreFoamStrength": 0.35, "CausticStrength": 0.10,
         },
     },
 }

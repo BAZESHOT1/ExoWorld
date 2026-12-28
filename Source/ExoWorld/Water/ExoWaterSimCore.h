@@ -24,13 +24,22 @@
 //    free-surface head  H = OriginZ + Volume / 10000  (cm).  fill = Vol / 1e6.
 //  * The world is split into 32 m chunk columns. Only chunk columns around the
 //    focus are "active". An active column is a dense grid of cells
-//    (32 x 32 x Layers, Layers = vertical range around the column terrain
-//    height), stored sparsely per cell in a pooled array.
-//  * Only "fluent" cells are simulated: water cells (Volume > 0) and frontier
-//    cells (air neighbours of water, plus border air cells facing a baseline
-//    reservoir). Fluent cells are kept in a key-sorted vector so the edge sweep
-//    order is deterministic.
-//  * Conservative pair-wise (Gauss-Seidel) flux on +X,+Y,+Z edges:
+//    (32 x 32 x Layers) stored in a pooled array. The vertical range is
+//    computed by the host via ComputeColumnRange: terrain range [H-Below,
+//    H+Above] UNION the full baseline water body of the column (surface +
+//    margin above, bed + margin below, depth capped at WaterDepthCapCm, at most
+//    MaxLayersPerColumn layers). It never depends on focus Z, so diving or
+//    swimming cannot truncate a deep lake.
+//  * "Fluent" working set (key-sorted vector -> deterministic edge order):
+//    partial water cells (0 < Volume < full) and non-full air neighbours of
+//    water cells (frontier), plus border cells facing a horizontal reservoir.
+//    Full water cells (typically the deep body of a lake) are DORMANT: not in
+//    the fluent set. An edge between two fluent cells is owned by the lower-key
+//    cell (+X/+Y/+Z sweep); an edge touching a non-fluent (dormant or solid)
+//    neighbour is processed from the fluent side in any direction. A dormant
+//    cell that loses water joins the fluent set. This keeps a 40 m deep lake
+//    O(surface) per step instead of O(depth x 1024).
+//  * Conservative pair-wise (Gauss-Seidel) flux:
 //        dh   = H(A) - H(B)
 //        dv   = clamp(beta * A_cell * |dh|, 0, min(VolDonor, FreeReceiver, Cap))
 //        beta = Relaxation * Rate * dt   (clamped for stability)
@@ -38,8 +47,12 @@
 //    Vertical:   RateV = 7.0 /s (beta ~ 0.385) - gravity driven, only downward
 //                is possible with a per-cell free surface.
 //    Boundary:   RateB = 3.6 /s (beta ~ 0.20) - fixed-head reservoir exchange.
-//  * Cells outside the active grid are either walls (no baseline water) or
-//    fixed-head reservoirs at their baseline hydrology surface (baseline water).
+//  * Horizontal out-of-grid neighbours are walls (no baseline water) or
+//    fixed-head reservoirs at their baseline hydrology surface. Vertical
+//    out-of-grid neighbours are ALWAYS walls: the column range already covers
+//    the whole water body, so a vertical "reservoir" could only be a truncation
+//    artefact (draining a full cell into the same lake below / fake inflow at
+//    the top edge).
 //  * A column sleeps after SleepQuietSteps steps with < 10 cm^3 of movement;
 //    sleeping columns are skipped except for edges touching an awake column.
 //  * Mass ledger (double): Error = Initial + Inflow - Outflow - Current.
@@ -47,8 +60,8 @@
 //    floating-point round-off (~1e-9 cm^3).
 //
 // Complexity per Step: O(F) where F = number of fluent cells; each fluent cell
-// inspects at most 6 neighbours (3 dense-grid lookups + 3 boundary checks, the
-// boundary baseline lookups are cached per cell/direction).
+// inspects 6 neighbours (dense-grid lookups; boundary baseline lookups are
+// cached per cell/direction).
 // ============================================================================
 
 namespace ExoWaterCore
@@ -70,11 +83,72 @@ namespace ExoWaterCore
 	constexpr int32_t ChunkCells = 32;        // cells per 32 m chunk column edge
 	constexpr int32_t MaxLayersPerColumn = 64;
 
+	// Vertical-range extension for baseline water bodies (deep lakes / rivers).
+	// A column that contains baseline water always covers [water surface + above margin .. bed - below margin]
+	// so the surface, the full water column and the basin bed are inside the active grid.
+	constexpr double WaterDepthCapCm = 4200.0;        // deepest water column materialised below its surface (42 m)
+	constexpr double WaterSurfaceMarginMinCm = 150.0; // minimum air layers above the water surface
+	constexpr double WaterSurfaceMarginMaxCm = 600.0; // cap of the AboveCm setting used for the water margin
+	constexpr double WaterBedMarginMinCm = 400.0;     // minimum layers below the water bed
+	constexpr double WaterBedMarginMaxCm = 1200.0;    // cap of the BelowCm setting used for the water margin
+
 	// Direction order used everywhere: 0:+X 1:-X 2:+Y 3:-Y 4:+Z 5:-Z.
-	// Edges are enumerated only along +X, +Y, +Z from the lower-key cell.
+	// Internal edges are processed by a fluent cell: for pairs where both cells are fluent only the
+	// lower-key cell processes the +X/+Y/+Z edge; an edge touching a non-fluent ("dormant" full
+	// water) cell is processed from the fluent side in whichever direction it lies.
 	constexpr int32_t DirDX[6] = { 1, -1, 0, 0, 0, 0 };
 	constexpr int32_t DirDY[6] = { 0, 0, 1, -1, 0, 0 };
 	constexpr int32_t DirDZ[6] = { 0, 0, 0, 0, 1, -1 };
+
+	/** World-Z extent of one active 32 m column (before the layer-count clamp). */
+	struct FColumnRange
+	{
+		double BottomZcm = -800.0;
+		double TopZcm = 200.0;
+	};
+
+	/**
+	 * Computes the vertical range of one column.
+	 *  - Land columns (no baseline water): [H - BelowCm, H + AboveCm] around the terrain height H.
+	 *  - Water columns: union of the terrain range and the baseline water body interval
+	 *    [max(bed, surface - WaterDepthCapCm) - bedMargin, surface + surfaceMargin], where the
+	 *    margins are the Above/Below settings clamped to [150..600] / [400..1200].
+	 *    The whole water interval is always kept; terrain-only extents are trimmed first so the range
+	 *    never exceeds MaxLayersPerColumn layers (64).
+	 */
+	inline FColumnRange ComputeColumnRange(double TerrainHeightCm, int32_t AboveCm, int32_t BelowCm, bool bHasWater, double WaterSurfaceZcm, double WaterBedZcm)
+	{
+		const double Above = static_cast<double>(AboveCm);
+		const double Below = static_cast<double>(std::max(0, BelowCm));
+		double Top = TerrainHeightCm + Above;
+		double Bottom = TerrainHeightCm - Below;
+		if (bHasWater && WaterSurfaceZcm > -1.0e8)
+		{
+			const double SurplusAbove = std::clamp(Above, WaterSurfaceMarginMinCm, WaterSurfaceMarginMaxCm);
+			const double SurplusBelow = std::clamp(Below, WaterBedMarginMinCm, WaterBedMarginMaxCm);
+			const double Bed = std::min(WaterBedZcm, WaterSurfaceZcm);
+			const double EffectiveBed = std::max(Bed, WaterSurfaceZcm - WaterDepthCapCm);
+			const double WTop = WaterSurfaceZcm + SurplusAbove;
+			const double WBottom = EffectiveBed - SurplusBelow;
+			Top = std::max(Top, WTop);
+			Bottom = std::min(Bottom, WBottom);
+			// (MaxLayersPerColumn - 1) cells of span guarantee at most MaxLayersPerColumn layers after
+			// the floor(Z / 100) rounding.
+			const double SpanCap = static_cast<double>(MaxLayersPerColumn - 1) * CellSizeCm;
+			if (Top - Bottom > SpanCap)
+			{
+				// Keep the entire water interval; drop terrain-only extents first.
+				Bottom = std::max(Bottom, Top - SpanCap);
+				if (Bottom > WBottom)
+				{
+					Bottom = WBottom;
+					Top = Bottom + SpanCap;
+				}
+				Top = std::max(Top, WTop);
+			}
+		}
+		return FColumnRange{ Bottom, Top };
+	}
 
 	inline int32_t FloorDiv32(int32_t V)
 	{
@@ -188,8 +262,12 @@ namespace ExoWaterCore
 		virtual FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const = 0;
 		/** Baseline hydrology volume only (boundary reservoirs); no chunk lookups. */
 		virtual double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const = 0;
-		/** Terrain surface height (cm) at a world XY, used for the vertical range of a column. */
-		virtual double QueryTerrainHeightCm(double XCm, double YCm) const = 0;
+		/**
+		 * Vertical range of a 32 m column whose centre is at (CentreXCm, CentreYCm), world Z in cm.
+		 * Must include the full baseline water body (surface and bed) of every cell in the column;
+		 * see ComputeColumnRange().
+		 */
+		virtual FColumnRange QueryColumnRange(double CentreXCm, double CentreYCm) const = 0;
 	};
 
 	// ------------------------------------------------------------------ ledger
@@ -615,23 +693,49 @@ namespace ExoWaterCore
 			MarkFluentKey(Cells[Idx].Key, Idx);
 		}
 
-		/** Marks an air cell and its six air neighbours (frontier) as fluent. */
-		void MarkFluentNeighbourhood(int32_t Idx)
+		/**
+		 * A cell that contains water (or just received some). The cell itself joins the fluent set
+		 * when it is partial (not completely full) or when bForceSelf is set; full cells that are
+		 * only baseline deep water stay DORMANT (not fluent) until something drains or disturbs them.
+		 * Every non-full air neighbour (empty or partial water) is marked frontier/fluent, which
+		 * keeps the invariant "every non-full air neighbour of a water cell is fluent" (the edge
+		 * sweep processes edges touching a non-fluent cell from the fluent side in any direction).
+		 */
+		void MarkWaterCell(int32_t Idx, bool bForceSelf)
 		{
 			if (Idx < 0) return;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
 			const FCellKey K = Cells[Idx].Key;
 			const int32_t ColIdx = Cells[Idx].Column;
+			if (bForceSelf || Cells[Idx].Volume < CellVolumeCm3 - 0.5)
+			{
+				MarkFluentKey(K, Idx);
+			}
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
+				if (N < 0) continue;
+				const FCell& NC = Cells[N];
+				if (NC.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (NC.Volume < CellVolumeCm3 - 0.5) MarkFluentKey(NC.Key, N);
+			}
+		}
+
+		/** An air (water-free) cell that must be simulated: it and its empty air neighbours become frontier cells. */
+		void MarkAirFluent(int32_t Idx)
+		{
+			if (Idx < 0) return;
 			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			const FCellKey K = Cells[Idx].Key;
+			const int32_t ColIdx = Cells[Idx].Column;
 			MarkFluentKey(K, Idx);
 			for (int32_t d = 0; d < 6; ++d)
 			{
-				const int32_t NX = K.X + DirDX[d];
-				const int32_t NY = K.Y + DirDY[d];
-				const int32_t NZ = K.Z + DirDZ[d];
-				const int32_t N = FindNeighbourCell(ColIdx, NX, NY, NZ);
+				const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 				if (N < 0) continue;
-				if (Cells[N].Flags & (CF_Solid | CF_Barrier)) continue;
-				MarkFluentKey(Cells[N].Key, N);
+				const FCell& NC = Cells[N];
+				if (NC.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (NC.Volume <= 0.0) MarkFluentKey(NC.Key, N);
 			}
 		}
 
@@ -687,8 +791,10 @@ namespace ExoWaterCore
 			{
 				if (Cells[N].Volume > 0.0) return true;
 			}
-			else
+			else if (DirDZ[d] == 0)
 			{
+				// Out-of-grid vertical neighbours are walls (the water column is always materialised
+				// down to its bed), so only horizontal reservoir neighbours make an empty cell frontier.
 				if (GetNeighbourBaselineVolCached(Idx, d) > 0.0) return true;
 			}
 		}
@@ -789,12 +895,17 @@ namespace ExoWaterCore
 
 		if (C.Flags & (CF_Solid | CF_Barrier))
 		{
-			// Water cannot exist in solid / barrier cells: drop any stale override.
-			const auto It = DeltaVolumes.find(K);
-			if (It != DeltaVolumes.end())
+			// Water cannot exist in solid / barrier cells: drop any stale override. Exception: a
+			// PROVISIONAL solid cell (chunk not loaded yet) keeps its saved override so that
+			// ReevaluateCell can restore the water when OnChunkReady delivers the real terrain.
+			if (!(C.Flags & CF_Provisional) || bBarrier)
 			{
-				DeltaVolumes.erase(It);
-				MarkDeltaChunk(K);
+				const auto It = DeltaVolumes.find(K);
+				if (It != DeltaVolumes.end())
+				{
+					DeltaVolumes.erase(It);
+					MarkDeltaChunk(K);
+				}
 			}
 			return;
 		}
@@ -836,6 +947,7 @@ namespace ExoWaterCore
 		}
 		const bool bSolidNow = T.bSolid;
 		const bool bWasSolid = (C.Flags & CF_Solid) != 0;
+		const bool bWasProvisional = (C.Flags & CF_Provisional) != 0;
 		const bool bBarrier = (C.Flags & CF_Barrier) != 0;
 		C.Flags &= static_cast<uint16_t>(~CF_Provisional);
 
@@ -860,33 +972,44 @@ namespace ExoWaterCore
 		}
 		else if (!bSolidNow && bWasSolid)
 		{
-			// Terrain became air (dig / chunk finally loaded): restore saved override or start dry.
+			// Terrain became air:
+			//  - a PROVISIONAL solid (chunk was not loaded when the column activated) is initialised
+			//    exactly like a fresh activation: baseline hydrology water appears (unless a saved /
+			//    delta override exists);
+			//  - a real solid turned air by a dig starts dry and only receives water by flow.
 			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional));
+			C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
 			C.Volume = 0.0;
 			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
 			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
 			C.AbsFlux = 0.0f;
+			double InitVol = 0.0;
 			const auto It = DeltaVolumes.find(K);
 			if (It != DeltaVolumes.end() && !bBarrier)
 			{
-				const double Vol = std::clamp(It->second, 0.0, CellVolumeCm3);
-				if (Vol > 0.0)
-				{
-					C.Volume = Vol;
-					C.StepStartVol = static_cast<float>(Vol);
-					Ledger.CurrentVolumeCm3 += Vol;
-					Ledger.InitialVolumeCm3 += Vol;
-				}
+				InitVol = std::clamp(It->second, 0.0, CellVolumeCm3);
+			}
+			else if (bWasProvisional && !bBarrier)
+			{
+				InitVol = static_cast<double>(C.BaseVol);
+			}
+			if (!bBarrier && InitVol > 0.0)
+			{
+				C.Volume = InitVol;
+				Ledger.CurrentVolumeCm3 += InitVol;
+				Ledger.InitialVolumeCm3 += InitVol;
 			}
 			C.StepStartVol = static_cast<float>(C.Volume);
 			if (!bBarrier)
 			{
 				WakeColumn(C.Column);
-				MarkFluentNeighbourhood(Idx);
+				// Partial water becomes fluent; full baseline water stays dormant (deep lake cells).
+				if (C.Volume > 0.0) MarkWaterCell(Idx, false);
+				else MarkAirFluent(Idx);
 			}
-			SyncDeltaExact(Idx);
+			SyncDeltaExact(Idx); // keeps CF_DeltaStored / DeltaVolumes consistent (incl. "dug below baseline" -> 0 override)
 			MarkRenderChunk(K);
 		}
 		else if (!bSolidNow)
@@ -894,6 +1017,11 @@ namespace ExoWaterCore
 			// air -> air: refresh hydrology body classification (baseline is pure, so usually unchanged).
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
+			if (C.BaseVol != static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3)))
+			{
+				C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
+				SyncDeltaExact(Idx);
+			}
 		}
 	}
 
@@ -921,13 +1049,20 @@ namespace ExoWaterCore
 			Col.bValid = true;
 			const double CentreX = (static_cast<double>(CX) * ChunkCells + 16.0) * CellSizeCm;
 			const double CentreY = (static_cast<double>(CY) * ChunkCells + 16.0) * CellSizeCm;
-			const double H = Host->QueryTerrainHeightCm(CentreX, CentreY);
-			Col.ZMin = static_cast<int32_t>(std::floor((H - static_cast<double>(VerticalBelowCm)) / CellSizeCm));
-			int32_t ZMax = static_cast<int32_t>(std::floor((H + static_cast<double>(VerticalAboveCm)) / CellSizeCm));
+			// The host returns a range that always covers the full baseline water body of the column
+			// (surface + margin above, bed + margin below) unioned with the terrain range; the
+			// focus Z never influences it, so diving/swimming cannot truncate a deep lake.
+			const FColumnRange Range = Host->QueryColumnRange(CentreX, CentreY);
+			Col.ZMin = static_cast<int32_t>(std::floor(Range.BottomZcm / CellSizeCm));
+			int32_t ZMax = static_cast<int32_t>(std::floor(Range.TopZcm / CellSizeCm));
 			if (ZMax < Col.ZMin) ZMax = Col.ZMin;
-			Col.Layers = std::min(ZMax - Col.ZMin + 1, MaxLayersPerColumn);
-			if (Col.Layers < 1) Col.Layers = 1;
-			Col.ZMax = Col.ZMin + Col.Layers - 1;
+			if (ZMax - Col.ZMin + 1 > MaxLayersPerColumn)
+			{
+				// Hard guard: keep the top of the range (surface + air) and raise the bottom.
+				Col.ZMin = ZMax - MaxLayersPerColumn + 1;
+			}
+			Col.Layers = ZMax - Col.ZMin + 1;
+			Col.ZMax = ZMax;
 			Col.Grid.assign(static_cast<size_t>(ChunkCells * ChunkCells) * Col.Layers, -1);
 			ColumnMap[KC] = ColIdx;
 		}
@@ -950,6 +1085,14 @@ namespace ExoWaterCore
 			}
 		}
 		// Build the initial fluent/frontier set.
+		//  - Partial water cells (the free surface) are fluent, as are all non-full air neighbours
+		//    of any water cell (frontier). Deep full baseline cells stay DORMANT: they are excluded
+		//    from the fluent working set (a 40 m lake column then costs O(surface) per step, not
+		//    O(depth x 1024)). Edges touching a dormant cell are processed from the fluent side.
+		//  - A dormant full cell on an XY border is made fluent when the out-of-range baseline
+		//    neighbour at the same Z is a partial surface cell with a different head (a waterfall
+		//    step / lower water body outside the active region), so it can spill/drain across the
+		//    border.
 		{
 			const FColumn& Col = Columns[ColIdx];
 			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
@@ -965,11 +1108,25 @@ namespace ExoWaterCore
 						if (C.Flags & (CF_Solid | CF_Barrier)) continue;
 						if (C.Volume > 0.0)
 						{
-							MarkFluentNeighbourhood(ci);
+							MarkWaterCell(ci, false);
+							if (bBorderXY && C.Volume >= CellVolumeCm3 - 0.5)
+							{
+								for (int32_t d = 0; d < 6; ++d)
+								{
+									if (DirDZ[d] != 0) continue;
+									if (FindNeighbourCell(ColIdx, C.Key.X + DirDX[d], C.Key.Y + DirDY[d], C.Key.Z) >= 0) continue;
+									const double ResVol = GetNeighbourBaselineVolCached(ci, d);
+									if (ResVol > 0.0 && std::fabs(ResVol - C.Volume) > 500.0)
+									{
+										MarkFluentKey(C.Key, ci); // border water out of equilibrium with the outside reservoir
+										break;
+									}
+								}
+							}
 						}
 						else if (bBorderXY || L == 0 || L == Col.Layers - 1)
 						{
-							// Border air cell may face a baseline reservoir outside the active grid.
+							// Border air cell may face a horizontal baseline reservoir outside the active grid.
 							if (HasWaterNeighbourOrReservoir(ci)) MarkFluentKey(C.Key, ci);
 						}
 					}
@@ -994,7 +1151,11 @@ namespace ExoWaterCore
 			if (C.Flags & CF_Fluent) RemovedFluent.push_back(C.Key);
 			if (!(C.Flags & (CF_Solid | CF_Barrier)))
 			{
-				SyncDeltaExact(ci);
+				// Fast path for untouched baseline cells (deep dormant water): no map lookups.
+				if ((C.Flags & CF_DeltaStored) || std::fabs(C.Volume - static_cast<double>(C.BaseVol)) > Tuning.DeltaEpsilonCm3)
+				{
+					SyncDeltaExact(ci);
+				}
 				if (C.Volume > 0.0)
 				{
 					Ledger.CurrentVolumeCm3 -= C.Volume;
@@ -1049,12 +1210,27 @@ namespace ExoWaterCore
 					const int32_t ci = NCol.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * NCol.Layers + L];
 					if (ci < 0) continue;
 					const FCell& C = Cells[ci];
-					if ((C.Flags & (CF_Solid | CF_Barrier)) || C.Volume > 0.0) continue;
+					if (C.Flags & (CF_Solid | CF_Barrier)) continue;
 					if (C.Flags & CF_Fluent) continue;
-					if (HasWaterNeighbourOrReservoir(ci))
+					if (C.Volume <= 0.0)
 					{
-						MarkFluentKey(C.Key, ci);
-						WakeColumn(NColIdx);
+						if (HasWaterNeighbourOrReservoir(ci))
+						{
+							MarkFluentKey(C.Key, ci);
+							WakeColumn(NColIdx);
+						}
+					}
+					else
+					{
+						// Dormant full water cell on the border: wake it if the removed column's
+						// baseline at this Z is a partial surface with a different head (spill point).
+						// (d points from the removed column to this column, so the removed column is at d^1.)
+						const double ResVol = GetNeighbourBaselineVolCached(ci, d ^ 1);
+						if (ResVol > 0.0 && std::fabs(ResVol - C.Volume) > 500.0)
+						{
+							MarkFluentKey(C.Key, ci);
+							WakeColumn(NColIdx);
+						}
 					}
 				}
 			}
@@ -1102,7 +1278,11 @@ namespace ExoWaterCore
 			{
 				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
 			}
-			if (!(C.Flags & (CF_Solid | CF_Barrier))) SyncDeltaExact(ci);
+			if (!(C.Flags & (CF_Solid | CF_Barrier))
+				&& ((C.Flags & CF_DeltaStored) || std::fabs(C.Volume - static_cast<double>(C.BaseVol)) > Tuning.DeltaEpsilonCm3))
+			{
+				SyncDeltaExact(ci);
+			}
 		}
 	}
 
@@ -1143,6 +1323,7 @@ namespace ExoWaterCore
 		if (Columns[ColB].bSleeping) WakeColumn(ColB);
 
 		const bool bRecvWasEmpty = (R.Volume <= 0.0);
+		const double RecvVolBefore = R.Volume;
 		D.Volume -= Dv;
 		R.Volume += Dv;
 
@@ -1156,8 +1337,11 @@ namespace ExoWaterCore
 		Columns[ColA].StepChange += Dv;
 		if (ColB != ColA) Columns[ColB].StepChange += Dv;
 
-		// A dry receiver becomes water: its air neighbours become frontier cells.
-		if (bRecvWasEmpty || !(R.Flags & CF_Fluent)) MarkFluentNeighbourhood(RecvIdx);
+		// Fluent/frontier maintenance. A receiver that was dry becomes water and its non-full air
+		// neighbours become frontier cells; a donor that drops from full to partial (e.g. a dormant
+		// deep-lake cell next to a dug pit) joins the fluent set together with its frontier.
+		if (bRecvWasEmpty || (R.Flags & CF_Fluent) == 0) MarkWaterCell(RecvIdx, false);
+		if (D.Volume < CellVolumeCm3 - 0.5 && (D.Flags & CF_Fluent) == 0) MarkWaterCell(DonorIdx, false);
 		if (R.BodyType == 0 && D.BodyType != 0)
 		{
 			R.BodyType = D.BodyType;
@@ -1184,8 +1368,9 @@ namespace ExoWaterCore
 					}
 				}
 			}
-			else if (std::fabs(Dh) > Tuning.WaterfallLateralHeadCm && R.Volume < 0.05 * CellVolumeCm3)
+			else if (std::fabs(Dh) > Tuning.WaterfallLateralHeadCm && RecvVolBefore < 0.05 * CellVolumeCm3)
 			{
+				// Lateral spill over a lip into a (nearly) empty lower cell.
 				D.Flags |= CF_WaterfallNext;
 				R.Flags |= CF_WaterfallNext;
 			}
@@ -1199,9 +1384,13 @@ namespace ExoWaterCore
 		FColumn& ColA = Columns[A.Column];
 		if (ColA.bSleeping) return;
 		const bool bVertical = (DirDZ[Dir] != 0);
-		if (bVertical && !Tuning.bGravity) return;
+		// Out-of-grid cells above/below the column are walls: the column's range always covers the
+		// full baseline water body (surface + margin above, bed + margin below), so a vertical
+		// "reservoir" would only be a truncation artefact (a full cell draining into the same water
+		// body below, or a fake inflow at the top edge).
+		if (bVertical) return;
 
-		// Outside the active grid: baseline water acts as a fixed-head reservoir, land is a wall.
+		// Outside the active grid horizontally: baseline water acts as a fixed-head reservoir, land is a wall.
 		const double ResVol = GetNeighbourBaselineVolCached(AIdx, Dir);
 		if (ResVol <= 0.0) return;
 
@@ -1227,8 +1416,8 @@ namespace ExoWaterCore
 			Ledger.BoundaryInflowCm3 += Dv;
 			Ledger.InflowCm3 += Dv;
 			Ledger.CurrentVolumeCm3 += Dv;
-			if (OldVol <= 0.0 || !(A.Flags & CF_Fluent)) MarkFluentNeighbourhood(AIdx);
-			if (!bVertical && Dh > Tuning.WaterfallLateralHeadCm && OldVol < 0.05 * CellVolumeCm3)
+			if (OldVol <= 0.0 || !(A.Flags & CF_Fluent)) MarkWaterCell(AIdx, false);
+			if (Dh > Tuning.WaterfallLateralHeadCm && OldVol < 0.05 * CellVolumeCm3)
 			{
 				A.Flags |= CF_WaterfallNext;
 			}
@@ -1399,14 +1588,19 @@ namespace ExoWaterCore
 				const bool bPositive = (d == 0 || d == 2 || d == 4);
 				if (NB < 0)
 				{
-					// Outside the active grid: boundary reservoir or wall.
+					// Outside the active grid: horizontal boundary reservoir or wall
+					// (vertical out-of-grid neighbours are walls, see ProcessBoundary).
 					ProcessBoundary(AIdx, d, BetaB);
 				}
-				else if (bPositive)
+				else if (bPositive || (Cells[NB].Flags & (CF_Fluent | CF_Solid | CF_Barrier)) == 0)
 				{
+					// Deterministic edge ownership: when both endpoints are fluent the lower-key cell
+					// (the positive-direction sweep) owns the edge; an edge touching a non-fluent
+					// ("dormant" full water) neighbour is processed from the fluent side in whichever
+					// direction it lies, so dormant deep water still feeds adjacent air. Solid and
+					// barrier neighbours can never exchange water and are skipped for negative dirs.
 					ProcessEdge(AIdx, NB, d, BetaH, BetaV);
 				}
-				// Negative dirs with an active neighbour are handled from that neighbour's +dir sweep.
 			}
 		}
 
@@ -1579,7 +1773,7 @@ namespace ExoWaterCore
 			Ledger.InflowCm3 += Dv;
 			Ledger.CurrentVolumeCm3 += Dv;
 			Columns[C.Column].StepChange += Dv;
-			MarkFluentNeighbourhood(ci);
+			MarkWaterCell(ci, true);
 			WakeColumn(C.Column);
 			SyncDeltaExact(ci);
 			MarkRenderChunk(C.Key);
@@ -1610,7 +1804,7 @@ namespace ExoWaterCore
 			Ledger.OutflowCm3 += V;
 			Ledger.CurrentVolumeCm3 -= V;
 			if (C.Flags & CF_Waterfall) { C.Flags &= static_cast<uint16_t>(~CF_Waterfall); MarkRenderChunk(C.Key); }
-			MarkFluentNeighbourhood(ci);
+			MarkAirFluent(ci);
 			WakeColumn(C.Column);
 			SyncDeltaExact(ci);
 			MarkRenderChunk(C.Key);
@@ -1666,7 +1860,8 @@ namespace ExoWaterCore
 			if (!(C.Flags & CF_Solid))
 			{
 				WakeColumn(C.Column);
-				MarkFluentNeighbourhood(ci);
+				if (C.Volume > 0.0) MarkWaterCell(ci, true);
+				else MarkAirFluent(ci);
 				SyncDeltaExact(ci);
 				// Water may have been backed up against the dam: wake the neighbours too.
 				for (int32_t d = 0; d < 6; ++d)
@@ -1674,7 +1869,6 @@ namespace ExoWaterCore
 					const int32_t N = FindNeighbourCell(C.Column, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 					if (N >= 0 && !(Cells[N].Flags & (CF_Solid | CF_Barrier))) WakeColumn(Cells[N].Column);
 				}
-				if (C.Volume > 0.0) MarkFluentNeighbourhood(ci);
 			}
 			MarkRenderChunk(K);
 			PendingEventCells.insert(K);
@@ -1760,7 +1954,8 @@ namespace ExoWaterCore
 		FCell& C = Cells[ci];
 		if (C.Flags & (CF_Solid | CF_Barrier)) return;
 		WakeColumn(C.Column);
-		MarkFluentNeighbourhood(ci);
+		if (C.Volume > 0.0) MarkWaterCell(ci, true);
+		else MarkAirFluent(ci);
 		++MutationCounter;
 	}
 
@@ -1778,7 +1973,8 @@ namespace ExoWaterCore
 		C.Flags |= CF_Changed;
 		if (!(C.Flags & (CF_Solid | CF_Barrier)))
 		{
-			MarkFluentNeighbourhood(Idx);
+			if (NewVol > 0.0) MarkWaterCell(Idx, false);
+			else MarkAirFluent(Idx);
 			WakeColumn(C.Column);
 		}
 		SyncDeltaExact(Idx);
@@ -1816,7 +2012,8 @@ namespace ExoWaterCore
 				C.StepStartVol = static_cast<float>(Vol);
 				C.AbsFlux += static_cast<float>(std::fabs(Vol - Old));
 				C.Flags |= CF_Changed;
-				MarkFluentNeighbourhood(ci);
+				if (Vol > 0.0) MarkWaterCell(ci, false);
+				else MarkAirFluent(ci);
 				WakeColumn(C.Column);
 				SyncDeltaExact(ci);
 				MarkRenderChunk(K);

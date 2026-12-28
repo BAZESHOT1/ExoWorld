@@ -233,6 +233,34 @@ private:
 	void ApplyJobResult(const FExoChunkJobResult& Result);
 	void RebuildChunkNow(FChunkRecord& Record);
 
+	// Stage 4 (Agent LF) hitch fix: budgeted apply/removal queues + predictive streaming focus.
+	/** A finished background job waiting for its slot in the per-frame apply budget. */
+	struct FPendingApply
+	{
+		FExoChunkJobResult Result;
+		int32 ExpectedOps = -1;
+		bool bGeneration = false;
+	};
+	TArray<FPendingApply> PendingApplies;
+	/** Chunks no longer desired; unloaded at most a few per frame instead of all at once. */
+	TSet<int64> PendingRemoveKeys;
+	/** Applies at most Budget heavy chunk operations (0 = unlimited within budget). Returns number applied. */
+	int32 PumpPendingApplies(int32 Budget);
+	/** Unloads at most Budget chunks from PendingRemoveKeys. Returns number removed. */
+	int32 PumpPendingRemovals(int32 Budget);
+	bool IsPendingApplyValid(const FPendingApply& Pending, bool& bOutGeneration) const;
+	void ReleasePendingJobKey(int64 Key);
+	/** True while the player is walking (stream focus moving): heavy work is limited to 1 chunk per frame. */
+	bool IsStreamMoving() const;
+
+	FVector LeadOffsetCm = FVector::ZeroVector;
+	FVector LastFocusSampleCm = FVector::ZeroVector;
+	FVector SmoothedFocusVelocity = FVector::ZeroVector;
+	double LastFocusSampleTime = -1.0;
+	double LastFocusMoveTime = -100.0;
+	FIntVector DesiredViewCenterChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	bool bLoggedPendingRemoval = false;
+
 	FExoChunkJobSpec MakeGenerationSpec(const FIntVector& Coord, int32 LOD, int32 Serial) const;
 	TArray<FExoDigOp> CollectOpsForChunk(const FIntVector& Coord) const;
 

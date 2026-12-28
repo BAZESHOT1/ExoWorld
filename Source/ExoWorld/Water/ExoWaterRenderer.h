@@ -25,26 +25,32 @@ class UExoWaterSubsystem;
  *   UV0        flat quads:      (WorldX / 100, WorldY / 100)                metres
  *              waterfall quads: (horizontal edge metres, -WorldZ / 100)     V grows downward along the fall
  *   UV1        flow direction XY (unit vector; calm lake = wind drift direction)
- *   UV2        (clamp(SpeedCmS / 200, 0, 1), column depth in metres)
+ *   UV2        (clamp(SpeedCmS / 200, 0, 1), water depth in metres)
  *   VertexColor R = ShallowFoam01 (shore / shallow / waterfall-lip foam hint)
  *               G = Waterfall01   (1 on drop faces)
  *               B = BodyType01    (0 lake / standing, 1 river / stream / waterfall)
- *               A = 1
- *   Normals    (0,0,1) on flat quads; horizontal outward normal on drop faces.
+ *               A = 1 on flat quads; on drop faces 0 at the lip -> 1 at the plunge (material bottom fade)
+ *   Normals    analytic normal of the interpolated water surface on flat quads (slope tilt, up vector at
+ *              rest; sanitised, never NaN); horizontal outward normal on drop faces.
  *   Tangents   (1,0,0) on flat quads; along-edge direction on drop faces.
  *
- * Determinism / seams: grid vertex (i,j) stores the water surface height at the vertex. A 36x36 column margin
- * (2 cells around the 32x32 chunk) feeds a 35x35 extended vertex grid: raw vertex height = mean of the wet columns
- * touching the vertex, then one deterministic 3x3 smoothing pass (centre weight 2, wet 4-neighbours weight 1).
- * The two chunks sharing a border compute bit-identical border heights -> no cracks, no per-cell steps.
- * A cell quad is emitted when at least two of its four corners are wet; dry corners are clamped to the wet-corner
- * mean and flagged ShallowFoam01 = 1, so the sheet tucks ~0.5-1 m under the bank and the material's DepthFade +
- * shoreline foam hide the waterline. Flat quads use section Lake or River based on the cell column's body type
- * (never alternating per speed). The material is two-sided so the surface is visible from below.
- * Vertical drop faces are emitted ONLY for columns where the simulation flagged the top cell bWaterfall
- * (CF_Waterfall: water actually falling into air / spilling over a big head) and the neighbour is lower by > 45 cm
- * (or dry); face height is capped at 450 cm. Ordinary shorelines, level steps and partial-fill differences produce
- * no vertical geometry at all. Drops >= 150 cm are recorded as waterfall markers for mist/splash (ExoWaterAtmosphere).
+ * Stage 4 geometry (see WATER_RENDERING.md): each 32 m chunk is rendered as an INDEXED 0.5 m sub-grid (64x64
+ * sub-quads, 65x65 vertices). The 1 m column height field is smoothed with two edge-preserving 3x3 passes
+ * over a 40x40 column window (4-cell margin) and evaluated at 0.5 m sub-vertices with Catmull-Rom (interior,
+ * full wet 4x4 stencil) or normalised bilinear interpolation among wet columns only. Every sample depends only
+ * on its global sub-grid position and the shared column data, so neighbouring chunks compute bit-identical
+ * border vertices and normals -> one continuous sheet, no cracks, no per-cell steps.
+ * Shoreline: quads touching the shore are emitted with 1-3 water corners. Dry sub-vertices are resolved against
+ * the loaded terrain SDF: where the bank terrain lies below the local water level and is within 1 m of a wet
+ * column the water sheet continues at water level (reaching the real waterline); boundary vertices are placed
+ * slightly below the bank surface so the sheet intersects the bank and the terrain hides the outer edge.
+ * Flat quads use ONE section per chunk: River when the majority of the chunk's wet columns are flowing bodies
+ * (Stream / River / Waterfall), Lake otherwise - no per-cell material seams. The material is two-sided so the
+ * surface is visible from below. Vertical drop faces are emitted ONLY for
+ * columns where the simulation flagged the top cell bWaterfall (CF_Waterfall: water actually falling into air /
+ * spilling over a big head) and the neighbour is lower by > 45 cm (or dry); face height is capped at 450 cm.
+ * Ordinary shorelines, level steps and partial-fill differences produce no vertical geometry at all.
+ * Drops >= 150 cm are recorded as waterfall markers for mist/splash (ExoWaterAtmosphere).
  */
 struct FExoWaterfallMarker
 {
@@ -70,6 +76,9 @@ struct FExoWaterRenderStats
 	double LastUpdateMs = 0.0;
 	double PeakUpdateMs = 0.0;
 	double LastRebuildMs = 0.0;
+	/** Rebuilds whose geometry hash matched the previous upload (PMC update skipped). */
+	int32 RebuildSkips = 0;
+	int32 Uploads = 0;
 };
 
 /** One chunk column's render state (kept in a UPROPERTY map so its component stays referenced). */
@@ -84,6 +93,10 @@ struct FExoWaterChunkRender
 	int32 NumVertices = 0;
 	int32 NumTriangles = 0;
 	bool bBuilt = false;
+	/** True when the component currently holds uploaded flat/waterfall sections. */
+	bool bHasGeometry = false;
+	/** FNV-1a hash of the last uploaded geometry: an identical rebuild skips the PMC proxy update. */
+	uint64 GeometryHash = 0;
 	/** FPlatformTime::Seconds() of the last rebuild (per-chunk throttle so flowing water does not recreate PMC proxies every tick). */
 	double LastRebuildSeconds = 0.0;
 	TArray<FExoWaterfallMarker> Markers;

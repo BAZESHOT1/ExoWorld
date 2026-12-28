@@ -29,6 +29,40 @@ namespace
 	constexpr float GrassFloodHideAboveBaseCm = 15.0f;
 	constexpr float ShrubFloodHideAboveBaseCm = 25.0f;
 
+	// Stage 3.2 terrain-edit grass refresh: XY margin around an edit op (covers 50 cm cell jitter,
+	// clump footprint and bank edges), Z margin for layer changes, and per-tick candidate-cell budget.
+	constexpr float GrassRegenMarginCm = 250.0f;
+	constexpr float GrassRegenZMarginCm = 150.0f;
+	constexpr int32 GrassRegenCellsPerTick = 700;
+	constexpr double GrassMaxTiltDegrees = 32.0;
+
+	/** Stage 3.2: tilts a grass clump to its terrain surface normal (clamped to 32 deg) and applies yaw. */
+	FTransform MakeGrassTransform(const FExoGrassSpawn& Spawn)
+	{
+		FVector N = Spawn.SurfaceNormal;
+		if (!N.Normalize())
+		{
+			N = FVector::UpVector;
+		}
+		const double CosMax = FMath::Cos(FMath::DegreesToRadians(GrassMaxTiltDegrees));
+		if (N.Z < CosMax)
+		{
+			const double Nz = FMath::Clamp(N.Z, CosMax, 1.0);
+			const double H = FMath::Sqrt(FMath::Max(0.0, 1.0 - Nz * Nz));
+			const double HLen = FMath::Sqrt(FMath::Max(0.0, N.X * N.X + N.Y * N.Y));
+			if (HLen > 1e-5)
+			{
+				N.X *= H / HLen;
+				N.Y *= H / HLen;
+			}
+			N.Z = Nz;
+		}
+		const FQuat YawQuat(FVector::UpVector, FMath::DegreesToRadians(Spawn.YawDegrees));
+		const FQuat TiltQuat = FQuat::FindBetweenNormals(FVector::UpVector, N);
+		const FQuat Rot = (TiltQuat * YawQuat).GetNormalized();
+		return FTransform(Rot, Spawn.PosCm, FVector(Spawn.Scale));
+	}
+
 	FORCEINLINE double DensityHash01(uint64 Id)
 	{
 		uint64 H = Id ^ (Id >> 33);
@@ -261,6 +295,8 @@ void UVegetationSubsystem::ShutdownWorld()
 	LoadedPlants.Reset();
 	Mods.Reset();
 	PlantChunkKeys.Reset();
+	PendingGrassRegen.Reset();
+	GrassRegeneratedTotal = 0;
 	ResetFloodState();
 	bWorldInitialized = false;
 }
@@ -311,6 +347,8 @@ void UVegetationSubsystem::Tick(float DeltaSeconds)
 	}
 	// Stage 3: periodic budgeted vegetation <-> water flood update.
 	TickFloodUpdate(DeltaSeconds);
+	// Stage 3.2: budgeted grass regeneration for terrain edits (dig / collapse / fill).
+	ProcessPendingGrassRegen();
 }
 
 // ============================================================================
@@ -360,30 +398,10 @@ void UVegetationSubsystem::OnChunkReady(const FIntVector& Coord, const TSharedPt
 	TotalVegGenMs += VegData->GenerationMs;
 	++VegGenSamples;
 
-	// Register deterministic trees/shrubs for queries and later visual updates.
-	for (const FExoTreeSpawn& Spawn : VegData->Trees)
-	{
-		if (Spawn.Id == 0 || LoadedPlants.Contains(Spawn.Id))
-		{
-			continue;
-		}
-		FLoadedPlant Plant;
-		Plant.Id = Spawn.Id;
-		Plant.Kind = EVegetationKind::Tree;
-		Plant.Variant = Spawn.Variant;
-		Plant.ChunkCoord = Spawn.ChunkCoord;
-		Plant.BasePos = Spawn.PosCm;
-		Plant.SurfaceNormal = Spawn.SurfaceNormal;
-		Plant.Yaw = Spawn.YawDegrees;
-		Plant.Scale = Spawn.Scale;
-		Plant.HeightCm = Spawn.HeightCm;
-		Plant.TrunkRadiusCm = Spawn.TrunkRadiusCm;
-		Plant.MaxHealth = Spawn.MaxHealth;
-		Plant.Species = Spawn.Species;
-		LoadedPlants.Add(Plant.Id, Plant);
-		PlantChunkKeys.Add(Plant.Id, Key);
-		Runtime.TreeIds.Add(Plant.Id);
-	}
+	// Stage 4 (Agent LF): old trees are disabled — no old tree plants, visuals or AExoTreeActor
+	// spawns from this subsystem (VegData->Trees is always empty from the generator; even if an event
+	// journal delivered a tree modification it is ignored below). Agent ALDER owns the new Black Alder
+	// tree system under Source/ExoWorld/Trees.
 	for (const FExoShrubSpawn& Spawn : VegData->Shrubs)
 	{
 		if (Spawn.Id == 0 || LoadedPlants.Contains(Spawn.Id))
@@ -412,16 +430,6 @@ void UVegetationSubsystem::OnChunkReady(const FIntVector& Coord, const TSharedPt
 	UVegetationSubsystem::FChunkVegetationRuntime& Stored = Chunks.Add(Key, MoveTemp(Runtime));
 	BuildChunkVisuals(Stored);
 	FloodChunkOrder.Add(Key);
-
-	// Spawn dedicated actors for trees that already have damage/felled baseline or client mods
-	// (late join sync received before this chunk finished streaming in).
-	for (uint64 TreeId : Stored.TreeIds)
-	{
-		if (Mods.Contains(TreeId))
-		{
-			SyncTreeActor(TreeId, false, false);
-		}
-	}
 }
 
 void UVegetationSubsystem::OnChunkUnloading(const FIntVector& Coord)
@@ -447,6 +455,7 @@ void UVegetationSubsystem::OnChunkUnloading(const FIntVector& Coord)
 		PlantChunkKeys.Remove(ShrubId);
 	}
 	RemoveFloodChunkFromOrder(Key);
+	PendingGrassRegen.Remove(Key);
 	Chunks.Remove(Key);
 }
 
@@ -469,6 +478,7 @@ void UVegetationSubsystem::ClearChunkVisuals(FChunkVegetationRuntime& Chunk)
 	Chunk.TreeVisualHandles.Reset();
 	Chunk.ShrubVisualHandles.Reset();
 	Chunk.GrassVisualHandles.Reset();
+	Chunk.GrassRefs.Reset();
 	Chunk.VisualTreeCount = 0;
 	Chunk.VisualShrubCount = 0;
 	Chunk.VisualGrassCount = 0;
@@ -483,43 +493,7 @@ void UVegetationSubsystem::BuildChunkVisuals(FChunkVegetationRuntime& Chunk)
 	{
 		return;
 	}
-
-	TArray<uint64> Handles;
-	// Trees (only standing/damaged visuals; terminal or modified trees are handled by actors).
-	for (const FExoTreeSpawn& Spawn : Chunk.Data->Trees)
-	{
-		if (!PassesDensityFilter(Spawn.Id, EVegetationKind::Tree))
-		{
-			continue;
-		}
-		const FLoadedPlant* Plant = LoadedPlants.Find(Spawn.Id);
-		if (!Plant)
-		{
-			continue;
-		}
-		const FPlantMod* Mod = Mods.Find(Spawn.Id);
-		const EVegetationState State = ResolveState(*Plant, Mod);
-		if (State == EVegetationState::Felled || State == EVegetationState::Falling || State == EVegetationState::Removed)
-		{
-			continue;
-		}
-		// Trees with any damage are rendered by a dedicated AExoTreeActor (notch geometry).
-		const float Health = ResolveHealth(*Plant, Mod);
-		if (Health < Plant->MaxHealth - 0.01f)
-		{
-			continue;
-		}
-		Handles.Reset();
-		const FTransform Transform(FRotator(0.0f, Spawn.YawDegrees, 0.0f), Spawn.PosCm, FVector(Spawn.Scale));
-		WorldActor->AddTreeVisuals(Spawn.Id, Spawn.Species, Spawn.Variant, Transform, Handles);
-		if (Handles.Num() > 0)
-		{
-			Chunk.TreeHandlesById.Add(Spawn.Id, Handles);
-			Chunk.TreeVisualHandles.Append(Handles);
-			++Chunk.VisualTreeCount;
-		}
-	}
-
+	// Stage 4 (Agent LF): no old tree visuals (trees removed from the old system).
 	BuildShrubAndGrassVisuals(Chunk);
 	Chunk.bHasVisuals = true;
 }
@@ -530,55 +504,110 @@ void UVegetationSubsystem::BuildShrubAndGrassVisuals(FChunkVegetationRuntime& Ch
 	{
 		return;
 	}
-	TArray<uint64> Handles;
-	for (const FExoShrubSpawn& Spawn : Chunk.Data->Shrubs)
+
+	// Stage 4 hitch fix: batched HISM insertion. All shrubs of the chunk are added with one
+	// AddInstances call per (species, variant, LOD) group instead of one AddInstance per plant.
+	if (Chunk.Data->Shrubs.Num() > 0)
 	{
-		if (Chunk.FloodedIds.Contains(Spawn.Id))
+		TArray<FExoVegetationVisualItem> ShrubItems;
+		ShrubItems.Reserve(Chunk.Data->Shrubs.Num());
+		for (const FExoShrubSpawn& Spawn : Chunk.Data->Shrubs)
 		{
-			continue; // Stage 3: submerged shrub hidden until the water recedes
+			if (Chunk.FloodedIds.Contains(Spawn.Id))
+			{
+				continue; // Stage 3: submerged shrub hidden until the water recedes
+			}
+			if (!PassesDensityFilter(Spawn.Id, EVegetationKind::Shrub))
+			{
+				continue;
+			}
+			const FLoadedPlant* Plant = LoadedPlants.Find(Spawn.Id);
+			if (!Plant)
+			{
+				continue;
+			}
+			const FPlantMod* Mod = Mods.Find(Spawn.Id);
+			if (ResolveState(*Plant, Mod) == EVegetationState::Removed)
+			{
+				continue;
+			}
+			FExoVegetationVisualItem Item;
+			Item.PlantId = Spawn.Id;
+			Item.Species = Spawn.Species;
+			Item.Variant = Spawn.Variant;
+			Item.Transform = FTransform(FRotator(0.0f, Spawn.YawDegrees, 0.0f), Spawn.PosCm, FVector(Spawn.Scale));
+			ShrubItems.Add(Item);
 		}
-		if (!PassesDensityFilter(Spawn.Id, EVegetationKind::Shrub))
+		if (ShrubItems.Num() > 0)
 		{
-			continue;
-		}
-		const FLoadedPlant* Plant = LoadedPlants.Find(Spawn.Id);
-		if (!Plant)
-		{
-			continue;
-		}
-		const FPlantMod* Mod = Mods.Find(Spawn.Id);
-		if (ResolveState(*Plant, Mod) == EVegetationState::Removed)
-		{
-			continue;
-		}
-		Handles.Reset();
-		const FTransform Transform(FRotator(0.0f, Spawn.YawDegrees, 0.0f), Spawn.PosCm, FVector(Spawn.Scale));
-		WorldActor->AddShrubVisuals(Spawn.Id, Spawn.Species, Spawn.Variant, Transform, Handles);
-		if (Handles.Num() > 0)
-		{
-			Chunk.ShrubHandlesById.Add(Spawn.Id, Handles);
-			Chunk.ShrubVisualHandles.Append(Handles);
-			++Chunk.VisualShrubCount;
+			TArray<TArray<uint64>> HandlesPerShrub;
+			WorldActor->AddShrubBatch(ShrubItems, HandlesPerShrub);
+			for (int32 Index = 0; Index < ShrubItems.Num() && Index < HandlesPerShrub.Num(); ++Index)
+			{
+				const TArray<uint64>& Handles = HandlesPerShrub[Index];
+				if (Handles.Num() > 0)
+				{
+					Chunk.ShrubHandlesById.Add(ShrubItems[Index].PlantId, Handles);
+					Chunk.ShrubVisualHandles.Append(Handles);
+					++Chunk.VisualShrubCount;
+				}
+			}
 		}
 	}
 
-	for (const FExoGrassSpawn& Spawn : Chunk.Data->Grass)
+	// Grass: GrassRefs stays aligned 1:1 with Data->Grass (zero refs for flooded / filtered tufts).
+	Chunk.GrassRefs.Reset();
+	Chunk.GrassRefs.SetNum(Chunk.Data->Grass.Num());
+	TArray<FExoVegetationVisualItem> GrassItems;
+	TArray<int32> GrassItemToSpawn;
+	const int32 NumGrass = Chunk.Data->Grass.Num();
+	GrassItems.Reserve(NumGrass);
+	GrassItemToSpawn.Reserve(NumGrass);
+	for (int32 SpawnIndex = 0; SpawnIndex < NumGrass; ++SpawnIndex)
 	{
-		if (Chunk.FloodedIds.Contains(Spawn.Id))
-		{
-			continue; // Stage 3: submerged grass tuft hidden until the water recedes
-		}
-		if (!PassesDensityFilter(Spawn.Id, EVegetationKind::Grass))
+		const FExoGrassSpawn& Spawn = Chunk.Data->Grass[SpawnIndex];
+		if (Chunk.FloodedIds.Contains(Spawn.Id) || !PassesDensityFilter(Spawn.Id, EVegetationKind::Grass))
 		{
 			continue;
 		}
-		Handles.Reset();
-		const FTransform Transform(FRotator(0.0f, Spawn.YawDegrees, 0.0f), Spawn.PosCm, FVector(Spawn.Scale));
-		WorldActor->AddGrassVisuals(Spawn.Id, Spawn.Species, Spawn.Variant, Transform, Handles);
-		if (Handles.Num() > 0)
+		FExoVegetationVisualItem Item;
+		Item.PlantId = Spawn.Id;
+		Item.Species = Spawn.Species;
+		Item.Variant = Spawn.Variant;
+		Item.Transform = MakeGrassTransform(Spawn);
+		GrassItems.Add(Item);
+		GrassItemToSpawn.Add(SpawnIndex);
+	}
+	if (GrassItems.Num() > 0)
+	{
+		TArray<uint64> DetailedHandles;
+		TArray<uint64> LowHandles;
+		WorldActor->AddGrassBatch(GrassItems, DetailedHandles, LowHandles);
+		Chunk.GrassVisualHandles.Reserve(Chunk.GrassVisualHandles.Num() + GrassItems.Num() * 2);
+		for (int32 ItemIndex = 0; ItemIndex < GrassItems.Num(); ++ItemIndex)
 		{
-			Chunk.GrassVisualHandles.Append(Handles);
-			++Chunk.VisualGrassCount;
+			FGrassVisualRef Ref;
+			if (DetailedHandles.IsValidIndex(ItemIndex))
+			{
+				Ref.Detailed = DetailedHandles[ItemIndex];
+			}
+			if (LowHandles.IsValidIndex(ItemIndex))
+			{
+				Ref.Low = LowHandles[ItemIndex];
+			}
+			if (Ref.Detailed != 0 || Ref.Low != 0)
+			{
+				Chunk.GrassRefs[GrassItemToSpawn[ItemIndex]] = Ref;
+				if (Ref.Detailed != 0)
+				{
+					Chunk.GrassVisualHandles.Add(Ref.Detailed);
+				}
+				if (Ref.Low != 0)
+				{
+					Chunk.GrassVisualHandles.Add(Ref.Low);
+				}
+				++Chunk.VisualGrassCount;
+			}
 		}
 	}
 }
@@ -609,19 +638,8 @@ void UVegetationSubsystem::RefreshAllChunkVisuals()
 	for (auto& Pair : Chunks)
 	{
 		FChunkVegetationRuntime& Chunk = Pair.Value;
-		for (uint64 TreeId : Chunk.TreeIds)
-		{
-			RemoveTreeActor(TreeId);
-		}
 		ClearChunkVisuals(Chunk);
 		BuildChunkVisuals(Chunk);
-		for (uint64 TreeId : Chunk.TreeIds)
-		{
-			if (Mods.Contains(TreeId))
-			{
-				SyncTreeActor(TreeId, false, false);
-			}
-		}
 	}
 }
 
@@ -1027,24 +1045,22 @@ bool UVegetationSubsystem::TraceAxeTarget(const FVector& OriginCm, const FVector
 	for (const auto& Pair : LoadedPlants)
 	{
 		const FLoadedPlant& Plant = Pair.Value;
+		// Stage 4: only shrubs are axe targets in this subsystem (old trees are disabled; Agent ALDER
+		// owns tree hit detection in the new Black Alder tree system).
+		if (Plant.Kind != EVegetationKind::Shrub)
+		{
+			continue;
+		}
 		const FPlantMod* Mod = Mods.Find(Plant.Id);
 		const EVegetationState State = ResolveState(Plant, Mod);
 		if (State == EVegetationState::Felled || State == EVegetationState::Falling || State == EVegetationState::Removed)
 		{
 			continue;
 		}
-		float Radius = 1.0f;
-		float Height = 1.0f;
-		if (Plant.Kind == EVegetationKind::Tree)
-		{
-			Radius = FMath::Clamp(Plant.TrunkRadiusCm * 1.15f + 5.0f, 14.0f, 95.0f);
-			Height = Plant.HeightCm * 0.88f;
-		}
-		else
-		{
-			Radius = FMath::Clamp(Plant.TrunkRadiusCm * 0.78f + 5.0f, 18.0f, 100.0f);
-			Height = FMath::Min(Plant.HeightCm, 190.0f);
-		}
+		// Stage 4: shrub hit bounds follow the Light Foliage bush sizes (up to ~4 m wide / 2.3 m tall
+		// after species scale); the ray proxy is the inner foliage capsule.
+		const float Radius = FMath::Clamp(Plant.TrunkRadiusCm * 0.85f + 5.0f, 20.0f, 150.0f);
+		const float Height = FMath::Min(Plant.HeightCm, 240.0f);
 		float T = 0.0f;
 		FVector Point;
 		FVector Normal;
@@ -1069,7 +1085,10 @@ bool UVegetationSubsystem::TraceAxeTarget(const FVector& OriginCm, const FVector
 
 bool UVegetationSubsystem::FindNearestTree(const FVector& PositionCm, float MaxDistanceCm, FExoAxeTarget& OutTarget) const
 {
+	// Stage 4 (Agent LF): no old trees exist in this subsystem anymore -> no tree target.
+	(void)PositionCm; (void)MaxDistanceCm;
 	OutTarget = FExoAxeTarget();
+#if 0 // Stage 4: old tree query disabled (no old trees in this subsystem)
 	bool bFound = false;
 	double BestDistSq = static_cast<double>(MaxDistanceCm) * MaxDistanceCm;
 	for (const auto& Pair : LoadedPlants)
@@ -1104,6 +1123,8 @@ bool UVegetationSubsystem::FindNearestTree(const FVector& PositionCm, float MaxD
 		}
 	}
 	return bFound;
+#endif
+	return false;
 }
 
 bool UVegetationSubsystem::QuerySdfCm(const FVector& P, float& OutSdfCm) const
@@ -1394,10 +1415,15 @@ void UVegetationSubsystem::RemoveShrubVisualsById(uint64 ShrubId)
 
 void UVegetationSubsystem::SyncTreeActor(uint64 TreeId, bool bPlayEffects, bool bLiveFall)
 {
-	if (!bWorldInitialized || !GetWorld())
-	{
-		return;
-	}
+	// Stage 4: old tree actors disabled (Agent LF)
+	// Stage 4 (Agent LF): old AExoTreeActor tree visuals are disabled — this subsystem never spawns
+	// old tree actors anymore. Agent ALDER owns the new Black Alder tree system under Trees/.
+	(void)TreeId;
+	(void)bPlayEffects;
+	(void)bLiveFall;
+	return;
+}
+#if 0 // Stage 4: old tree actor body disabled (kept for reference only; not compiled)
 	const FLoadedPlant* PlantPtr = LoadedPlants.Find(TreeId);
 	if (!PlantPtr)
 	{
@@ -1525,6 +1551,7 @@ void UVegetationSubsystem::SyncTreeActor(uint64 TreeId, bool bPlayEffects, bool 
 	}
 	Actor->ApplyDamageVisual(Health, MaxHealth, Stage, HitH, HitYaw, bPlayEffects);
 }
+#endif // Stage 4: old tree actor body disabled
 
 void UVegetationSubsystem::HandleFallSettled(AExoTreeActor* Actor, uint64 TreeId, const FVector& FinalLocation, const FRotator& FinalRotation)
 {
@@ -1584,6 +1611,14 @@ void UVegetationSubsystem::SubmitEventsToManager(TArray<FExoVegEvent>& Events)
 
 void UVegetationSubsystem::StartFellingServer(const FLoadedPlant& Plant, FPlantMod& Mod, float FallYawDegrees, uint8 Cause, TArray<FExoVegEvent>& OutEvents)
 {
+	// Stage 4 (Agent LF): old tree felling is disabled (no old trees exist in this subsystem).
+	(void)Plant; (void)Mod; (void)FallYawDegrees; (void)Cause; (void)OutEvents;
+	return;
+}
+#if 0 // Stage 4: old tree felling body disabled
+void OldFellingBody()
+{
+	FLoadedPlant& Plant = *static_cast<FLoadedPlant*>(nullptr); FPlantMod& Mod = *static_cast<FPlantMod*>(nullptr); TArray<FExoVegEvent>& OutEvents = *static_cast<TArray<FExoVegEvent>*>(nullptr);
 	Mod.State = EVegetationState::Falling;
 	Mod.Health = 0.0f;
 	Mod.FallYawDegrees = FallYawDegrees;
@@ -1608,6 +1643,7 @@ void UVegetationSubsystem::StartFellingServer(const FLoadedPlant& Plant, FPlantM
 
 	SyncTreeActor(Plant.Id, true, true);
 }
+#endif // Stage 4: old tree felling body disabled
 
 bool UVegetationSubsystem::AuthoritativeAxeHit(uint64 TargetId, EVegTargetKind Kind, const FVector& HitPointCm, const FVector& HitDirectionCm, float Damage, uint8 HitSeed)
 {
@@ -1621,7 +1657,13 @@ bool UVegetationSubsystem::AuthoritativeAxeHit(uint64 TargetId, EVegTargetKind K
 		return false;
 	}
 	const FLoadedPlant& Plant = *PlantPtr;
-	const EVegTargetKind PlantKind = Plant.Kind == EVegetationKind::Shrub ? EVegTargetKind::Shrub : EVegTargetKind::Tree;
+	// Stage 4: only shrubs are valid axe targets here; tree hits are a safe no-op (Agent ALDER owns the
+	// new Black Alder tree chopping system).
+	if (Kind == EVegTargetKind::Tree || Plant.Kind != EVegetationKind::Shrub)
+	{
+		return false;
+	}
+	const EVegTargetKind PlantKind = EVegTargetKind::Shrub;
 	if (PlantKind != Kind)
 	{
 		return false;
@@ -1773,12 +1815,257 @@ FVector UVegetationSubsystem::ComputeFallYawDirection(uint64 Id, const FVector& 
 	return VectorFromYawDeg(HitYawDegrees + (bHasHitDirection ? 0.0f : 180.0f) + Wobble);
 }
 
+// ============================================================================
+// Stage 3.2: terrain-edit grass refresh (grass follows the edited surface)
+// ============================================================================
+
+void UVegetationSubsystem::OnTerrainEdited(const TArray<FExoDigOp>& Ops)
+{
+	if (!bWorldInitialized || Ops.Num() == 0)
+	{
+		return;
+	}
+	QueueGrassRegenForOps(Ops);
+	FloodUpdateAccumulator = FloodUpdateIntervalSeconds;
+}
+
+void UVegetationSubsystem::QueueGrassRegenForOps(const TArray<FExoDigOp>& Ops)
+{
+	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
+	const int32 Cells = Settings ? Settings->ChunkCells : 32;
+	const float Voxel = Settings ? Settings->VoxelSizeCm : 100.0f;
+	const float Extent = static_cast<float>(FMath::Max(1, Cells)) * Voxel;
+	for (const FExoDigOp& Op : Ops)
+	{
+		if (!FMath::IsFinite(Op.RadiusCm) || Op.RadiusCm <= 0.0f)
+		{
+			continue;
+		}
+		FVector MinCm;
+		FVector MaxCm;
+		FExoVoxelOps::GetDigBoundsCm(Op, MinCm, MaxCm);
+		const FBox2D Box(
+			FVector2D(static_cast<float>(MinCm.X) - GrassRegenMarginCm, static_cast<float>(MinCm.Y) - GrassRegenMarginCm),
+			FVector2D(static_cast<float>(MaxCm.X) + GrassRegenMarginCm, static_cast<float>(MaxCm.Y) + GrassRegenMarginCm));
+		const float ZMin = static_cast<float>(MinCm.Z) - GrassRegenZMarginCm;
+		const float ZMax = static_cast<float>(MaxCm.Z) + GrassRegenZMarginCm;
+		const int32 CX0 = FMath::FloorToInt(static_cast<float>(Box.Min.X) / Extent);
+		const int32 CX1 = FMath::FloorToInt(static_cast<float>(Box.Max.X) / Extent);
+		const int32 CY0 = FMath::FloorToInt(static_cast<float>(Box.Min.Y) / Extent);
+		const int32 CY1 = FMath::FloorToInt(static_cast<float>(Box.Max.Y) / Extent);
+		const int32 CZ0 = FMath::FloorToInt(ZMin / Extent);
+		const int32 CZ1 = FMath::FloorToInt(ZMax / Extent);
+		for (int32 CX = CX0; CX <= CX1; ++CX)
+		{
+			for (int32 CY = CY0; CY <= CY1; ++CY)
+			{
+				for (int32 CZ = CZ0; CZ <= CZ1; ++CZ)
+				{
+					const int64 Key = FExoChunkKey::Pack(FIntVector(CX, CY, CZ));
+					if (!Chunks.Contains(Key))
+					{
+						continue; // not loaded: a later chunk load replays the op before regenerating vegetation
+					}
+					if (FBox2D* Existing = PendingGrassRegen.Find(Key))
+					{
+						*Existing += Box;
+					}
+					else
+					{
+						PendingGrassRegen.Add(Key, Box);
+					}
+				}
+			}
+		}
+	}
+}
+
+void UVegetationSubsystem::ProcessPendingGrassRegen()
+{
+	if (!bWorldInitialized || PendingGrassRegen.Num() == 0)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* ChunkSub = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	if (!ChunkSub || !ChunkSub->IsWorldInitialized())
+	{
+		return; // wait until the terrain subsystem is ready
+	}
+	int32 Budget = GrassRegenCellsPerTick;
+	TArray<int64> Done;
+	Done.Reserve(PendingGrassRegen.Num());
+	for (auto& Pair : PendingGrassRegen)
+	{
+		FChunkVegetationRuntime* Chunk = Chunks.Find(Pair.Key);
+		if (!Chunk || !Chunk->Data.IsValid())
+		{
+			Done.Add(Pair.Key);
+			continue;
+		}
+		const FBox2D& Box = Pair.Value;
+		const int32 EstCells = (FMath::CeilToInt(static_cast<float>(Box.Max.X - Box.Min.X) / 50.0f) + 2)
+			* (FMath::CeilToInt(static_cast<float>(Box.Max.Y - Box.Min.Y) / 50.0f) + 2);
+		if (Budget < EstCells && Budget < GrassRegenCellsPerTick)
+		{
+			break; // budget spent: remaining chunks are regenerated on the next tick
+		}
+		RegenerateGrassChunk(*Chunk, Box);
+		Budget = FMath::Max(0, Budget - FMath::Min(Budget, EstCells));
+		Done.Add(Pair.Key);
+	}
+	for (int64 Key : Done)
+	{
+		PendingGrassRegen.Remove(Key);
+	}
+}
+
+void UVegetationSubsystem::RegenerateGrassChunk(FChunkVegetationRuntime& Chunk, const FBox2D& Box)
+{
+	if (!Chunk.Data.IsValid())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* ChunkSub = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	if (!ChunkSub || !ChunkSub->IsWorldInitialized())
+	{
+		return;
+	}
+	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
+	const float Extent = static_cast<float>(FMath::Max(1, Settings ? Settings->ChunkCells : 32)) * (Settings ? Settings->VoxelSizeCm : 100.0f);
+	const FVector Center(
+		(static_cast<float>(Chunk.Coord.X) + 0.5f) * Extent,
+		(static_cast<float>(Chunk.Coord.Y) + 0.5f) * Extent,
+		(static_cast<float>(Chunk.Coord.Z) + 0.5f) * Extent);
+	const FExoChunkData* Terrain = ChunkSub->FindLoadedChunkData(Center);
+	if (!Terrain)
+	{
+		return;
+	}
+	// Defensive: the per-tuft handle list must stay aligned with the spawn list.
+	if (Chunk.GrassRefs.Num() != Chunk.Data->Grass.Num())
+	{
+		if (Chunk.bHasVisuals)
+		{
+			RefreshFloodedChunkVisuals(Chunk);
+		}
+		if (Chunk.GrassRefs.Num() != Chunk.Data->Grass.Num())
+		{
+			return;
+		}
+	}
+
+	// Regenerate deterministically on the CURRENT (post-edit) terrain: identical plants/IDs/fields
+	// to a full GenerateChunk() on the same terrain for the cells inside Box.
+	TArray<FExoGrassSpawn> NewGrass;
+	const FExoVegetationGenParams Params = GetGenerationParams();
+	FExoVegetationGenerator::GenerateGrassCellsForChunk(Chunk.Coord, *Terrain, ChunkSub->GetGenerator(), Params, Box, NewGrass);
+
+	// 1. Remove old grass tufts anchored inside the edited box (data + HISM handles + flood marks).
+	TArray<FExoGrassSpawn>& Grass = Chunk.Data->Grass;
+	TArray<uint64> RemoveHandles;
+	int32 Write = 0;
+	for (int32 Read = 0; Read < Grass.Num(); ++Read)
+	{
+		const FExoGrassSpawn& Spawn = Grass[Read];
+		// Same cell-anchor criterion as GenerateGrassCellsInBox: remove exactly the tufts whose
+		// 50 cm cell anchor lies inside the box (independent of the embedded/tilted base position).
+		double AnchorX = 0.0, AnchorY = 0.0;
+		FExoVegetationGenerator::GetGrassCellAnchor(WorldSeed, Spawn.CellX, Spawn.CellY, AnchorX, AnchorY);
+		const bool bAffected = AnchorX >= static_cast<double>(Box.Min.X) && AnchorX <= static_cast<double>(Box.Max.X)
+			&& AnchorY >= static_cast<double>(Box.Min.Y) && AnchorY <= static_cast<double>(Box.Max.Y);
+		if (bAffected)
+		{
+			const FGrassVisualRef& Ref = Chunk.GrassRefs[Read];
+			if (Ref.Detailed != 0)
+			{
+				RemoveHandles.Add(Ref.Detailed);
+			}
+			if (Ref.Low != 0)
+			{
+				RemoveHandles.Add(Ref.Low);
+			}
+			if (Ref.Detailed != 0 || Ref.Low != 0)
+			{
+				Chunk.VisualGrassCount = FMath::Max(0, Chunk.VisualGrassCount - 1);
+			}
+			Chunk.FloodedIds.Remove(Spawn.Id);
+			continue;
+		}
+		if (Write != Read)
+		{
+			Grass[Write] = Spawn;
+			Chunk.GrassRefs[Write] = Chunk.GrassRefs[Read];
+		}
+		++Write;
+	}
+	if (Write != Grass.Num())
+	{
+		Grass.SetNum(Write);
+		Chunk.GrassRefs.SetNum(Write);
+	}
+	if (RemoveHandles.Num() > 0 && WorldActor)
+	{
+		WorldActor->RemoveVisuals(RemoveHandles);
+		Chunk.GrassVisualHandles.RemoveAll([&RemoveHandles](uint64 H) { return RemoveHandles.Contains(H); });
+	}
+
+	// 2. Append the freshly regenerated tufts and their visuals (density filter + current flood state).
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	const bool bWaterReady = Water != nullptr && Water->IsWorldInitialized();
+	TArray<uint64> Handles;
+	Grass.Reserve(Grass.Num() + NewGrass.Num());
+	Chunk.GrassRefs.Reserve(Grass.Num() + NewGrass.Num());
+	for (const FExoGrassSpawn& Spawn : NewGrass)
+	{
+		Grass.Add(Spawn);
+		FGrassVisualRef Ref;
+		bool bFlooded = false;
+		if (bWaterReady)
+		{
+			float SurfaceZ = 0.0f;
+			float Speed = 0.0f;
+			uint8 Body = 0;
+			if (Water->GetColumnSurface(static_cast<float>(Spawn.PosCm.X), static_cast<float>(Spawn.PosCm.Y), SurfaceZ, Body, Speed)
+				&& SurfaceZ > static_cast<float>(Spawn.PosCm.Z) + GrassFloodHideAboveBaseCm)
+			{
+				bFlooded = true;
+			}
+		}
+		if (bFlooded)
+		{
+			Chunk.FloodedIds.Add(Spawn.Id);
+		}
+		else if (WorldActor && Chunk.bHasVisuals && PassesDensityFilter(Spawn.Id, EVegetationKind::Grass))
+		{
+			Handles.Reset();
+			WorldActor->AddGrassVisuals(Spawn.Id, Spawn.Species, Spawn.Variant, MakeGrassTransform(Spawn), Handles);
+			if (Handles.Num() > 0)
+			{
+				Ref.Detailed = Handles[0];
+				if (Handles.Num() > 1)
+				{
+					Ref.Low = Handles[1];
+				}
+				Chunk.GrassVisualHandles.Append(Handles);
+				++Chunk.VisualGrassCount;
+			}
+		}
+		Chunk.GrassRefs.Add(Ref);
+		++GrassRegeneratedTotal;
+	}
+}
+
 void UVegetationSubsystem::OnTerrainEditedAuthoritative(const TArray<FExoDigOp>& Ops)
 {
 	if (!bAuthoritative || !bWorldInitialized || Ops.Num() == 0)
 	{
 		return;
 	}
+	// Stage 3.2: grass is coupled to the terrain surface - queue a deterministic grass refresh for
+	// the edited region (dig, collapse and fill ops); drained budgeted in Tick.
+	QueueGrassRegenForOps(Ops);
 	// Stage 3: digging near water can change water levels; run the next flood sweep promptly.
 	FloodUpdateAccumulator = FloodUpdateIntervalSeconds;
 	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
@@ -1950,9 +2237,17 @@ void UVegetationSubsystem::ApplyClientVegEvents(const TArray<FExoVegEvent>& Even
 			LastAppliedVegSequence = Ev.Sequence;
 		}
 		const EVegTargetKind Kind = static_cast<EVegTargetKind>(Ev.TargetKind);
+		if (Kind == EVegTargetKind::Tree)
+		{
+			// Stage 4: old tree events are ignored by the old vegetation system (no old tree actors).
+			FPlantMod* ExistingTree = Mods.Find(Ev.Id);
+			const FLoadedPlant* Plant = LoadedPlants.Find(Ev.Id);
+			(void)ExistingTree; (void)Plant;
+			continue;
+		}
 		FLoadedPlant* Plant = LoadedPlants.Find(Ev.Id);
 		FPlantMod* Existing = Mods.Find(Ev.Id);
-		if (Kind == EVegTargetKind::Tree)
+		if (Kind == EVegTargetKind::Tree && false)
 		{
 			const EVegEventType Type = static_cast<EVegEventType>(Ev.Type);
 			if (Type == EVegEventType::Damage)
@@ -2058,10 +2353,14 @@ void UVegetationSubsystem::ApplyBaselineVegEvent(const FExoVegEvent& Ev)
 		return;
 	}
 	const EVegTargetKind Kind = static_cast<EVegTargetKind>(Ev.TargetKind);
+	if (Kind == EVegTargetKind::Tree)
+	{
+		return; // Stage 4: old tree baseline events are ignored (Agent ALDER owns new tree persistence)
+	}
 	const EVegEventType Type = static_cast<EVegEventType>(Ev.Type);
 	FPlantMod& Mod = Mods.FindOrAdd(Ev.Id);
 
-	if (Kind == EVegTargetKind::Tree)
+	if (Kind == EVegTargetKind::Tree && false)
 	{
 		if (Type == EVegEventType::Damage)
 		{
@@ -2127,15 +2426,10 @@ void UVegetationSubsystem::ApplyBaselineVegEvent(const FExoVegEvent& Ev)
 			}
 		}
 	}
-	// If the affected chunk is already loaded, refresh its visuals/actors immediately.
+	// If the affected chunk is already loaded, refresh its visuals immediately (shrubs only).
 	if (const FLoadedPlant* Plant = LoadedPlants.Find(Ev.Id))
 	{
-		if (Plant->Kind == EVegetationKind::Tree)
-		{
-			RemoveTreeVisualsById(Ev.Id);
-			SyncTreeActor(Ev.Id, false, false);
-		}
-		else
+		if (Plant->Kind == EVegetationKind::Shrub)
 		{
 			RemoveShrubVisualsById(Ev.Id);
 		}
@@ -2152,6 +2446,10 @@ bool UVegetationSubsystem::DebugFellTree(uint64 TargetId, float FallYawDegrees, 
 	if (!Plant)
 	{
 		return false;
+	}
+	if (Plant->Kind != EVegetationKind::Shrub)
+	{
+		return false; // Stage 4: old trees are disabled (only shrub removal is supported here)
 	}
 	FPlantMod* Existing = Mods.Find(TargetId);
 	const EVegetationState State = ResolveState(*Plant, Existing);

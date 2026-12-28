@@ -1,0 +1,93 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Trees/ExoTreeTypes.h"
+#include "ExoTreeWorldActor.generated.h"
+
+class UHierarchicalInstancedStaticMeshComponent;
+class UCapsuleComponent;
+class USceneComponent;
+
+/** One blocking trunk collider request for a standing tree near the local player. */
+struct FExoTreeColliderDesc
+{
+	uint64 TreeId = 0;
+	FVector BasePos = FVector::ZeroVector;
+	float RadiusCm = 30.0f;
+	float HalfHeightCm = 180.0f;
+};
+
+/**
+ * Single actor that owns the HISM components of all standing (undamaged) Black Alder trees:
+ * one UHierarchicalInstancedStaticMeshComponent per pack variant (20 total), created lazily.
+ *
+ * The pack SimpleWind meshes ship 4..7 authored LODs (see TREES_ALDER.md), so HISM per-instance
+ * LOD selection covers distance detail. Instances are added per chunk in batches and removed by
+ * swap-remove with a mirror table that keeps TreeId -> instance index valid after any removal
+ * order. No collision, no tick, not replicated: every machine builds the same visuals from the
+ * deterministic generator; modified trees are rendered by AExoAlderActor instead.
+ */
+UCLASS()
+class EXOWORLD_API AExoTreeWorldActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AExoTreeWorldActor();
+
+	/** Sets the component far cull distance (cm) from the quality preset. */
+	void SetFarCullDistanceCm(float InFarCm);
+
+	/** Adds one standing tree instance. Returns false when the pack mesh is missing. */
+	bool AddTree(uint64 TreeId, uint8 Variant, const FVector& BasePos, float YawDeg, float Scale);
+	/** Batch variant: adds several instances of one variant and rebuilds the HISM tree once. */
+	int32 AddTrees(uint8 Variant, const TArray<FTransform>& Transforms, const TArray<uint64>& TreeIds);
+
+	/** Removes the instance of TreeId (swap-remove aware). Returns false when not present. */
+	bool RemoveTree(uint64 TreeId);
+	bool HasTree(uint64 TreeId) const { return TreeToInstance.Contains(TreeId); }
+	void RemoveAllTrees();
+
+	int32 GetInstanceCount() const;
+	int32 GetComponentCount() const { return Components.Num(); }
+	UHierarchicalInstancedStaticMeshComponent* GetComponent(uint8 Variant) const;
+	/** Triggers pending async HISM tree builds (optional; AddTrees already requests them). */
+	void RebuildOutdated();
+
+	/**
+	 * Blocking trunk collision: keeps a pooled UCapsuleComponent on every tree in Desired (the
+	 * standing trees near the local player). Capsules are only created on demand, reused through
+	 * a free list and disabled when their tree is no longer desired (felled / damaged / streamed
+	 * out). They block Pawn / Vehicle / PhysicsBody movement only; they never intercept traces.
+	 */
+	void UpdateColliders(const TArray<FExoTreeColliderDesc>& Desired);
+	void ClearColliders();
+	int32 GetActiveColliderCount() const { return TreeCollider.Num(); }
+	/** Collider pool growth for tests/stats. */
+	int32 GetColliderPoolSize() const { return ColliderPool.Num(); }
+
+private:
+	UHierarchicalInstancedStaticMeshComponent* EnsureComponent(uint8 Variant);
+
+	UPROPERTY(Transient)
+	TObjectPtr<USceneComponent> Root;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UHierarchicalInstancedStaticMeshComponent>> Components;
+
+	/** Components[Variant] -> TreeId per HISM instance index (mirrors HISM swap-remove). */
+	TArray<TArray<uint64>> IndexToTreeId;
+	/** TreeId -> (Variant, instance index). */
+	TMap<uint64, TPair<uint8, int32>> TreeToInstance;
+	float FarCullCm = 18500.0f;
+
+	// Blocking trunk colliders (pooled capsules on standing trees near the local player).
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UCapsuleComponent>> ColliderPool;
+	/** ColliderPool index -> TreeId currently using that capsule (0 = free). */
+	TArray<uint64> PoolTreeId;
+	TArray<int32> FreeColliderSlots;
+	/** TreeId -> ColliderPool index. */
+	TMap<uint64, int32> TreeCollider;
+};

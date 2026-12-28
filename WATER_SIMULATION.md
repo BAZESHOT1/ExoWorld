@@ -11,6 +11,20 @@ behind dug pits, player dams, diverted channels, flooded caves and waterfalls.
 | `Tools/WaterHarness/` | Offline harness (`WaterHarness.cpp`, `build_and_run.ps1`, `harness_output.txt`) that links **only** `ExoWaterSimCore.h` with synthetic terrain/hydrology. |
 | `WATER_SIMULATION.md` | This document. |
 
+> **Stage 3.1 update — deep-lake vertical range fix (A9 QA).** The active-column vertical range
+> used to be derived from the column's natural terrain height only (`[H − 800, H + 200]`), so a
+> deep hydrology lake whose natural terrain / carved bed lies far below its surface was truncated:
+> the water surface stopped at the top of the range (e.g. 800 cm instead of 1643 cm), the column
+> depth collapsed to a few metres, diving reported decreasing depth, and lateral spill at the
+> truncation edge raised fake waterfall flags/sheets. The range is now **water-aware**
+> (`ExoWaterCore::ComputeColumnRange`): every active column covers the full baseline water body
+> (surface + air margin above, bed + margin below, water depth capped at 42 m) unioned with the
+> terrain range, and out-of-range vertical neighbours are **walls**, never reservoirs. Deep full
+> water cells are **dormant** (not in the fluent working set) so a 40 m lake costs O(surface) per
+> step, not O(depth × 1024). Columns that activate before their chunks are loaded keep saved
+> droplet overrides and materialise baseline water + overrides when `OnChunkReady` arrives. See
+> §3.5, §4, §12 (tests 7–11 + in-engine evidence) and §13.
+
 Quick start (offline validation, no Unreal):
 
 ```powershell
@@ -43,12 +57,24 @@ and DTO marshalling; all physics, region activation, ledger and delta bookkeepin
   (`ExoWater::WorldToCell`); volume in cm³ (`CellVolumeCm3 = 1,000,000`), velocity cm/s.
 * **Free-surface head** of a cell: `H = OriginZ + Volume / 10000` (cm). `Volume/A` is exactly
   `fill * 100 cm`, so `H` is the water surface inside the cell (`fill = Volume / 1e6`).
-* **Chunk column**: 32 × 32 cells in XY (32 m) with a vertical layer range
-  `[floor((H_centre − VerticalBelowCm)/100), floor((H_centre + VerticalAboveCm)/100)]`, where
-  `H_centre` is `UExoChunkSubsystem::GetTerrainHeightCm` at the column centre. Defaults
-  (Above 200, Below 800) → 11 layers → 11,264 cells per column (max 64 layers clamped).
-  * `ActiveRadiusChunks = 1` → 3×3 columns → 101,376 cells.
-  * `ActiveRadiusChunks = 2` (default) → 5×5 columns → 281,600 cells.
+* **Chunk column**: 32 × 32 cells in XY (32 m) with a vertical layer range computed by
+  `ExoWaterCore::ComputeColumnRange` from the terrain height `H` at the column centre
+  (`UExoChunkSubsystem::GetTerrainHeightCm`) **and** the baseline hydrology water bodies of the
+  column's 1024 cell columns (`ExoHydrology::SampleColumn` scan):
+  * land column (no baseline water): `[H − BelowCm, H + AboveCm]` (defaults 800 / 200 → 11 layers);
+  * water column: union of the terrain range and `[max(bed, surface − 4200) − bedMargin, surface + surfaceMargin]`
+    where `surfaceMargin = clamp(AboveCm, 150, 600)` cm, `bedMargin = clamp(BelowCm, 400, 1200)` cm,
+    `surface` = highest baseline water surface and `bed` = lowest baseline bed in the column.
+    The water interval is always kept (at most 46 m tall); terrain-only extents are trimmed first so
+    the range never exceeds `MaxLayersPerColumn = 64` layers.
+  * Examples: the A9 basin (natural H = 600, lake surface 1643, bed 500) → `[-300, 1843]` = 23
+    layers (Z −4..18) instead of the old `[-200, 800]` (11 layers, surface truncated at 800 cm);
+    a 30 m lake → ~51 layers; an 80 m lake is capped to 42 m below the surface → 53 layers.
+  * Activation order of magnitude: land columns 11,264 cells; deep lake columns 20–55k cells
+    (max 65,536) → 1024 cells per layer.
+  * `ActiveRadiusChunks = 1` → 3×3 columns; `ActiveRadiusChunks = 2` (default) → 5×5 columns.
+    Land-only region: 101k / 282k cells. A 72 m radius deep lake inside an R=2 region measured
+    431k cells (mixed lake + land columns), ~79k water cells of which only ~33k are fluent.
   * 3D render/persistence chunk coords: `CellToChunkCoord(cell)` (32 cells per axis) — used for
     dirty sets, deltas and events.
 * **Cells** are pooled per active column (`FCell`, ~110 B each) and indexed through the column’s
@@ -58,10 +84,22 @@ and DTO marshalling; all physics, region activation, ledger and delta bookkeepin
     cm/s), `OutFlux[3]` / `AbsFlux` / `StepStartVol` (per-step scratch), `BoundBase[6]` (cached
     baseline volume of the neighbour in each direction), flags (`Solid`, `Barrier`, `Provisional`,
     `Waterfall`, `Fluent`, `DeltaStored`, `Changed`), `BodyType`, `RegionId`.
-* **Fluent working set**: only cells that can take part in flow are simulated — water cells
-  (`Volume > 0`) and frontier cells (air neighbours of water cells, plus border air cells facing a
-  baseline reservoir). `Fluent` is a **key-sorted vector** (`FluentSet` for dedupe, `PendingFluent`
-  merged sorted once per step) → deterministic sweep order and no hashing in the edge loop.
+* **Fluent working set / dormant deep water**: `Fluent` is a **key-sorted vector** (`FluentSet`
+  for dedupe, `PendingFluent` merged sorted once per step) → deterministic sweep order and no
+  hashing in the edge loop. It contains:
+  * every **partial** water cell (`0 < Volume < 1e6 − 0.5`): the free surface, and
+  * every **non-full air neighbour** of any water cell (empty frontier cells, partial neighbours),
+    plus border empty air cells facing a horizontal baseline reservoir.
+  * A **full** water cell (`Volume ≥ 1e6 − 0.5`) that was never disturbed — typical for the deep
+    body of a lake/river — is **dormant**: it is not in the fluent list. A dormant cell cannot
+    receive (it is full); it only needs to send when an adjacent non-full cell appears. Edge
+    ownership therefore is: an edge between two fluent cells is processed by the lower-key cell
+    (its `+X/+Y/+Z` sweep); an edge touching a non-fluent neighbour (dormant water, solid) is
+    processed from the fluent side in whatever direction it lies (see §3). When a dormant cell
+    loses water (donor in such an edge) it becomes partial and joins the fluent set together with
+    its frontier; a partial cell that fills up stays fluent (only baseline-full cells start dormant).
+    Dormant cells still count as water cells in stats/queries and are read by `CollectCellsInBox`,
+    `GetColumnWater`, queries etc.
 * **Barriers** (`TMap<FIntVector,uint8> Barriers` in the adapter, mirrored in core): barrier cells
   block all flux, hold no water; water present at placement time is removed and booked as
   `DebugRemoved`.
@@ -79,13 +117,16 @@ and DTO marshalling; all physics, region activation, ledger and delta bookkeepin
 2. **Reset** scratch (`OutFlux`, `AbsFlux`, `StepStartVol`, `Changed`, `WaterfallNext`,
    per-column `StepChange`) for awake columns; precompute `bHasAwakeNeighbour` per sleeping column.
 3. **Edge sweep**: iterate `Fluent` in sorted `(X,Y,Z)` order (Gauss-Seidel, in-place). For each
-   cell examine directions `+X, −X, +Y, −Y, +Z, −Z`:
-   * neighbour inside active grid and direction positive (`+X,+Y,+Z`) → `ProcessEdge`;
-   * neighbour inside grid and direction negative → skipped (that pair is processed from the
-     neighbour’s positive-direction sweep);
-   * neighbour outside the grid / unloaded → `ProcessBoundary` (reservoir or wall).
-   A pair is therefore visited exactly once, in deterministic order. Sleeping columns are skipped
-   entirely unless they touch an awake column (`bHasAwakeNeighbour`, cost O(1) per cell).
+   cell examine directions `+X, −X, +Y, −Y, +Z, −Z` (6 dense-grid neighbour lookups):
+   * neighbour outside the grid/unloaded → `ProcessBoundary` (horizontal: reservoir or wall;
+     vertical: always wall, see §3.2);
+   * neighbour inside the grid: the pair is processed if the direction is positive (`+X,+Y,+Z`) **or**
+     the neighbour is not fluent (dormant full water or solid/barrier is skipped for negative
+     directions, dormant water is processed from the fluent side in any direction). When both
+     endpoints are fluent, only the lower-key cell owns the edge (its positive-direction sweep), so
+     each pair is visited exactly once in deterministic order.
+   Sleeping columns are skipped entirely unless they touch an awake column (`bHasAwakeNeighbour`,
+   cost O(1) per cell).
 4. **Per-cell finish** (awake columns): velocity from outgoing flux, waterfall commit, tiny-volume
    trim, delta/event/render dirtiness, net-volume render threshold.
 5. **Sleep bookkeeping** per column: `StepChange < 10 cm³` for `SleepQuietSteps = 6` consecutive
@@ -141,8 +182,8 @@ for a 60 cm reservoir). Lower `HeadEpsilonCm` for tighter statics at the cost of
 
 ### 3.2 Boundary reservoirs
 
-A neighbour outside the active grid (outside the active columns, outside the column Z range, or in
-an unloaded chunk slot) is:
+A **horizontal** neighbour outside the active grid (outside the active columns, or in an unloaded
+chunk slot) is:
 
 * a **wall** if its baseline hydrology fill is 0 (land outside the active region);
 * a **fixed-head reservoir** otherwise: virtual cell at the neighbour position with volume
@@ -150,6 +191,19 @@ an unloaded chunk slot) is:
   hydrology fill is “fraction of the cell below the water surface”, the aggregate of per-cell
   reservoirs reproduces the true baseline surface: a full deep cell has head at its top, the
   topmost partial cell has head equal to the actual surface.
+
+A **vertical** out-of-grid neighbour (above the top layer or below the bottom layer of a column) is
+always a **wall** (Stage 3.1). The column range always covers the whole baseline water body of that
+column (surface + ≥ 1.5 m of air above, bed + ≥ 4 m below), so the only "water" that could sit
+above/below the range would be the continuation of the same water body — treating it as a reservoir
+created truncation artefacts: a full bottom cell drains into the same lake "below" (its per-cell
+reservoir head is one cell lower), and inflow at the top edge fills fake layers. Both are gone.
+
+With the water-aware range, a deep lake that extends past the active radius has **full** water
+cells at the region border whose head equals the reservoir head of the outside baseline cell at the
+same Z (both `100·Z + 100`), so a deep boundary is in equilibrium; only the partial surface layer
+exchanges across the border (and dormant full border cells whose outside baseline neighbour is a
+partial surface with a different head are made fluent at activation, see §4).
 
 ```
 dh = H_res − H(A)
@@ -181,9 +235,13 @@ pure function of seed) so boundary edges cost no hydrology calls after the first
     cell that is not full while the cell below the receiver is air with < 50 % fill (“empty space
     below”, drop ≥ 2 cells) → donor and receiver flagged.
   * Lateral: a horizontal transfer with `|dh| > WaterfallLateralHeadCm` (80 cm) into a cell that was
-    < 5 % filled → donor and receiver flagged; boundary inflow with the same head drop into an
-    empty cell flags that cell.
+    < 5 % filled **before** the transfer → donor and receiver flagged; boundary inflow with the
+    same head drop into an empty cell flags that cell.
   * Flags are cleared at sleep or when the condition stops.
+  * Stage 3.1: with correct vertical ranges there are no height steps at the range top/bottom; a
+    flat deep lake produces **zero** `CF_Waterfall` flags (verified: 0 in the lake-centre chunks and
+    in the whole water column; the only flags around the A9 basin are 9 cells in the lake's outlet
+    cascade where water really drops > 80 cm in 3 cell layers).
 
 ### 3.4 Trim, tiny volumes
 
@@ -191,6 +249,32 @@ pure function of seed) so boundary edges cost no hydrology calls after the first
 to 1 cm³; `MinFillToKeep = 0` disables trimming). A cell below the threshold is set to 0 and the
 remainder is booked as `Outflow` (not debug/boundary), keeping the ledger exact. This implements the
 “snap only below 1 cm³” rule while honouring the settings field.
+
+### 3.5 Deep water: dormant cells, range and depth limits (Stage 3.1)
+
+* **Vertical range never depends on focus Z.** `SetFocus` only changes the active XY chunk columns;
+  the Z extent of a column is a pure function of `(seed, terrain height at column centre, baseline
+  hydrology of its 32×32 cell columns, VerticalAboveCm/BelowCm)`. Diving/swimming therefore cannot
+  change or truncate a lake.
+* **Range** (`ExoWaterCore::ComputeColumnRange`): land columns keep `[H − Below, H + Above]`. A
+  column containing baseline water additionally covers `[max(bed, surface − 4200) − clamp(Below,400,1200),
+  surface + clamp(Above,150,600)]` with `surface`/`bed` = max surface / min bed over the column's
+  1024 hydrology samples (`ExoHydrology::SampleColumn`). The water interval (≤ 46 m) is always kept;
+  terrain-only extents are trimmed first so the column never exceeds 64 layers. Default settings
+  (Above 200, Below 800) give: A9 basin (H 600, surface 1643, bed 500) → `[-300, 1843]` (23 layers,
+  Z −4..18), 30 m lake → 51 layers, 80 m lake → capped at 42 m below the surface → 53 layers.
+  Water deeper than the 42 m cap is simply not materialised below that depth (the range bottom acts
+  as a wall, no drain); A3's current target depths (≤ 35 m) are fully covered.
+* **Baseline scan cache**: the 1024 `FExoHydroSample`s sampled for the range scan are cached in the
+  adapter (`FImpl::HydroCache`) and reused for every cell's baseline fill/type/region during
+  activation: a 40 m deep column costs 1024 hydrology calls instead of ~40,000.
+* **Dormant full cells**: baseline water cells that are completely full are not added to the fluent
+  working set (a 40 m lake column has ~40k water cells but only ~2k fluent: the partial surface
+  layer + the air frontier above it). They wake the moment a neighbour edge makes them lose water
+  or an edit/external override touches them. `CollectCellsInBox`, `GetColumnWater`, `QueryWaterAt`,
+  stats and deltas still see all cells.
+* **Memory**: `FCell` ~110 B; deep lake columns cost up to ~55k cells (~6 MB) each; the measured A9
+  lake region (R=2, 25 columns, 72 m radius lake) materialises 431,104 cells (~47 MB).
 
 ---
 
@@ -203,25 +287,46 @@ remainder is booked as `Outflow` (not debug/boundary), keeping the ledger exact.
   re-checks the focus every 0.3 s as a safety net and retries activation while the chunk subsystem
   is not initialised yet. Without an explicit `SetFocus` the subsystem follows the spawn point
   until the first `SetFocus` (the manager calls `SetFocus` every tick).
+* **Column range at activation**: `ActivateColumn` asks the host `QueryColumnRange(centreX,
+  centreY)` → adapter scans the column's 1024 hydrology cell columns, takes the highest surface /
+  lowest bed, gets the natural terrain height at the column centre and calls
+  `ExoWaterCore::ComputeColumnRange` (§3.5). The core applies `floor(Z/100)` and the 64-layer guard
+  (raising the bottom, never the top). `VerticalAboveCm/BelowCm` changes rebuild all columns.
 * **Fresh activation** of a cell (`InitCellFresh`):
   1. terrain via `UExoChunkSubsystem::SampleLoadedSdfCm(cell centre)`: loaded & SDF < 0 → solid;
      loaded & SDF ≥ 0 → air; not loaded → **provisional solid** (`CF_Provisional`), re-evaluated on
-     `OnChunkReady`;
+     `OnChunkReady`. Provisional cells keep any saved `DeltaVolumes` override (nothing is erased);
   2. barrier flag if the cell is in `Barriers`;
   3. air cells: volume = `DeltaVolumes[cell]` if an override exists, else
      `ExoHydrology::GetBaselineFill(Seed, cell) · 1e6` (body type / region id from the sample);
   4. ledger `Initial += v; Current += v`; `DeltaVolumes`/flags synchronised.
-  After the column’s 11k cells are materialised, water cells + their air neighbours are marked
-  fluent, and border air cells facing a baseline reservoir are marked fluent (frontier against the
-  outside).
+  After the column's cells are materialised: partial water cells and all non-full air neighbours
+  of water cells become fluent (frontier); full water cells stay dormant; border air cells facing a
+  horizontal baseline reservoir become fluent; **dormant full water cells on an XY border become
+  fluent when the out-of-range baseline neighbour at the same Z is a partial surface cell with a
+  different head** (a spill point / lower water body across the border, e.g. a lake outlet or a
+  waterfall step). Cells at XY borders facing a full baseline neighbour (same Z, same head) or land
+  stay dormant.
 * **Deactivation** of a column: deltas synced exactly, water volume removed from `Current`/`Initial`
   (the water becomes a delta / boundary reservoir again, not an outflow), cells freed, fluent list
   compacted, and the border cells of the four neighbouring active columns are re-checked for new
-  reservoir-facing frontier cells (and woken if needed).
+  reservoir-facing frontier cells (empty air → fluent; dormant full water → fluent when the removed
+  column's baseline at that Z has a different head) and woken if needed.
 * **`OnChunkReady(ChunkCoord)`**: every materialised cell in that 32 m chunk layer is re-evaluated
-  (`ReevaluateCell`): provisional/real solid → air initialises from any saved override (or dry) and
-  marks itself + neighbours fluent; air → solid displaces its water (`Outflow`), clears flags,
-  syncs deltas; air → air refreshes the body classification without waking the column.
+  (`ReevaluateCell`):
+  * **provisional solid → air** (the column was activated before its chunks loaded — common after
+    teleporting into a deep lake): behaves like a fresh activation — `BaseVol` is read from
+    hydrology, volume = `DeltaVolumes` override if present, else the baseline fill (full cells for
+    the deep body, partial for the surface layer); ledger `Initial/Current` += volume; full cells
+    stay dormant, partial cells + air frontier become fluent; deltas synced.
+  * **real solid → air** (dig / collapse): `BaseVol` is read from hydrology, the cell starts **dry**
+    (volume 0 unless an override exists) and becomes frontier; if baseline > 0 a 0-volume delta is
+    recorded so persistence knows the baseline water was removed.
+  * **air → solid**: water displaced (`Outflow`), flags cleared, deltas synced, column woken.
+  * **air → air**: body type / region id / BaseVol refreshed (baseline is pure, normally unchanged);
+    no wake.
+  (This closes a hole where provisional columns used to drop baseline water and erase saved
+  overrides when they were materialised before their chunks arrived.)
 * **`OnChunkUnloading(ChunkCoord)`** is a no-op: live cells already cache solidity and volume and
   keep simulating; `OnChunkReady` re-evaluates when the chunk reloads. `ReevaluateCell` ignores
   cells whose chunk is currently unloaded (no terrain information) instead of turning them solid.
@@ -445,17 +550,17 @@ the current renderer).
 
 | Setting | Default | Effect / notes |
 |---|---|---|
-| `ActiveRadiusChunks` | 2 | (2R+1)² columns: R=1 → 9 columns/101k cells, R=2 → 25 columns/282k cells, R=0 → 1 column. Clamped 0..4. Changing it re-queues columns. |
+| `ActiveRadiusChunks` | 2 | (2R+1)² columns: R=1 → 9 columns, R=2 → 25 columns, R=0 → 1 column. Cell count = land columns 11.3k + water columns up to ~55k (depth dependent): R=2 land-only 282k cells (~31 MB), around a 72 m deep lake 431k cells (~47 MB). Clamped 0..4. Changing it re-queues columns. |
 | `FixedStepSeconds` | 0.10 | Fixed dt, clamped 1/240..1 s. β scales with dt (and is clamped). |
 | `MaxStepsPerTick` | 2 | Clamped 1..16; also bounds the accumulator. |
 | `TickBudgetMs` | 3.0 | Wall-clock ms per tick after the first step (0..100). |
-| `VerticalAboveCm` / `VerticalBelowCm` | 200 / 800 | Column layer range around the column-centre terrain height. Changing them rebuilds all columns (deltas kept). |
+| `VerticalAboveCm` / `VerticalBelowCm` | 200 / 800 | Layer range around the column-centre **terrain height**. For columns that contain baseline water the range is automatically extended to cover the water body: at least `max(Above, 150)` cm (capped 600) of air above the water surface and at least `max(Below, 400)` cm (capped 1200) below the bed, depth capped at 42 m, total ≤ 64 layers. Diving/focus Z never affects the range. Changing them rebuilds all columns (deltas kept). |
 | `Relaxation` | 0.55 | Under-relaxation, clamped 0..1; β = Relaxation·Rate·dt clamped to 0.22/0.42/0.35 (H/V/boundary). |
 | `HeadEpsilonCm` | 0.05 | Dead-band. Lower = more accurate statics, more awake steps; higher = earlier sleep, larger residual gradient. |
 | `MinFillToKeep` | 0.0005 | Trim threshold = min(MinFillToKeep·1e6, 1) cm³; 0 disables trimming. |
 | `VelocitySmoothing` | 0.35 | EMA weight of new outgoing-flux velocity per step. |
 | `MaxFlowSpeedCmS` | 600 | Clamp for reported velocity. |
-| `bGravityEnabled` | true | Disables vertical edges + vertical boundary transfer; enabling wakes all columns. |
+| `bGravityEnabled` | true | Disables vertical (in-grid) edges; enabling wakes all columns. Boundary exchange is horizontal only. |
 | `SpeedScale` | 1.0 | Accumulator speed multiplier (0..8). |
 
 Internal constants (`ExoWaterCore::FTuning`, edit in `ExoWaterSimCore.h`):
@@ -465,6 +570,8 @@ Internal constants (`ExoWaterCore::FTuning`, edit in `ExoWaterSimCore.h`):
 `SleepQuietSteps = 6`, `SleepChangeThresholdCm3 = 10`;
 `DeltaEpsilonCm3 = 1`, `DeltaSyncStepCm3 = 250`, `RenderDeltaThresholdCm3 = 0.5`,
 `EventCellThresholdCm3 = 20,000`.
+Vertical-range constants (same header): `WaterDepthCapCm = 4200`, `WaterSurfaceMarginMin/MaxCm =
+150/600`, `WaterBedMarginMin/MaxCm = 400/1200`, `MaxLayersPerColumn = 64`.
 
 To speed up long-range filling, lower `Relaxation` only if raising the rate is desired — the rate
 only matters while `Relaxation·Rate·dt` is below the β clamp. Alternatively scale `SpeedScale` in
@@ -474,36 +581,47 @@ debug or raise `MaxStepsPerTick`.
 
 ## 11. Complexity and performance
 
-* **Memory**: `FCell` ≈ 110 B → R=1: 101k cells ≈ 11 MB (+grids ~0.4 MB); R=2: 282k cells ≈ 31 MB.
+* **Memory**: `FCell` ≈ 110 B → land-only R=2 (25 × 11,264 cells) ≈ 31 MB; deep lake columns add up to
+  ~44k extra cells each (~5 MB): measured 431,104 cells ≈ 47 MB for the A9 lake at R=2.
   `DeltaVolumes`/`AppliedDeltas` grow with cells that actually changed (≈ 40–60 B per entry).
-* **Step**: O(F) where F = fluent cells (water + frontier). Each fluent cell: 3 dense-grid neighbour
-  lookups, ≤ 6 boundary checks (cached), arithmetic. Sleeping columns cost O(1) per fluent cell in
-  the reset/velocity loops, and `IsIdle()` skips the step entirely when everything sleeps.
-  Prune pass adds ≤ 6 neighbour lookups per empty frontier cell per step.
-* **Activation**: one column per Tick = 11,264 cells, each one `SampleLoadedSdfCm` (+ one
-  `GetBaselineFill` for air cells when a chunk is loaded). Measured with the synthetic host (no
-  hydrology): 9 columns = 101,376 cells in **8.4–9.8 ms** (≈ 1 ms/column). Real hydrology calls add
-  tile-cache lookups per air cell.
-* **Deactivation**: 11k cells: delta sync only where needed, ledger update, fluent compaction; the
-  four neighbours’ borders are re-checked.
+* **Step**: O(F) where F = **fluent** cells (partial water + frontier), **not** O(depth × 1024).
+  Each fluent cell: 6 dense-grid neighbour lookups, arithmetic; sleeping columns cost O(1) per
+  fluent cell in the reset/velocity loops, and `IsIdle()` skips the step entirely when everything
+  sleeps. A 40 m deep lake has 368k water cells but only 18k fluent cells (9 columns) → same cost
+  as a 30 cm deep puddle of the same surface area. Prune pass adds ≤ 6 neighbour lookups per empty
+  frontier cell per step.
+* **Activation**: one column per Tick; each cell one `SampleLoadedSdfCm`; baseline queries come
+  from the cached 1024-sample column scan (`HydroCache`), no extra hydrology per cell. Measured
+  with the synthetic host (no hydrology): 9 land columns = 101,376 cells in **8–11 ms** (≈ 1 ms
+  per land column); 9 deep (50-layer) lake columns = 460,800 cells in **45–63 ms** (≈ 5–7 ms per
+  deep column; real SDF sampling in UE adds to that). Spread over ticks: 25 columns ≈ 0.4–1 s
+  after a teleport.
+* **Deactivation**: all column cells: delta sync only where needed (fast path skips untouched
+  baseline cells), ledger update, fluent compaction; the four neighbours’ borders are re-checked.
 
-Measured (harness, MSVC `/O2`, Windows, one core of the dev machine; see
-`Tools/WaterHarness/harness_output.txt`):
+Measured (harness, MSVC `/O2`, Windows, one core of the dev machine, some runs while other agents
+were building → ±30 %; see `Tools/WaterHarness/harness_output.txt`):
 
-| Case | Fluent cells F | Result |
-|---|---|---|
-| 5×5 basin (25 water cells) | 25 | 2.5 µs/step; 56 steps to sleep |
-| 9 columns, 9216 water cells at Z=0 (18,432 fluent incl. frontier), awake | 18,432 | **1.06–1.16 ms/step** (avg over 400 steps, 226 awake) |
-| same, all columns asleep, raw `Step()` | 18,432 | 0.54–0.81 ms/step (skipped in UE by `IsIdle()`; only reachable in mixed awake/asleep situations) |
-| single awake column after corner perturbation | — | 0.58–0.63 ms/step avg, peak 0.68 ms/step |
+| Case | Water cells | Fluent cells F | Result |
+|---|---|---|---|
+| 5×5 basin | 25 | 25 | ~2.5 µs/step; 56 steps to sleep |
+| 9 columns, 9216 water cells at Z=0 (land range) | 9,216→27,648 after injection | 18,432 | **1.1–1.5 ms/step** awake |
+| 9 columns, 40 m deep lake (Test 10) | **368,640** | **18,432** | **0.87–1.2 ms/step** raw (all awake→asleep); awake after corner perturbation avg 1.3–1.7 ms/step, peak 2.3–4.6 ms/step; without dormant cells F would be ~377k → ~20 ms/step |
+| deep lake column at rest (Test 7) | 12,288 | 2,048 | 6 steps to sleep; raw flushing/sleep pass 1.1 ms total |
+| all columns asleep, raw `Step()` | — | 18,432 | 0.6–0.8 ms/step (skipped in UE by `IsIdle()`) |
 
-In-engine smoke run (real `UExoChunkSubsystem` + `ExoHydrology`, seed 12345, spawn focus, R=2):
-25 active columns, 281,600 materialised cells, 159 baseline water cells; `ForceSimulateSteps(120)`
-after an injection + 36-cell barrier: **12.74 ms for 120 steps ≈ 0.11 ms/step** with 656 water cells;
-budget 3 ms → `MaxStepsPerTick = 2` is comfortably met even for much larger floods. Activation of
-25 columns is spread over 25 ticks (≈ 1 s at 30–60 fps including hydrology queries). Typical
-rivers/lakes only touch a few hundred to a few thousand fluent cells, so the 2–3 ms per-step target
-is met with a wide margin; the 9k-cell full-basin stress case stays around 1 ms in the harness.
+In-engine runs (real `UExoChunkSubsystem` + `ExoHydrology`, seed 12346):
+* **Spawn region smoke** (earlier build, R=2): 25 columns / 281,600 cells / 159 baseline water
+  cells; `ForceSimulateSteps(120)` after injection + 36-cell barrier: 12.74 ms ≈ **0.11 ms/step**
+  with 656 water cells.
+* **A9 deep basin** `(-49336, -5697)`, lake surface 1643 cm, bed 500 cm (Stage 3.1):
+  25 columns, **431,104 cells**, **79,103 water cells**, **32,615 fluent** (lake surface cells of
+  the 72 m lake + their air frontier; ~46k deep full cells dormant), 23 layers in the lake-centre
+  column (`Z = −4..18`). `ForceSimulateSteps(120)`: **440 ms = 3.7 ms/step** in the Development
+  Editor build while the lake is awake (budget loop runs 1 step per tick when a step exceeds 3 ms,
+  still ≥ 60 steps/s ≥ the 10 steps/s real-time rate; once the surface settles the columns sleep
+  and `Tick` skips stepping via `IsIdle()`). `ForceSimulateSteps(400)` after a 15 m³ deep drain:
+  1.69 s ≈ 4.2 ms/step (sloshing until the surface settles; error −0.00002 cm³).
 
 ---
 
@@ -522,6 +640,49 @@ runs. Final run: **0 failures**. Key numbers:
 | 4 | **Cave shaft**: 1 m³ injected at the top of a 3-cell shaft into a 4-cell chamber at Z=−3. | Water falls 3 cells; 4 chamber cells = **249,270–250,731 cm³** (25 cm depth); shaft cells correctly dry (surface below the shaft floor); **waterfall flag raised at step 1** on (2,2,−1) (4 waterfall-cell-steps); Error 0.0 cm³. |
 | 5 | **5×5 basin levelling, jitter, sleep, determinism**: 7.72 m³ injected asymmetrically. | 56 steps (5.6 s sim) to sleep; mean exact, surface spread **0.266 cm**, **max adjacent head diff 0.0495 cm** (< eps 0.05); max per-cell head change in last 8 awake steps **0.012 cm** (< 0.1 cm); velocities 0 after sleep; 100 further steps leave state bit-identical; second run bit-identical (volumes, step count, ledger). |
 | 6 | **Gravity toggle + barrier displacement/removal + drain**: 1 m³ cell above a 3-cell shaft. | Gravity off: water stays. On: falls, bottom **999,795**, mid 205, top 0 (13 steps). Barrier on bottom displaces **999,795 cm³** booked exactly as `DebugRemoved`; 0.5 m³ injected on top is held above the barrier (mid 500,205, bottom 0); removing the barrier drops it (bottom **500,205**); `DrainWater` returns 500,205; **Error = 0.0 cm³** (1e-10 after drain). |
+| 7 | **Deep lake, natural H=600 ≪ surface 1643, bed 500** (the A9 bug, Stage 3.1): `ComputeColumnRange` + dormant cells + dive queries + deep drain/refill. | Column `Z = −4..18` (**23 layers**, old terrain-only range was `[−2..8]`); `GetColumnWater` = **surface 1643.0 / bed 500.0 / depth 1143.0 cm**; "dive" at Z 1643/1500/1200/800/520 → inWater 1 with submersion 0/143/443/843/1123 (820/480 below/or at bed → dry). 12,288 water cells but only **2,048 fluent** (1,024 partial surface + 1,024 air frontier; deep full cells dormant). Still lake sleeps in **6 steps**, waterfalls **0**, Error 0.0. Draining one deep cell (1 m³) refills it to **1,000,000** in 134 steps; deep cells full, surface mean **429,100** (expected 429,023), waterfalls 0, Error −5.7e-6 cm³. |
+| 8 | **Deep lake boundary**: 8a identical baseline outside; 8b outside surface +10 cm; 8c outside surface −83 cm (1560). | 8a: 0 boundary in/out, no change, sleeps in 6 steps, falls 0. 8b: fills to 530,000 (border cell 529,547), boundary in **99.6 m³** (ideal 102.4 minus dead-band gradient), out 0, falls 0. 8c: top layer empties (max 0), Z=15 layer mean **602,773** (ideal 600,000; spread 0.73 cm over 32 cells), boundary out **847.1 m³** (ideal 849.9), in 0, falls 0 (40 cm spill < 80 cm), Error 7e-5. |
+| 9 | **`ComputeColumnRange` unit checks**: land, A9 basin, lake with high rim, extreme cliff H=9000, 30 m lake, 80 m lake. | land `[−200..800]` 11 layers; A9 `[−300..1843]` 22; rim 1700 → `[−300..1900]` 23; H=9000 → `[−300..6000]` **64 layers** (water interval kept, terrain top trimmed); 30 m lake `[−3000..2000]` 51; 80 m lake capped at 42 m: `[−3200..2000]` 53 layers. |
+| 10 | **Deep-lake performance**: 9 columns (R=1), 40 m deep flat lake. | 9 columns, **460,800 cells**, **368,640 water cells**, only **18,432 fluent**; activation 45–63 ms synthetic (≈ 5–7 ms/column, 51k cells each); 400 raw steps **0.87–1.2 ms/step**; after 0.5 m³ perturbation 1.3–1.7 ms/step avg, peak 2.3–4.6 ms. |
+| 11 | **Provisional activation + saved override**: lake column activates while chunk Z ≥ 0 is not loaded (provisional solid); a saved override (cell (10,10,10) = 400,000) is applied before activation; then `OnChunkReady(0,0,0)`. | Before load: 0 water, override **survives** (not erased). After `OnChunkReady`: **12,288 water cells** appear from baseline, surface **1643.0**, bed 500, depth 1143, override cell restored to **400,000** with `BaseVol` refreshed to 1,000,000, deep cell 1,000,000, surface cell 430,000, ledger = baseline − 600,000 **exactly** (Error 0.0), fluent 3,073 (deep cells dormant). Settles in 67 steps: surface mean **429,414.1** (expected 429,414.1), override cell refilled to 1,000,000, falls 0, Error 0.0. |
+
+**Stage 3.1 in-engine evidence** (headless `-game -nullrhi`, seed 12346, R=2, lake centre
+`(-49336, -5697)`, temporary hook removed afterwards; log excerpt):
+
+```
+[DEEPTEST] 0 stats: regions=25 activeCells=431104 waterCells=79089 waterfalls=9 fluent=32515
+[DEEPTEST] 1 lake column (-16,-2): Z=[-4..18] layers=23 cells=23552 waterCells=11745 full=10721 waterfalls=0
+           | centre column: surface=1643.2 bed=500.0 depth=1143.2
+[DEEPTEST] 1b lake column fluent entries=2048
+[DEEPTEST] 1c centre column: z-4..z4 solid | z5..z15 air 1000000/1000000 | z16 air 432396/432396 | z17,z18 air 0/0
+[DEEPTEST] just under P=(-49336,-5697,1640): inWater=1 surface=1643.2 depth=1143.2 submersion=3.2
+[DEEPTEST] 1.4 m down P=(-49336,-5697,1500): inWater=1 surface=1643.2 depth=1143.2 submersion=143.2
+[DEEPTEST] 4.4 m down P=(-49336,-5697,1200): inWater=1 surface=1643.2 depth=1143.2 submersion=443.2
+[DEEPTEST] 8.4 m down P=(-49336,-5697,803):  inWater=1 surface=1643.2 depth=1143.2 submersion=840.2
+[DEEPTEST] 10.0 m dn  P=(-49336,-5697,640):  inWater=1 surface=1643.2 depth=1143.2 submersion=1003.2
+[DEEPTEST] near bed   P=(-49336,-5697,480):  inWater=0 surface=1643.2 depth=1143.2
+[DEEPTEST] 2 waterfall cells by chunk: [(-479,-111,15) vol=89848 col=(-15,-4) borderCol=1 baseType=3 surf=1643
+           ... 9 cells total, all in column (-15,-4) at Z=12..16, volumes 3.6k..100k] {(-15,-4,0)=9}
+[DEEPTEST] 3 after 120 steps: simMs=440.12 waterCells=79207 waterfalls=9 err=0.00003 bin=8.033 m3 bout=0.000 m3
+[DEEPTEST] 4 drained deep sphere=15000000 cm3; after 400 steps: waterCells=79487 waterfalls=7 err=-0.00002
+           post-drain P=(-49336,-5697,637): inWater=1 surface=1641.6 depth=1141.6 submersion=1004.6
+```
+
+Interpretation:
+* lake-centre column range `[-4..18]` (23 layers) covers the surface 1643 cm and the bed 500 cm;
+  the water column is **1143 cm** deep, and diving from just under the surface to 10 m reports the
+  true submersion (3 → 1003 cm) with a constant column depth (previously the surface was cut to
+  800 cm / depth 300 cm and submersion saturated around 166–200 cm);
+* lake-centre chunks `(-16,-2)`, `(-17,-2)` have **0** waterfall flags; the only 9 flagged cells
+  in the region are in column `(-15,-4)` at Z=12..16 with 3.6k–100k cm³ — a real > 80 cm cascade at
+  the lake outlet/rim (border column), not a truncation artefact;
+* after a deep 15 m³ drain (radius 150 cm at Z = 1150), the lake surface drops 1.6 cm
+  (1643.2 → 1641.6, = 15 m³ over the ~9.4e6 cm² active lake surface), depth 1141.6, submersion at
+  Z=637 is 1004.6, ledger error −0.00002 cm³, 2 waterfall flags cleared as the disturbance
+  settled;
+* cell states confirm `BaseVol == Volume` for every baseline cell; deep cells are dormant
+  (`fluent entries = 2048` in the lake column vs 11,745 water cells);
+* 25 columns = 431,104 cells materialised incrementally after teleporting into the lake.
 
 In-engine end-to-end smoke run (temporary instrumentation, removed again; 30 s headless game
 `-nullrhi`, real chunks/hydrology/persistence/manager/renderer/physics, seed 12345):
@@ -557,10 +718,18 @@ In-engine end-to-end smoke run (temporary instrumentation, removed again; 30 s h
    vessels. Adequate for open terrain, pits, dams, channels and falling water, but a fully enclosed
    cave with a bottom inlet will not fill above the inlet level. Documented trade-off of the 1 m
    free-surface head model.
-3. **Vertical range is per 32 m column around the column-centre terrain height** (default −8 m/+2 m).
-   Deep cave floors or cliffs inside a column more than 8 m below the centre height act as walls
-   (no cells are materialised there); water hitting the bottom layer is held by the bottom boundary
-   (unless a baseline reservoir is below). Raise `VerticalBelowCm` (rebuilds columns, more cells).
+3. **Vertical range (Stage 3.1)**: land columns cover `[H − Below, H + Above]` (± defaults −8/+2 m
+   around the column-centre terrain height); columns with baseline water additionally cover the
+   whole baseline water body: surface + ≥ 1.5 m air above and bed + ≥ 4 m below, **water depth capped
+   at 42 m**, total ≤ 64 layers. Consequences: (a) a lake deeper than the active water column
+   reported by queries is capped at 42 m (still far above A3's 25–35 m target; A3's 80 m safety cap
+   is not fully materialised); (b) deep cave floors below the bed margin (default 8 m under the bed
+   or under the terrain height, whichever is lower) act as walls — raise `VerticalBelowCm` for
+   deeper digging; (c) a column's Z range depends only on XY + seed + settings, never on the focus
+   Z, so diving/swimming/focus jumps cannot truncate a lake; (d) for water columns the range is
+   `H`-based only via the union with `[H − Below, H + Above]`: a very high natural terrain in the
+   same 32 m column as a deep lake can push the range to the 64-layer cap, in which case the
+   terrain-top part beyond the cap is dropped (the water interval is always kept).
 4. **Baseline hydrology is not a hydraulic equilibrium**: drainage of sloped streams/waterfalls
    means that in the active region around a real spawn the solver redistributes baseline water into
    cascading pools within ~20–40 s (observed: ~1500 changed cells across 6 chunks around spawn on
@@ -575,14 +744,30 @@ In-engine end-to-end smoke run (temporary instrumentation, removed again; 30 s h
    surface” also for air cells deep below a water body (caves under a lake/river). Such cells are
    initialised with baseline water if they are air. If that is not desired, hydrology should return
    0 below the bed (or the integrator can confirm it is intended).
-7. **Memory/activation**: R=2 means 25 columns / 282k cells (≈ 31 MB) and ~25 ticks to materialise
-   after a world start or large focus jump; R=1 (9 columns) is cheaper and is what the “3×3 region”
-   estimates assumed. Activation is spread over ticks to avoid hitches, but each column activation
-   costs ~1 ms plus hydrology/terrain lookups on the tick it runs.
-8. **Unloaded chunks**: cells activated while their chunk is not loaded are provisional solid and
-   re-evaluated on `OnChunkReady`. If a chunk never becomes ready inside the active region, its
-   baseline water is absent (cells stay solid). `OnChunkUnloading` keeps cached live state and does
-   not re-query SDF until the chunk reloads.
+7. **Memory/activation**: R=2 means 25 columns; land-only regions are 282k cells (≈ 31 MB) and a
+   region containing a 72 m radius deep lake is **431k cells (≈ 47 MB)** (79k water cells, 33k
+   fluent). Activation is spread over ticks (one column per Tick): land columns take ~1 ms, deep
+   lake columns ~5–7 ms each plus real SDF/hydrology lookups, so a teleport into a deep lake
+   materialises over ~0.5–1 s. R=1 (9 columns) is cheaper and is what the “3×3 region” estimates
+   assumed.
+8. **Provisional activation / unloaded chunks**: cells activated while their chunk is not loaded
+   are provisional solid and re-evaluated on `OnChunkReady` (which restores baseline water and any
+   saved override). Fixed in Stage 3.1: previously a provisional→air transition kept `BaseVol = 0`,
+   dropped the baseline volume and erased the saved override, which made columns activated before
+   their chunks arrived stay dry and lost saved deltas. If a chunk never becomes ready inside the
+   active region its cells stay solid. `OnChunkUnloading` keeps cached live state and does not
+   re-query SDF until the chunk reloads.
+8b. **Deep-lake step cost**: a 72 m radius lake fills most of an R=2 region → ~32.6k fluent cells
+   (partial surface + air frontier) even with dormant deep cells; one step costs ~4 ms in the
+   Development Editor build (budget loop then runs 1 step per tick, still ≥ 60 steps/s vs the
+   10 steps/s real-time need) and ~1.5–2 ms in optimised builds. Idle lakes sleep and cost 0.
+   The journal can also see a burst of `WaterCellsDelta` events when a large baseline lake
+   relaxes (A7's manager trims at 50k events; threshold `EventCellThresholdCm3` is tunable).
+8c. **Deep-lake outlets**: water spilling across an active-region border into a lower baseline
+   surface (or through a rim gap) is a real lateral drop and raises `CF_Waterfall` (9 cells at the
+   A9 lake outlet, 3–4 m cascade); lake-centre chunks have none. Dormant full border cells are
+   made fluent at activation when the outside baseline surface at the same Z differs in head, so
+   such spills are simulated; uniform-level borders stay dormant and exchange nothing.
 9. **Edit radius test** uses cell centres; with very small radii only the containing cell is
    affected. `AddBarrier` also records barrier cells on solid cells (blocks flow if later dug).
 10. **Persistence merge “tombstones”**: because the manager’s merge keeps existing cell records not

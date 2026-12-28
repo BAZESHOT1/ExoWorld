@@ -501,3 +501,252 @@ canyon coordinates no longer exist — `ExoWaterLake` now goes to a Lowlands lag
   but the A/B table in §7.2 isolates water and mist costs at identical camera poses.
 * Terrain bank jaggies visible in earlier screenshots are Agent A3's carving scope (concurrently being smoothed) and
   are not part of the water mesh.
+
+---
+
+## 11. Addendum — Agent A9: depth ear-pressure visuals, real-dive & waterfall QA (see `WATER_AUDIO.md`)
+
+**Depth pressure in `AExoWorldEnvironment`** (extends §4, A4 tint/fog/restore logic untouched). `UpdateUnderwater`
+also computes `Pressure = saturate((SubmersionCm - 70) / 1200)` (shared helper `ExoWaterAudio::ComputeEarPressureFromSubmersion`,
+0 below 0.7 m, 0.11 at 2 m, 0.19 at 3 m, 0.36 at 5 m, 0.78 at 10 m, 1.0 at ≥ 12.7 m; see `WATER_AUDIO.md` §4.5),
+slews it at 2.5/s and passes it to `ApplyUnderwaterVisuals(Blend, DepthVis, Pressure)`. On top of the A4 underwater
+grade (`PB = Pressure * Blend`):
+
+| Target | Above / A4 underwater (P = 0) | Added at P = 1 |
+|---|---|---|
+| PPV `VignetteIntensity` | 0.12 / 0.48 | **+0.30** → 0.78, plus ±0.03 throb at 2.2 Hz |
+| PPV `SceneColorTint` | (1,1,1) off / (0.55, 0.85, 0.80) | × (0.78, 0.86, 0.98) — darker, bluer |
+| PPV `ColorSaturation` | 1.04 / 0.749 | × 0.75 → 0.562 |
+| PPV `AutoExposureBias` | −0.50 / −0.85 EV | −0.25 EV → −1.10 EV |
+| PPV `BloomIntensity` | 0.15 / 0.27 | −0.10 → 0.17 |
+| PPV `AmbientOcclusionIntensity` (SSAO) | 0.85 / 0.85 | +0.35 → 1.20 |
+| Fog inscattering / volumetric albedo | A4 | × (0.72, 0.80, 0.94) / × 0.86 |
+
+All gains are `ExoWorld|Underwater|Pressure` UPROPERTYs (`UnderwaterPressureVignetteGain`, `…PulseAmplitude`,
+`…PulseHz`, `…SaturationDrop`, `…ExposureBias`, `…BloomDrop`, `…AOBoost`, `…Tint`); `GetEarPressure()` exposes the
+smoothed factor. `RestoreUnderwaterBaseline()` now also restores `AmbientOcclusionIntensity` and resets the pressure,
+so surfacing returns the exact static grade. New logs: `camera UNDERWATER depth=… pressure=…`, `underwater pressure
+… at depth … cm (vignette …, saturation x…, exposure … EV, AO …, bloom …)` on ≥ 0.08 steps, and the unchanged A4
+`camera ABOVE water` / `overrides restored to the static baseline (…)` lines.
+
+**QA (windowed 1280×720, seed 12346, logs in `%LOCALAPPDATA%\Temp\opencode\a9_*.log`; full evidence in `WATER_AUDIO.md` §6).**
+* **Real dive (no debug hook):** `ExoWaterLake` → walk into the lake → `Ctrl` dive: `DIVE: camera UNDERWATER -
+  submersion 5 cm (column depth 300 cm)`, `DEPTH: camera submersion 166 cm -> ear pressure 0.08`, environment log
+  `underwater pressure 0.08 at depth 166 cm (vignette 0.50 + throb, saturation x0.71, exposure -0.87 EV, AO 0.88,
+  bloom 0.26)`, `SURFACE … dive time 5.6 s, max submersion 171 cm, max ear pressure 0.08`, followed by the baseline
+  restore log. A transient real `QueryWaterAt` hit at 961 cm submersion (`ExoTeleport` into the deep basin before the
+  active columns re-centred) logged `camera UNDERWATER depth=961 cm pressure=0.74` and the matching audio state (LPF
+  356 Hz, surface loops ×0.2, underwater/ear layers) — `WATER_AUDIO.md` §6.3. Screenshots: `water_underwater_dive.png`,
+  `water_underwater_deep.png`, `water_underwater_restored_a9.png`; the look at P = 0.77 (10 m) is captured with the
+  existing A4 debug hook in `water_pressure_deep_10m_debug.png` (`Exo.Water.DebugUnderwaterCm 1000`).
+* **Depth limit finding (outside A9 scope, for A8/A3):** on the current build real submersion tops out at ~1.7–2.0 m
+  (`P ≤ 0.11`) because the active columns' vertical window `[focus.Z − 800, focus.Z + 200]` (`VerticalAboveCm = 200`)
+  re-centres on the sinking player and clips the water column above `focus.Z + 200`; in the deep basin this also
+  leaves the sim surface at 800 cm instead of the baseline 1643 cm and produces interior `CF_Waterfall` cells
+  (`chunk (-17,-2) … waterfall 260 v / 130 t z[502..966], markers 48`). Raising `VerticalAboveCm` (~1500 cm) and/or
+  anchoring the active Z range to the baseline surface is needed for ear pressure to reach deep values in normal play.
+* **Waterfall:** `ExoWaterWaterfall` leads to the nearest baseline hydrology `Waterfall` reach — a shallow cascading
+  stream (depth 60 cm, flow 154 cm/s, steps of 40–80 cm per cell), not a tall cliff fall. Close-up (`water_waterfall.png`):
+  clean flat `MI_Water_River` sheet with foam on the fast steps, no vertical slabs / walls / broken quads; the sim does
+  not flag `CF_Waterfall` there, so no waterfall mesh or mist marker is expected (`waterfall 0 v/0 t`, `markers 0`).
+  The only vertical `CF_Waterfall` faces seen near the spawn lake are the small shoreline cascade into the lagoon
+  (`water_waterfall_lakeshore_cascade.png`; `chunk (-14,-1) waterfall 132 v/66 t, markers 33`) and the deep-basin
+  interior artefacts above. No renderer/atmosphere changes were required by A9; a genuinely tall waterfall does not
+  exist near spawn in the current hydrology and close-up QA of one remains open.
+* **Water quality preset:** new runs log `ExoQuality: applied preset Medium (1) from 'world-begin'` (another agent's
+  quality subsystem), so the A9 screenshots show water at Medium quality (no Lumen GI/reflections, no volumetric fog).
+
+---
+
+## 12. Addendum — Stage 4 (Agent WATER): smooth surface geometry, real shoreline fit, upgraded water material
+
+Status (2026-12-28): C++ built green (`UnrealEditor-ExoWorld.dll` 18:59 local, 0 errors); material compiled in the UE 5.9
+commandlet (`SourceArt/Water/build_report.json`: **0 errors**, pixel instructions **1613**, vertex 353, pixel texture
+samples **9**, 11 samplers) and deployed to `Content/Water/M_ExoWater.uasset` + `Content/Water/MI_Water_*.uasset`
+(18:47 local); textures regenerated and imported (17:42 local). Windowed 1920×1080 Medium QA was performed for the
+lake; river / cascade re-shoots after the final per-chunk section fix were **deferred** by the integrator's QA-window
+freeze (see §12.5).
+
+Files touched: `Source/ExoWorld/Water/ExoWaterRenderer.h/.cpp`, `Scripts/water/build_water_assets.py`,
+`Scripts/water/gen_water_textures.py`, `Content/Water/*`, `SourceArt/Water/*` (textures + `.import_manifest.json` +
+`build_report.json`), `Docs/Screenshots/stage4_water_*.png`, this document. Audio scripts, simulation physics,
+`ExoWorldEnvironment`, `ExoWaterAtmosphere`, chunk subsystem and the UI/PC were not touched.
+
+### 12.1 Root causes confirmed
+
+1. **Stair-stepping / 1 m facets.** `RebuildChunk` sampled the water height on a 35×35 vertex grid (1 m spacing) and
+   emitted one flat quad per 1 m cell. Per-column `SurfaceZcm` heights on sloped river/cascade reaches and curved lake
+   rims therefore produced 1 m flat facets and visible gradient kinks.
+2. **Shoreline gaps / hovering.** Quads were emitted only with ≥2 wet corners; dry corners were clamped to the mean wet
+   height. One-wet-corner (diagonal) cells were dropped, 2-corner edges stopped ~0.5–1 m short or crossed the bank as a
+   horizontal sheet, and the sheet never followed the real terrain waterline.
+3. **Material realism.** The first-pass material had no real water thickness input (only vertex shallow hints): shore
+   foam was a vertex-driven hard band or, on the flooded lake shelf (water 1–3 cm deep over metres of sand), a white
+   blanket; River/Waterfall tints were pale; flow foam thresholds let 64 cm/s streams look milky; vertex Speed/Flow
+   attributes changed per 1 m column producing triangular seams in streaks; and per-cell Lake/River section choice made
+   rectangular material patches where the hydrology body type changed along a reach (seen in the stream close-up).
+
+### 12.2 New geometry (`ExoWaterRenderer.cpp`)
+
+* **Margin 4 columns** (`CollectCellsInBox` over a 40×40 column window; local columns −4..35).
+* **Height smoothing:** two deterministic 3×3 passes on the 1 m column heights (centre 4, edges 2, corners 1, normalised
+  over wet neighbours). Neighbours whose raw surface differs by **> 70 cm** are excluded, keeping waterfall lips and
+  sharp rapid steps crisp. Pass 1 covers local columns −3..34, pass 2 (final `SmoothZ`) covers −2..33.
+* **Attribute smoothing:** speed, flow vector (x,y), depth and body flag get one 3×3 wet-neighbour pass each
+  (`SmSpeed/SmDepth/SmFlowX/SmFlowY/SmBody`) so flow streaks, normal panning and foam no longer jump between columns.
+* **0.5 m sub-grid, indexed mesh:** a 67×67 sample lattice (`ks, ls = −1..65`; one ring outside the chunk for normals,
+  global sub-grid coordinates so neighbouring chunks compute **bit-identical** border samples). Flat water is 64×64
+  sub-quads per chunk with per-section vertex dedup (full chunk: 4225 v / 8192 t, 0.5 m spacing).
+  * Height: **Catmull-Rom** over a fully wet 4×4 stencil (clamped to the 2×2 corner min/max; C1-continuous, no per-metre
+    gradient kinks) when available, otherwise **normalised bilinear among wet columns only** (never sags to dry zeros).
+  * Normals: finite differences of the sampled height field at ±50 cm (one-sided at wet boundaries), slope clamped to
+    1.2 (~50°), Z clamped ≥ 0.25, sanitised and finite-checked (fallback `(0,0,1)`) — no NaN possible.
+  * Attributes: UV0 = world metres, UV1 = smoothed flow dir (wind drift fallback), UV2 = (speed/200, depth m),
+    VC.R = shoreline/shallow/lip foam hint (wet weight `W < 1` boundary factor, lip, `1 − depth/0.45`),
+    VC.B = smoothed flowing-body share, VC.A = 1.
+* **Shoreline resolution** (dry sub-vertices within 180 cm of a wet column): inverse-square-distance kernel
+  extrapolation of water level + attributes from nearby wet columns; terrain surface sampled from the loaded chunk SDF
+  (`UExoChunkSubsystem::SampleLoadedSdfCm`, 12 cm vertical march, ±144/288 cm window, linear zero-crossing; fallback
+  `GetTerrainHeightCm`).
+  * Terrain below water level − 0.5 cm **and** vertex within **100 cm** of a wet column → **extended water vertex** at
+    the extrapolated water level (the sheet continues up to 1 m into the dry bank until the real waterline).
+  * Otherwise → **bank vertex** at `min(terrain, level + 120 cm) − 3 cm`: slightly *below* the sampled bank surface so
+    the terrain mesh hides the outer edge and the sheet visibly intersects the bank along the real waterline; cliffs
+    are capped (buried inside the cliff).
+  * Terrain far below water beyond the 1 m skirt (active-region edge / barrier drop) → gentle lip at `level − 2 cm`
+    (never a curtain).
+  * Quads are emitted with **≥ 1 water-bearing corner**; shoreline quads carry `ShallowFoam01 = 1` on bank corners.
+* **Waterfalls:** logic unchanged — drop faces only for sim-flagged `CF_Waterfall` columns, drop > 45 cm, height capped
+  at 450 cm, ≥ 150 cm → mist markers. Top edge now tucks +8 cm into the lip sheet; `VC.A` encodes 0 at the lip → 1 at
+  the plunge (material fades the lower edge into the plunge).
+* **Section choice:** one flat section per **chunk** — River when the majority of the chunk's wet columns are flowing
+  bodies (Stream/River/Waterfall), Lake otherwise. Removes per-cell material seams inside a chunk.
+* **Rebuild budget / fairness:** `MinInterval` 0.60 / 0.35 / 0.25 / 0.15 s (Low/Medium/High/Ultra); pending chunks are
+  served least-recently-built first (no starvation under continuous dirtying); budget 2 chunks/update (1 Low), the
+  update stops after **4.5 ms** (one chunk always allowed) and an **FNV-1a geometry hash** skips the PMC upload when the
+  rebuilt data is identical. Logs: `ExoWaterRender: … rebuilds= skips= uploads= lastMs= peakMs= rebuildMs=` every 10 s.
+* No geometric waves: undulation is normals/UV animation only in the material.
+
+### 12.3 Material (`Scripts/water/build_water_assets.py`) and textures (`gen_water_textures.py`)
+
+`M_ExoWater` (Translucent, DefaultLit, `TLM_Surface`, TwoSided, physical IOR refraction, SSR on) graph now:
+
+| Stage | Nodes / HLSL | Notes |
+|---|---|---|
+| Real depth | `SceneDepth − PixelDepth` → `RealDepth` (m, clamp 0..60) | Drives shore foam, refraction fade, opacity/absorption. |
+| UVs | UV_A, UV_B (distorted by Detail), UV_W0/W1 (falls), UV_D, UV_F, UV_FF | Same flow-map scheme; waterfall branches keyed on `VC.G`. |
+| Normals | 4 normal samples + `HLSL_NORMALS` | Two wave layers + geometric slope (`WN.xy · GeoNormalStrength · 1.25`), slope-length normalisation, safe tangent basis (NaN guard kept), waterfall branch around face normal. |
+| Fresnel | Schlick `F0 0.02 + 0.98·(1−N·V)^5` | Feeds opacity (grazing mirror) and the tiny sparkle term. |
+| Foam | `HLSL_FOAM`: (1) real-depth shore ring `1 − smoothstep(0, ShoreFoamDepth, RealDepth)` broken by web/cloud/lace **patches**; (2) vertex hint rim (only `VC.R > 0.8`, weight 0.25); (3) flow streaks only where `Speed01 > 0.26` (≈52 cm/s; 0 at 64 cm/s ≈ 0.17), threshold `FlowFoamThreshold`; (4) waterfall whitewater (streak+web+lace) | Soft, no hard white stripe; calm lakes get no flow foam. |
+| Colour | `HLSL_COLOR`: `depthCol = min(UV2.DepthM, RealDepth)`, `t = 1 − exp(−depthCol/AbsorptionDepth·2.6)`, `lerp(TintShallow, TintDeep, t)`, cloud variation, shallow caustic shimmer (`FoamS.a`), aerated waterfall lift, foam colour | Turquoise shallow → deep blue-green. |
+| Opacity | `BaseOpacity·lerp(0.42,1,sat(depth/0.7))`, foam lift, `lerp(op, max(op,0.93), Fres·FresnelOpacity)`, `DepthFade`, waterfall plunge fade (`VC.A`) | |
+| Roughness / Specular | `lerp(Rough, 0.50, Foam)`; `lerp(Specular 0.35, 0.12, Foam)` | `F0 = 0.16·0.35² ≈ 0.02`; clear roughness 0.085 lake / 0.10 river / 0.18 waterfall. |
+| Refraction | `MP_REFRACTION = lerp(1.0, RefractionStrength, smoothstep(0, RefractionDepthFade, RealDepth))` | No bend at the waterline (avoids bank sampling seams), full 1.33 from 16–20 cm depth. |
+| Emissive | `FoamColor·Foam·FoamEmissive` (0) + sparkle `·0.008` | White-out guard kept (no emissive foam/sparkle bloom). |
+
+Parameter values (master / Lake / River / Waterfall; all 30 scalars + 2 vectors on each MI):
+
+| Parameter | Lake | River | Waterfall |
+|---|---:|---:|---:|
+| `TintShallow` | (0.022, 0.155, 0.160) | (0.020, 0.118, 0.108) | (0.13, 0.23, 0.25) |
+| `TintDeep` | (0.004, 0.028, 0.048) | (0.005, 0.030, 0.032) | (0.045, 0.08, 0.095) |
+| `WaveScale` / `WaveSpeedA` / `WaveSpeedB` | 0.045 / 0.05 / 0.08 | 0.10 / 0.10 / 0.15 | 0.12 / 0.35 / 0.50 |
+| `NormalStrength` / `NormalStrengthB` / `GeoNormalStrength` | 0.52 / 0.32 / 1.0 | 0.72 / 0.44 / 1.0 | 0.95 / 0.62 / 0.5 |
+| `AbsorptionDepth` | 3.4 | 1.0 | 0.9 |
+| `BaseOpacity` / `FresnelOpacity` | 0.76 / 0.50 | 0.86 / 0.50 | 0.82 / 0.30 |
+| `Roughness` / `Specular` | 0.085 / 0.35 | 0.10 / 0.35 | 0.18 / 0.32 |
+| `FoamStrength` / `FoamScale` / `FlowFoamThreshold` | 0.62 / 0.32 / 0.58 | 0.58 / 0.60 / 0.72 | 0.80 / 0.85 / 0.50 |
+| `ShoreFoamDepth` (cm) / `ShoreFoamStrength` | 3.0 / 0.85 | 2.5 / 0.88 | 1.5 / 0.35 |
+| `RefractionDepthFade` (cm) / `DepthFadeDistance` | 20 / 16 | 16 / 12 | 10 / 10 |
+| `CausticStrength` / `SparkleStrength` | 0.30 / 0.15 | 0.22 / 0.20 | 0.10 / 0.20 |
+
+New parameters (all optional, master defaults): `GeoNormalStrength 1.0`, `FresnelOpacity 0.50`, `FresnelF0 0.02`,
+`ShoreFoamDepth 3.0`, `ShoreFoamStrength 0.85`, `RefractionDepthFade 20.0`, `CausticStrength 0.30`. Existing parameter
+names used by `ApplyQualityToMaterials` (`SecondLayerStrength`, `NormalStrength`, `NormalStrengthB`, `SparkleStrength`,
+`FoamEmissive`, `RefractionStrength`, `Roughness`, `Specular`, `FoamStrength`, `BaseOpacity`, plus overrides and
+`Exo.Water.DebugFlat`) are unchanged; the renderer also sets `GeoNormalStrength` and `FresnelOpacity` per MID and mirrors
+the MI base values (Lake 0.52/0.32/0.085/0.35/0.62/0.76/0.50, River 0.72/0.44/0.10/0.35/0.58/0.86/0.50, Waterfall
+0.95/0.62/0.18/0.32/0.80/0.82/0.35).
+
+Textures regenerated (deterministic, CC0, tiled by construction; `SourceArt/Water/gen_report.json`): `T_WaterNormal_A`
+now 24 short-crested swell components (1–9 cycles/tile, RMS slope 0.22), `T_Normal_B` band centred on 15 cycles (RMS
+0.28, crest sharpening), `T_WaterFoam` R web 11/23 Worley cells + sparser dots + stronger clumping, G streaks finer
+(1.9/3.4 V-elongation, 16/34 cycles across), B cloud, A lace unchanged; `T_WaterDetail` unchanged. Import skips unchanged
+PNGs via `SourceArt/Water/.import_manifest.json`; the material graph is saved before and after the commandlet compile
+check (the post-compile save was required so the asset carries its compiled shader-map state; a pre-compile-only save
+made the game recompile the material at first launch for minutes).
+
+### 12.4 Measured performance (1920×1080 Medium, RTX 2070 SUPER, quiet QA machine, `-ExoPerfLog`, 18:53–18:57 local)
+
+Same camera path (`ExoWaterLake` shore view, then walk 2.3 s into the water; `ExoPerf.csv` rows, per 3 s window):
+
+| View | Water + mist ON | Water hidden (`Exo.Water.Render 0`) | Water cost |
+|---|---:|---:|---:|
+| Lake shore looking at water (`world_s` 9–24) | **142–145 FPS**, 6.9–7.0 ms avg, 1% low 88–100, p99 10–11 ms, GT 3.3–3.6 ms, RT 6.8–6.9 ms | ~150–156 FPS, 6.4–6.6 ms, RT 6.2–6.4 ms | ≈ 0.5–0.6 ms (~6–10 FPS) |
+| In the shallow water looking across the lake (`world_s` 30–36) | **122–129 FPS**, 7.8–8.2 ms avg, 1% low 71–81, p99 12–14 ms, GT 3.3–3.5 ms, RT 7.6–8.0 ms | ~141–156 FPS, 6.4–7.2 ms | ≈ 1.0–1.5 ms (~14–25 FPS) |
+
+* The 1080p Medium ~100 FPS target is met with margin in both views (earlier readings of 49–65 FPS were taken while
+  other agents' game instances shared the GPU / while the material was still being compiled).
+* Renderer rebuild (10 s summaries in `%LOCALAPPDATA%\Temp\opencode\w4_lake.log`, `w4_river.log`): per-chunk
+  `rebuildMs` **0.55–2.8 ms** typical (max logged 3.54 ms; `first mesh` 0.39–0.45 ms), two-chunk update `peakMs`
+  5.0–7.8 ms (hard stop at 4.5 ms for the second chunk), `lastMs` 1.7–4.4 ms while the lake-outlet cascade keeps
+  11–13 chunks dirty at 10 Hz. Chunk budget 2 (1 Low); throttle 0.35 s Medium → ≤ ~3 chunk uploads/s per chunk.
+* Geometry volume: a fully flooded chunk is 4225 v / 8192 t (indexed); lake test 12–15 chunks ≈ 40–44k v / 78–85k t;
+  stream test 8 chunks 6.4k v / 11.5k t (river/cascade chunks are far lighter than the first sparse-grid pass: no
+  drop-face walls). Geometry hash hit count is near zero under the continuously churning lake-outlet sim (`skips=1`);
+  calm chunks do skip the PMC upload.
+* Memory: PMC arrays are transient per rebuild; ≤ 25 chunks × (4225 v × ~96 B + 8192 × 4 B) ≈ 10 MB worst case.
+
+### 12.5 QA (windowed 1920×1080, `?SaveSlot=QAW4*&ResetSave=1&SkipMenu=1&Quality=Medium`, seed 12346)
+
+Final lake run (binary 18:47 build incl. v4 material, v4 attribute smoothing and rebuild throttle; screenshots cropped
+from the 1920×1080 client area):
+
+| Screenshot (`Docs/Screenshots/`) | Content |
+|---|---|
+| `stage4_water_lake_shore.png` | Lake shore panorama: thin clear water film meets the flooded sand/forest shelf, soft foam wisps at the waterline, turquoise-to-blue depth gradient, sky reflection, no gap/hovering sheet. |
+| `stage4_water_lake_shoreline_closeup.png` | Shoreline close-up looking along the bank: sheet thins into the sand along the real waterline, foam laces broken by cloud noise, tree trunks emerging from water. |
+| `stage4_water_lake_shoreline_swim.png` | Standing in water at the bank: waterline meets sand naturally left/right, shadows and reflections on the shallow sheet. |
+| `stage4_water_lake_swim.png` | In-water view across the lake: ripples, refraction, depth colour, distant bank. |
+| `stage4_water_lake_reflections.png` | Tree reflections (SSR) and foam wisps on the shallow flooded shelf. |
+| `stage4_water_river_channel_prelim.png` | **Preliminary** stream reach (`ExoWaterRiver`, 21 cm deep, 64 cm/s): smooth channel gradient, water meets both eroded banks, no 1 m steps; captured with the 18:47 binary **before** the per-chunk section fix, so the rectangular material patches visible mid-right are the issue fixed in the 18:59 build. |
+| `stage4_water_cascade_prelim.png` | **Preliminary** cascading stream reach (`ExoWaterWaterfall`, 60 cm deep, 154 cm/s) with the v3 material: no stair-stepping along the reach, banks meet water; tints/foam were reduced in v4 (not re-photographed). |
+
+Before-state reference shots remain the Stage 3 / 3.1 captures: `stage31_deep_lake_1080p.png`,
+`stage31_lake_surface_swim.png`, `water_lake_final.png`, `water_river_stream.png`, `stage31_waterfall_rapids.png`.
+
+Log verification (final material `M_ExoWater` compile, lake/river runs): no material compile errors, no missing-asset
+warnings for `/Game/Water/*` (textures, master, three MIs all load: `ExoWaterRenderer: water MIDs created`), no NaN /
+white-out / bloom floods in any non-wireframe capture; `first mesh` / chunk-built logs report sensible vertex and Z
+ranges (e.g. lake chunk `4225 v/8192 t z[1643..1643]`, shore chunk bank Z up to water + 118 cm; no `z[0..]` curtains).
+
+Environment notes for the integrator:
+* From ~17:48 to 18:57 local other agents' game instances were running almost continuously on the QA GPU and locking
+  every loaded `Content/*.uasset` (sharing violation on SavePackage). `M_ExoWater`/MIs were therefore rebuilt in an
+  isolated staging project (`%LOCALAPPDATA%\Temp\opencode\ExoWaterStage`, same package paths `/Game/Water/*`) and
+  copied into `Content/Water` at 17:57, 18:09, 18:25 and 18:47 local; `run_water_assets.ps1` works normally once no
+  game instance is running. Textures were imported in-place at 17:42.
+* With the 18:20+ binaries `UnrealEditor.exe … -game` came up in **wireframe view mode** (all materials looked like the
+  fallback cyan/magenta wireframe, no error logged). Launching with `-ExecCmds="viewmode lit,ExoWaterLake"` restores
+  lit rendering; all Stage 4 captures above were taken that way. This is outside the water workstream (likely an
+  in-flight debug/view-mode default) and worth fixing before the user plays.
+* The UI hotbar crash at 17:00–17:03 (`ExoUIStyle.cpp` `RasteriseCell` index out of bounds) disappeared in later UI
+  builds.
+
+### 12.6 Limitations / deferred checks
+
+* **Deferred visual checks (QA freeze):** final-binary river and cascade re-shoots (after the per-chunk section fix),
+  a close-up of a tall `CF_Waterfall` vertical drop face (only the shallow lake-outlet cascades are flagged in this
+  seed), and low-angle shoreline shots at the stream banks.
+* **Per-chunk material:** a chunk containing both a calm lake and a fast stream uses the chunk-majority MI for its
+  flat sheet (no seams inside the chunk; a material change can be visible at a chunk border in mixed regions).
+* **Lake shore foam on flooded shelves:** real-depth foam is intentionally thin (`ShoreFoamDepth` 2.5–3 cm) and broken
+  by noise patches; very shallow (1–3 cm) flooded shelves can still show scattered foam wisps across them.
+* **Extended sheet:** up to 1 m beyond the last wet column when dry-bank terrain is below the water level, with a 2 cm
+  lip beyond that (active-region edge / barrier drops). Bank vertices use the 1 m SDF trilinear field with a 3 cm sink;
+  higher-LOD terrain meshes could deviate more (not observed at render radius 2).
+* **Continuous sim churn** (lake-outlet cascades and active-region boundary flags) keeps 11–13 chunks dirty every tick;
+  the 0.35 s Medium throttle and 4.5 ms frame guard bound the cost (lastMs 2–4 ms at 10 Hz, rebuild 0.5–2.8 ms/chunk)
+  and geometry can lag the simulation by ≤ 0.35 s.
+* **GPU timing** is inferred from render-thread time (`RT` column of `ExoPerf.csv`); pass-level GPU timings were not
+  captured.

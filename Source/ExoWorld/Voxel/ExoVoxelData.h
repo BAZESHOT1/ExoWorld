@@ -69,15 +69,32 @@ struct EXOWORLD_API FExoChunkData
 /** Returns the current world-space edit operation bounds (for dirty-chunk culling). */
 namespace FExoVoxelOps
 {
-	/** Signed pseudo-distance in cm: positive INSIDE the carved volume, negative outside. */
+	/** Signed pseudo-distance in cm: positive INSIDE the shaped volume (dug or filled), negative outside. */
 	float DigShapeSignedDistanceCm(const FVector& PointCm, const FExoDigOp& Op);
 
-	/** AABB of the carved shape (already padded by one sample). */
+	/** AABB of the shaped volume (already padded by one sample). */
 	void GetDigBoundsCm(const FExoDigOp& Op, FVector& OutMinCm, FVector& OutMaxCm);
 
 	/**
-	 * Applies a dig operation to the dense samples of one chunk (including ghost samples).
-	 * Returns true if at least one sample changed. Carving is monotonic (air only grows).
+	 * Applies a terrain operation to the dense samples of one chunk (including ghost samples).
+	 * Returns true if at least one sample changed.
+	 *  - Mining profiles (Sphere / Capsule / Directional) carve: SDF moves toward air and fully
+	 *    opened samples become Air. Carving is monotonic (air only grows).
+	 *  - Fill profiles (FillSphere / FillCapsule) add solid material: SDF moves toward solid
+	 *    (Sdf = min(Sdf, -shapeSdf)) and only newly solidified samples get Soil; samples that were
+	 *    already solid keep their material. Filling is monotonic (solid only grows) and idempotent.
+	 *  - OutRemovedByMaterial (optional, 16 ints indexed by EExoMaterial): when non-null it is
+	 *    zero-filled and receives, per material, the number of solid samples (old Sdf < 0) that
+	 *    this op opened to air (new Sdf >= 0). Fill ops never count removals. Stage 4 resource yield.
 	 */
-	bool ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op);
+	bool ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op, int32* OutRemovedByMaterial = nullptr);
+
+	/**
+	 * Stage 4: thread-local accumulator for removed-solid counts across several ApplyDigOp calls
+	 * (e.g. every loaded chunk touched by one authoritative dig). Used by AExoWorldManager to grant
+	 * resource items without changing the chunk subsystem API.
+	 */
+	void BeginRemovedCountCapture();
+	/** Stops capture and copies the accumulated 16 material counters into OutCounts (zero-filled first). */
+	void EndRemovedCountCapture(int32 OutCounts[16]);
 }

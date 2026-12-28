@@ -180,6 +180,13 @@ bool FExoMiningTools::SanitizeClientDigOp(const FExoDigOp& InOp, const FVector& 
 		return Reject(OutError, OutOp, TEXT("Dig length is invalid."));
 	}
 
+	// Additive fill profiles are host-authoritative building ops; never accept them from a client
+	// mining request, regardless of the selected tool.
+	if (InOp.IsFillProfile() || InOp.Profile > static_cast<uint8>(EExoDigProfile::Directional))
+	{
+		return Reject(OutError, OutOp, TEXT("Fill profiles are not allowed in mining requests."));
+	}
+
 	// Shape profile must match the selected tool exactly (raw byte, so out-of-range profiles are rejected).
 	const uint8 ExpectedProfile = static_cast<uint8>(Spec.Profile);
 	if (InOp.Profile != ExpectedProfile || InOp.GetProfile() != Spec.Profile)

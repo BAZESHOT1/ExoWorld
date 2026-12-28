@@ -114,26 +114,27 @@ def periodic_worley(n: int, cells: int, rng) -> tuple[np.ndarray, np.ndarray]:
 
 # ---------------------------------------------------------------------------- generators
 def gen_normal_a(n: int = 1024) -> np.ndarray:
-    """Large wind swell: sum of integer-wave-vector sines (periodic) + smooth spectral chop."""
+    """Wind sea: sum of integer-wave-vector sines (periodic) with a short-crested spread + smooth spectral chop."""
     rng = np.random.default_rng(SEED + 1)
     h = np.zeros((n, n), dtype=np.float64)
     gx = np.zeros((n, n), dtype=np.float64)
     gy = np.zeros((n, n), dtype=np.float64)
     x = (np.arange(n) + 0.5) / n
     X, Y = np.meshgrid(x, x)
-    # 16 swell components with wave vectors of magnitude 1..7 cycles/tile (wavelength 1/1..1/7 of the tile).
+    # 24 swell components, 1..9 cycles/tile: half biased toward the wind axis (+-55 deg), half scattered
+    # (short-crested sea) so the tile never reads as a single directional sine pattern.
     comps = []
-    for i in range(16):
-        ang = rng.uniform(0.0, 2.0 * np.pi)
-        # bias wave vectors toward one dominant axis (+-35 deg) for a wind-driven swell look
-        if i < 9:
-            ang = rng.normal(0.45, 0.55)
-        mag = rng.uniform(1.0, 7.0) if i < 9 else rng.uniform(1.5, 10.0)
+    for i in range(24):
+        if i < 12:
+            ang = rng.normal(0.48, 0.85)
+        else:
+            ang = rng.uniform(0.0, 2.0 * np.pi)
+        mag = rng.uniform(1.0, 9.0) if i < 14 else rng.uniform(2.0, 13.0)
         kx = max(1, int(round(abs(np.cos(ang)) * mag)))
         ky = int(round(np.sin(ang) * mag))
-        if abs(ky) < 1 and i >= 9:
+        if abs(ky) < 1 and i >= 6:
             ky = 1 if rng.random() > 0.5 else -1
-        amp = rng.uniform(0.55, 1.15) / (mag ** 0.85)
+        amp = rng.uniform(0.55, 1.15) / (mag ** 0.80)
         phase = rng.uniform(0.0, 2.0 * np.pi)
         comps.append((kx, ky, amp, phase))
     # de-duplicate wave vectors (sum amplitudes)
@@ -160,8 +161,8 @@ def gen_normal_a(n: int = 1024) -> np.ndarray:
     swell_rms = np.sqrt(np.mean(gx * gx + gy * gy)) + 1e-9
     gx += rgx * swell_rms * 0.22
     gy += rgy * swell_rms * 0.22
-    # slope: RMS slope ~0.24 (normal tilt ~13.5 deg) -> readable sun glints, still calm for a lake
-    target_rms = 0.24
+    # slope: RMS slope ~0.22 (normal tilt ~12.5 deg) -> readable sun glints, still calm for a lake
+    target_rms = 0.22
     scaled = np.sqrt(np.mean(gx * gx + gy * gy)) + 1e-9
     s = target_rms / scaled
     normals = normal_from_grad(gx * s, gy * s, 1.0)
@@ -169,20 +170,20 @@ def gen_normal_a(n: int = 1024) -> np.ndarray:
 
 
 def gen_normal_b(n: int = 512) -> np.ndarray:
-    """Fine cross ripples / chop: isotropic spectral noise band-limited to 6..30 cycles/tile."""
+    """Fine cross ripples / chop: isotropic spectral noise band-limited to ~7..34 cycles/tile."""
     rng = np.random.default_rng(SEED + 2)
     f, gx, gy = spectral_noise(
         n,
-        lambda KX, KY: np.exp(-((np.sqrt(KX * KX + KY * KY) - 13.0) / 7.0) ** 2) * (1.0 / (1.0 + (np.sqrt(KX * KX + KY * KY) / 24.0) ** 2)),
+        lambda KX, KY: np.exp(-((np.sqrt(KX * KX + KY * KY) - 15.0) / 8.0) ** 2) * (1.0 / (1.0 + (np.sqrt(KX * KX + KY * KY) / 26.0) ** 2)),
         rng,
         True,
     )
     # sharper crests: mild choppiness by warping slope with the height field
-    chop = 1.0 + 0.35 * np.clip(f, -1.5, 1.5)
+    chop = 1.0 + 0.38 * np.clip(f, -1.5, 1.5)
     gx = gx * chop
     gy = gy * chop
     scaled = np.sqrt(np.mean(gx * gx + gy * gy)) + 1e-9
-    s = 0.26 / scaled
+    s = 0.28 / scaled
     normals = normal_from_grad(gx * s, gy * s, 1.0)
     return encode_normal(normals)
 
@@ -190,32 +191,32 @@ def gen_normal_b(n: int = 512) -> np.ndarray:
 def gen_foam(n: int = 1024) -> np.ndarray:
     rng = np.random.default_rng(SEED + 3)
     # R: cellular foam web at two scales (bubbles: bright cell borders)
-    f1a, f2a = periodic_worley(n, 9, rng)
-    f1b, f2b = periodic_worley(n, 19, rng)
-    web_a = 1.0 - smoothstep(0.0, 0.20, f2a - f1a)
-    web_b = 1.0 - smoothstep(0.0, 0.24, f2b - f1b)
+    f1a, f2a = periodic_worley(n, 11, rng)
+    f1b, f2b = periodic_worley(n, 23, rng)
+    web_a = 1.0 - smoothstep(0.0, 0.18, f2a - f1a)
+    web_b = 1.0 - smoothstep(0.0, 0.22, f2b - f1b)
     # bubble centres: small bright dots inside cells (sparse)
-    dot_a = 1.0 - smoothstep(0.10, 0.30, f1a)
+    dot_a = 1.0 - smoothstep(0.08, 0.26, f1a)
     # modulate the web by a smooth cloud field so the foam has gaps/clumps
     clump = spectral_noise(n, lambda KX, KY: np.exp(-(np.sqrt(KX * KX + KY * KY) / 5.0) ** 2), rng)
     clump01 = np.clip(0.5 + 0.35 * clump, 0.0, 1.0)
-    foam_r = np.clip(web_a * 0.95 + web_b * 0.55 + dot_a * 0.35, 0.0, 1.0)
-    foam_r = np.clip((foam_r * (0.45 + 0.75 * clump01) - 0.08) * 1.55, 0.0, 1.0)
+    foam_r = np.clip(web_a * 0.95 + web_b * 0.60 + dot_a * 0.32, 0.0, 1.0)
+    foam_r = np.clip((foam_r * (0.42 + 0.80 * clump01) - 0.10) * 1.62, 0.0, 1.0)
 
     # G: flow streaks - elongated along V (streaky along the flow direction), rank-equalised
     streaks = spectral_noise(
         n,
-        lambda KX, KY: np.exp(-(KY / 2.2) ** 2) * np.exp(-((np.abs(KX) - 14.0) / 9.0) ** 2),
+        lambda KX, KY: np.exp(-(KY / 1.9) ** 2) * np.exp(-((np.abs(KX) - 16.0) / 9.0) ** 2),
         rng,
     )
     # add a second, finer streak family
     streaks2 = spectral_noise(
         n,
-        lambda KX, KY: np.exp(-(KY / 4.0) ** 2) * np.exp(-((np.abs(KX) - 30.0) / 14.0) ** 2),
+        lambda KX, KY: np.exp(-(KY / 3.4) ** 2) * np.exp(-((np.abs(KX) - 34.0) / 14.0) ** 2),
         rng,
     )
-    streak_mix = rank01(streaks * 0.7 + streaks2 * 0.3)
-    foam_g = np.clip(smoothstep(0.42, 0.92, streak_mix) * 0.85 + 0.15 * smoothstep(0.55, 1.0, streak_mix), 0.0, 1.0)
+    streak_mix = rank01(streaks * 0.68 + streaks2 * 0.32)
+    foam_g = np.clip(smoothstep(0.40, 0.92, streak_mix) * 0.86 + 0.14 * smoothstep(0.55, 1.0, streak_mix), 0.0, 1.0)
 
     # B: soft cloud breakup
     cloud = spectral_noise(

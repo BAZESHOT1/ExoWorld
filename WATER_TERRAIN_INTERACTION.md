@@ -56,11 +56,22 @@ Details:
   a dig through a hillside or cave roof simply opens the affected 3D cells; water above drains down
   into new cells. There is no 2D heightmap assumption in the terrain hook: `OnTerrainEdited` handles
   the bounding volume of each op.
-- **Dams / barriers.** Terrain edits are separate from barriers. Dams are created with
-  `UExoWaterSubsystem::AddBarrier` / `RemoveBarrier` (ray/sphere placement, persisted in the water
-  chunk deltas as `FExoWaterBarrierRecord`) and rendered/used by the water subsystem; a player-facing
-  building system is Stage 4. Digging underneath/through a barrier cell is handled by water's cell
-  solid/barrier logic on the next `OnTerrainEdited` pass.
+- **Dams are real soil embankments (additive fill ops).** `ExoWaterDam` no longer adds water-only
+  barrier cells: it raises real `Soil` voxels out of the terrain with additive fill operations
+  (`EExoDigProfile::FillSphere` / `FillCapsule`), which travel through the exact same terrain edit
+  pipeline as digs (overlay op record, persistence, delta-batch replication, synchronous remesh,
+  vegetation hook, `Water->OnTerrainEditedAuthoritative(Op)` on the host and `Water->OnTerrainEdited`
+  in `ApplyRemoteBatch` on clients). The water simulation re-tests solidity of the cells in the op
+  bounds, so newly solid `Soil` cells displace/block water and the stream backs up upstream while
+  the flow downstream drops; digging the embankment out (`ExoWaterUndam`, ordinary `Sphere` dig ops)
+  removes the solid cells and flow restores. `FExoVoxelOps::GetDigBoundsCm` and
+  `DigShapeSignedDistanceCm` handle fill profiles, so the water hook's AABB/margin test works
+  unchanged. See section 6 for the fill-op semantics and commands.
+- **Pure water barriers (debug/comparison only).** `UExoWaterSubsystem::AddBarrier` / `RemoveBarrier`
+  still exist and are exposed as `ExoWaterBarrier [radius=200]` / `ExoWaterUnbarrier [radius=250]`
+  for comparing the old water-only barrier behaviour (persisted in the water chunk deltas as
+  `FExoWaterBarrierRecord`). These are not terrain and are invisible to mining/terrain queries; a
+  player-facing building system is Stage 4.
 - **Vegetation flooding (Agent H).** The vegetation subsystem is also notified from the same hub
   (`Veg->OnChunkReady` / `Veg->OnChunkUnloading` / `Veg->OnTerrainEditedAuthoritative` unchanged).
   Flooding of plants is implemented by Agent H in `ExoVegetationSubsystem` using
@@ -181,3 +192,120 @@ Environment: Editor Development build (UBT + `UE_SDKS_ROOT=D:\BuildTools`), UE 5
   - `UExoWaterSubsystem`'s `FImpl` unique pointer requires its out-of-line constructor/destructor in
     `ExoWaterSimulation.h` (A3 added these during integration); without them the UHT generated cpp
     fails with C4150.
+
+## 6. Additive soil fill operations (real dams / embankments)
+
+Terrain used to be subtractive only (digs/collapses). `EExoDigProfile` now also has additive fill
+profiles appended after the existing mining values, so the persisted `uint8 Profile` byte in the
+chunk delta op record and the replicated `FExoDigOp` struct keep their layout and stay
+wire-compatible with old saves and clients:
+
+| `EExoDigProfile` | Value | Meaning |
+|---|---|---|
+| `Sphere` | 0 | subtractive sphere dig (mining tool 0/1) |
+| `Capsule` | 1 | subtractive capsule dig (mining tool 2) |
+| `Directional` | 2 | subtractive rounded-cone dig (mining tool 3) |
+| *(unused)* | 3 | reserved; decodes as `Sphere` |
+| `FillSphere` | 4 | additive sphere fill |
+| `FillCapsule` | 5 | additive capsule fill |
+
+`FExoDigOp::GetProfile()` decodes 0/1/2/4/5 and maps any other byte (including the gap 3) to the
+safe `Sphere` dig; `FExoDigOp::IsFillProfile()` identifies 4/5.
+
+### Semantics (`FExoVoxelOps::ApplyDigOp`, `Voxel/ExoVoxelData.cpp`)
+
+- Shared shape geometry: `EExoDigProfile::FillSphere` behaves like `Sphere`, `FillCapsule` like
+  `Capsule` in `MakeDigShapeGeometry` / `DigShapeSignedDistanceCm` / `GetDigBoundsCm` (SDF positive
+  inside the shape). Bounds are the same shape AABB padded by one sample.
+- Inside the shape (`shapeSdf > 0`) the sample SDF moves toward solid, exactly symmetric to digging:
+  `target = -CmToUnits(shapeSdf)` (clamped to the int16 SDF range), `Sdf = min(Sdf, target)`.
+  Filling is monotonic (solid only grows), strictly idempotent (a second apply changes nothing and
+  returns false) and purely a function of the sample's world position and the op, so replay after
+  reload, on clients, or in background generation jobs is bit-identical across chunk borders.
+- Material: only samples that become solid (`OldSdf >= 0 && FillSdf < 0`) are assigned
+  `EExoMaterial::Soil`; samples that were already solid keep their existing material (Stone, Sand,
+  ore, Soil) and are never overwritten by the fill. Air samples that remain air stay `Air`.
+- Neighbour/ghost samples are updated by the same loop as digs (the per-chunk sample grid including
+  ghost rows), so shared boundary planes between loaded chunks stay identical.
+- `UExoChunkSubsystem::ApplyDigOp` needs no separate path: `ApplyDigOpInternal` already loops the
+  touched chunks + ghost overlap, records the overlay op, marks the authoritative dirty persistence
+  keys, rebuilds touched chunks and runs the vegetation (`OnTerrainEditedAuthoritative`) and water
+  (`OnTerrainEditedAuthoritative` / `OnTerrainEdited`) hooks. Overhang/instability markers are
+  skipped for fill ops (fills only add soil) and the manager skips stability evaluation/debris.
+- **Authority / validation.** Fill profiles are host-authoritative: `AExoWorldManager::AuthoritativeApplyFill`
+  clamps the shape (radius 20..800 cm, normalised axis, `FillSphere` forces Length 0), assigns
+  `ServerSequence`, calls `Subsystem->ApplyDigOp`, and appends the op to `OpLog` so it replicates
+  through the existing delta-batch stream and is restored on restart from the saved chunk deltas.
+  Remote mining requests cannot create fills: `FExoMiningTools::SanitizeClientDigOp` explicitly
+  rejects any profile > 2 (`FillSphere`/`FillCapsule` and gap/unknown bytes), in addition to the
+  existing exact tool-profile match. `AuthoritativeApplyDig` (client dig RPC path) still clamps
+  client requests to tool radii (20..160 cm) and resets invalid profiles to 0.
+- **Persistence.** No file format or persistence code changed: the v3 chunk delta op record already
+  stores `Profile` as a raw byte, so fill ops save/reload verbatim with their `Sequence` and replay
+  through the normal op log.
+
+### Console commands (`AExoPlayerController`)
+
+- `ExoRaise [radius=220] [stacks=2] [heightStep=55]` — host/standalone. Aim = camera trace up to
+  ~600 cm; without a hit, 3 m ahead of the camera lowered 80 cm. Applies `stacks` `FillSphere` ops
+  (radius clamped 80..400, stacks 1..12, step clamped 10..200 cm, centred at `Aim + Up*i*step`).
+  Logs `ExoRaise: placed N soil spheres (r=..., step=...) at (...)`.
+- `ExoWaterDam [radius=220]` — host/standalone. Real soil dam: 3 stacked `FillSphere` ops (55 cm
+  steps → ~1.1 m crest above the aim point, radius clamped 80..400) via `AuthoritativeApplyFill`.
+  Logs `ExoWaterDam: placed soil dam (N spheres, r=..., step=...) at (...)`.
+- `ExoWaterUndam [radius=260]` — host/standalone. Digs the dam back out with 3 stacked ordinary
+  `Sphere` dig ops (profile `Sphere`, 55 cm steps, radius clamped 50..400) via
+  `AuthoritativeApplyDig(Op, nullptr)`; the water hook opens the cells and flow restores. Logs
+  `ExoWaterUndam: placed N sphere dig(s) ...`.
+- `ExoWaterBarrier [radius=200]` / `ExoWaterUnbarrier [radius=250]` — old pure water-barrier cells
+  (`AddBarrier`/`RemoveBarrier`), kept for comparison.
+- `ExoWaterWaterfall` — teleports the local pawn to the nearest baseline
+  `EExoWaterBody::Waterfall` cell found by scanning `ExoHydrology::SampleColumn` (4 m grid within
+  160 m of the player and of spawn, then 8 m grids within 300 m of the player and spawn, then
+  15 m within 600 m of spawn), standing on a dry bank 6–13 m lateral to the fall and facing it.
+  Logs `ExoWaterWaterfall: teleporting to waterfall at (...)` or a warning when none exists.
+- `ExoHelp`, the HUD menu hint lines (`Character/ExoHUD.cpp`) and `ExoWaterTest` list the new
+  commands.
+
+Note for scripted runs: the aim-based commands (`ExoRaise`, `ExoWaterDam`, `ExoWaterUndam`) need a
+spawned pawn and streamed/collidable world; when called via `-ExecCmds` at startup before the world
+is ready they log a warning and do nothing rather than crash.
+
+### In-game verification (dam scenario)
+
+1. Host/standalone, reach a stream/river (`ExoWaterRiver`) and aim at the bank or the channel edge
+   close to the water; optionally `ExoWaterInfo` first to note `waterCells` / mass.
+2. `ExoWaterDam` (default r=220) — the log shows the 3 fill spheres, the terrain remeshes with a
+   visible soil mound (real voxels, minable with the normal pick, collision updated), and
+   `ExoWaterInfo` / the water HUD shows water backing up on the upstream side (higher surface
+   elevation / more water cells above the dam) while downstream thins out.
+3. `ExoDebugView 9` shows the live water cells against the new soil; `ExoWaterMass` stays conserved.
+4. Aim at the mound and `ExoWaterUndam` (default r=260) — the soil is dug out, the terrain hole is
+   visible, and the water drains through the opening and restores flow.
+5. `ExoRaise 220 3 60` anywhere builds a plain 3-sphere mound; `ExoWaterBarrier 200` /
+   `ExoWaterUnbarrier 250` reproduce the old water-only barrier for side-by-side comparison.
+6. `ExoWaterWaterfall` jumps to the nearest waterfall for QA of waterfalls.
+
+### Tests (`Tests/ExoSelfTestCommandlet.cpp`, "Stage 3: additive soil fill ops / dams (Agent A8)")
+
+14 checks appended after the Stage 3 hydrology block:
+
+- Raw-byte profile decoding (4/5 = fills, 3/unknown fall back to Sphere dig) and the client mining
+  sanitizer rejecting both fill profiles.
+- `GetDigBoundsCm(FillSphere)` = sphere AABB + one-sample padding; `FillCapsule` bounds cover the
+  capsule AABB.
+- Synthetic all-air chunk: `FillSphere` makes the centre and an interior lattice sample solid with
+  `Sdf = -CmToUnits(shapeSdf)` and material `Soil`, leaves outside samples untouched, replay is
+  idempotent (second apply returns false, arrays unchanged) and deterministic across two chunks.
+- `FillCapsule` along +Z: mid/end/cap SDF values match the capsule geometry; outside axial/lateral
+  samples stay air.
+- Air-over-Stone synthetic chunk: newly solidified samples get `Soil`, already-solid `Stone` keeps
+  its material and deeper SDF.
+- Generated chunk: fill in the air above the terrain becomes solid `Soil`; direct and replayed
+  chunks are identical and the second replay is a no-op.
+- Fill sphere straddling the west/east chunk boundary: a generated-chunk case fills both chunks and
+  all shared sample planes (k = 0..2) match in SDF and material.
+- Persistence round-trip (`SaveChunkOps`/`LoadChunkOps` on a temporary slot): `FillSphere` (×2) and
+  `FillCapsule` reload with `Profile` 4/5, `Sequence`, `RadiusCm` and `LengthCm` preserved (chunk
+  file layout unchanged), and replaying the loaded ops on a freshly generated chunk produces arrays
+  identical to the direct in-memory ops.

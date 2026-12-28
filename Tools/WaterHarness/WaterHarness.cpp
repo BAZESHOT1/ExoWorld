@@ -26,22 +26,31 @@ struct FTestWorld
 {
 	std::function<bool(int, int, int)> Solid;
 	std::function<double(int, int, int)> Fill;      // baseline fill 0..1
-	std::function<double(double, double)> Height;  // terrain height at column centre
+	std::function<double(double, double)> Height;  // natural terrain height at column centre
+	// Optional baseline water body description per 1 m cell column (cell coords), used by the
+	// column vertical-range scan exactly like ExoHydrology::SampleColumn in the Unreal adapter.
+	std::function<bool(int, int)> HasWaterAt;      // XY cell column contains baseline water
+	std::function<double(int, int)> WaterSurfaceZ; // world cm
+	std::function<double(int, int)> WaterBedZ;     // world cm
+	std::function<bool(int, int, int)> Loaded;     // optional: false = chunk not loaded (provisional solid, no hydrology yet)
 };
 
 struct FHarnessHost : public IWaterHost
 {
 	const FTestWorld* World = nullptr;
+	int32_t AboveCm = 200;
+	int32_t BelowCm = 800;
 	mutable long long TerrainQueries = 0;
 	mutable long long BaselineQueries = 0;
+	mutable long long RangeScans = 0;
 
 	FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const override
 	{
 		++TerrainQueries;
 		FCellTerrain T;
-		T.bLoaded = true;
-		T.bSolid = World->Solid ? World->Solid(X, Y, Z) : true;
-		if (!T.bSolid)
+		T.bLoaded = !World->Loaded || World->Loaded(X, Y, Z);
+		T.bSolid = T.bLoaded ? (World->Solid ? World->Solid(X, Y, Z) : true) : true;
+		if (!T.bSolid && T.bLoaded)
 		{
 			const double F = World->Fill ? std::clamp(World->Fill(X, Y, Z), 0.0, 1.0) : 0.0;
 			T.BaselineVolCm3 = F * CellVolumeCm3;
@@ -56,9 +65,34 @@ struct FHarnessHost : public IWaterHost
 		const double F = World->Fill ? std::clamp(World->Fill(X, Y, Z), 0.0, 1.0) : 0.0;
 		return F * CellVolumeCm3;
 	}
-	double QueryTerrainHeightCm(double XCm, double YCm) const override
+	FColumnRange QueryColumnRange(double CentreXCm, double CentreYCm) const override
 	{
-		return World->Height ? World->Height(XCm, YCm) : 0.0;
+		++RangeScans;
+		const int32_t CX = FloorDiv32(static_cast<int32_t>(std::floor(CentreXCm / CellSizeCm)));
+		const int32_t CY = FloorDiv32(static_cast<int32_t>(std::floor(CentreYCm / CellSizeCm)));
+		bool bHasWater = false;
+		double MaxSurface = -1.0e30;
+		double MinBed = 1.0e30;
+		if (World->HasWaterAt)
+		{
+			for (int32_t Ly = 0; Ly < ChunkCells; ++Ly)
+			{
+				for (int32_t Lx = 0; Lx < ChunkCells; ++Lx)
+				{
+					const int32_t X = CX * ChunkCells + Lx;
+					const int32_t Y = CY * ChunkCells + Ly;
+					if (!World->HasWaterAt(X, Y)) continue;
+					const double S = World->WaterSurfaceZ ? World->WaterSurfaceZ(X, Y) : -1.0e9;
+					double B = World->WaterBedZ ? World->WaterBedZ(X, Y) : S;
+					B = std::min(B, S);
+					bHasWater = true;
+					MaxSurface = std::max(MaxSurface, S);
+					MinBed = std::min(MinBed, B);
+				}
+			}
+		}
+		const double H = World->Height ? World->Height(CentreXCm, CentreYCm) : 0.0;
+		return ComputeColumnRange(H, AboveCm, BelowCm, bHasWater, MaxSurface, MinBed);
 	}
 };
 
@@ -67,11 +101,10 @@ struct FHarnessHost : public IWaterHost
 // ---------------------------------------------------------------------------
 static void SetupSim(FSimulation& Sim, FHarnessHost& Host, FTestWorld& World, int32_t Radius, int32_t FocusX = 0, int32_t FocusY = 0)
 {
-	World.Height = [](double, double) { return 0.0; };
 	Host.World = &World;
 	Sim.Reset();
 	Sim.Host = &Host;
-	Sim.SetVerticalRange(200, 800);
+	Sim.SetVerticalRange(Host.AboveCm, Host.BelowCm);
 	Sim.UpdateActiveRegions(FocusX, FocusY, Radius);
 	Sim.FlushAllPendingActivations();
 }
@@ -660,6 +693,413 @@ static void TestPerformance()
 	std::printf("  after corner perturbation (awake): avg %.3f ms/step, peak %.3f ms/step\n", SumMs / 100.0, PeakMs);
 }
 
+// ---------------------------------------------------------------------------
+// Helpers for deep-lake tests (reproduce the A9 bug: natural terrain height H far below
+// the baseline hydrology lake surface, deep basin bed).
+// ---------------------------------------------------------------------------
+struct FLakeSpec
+{
+	double SurfaceZ = 1643.0;
+	double BedZ = 500.0;
+	double NaturalTerrainH = 600.0; // pre-carve terrain height at the column centre
+};
+
+static void FillLakeWorld(FTestWorld& W, const FLakeSpec& Lake, int32_t BedSolidZ, int32_t Radius = 0)
+{
+	W.Height = [Lake](double, double) { return Lake.NaturalTerrainH; };
+	W.Solid = [BedSolidZ](int, int, int z) { return z < BedSolidZ; };
+	W.Fill = [Lake](int, int, int z)
+	{
+		return std::clamp((Lake.SurfaceZ - static_cast<double>(z) * 100.0) / 100.0, 0.0, 1.0);
+	};
+	W.HasWaterAt = [](int, int) { return true; };
+	W.WaterSurfaceZ = [Lake](int, int) { return Lake.SurfaceZ; };
+	W.WaterBedZ = [Lake](int, int) { return Lake.BedZ; };
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: Deep lake with low natural terrain (the A9 bug): the active column must cover the
+// baseline surface (1643) and the full depth to the bed (500); QueryWaterAt-equivalent column
+// queries report the true depth while "diving"; deep full water is dormant (cheap); no fake
+// waterfalls; digging/draining deep water wakes dormant neighbours and settles back.
+// ---------------------------------------------------------------------------
+static void TestDeepLakeLowTerrain()
+{
+	std::printf("\n=== Test 7: deep lake, natural H=600 << lake surface 1643, bed 500 (A9 deep-lake bug) ===\n");
+	FLakeSpec Lake;
+	Lake.SurfaceZ = 1643.0;
+	Lake.BedZ = 500.0;
+	Lake.NaturalTerrainH = 600.0; // natural terrain far below the lake surface
+	FTestWorld W;
+	FillLakeWorld(W, Lake, /*BedSolidZ=*/5);
+	FHarnessHost H;
+	FSimulation Sim;
+	SetupSim(Sim, H, W, 0);
+
+	const FColumn& Col = Sim.Columns[Sim.ColumnMap.begin()->second];
+	const int32_t ZMin = Col.ZMin, ZMax = Col.ZMax, Layers = Col.Layers;
+	std::printf("  active column layers=%d Z=[%d..%d] (old terrain-only range would be [%d..%d])\n", Layers, ZMin, ZMax, -2, 8);
+	CHECK(ZMin <= -3, "range bottom does not include the bed margin (ZMin=%d)", ZMin);
+	CHECK(ZMax >= 17, "range top does not include the water surface + margin (ZMax=%d)", ZMax);
+	CHECK(Layers == 22, "unexpected layer count %d (expected 22)", Layers);
+
+	// Query-equivalent column water at the lake centre: surface 1643, bed 500, depth 1143.
+	const FColumnWater CW = Sim.GetColumnWater(10, 10);
+	CHECK(CW.bActiveColumn && CW.bHasWater, "column has no water");
+	std::printf("  column water: surface=%.1f bed=%.1f depth=%.1f cm\n", CW.SurfaceZ, CW.BedZ, CW.SurfaceZ - CW.BedZ);
+	CHECK(std::fabs(CW.SurfaceZ - 1643.0) < 1e-6, "surface %.3f != 1643", CW.SurfaceZ);
+	CHECK(std::fabs(CW.BedZ - 500.0) < 1e-6, "bed %.3f != 500", CW.BedZ);
+	CHECK(std::fabs((CW.SurfaceZ - CW.BedZ) - 1143.0) < 1e-6, "column depth %.3f != 1143", CW.SurfaceZ - CW.BedZ);
+	// "Diving": the water column covers the camera from the surface down to the bed.
+	const double DiveZ[] = { 1643.0, 1500.0, 1200.0, 800.0, 520.0 };
+	for (double Z : DiveZ)
+	{
+		const bool bIn = (Z <= CW.SurfaceZ + 1e-3) && (Z >= CW.BedZ - 1e-3);
+		const double Submersion = CW.SurfaceZ - Z;
+		std::printf("    dive Z=%.0f -> inWater=%d submersion=%.0f cm (expected %.0f)\n", Z, bIn ? 1 : 0, Submersion, 1643.0 - Z);
+		CHECK(bIn, "not underwater at Z=%.0f", Z);
+		CHECK(std::fabs(Submersion - (1643.0 - Z)) < 1e-6, "wrong submersion at Z=%.0f", Z);
+	}
+	CHECK(!((480.0 <= CW.SurfaceZ) && (480.0 >= CW.BedZ)), "point below the bed must not be underwater");
+
+	// Dormant deep water: only the partial surface cells + the air frontier above them are fluent.
+	int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	std::printf("  cells=%d waterCells=%d fluent=%zu (partial surface 1024 + air frontier 1024; deep full cells dormant)\n", Active, Water, Sim.Fluent.size());
+	CHECK(Water == 12 * 1024, "water cell count %d != 12288", Water);
+	CHECK(Sim.Fluent.size() + Sim.PendingFluent.size() == 2048, "fluent size %zu != 2048 (dormant optimisation)", Sim.Fluent.size() + Sim.PendingFluent.size());
+
+	// Still water: no flux, no waterfall flags, sleeps within a few steps, ledger stays exact.
+	const auto T0 = std::chrono::high_resolution_clock::now();
+	int32_t Steps = 0;
+	const std::vector<double> Before = SnapshotVolumes(Sim);
+	RunUntilSleep(Sim, 50, &Steps);
+	const auto T1 = std::chrono::high_resolution_clock::now();
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	std::printf("  still lake: %d steps to sleep (%.3f ms total, %.1f us/step), waterfalls=%d, error=%.3e, idle=%d\n",
+		Steps, std::chrono::duration<double, std::milli>(T1 - T0).count(), std::chrono::duration<double, std::micro>(T1 - T0).count() / std::max(1, Steps), Falls, Sim.Ledger.GetError(), Sim.IsIdle() ? 1 : 0);
+	CHECK(Steps >= 6 && Steps <= 12, "still lake took %d steps to sleep", Steps);
+	CHECK(Falls == 0, "spurious waterfall flags in the lake: %d", Falls);
+	CHECK(SameVolumes(Before, SnapshotVolumes(Sim)), "still lake changed volumes");
+	CHECK(Sim.Ledger.GetError() == 0.0, "ledger error %.3e", Sim.Ledger.GetError());
+	CHECK(Sim.IsIdle(), "simulation not idle");
+
+	// Drain one deep full cell (10,10,10): its dormant full neighbours must feed it; equilibrium
+	// spreads the missing 1 m^3 over the whole 32x32 surface (+557 cm^3 per cell -> 43.06 cm).
+	const double Drained = Sim.DrainWater(1050.0, 1050.0, 1050.0, 50.0);
+	CHECK(std::fabs(Drained - 1e6) < 1e-6, "drained %.1f != 1e6", Drained);
+	int32_t RefillSteps = 0;
+	RunUntilSleep(Sim, 20000, &RefillSteps);
+	const FCell* Hole = Sim.FindCellPtr(10, 10, 10);
+	double MinSurf = 1e30, MaxSurf = -1e30, MeanSurf = 0.0;
+	for (int y = 0; y < 32; ++y)
+	{
+		for (int x = 0; x < 32; ++x)
+		{
+			const FCell* C = Sim.FindCellPtr(x, y, 16);
+			MinSurf = std::min(MinSurf, C->Volume); MaxSurf = std::max(MaxSurf, C->Volume); MeanSurf += C->Volume;
+		}
+	}
+	MeanSurf /= 1024.0;
+	bool bDeepAllFull = true;
+	for (int z = 5; z <= 15; ++z)
+		for (int y = 0; y < 32; y += 7)
+			for (int x = 0; x < 32; x += 7)
+			{
+				const FCell* C = Sim.FindCellPtr(x, y, z);
+				if (C->Volume < 1e6 - 500.0) bDeepAllFull = false;
+			}
+	// The drained 1 m^3 is booked as DebugRemoved, so the remaining water spreads over the surface:
+	// mean = 430,000 - 1,000,000 / 1024 = 429,023.4 cm^3.
+	const double ExpectedSurf = 0.43e6 - 1e6 / 1024.0;
+	std::printf("  drain deep cell -> refill in %d steps: hole=%.1f, surface cells mean=%.1f (expected %.1f), min=%.1f max=%.1f, deep full=%d, error=%.3e\n",
+		RefillSteps, Hole->Volume, MeanSurf, ExpectedSurf, MinSurf, MaxSurf, bDeepAllFull ? 1 : 0, Sim.Ledger.GetError());
+	CHECK(Hole->Volume > 1e6 - 1000.0, "deep cell was not refilled to full (%.1f)", Hole->Volume);
+	CHECK(bDeepAllFull, "some deep cells stayed below full");
+	CHECK(std::fabs(MeanSurf - ExpectedSurf) < 1000.0, "surface mean %.1f off %.1f", MeanSurf, ExpectedSurf);
+	CHECK((MaxSurf - MinSurf) / 10000.0 < 32.0 * 0.05 + 0.05, "surface spread too large (%.2f cm)", (MaxSurf - MinSurf) / 10000.0);
+	CHECK(std::fabs(Sim.Ledger.DebugRemovedCm3 - 1e6) < 1e-6, "debug removed mismatch");
+	CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error after refill %.3e", Sim.Ledger.GetError());
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	CHECK(Falls == 0, "spurious waterfall flags after refill: %d", Falls);
+	std::printf("  after refill: waterCells=%d fluent=%zu waterfalls=%d\n", Water, Sim.Fluent.size(), Falls);
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: Deep lake at the active-region border: no artificial boundary exchange, and real
+// spills at the border (dormant full cells at the XY edge) work.
+// ---------------------------------------------------------------------------
+static void TestDeepLakeBoundary()
+{
+	std::printf("\n=== Test 8: deep lake boundary (same level / higher outside / lower outside) ===\n");
+	FLakeSpec Lake;
+	Lake.SurfaceZ = 1643.0;
+	Lake.BedZ = 500.0;
+	Lake.NaturalTerrainH = 600.0;
+
+	// 8a: identical baseline outside the active column -> zero boundary flow, nothing moves.
+	{
+		FTestWorld W;
+		FillLakeWorld(W, Lake, 5);
+		FHarnessHost H;
+		FSimulation Sim;
+		SetupSim(Sim, H, W, 0);
+		const std::vector<double> Before = SnapshotVolumes(Sim);
+		int32_t Steps = 0;
+		RunUntilSleep(Sim, 50, &Steps);
+		int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+		Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+		std::printf("  8a same-level border: steps=%d boundaryIn=%.6f boundaryOut=%.6f falls=%d sameVolumes=%d\n", Steps, Sim.Ledger.BoundaryInflowCm3, Sim.Ledger.BoundaryOutflowCm3, Falls, SameVolumes(Before, SnapshotVolumes(Sim)) ? 1 : 0);
+		CHECK(Sim.Ledger.BoundaryInflowCm3 == 0.0 && Sim.Ledger.BoundaryOutflowCm3 == 0.0, "unexpected boundary exchange at equal level");
+		CHECK(Falls == 0, "spurious waterfall flags at the lake border");
+		CHECK(SameVolumes(Before, SnapshotVolumes(Sim)), "lake changed without a head difference");
+	}
+
+	// 8b: outside surface 10 cm higher -> the active lake fills to 1653 (1024 surface cells +100k each).
+	{
+		FLakeSpec Outside = Lake; Outside.SurfaceZ = 1653.0;
+		FTestWorld W;
+		FillLakeWorld(W, Lake, 5);
+		W.Fill = [Lake, Outside](int x, int y, int z)
+		{
+			const bool bInside = (x >= 0 && x < 32 && y >= 0 && y < 32);
+			const double S = bInside ? Lake.SurfaceZ : Outside.SurfaceZ;
+			return std::clamp((S - static_cast<double>(z) * 100.0) / 100.0, 0.0, 1.0);
+		};
+		FHarnessHost H;
+		FSimulation Sim;
+		SetupSim(Sim, H, W, 0);
+		int32_t Steps = 0;
+		RunUntilSleep(Sim, 20000, &Steps);
+		const FCell* Surf = Sim.FindCellPtr(0, 10, 16);
+		const FCell* Deep = Sim.FindCellPtr(0, 10, 8);
+		int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+		Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+		std::printf("  8b outside +10 cm: steps=%d borderZ16=%.0f (expect ~530000) borderZ8=%.0f boundaryIn=%.3f m3 (expect 102.4) error=%.3e falls=%d\n",
+			Steps, Surf->Volume, Deep->Volume, Sim.Ledger.BoundaryInflowCm3 / 1e6, Sim.Ledger.GetError(), Falls);
+		CHECK(std::fabs(Surf->Volume - 530000.0) < 1500.0, "border surface cell %.0f != ~530000", Surf->Volume);
+		CHECK(Deep->Volume > 999500.0, "deep border cell lost water");
+		// Dead-band: a 16-cell path can settle up to 16 * 0.05 cm below 530,000 -> inflow a few % short.
+		CHECK(std::fabs(Sim.Ledger.BoundaryInflowCm3 - 102.4e6) < 6.0e6, "boundary inflow %.0f != ~102.4e6", Sim.Ledger.BoundaryInflowCm3);
+		CHECK(Sim.Ledger.BoundaryOutflowCm3 == 0.0, "unexpected boundary outflow");
+		CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error %.3e", Sim.Ledger.GetError());
+		CHECK(Falls == 0, "spurious waterfall flags while raising the lake");
+	}
+
+	// 8c: outside surface 83 cm lower (1560) -> full border cells at Z=15 drain to 60 cm, the
+	// Z=16 surface layer empties, total boundary outflow = 1024 * (430k + 400k) = 849.9 m^3.
+	{
+		FLakeSpec Outside = Lake; Outside.SurfaceZ = 1560.0;
+		FTestWorld W;
+		FillLakeWorld(W, Lake, 5);
+		W.Fill = [Lake, Outside](int x, int y, int z)
+		{
+			const bool bInside = (x >= 0 && x < 32 && y >= 0 && y < 32);
+			const double S = bInside ? Lake.SurfaceZ : Outside.SurfaceZ;
+			return std::clamp((S - static_cast<double>(z) * 100.0) / 100.0, 0.0, 1.0);
+		};
+		FHarnessHost H;
+		FSimulation Sim;
+		SetupSim(Sim, H, W, 0);
+		int32_t Steps = 0;
+		RunUntilSleep(Sim, 50000, &Steps);
+		const FCell* Surf16 = Sim.FindCellPtr(16, 10, 16);
+		const FCell* Mid16 = Sim.FindCellPtr(16, 10, 15);
+		const FCell* Border15 = Sim.FindCellPtr(0, 10, 15);
+		int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+		Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+		double Min15 = 1e30, Max15 = -1e30, Mean15 = 0.0, Max16 = 0.0;
+		for (int y = 0; y < 32; ++y)
+		{
+			for (int x = 0; x < 32; ++x)
+			{
+				const double V = Sim.FindCellPtr(x, y, 15)->Volume;
+				Min15 = std::min(Min15, V); Max15 = std::max(Max15, V); Mean15 += V;
+				Max16 = std::max(Max16, Sim.FindCellPtr(x, y, 16)->Volume);
+			}
+		}
+		Mean15 /= 1024.0;
+		const double ExpectedOut = 1024.0 * (430000.0 + 400000.0);
+		std::printf("  8c outside -83 cm: steps=%d z16(max)=%.0f z15: inner=%.0f border=%.0f min=%.0f max=%.0f mean=%.0f (expect ~600000); boundaryOut=%.3f m3 (expect %.3f) error=%.3e falls=%d\n",
+			Steps, Max16, Mid16->Volume, Border15->Volume, Min15, Max15, Mean15, Sim.Ledger.BoundaryOutflowCm3 / 1e6, ExpectedOut / 1e6, Sim.Ledger.GetError(), Falls);
+		CHECK(Max16 < 500.0, "top layer did not empty");
+		CHECK(std::fabs(Mean15 - 600000.0) < 3000.0, "Z=15 layer mean %.0f not at ~600000", Mean15);
+		CHECK(Max15 - Min15 < 32.0 * 0.05 * 10000.0 + 1000.0, "Z=15 layer spread too large (%.0f)", Max15 - Min15);
+		CHECK(std::fabs(Sim.Ledger.BoundaryOutflowCm3 - ExpectedOut) < 6.0e6, "boundary outflow %.0f != ~%.0f", Sim.Ledger.BoundaryOutflowCm3, ExpectedOut);
+		CHECK(Sim.Ledger.BoundaryInflowCm3 == 0.0, "unexpected boundary inflow");
+		CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error %.3e", Sim.Ledger.GetError());
+		CHECK(Falls == 0, "spurious waterfall flags during slow border spill (dh 40 cm < 80 cm)");
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: ComputeColumnRange unit checks.
+// ---------------------------------------------------------------------------
+static void TestColumnRangeMath()
+{
+	std::printf("\n=== Test 9: ComputeColumnRange (range semantics) ===\n");
+	auto Show = [](const char* Label, const FColumnRange& R)
+	{
+		std::printf("  %-46s -> [%.0f .. %.0f] cm (%d layers)\n", Label, R.BottomZcm, R.TopZcm, static_cast<int>(std::floor(R.TopZcm / 100.0) - std::floor(R.BottomZcm / 100.0) + 1));
+	};
+	FColumnRange R = ComputeColumnRange(600.0, 200, 800, false, -1e30, 1e30);
+	Show("land H=600", R);
+	CHECK(R.BottomZcm == -200.0 && R.TopZcm == 800.0, "land range changed");
+	R = ComputeColumnRange(600.0, 200, 800, true, 1643.0, 500.0);
+	Show("lake H=600 surface=1643 bed=500 (A9 basin)", R);
+	CHECK(R.BottomZcm == -300.0 && R.TopZcm == 1843.0, "A9 basin range wrong");
+	R = ComputeColumnRange(1700.0, 200, 800, true, 1643.0, 500.0);
+	Show("lake H=1700 surface=1643 bed=500", R);
+	CHECK(R.BottomZcm == -300.0 && R.TopZcm == 1900.0, "lake with high rim wrong");
+	R = ComputeColumnRange(9000.0, 200, 800, true, 1643.0, 500.0);
+	Show("lake H=9000 (extreme cliff column)", R);
+	CHECK(R.BottomZcm <= -300.0 + 1e-9 && R.TopZcm >= 1842.0 && (R.TopZcm - R.BottomZcm) <= 6300.0 + 1e-9, "extreme H range must still cover the water and stay within 64 layers");
+	R = ComputeColumnRange(1650.0, 200, 800, true, 1800.0, -2200.0);
+	Show("30 m lake surface=1800 bed=-2200", R);
+	CHECK(R.BottomZcm == -3000.0 && R.TopZcm == 2000.0, "30 m lake range wrong");
+	R = ComputeColumnRange(1650.0, 200, 800, true, 1800.0, -8000.0);
+	Show("80 m lake capped at 42 m below the surface", R);
+	CHECK(R.BottomZcm == 1800.0 - 4200.0 - 800.0 && R.TopZcm == 2000.0, "80 m lake cap wrong");
+	CHECK((R.TopZcm - R.BottomZcm) <= 6400.0, "capped range exceeds 64 layers");
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: performance of a large deep lake (9 columns, 40 m deep, 368k water cells,
+// only the partial surface + air frontier fluent).
+// ---------------------------------------------------------------------------
+static void TestDeepLakePerformance()
+{
+	std::printf("\n=== Test 10: 3x3 chunk columns (R=1), 40 m deep flat lake (368,640 water cells) ===\n");
+	FLakeSpec Lake;
+	Lake.SurfaceZ = 2950.0;
+	Lake.BedZ = -1000.0;
+	Lake.NaturalTerrainH = 1000.0;
+	FTestWorld W;
+	FillLakeWorld(W, Lake, /*BedSolidZ=*/-10);
+	FHarnessHost H;
+	FSimulation Sim;
+	const auto TA = std::chrono::high_resolution_clock::now();
+	Sim.Host = &H;
+	Sim.SetVerticalRange(200, 800);
+	H.World = &W;
+	Sim.UpdateActiveRegions(0, 0, 1);
+	Sim.FlushAllPendingActivations();
+	const auto TB = std::chrono::high_resolution_clock::now();
+	int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	const size_t FluentActivated = Sim.Fluent.size() + Sim.PendingFluent.size();
+	std::printf("  activation: %d columns, %d cells, %d water cells, %zu fluent, terrain queries=%lld, range scans=%lld, time=%.2f ms (synthetic host)\n",
+		ActiveCols, Active, Water, FluentActivated, H.TerrainQueries, H.RangeScans, std::chrono::duration<double, std::milli>(TB - TA).count());
+	CHECK(ActiveCols == 9, "expected 9 columns");
+	CHECK(Water == 9 * 1024 * 40, "water cells %d != 368640", Water);
+	CHECK(FluentActivated == 9 * 2048, "fluent %zu != 18432 (surface 9216 + air 9216)", FluentActivated);
+
+	const int32_t MeasureSteps = 400;
+	const auto T0 = std::chrono::high_resolution_clock::now();
+	for (int32_t i = 0; i < MeasureSteps; ++i)
+	{
+		Sim.Step();
+		if (Sim.IsIdle()) { /* still counts as a zero-work step in the UE Tick */ }
+	}
+	const auto T1 = std::chrono::high_resolution_clock::now();
+	const double Ms = std::chrono::duration<double, std::milli>(T1 - T0).count();
+	std::printf("  400 raw Step() calls: %.2f ms total = %.3f ms/step (%.1f us/step), asleep=%d, error=%.3e\n",
+		Ms, Ms / MeasureSteps, Ms * 1000.0 / MeasureSteps, AllAsleep(Sim) ? 1 : 0, Sim.Ledger.GetError());
+	CHECK(AllAsleep(Sim), "deep lake did not sleep");
+	CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error %.3e", Sim.Ledger.GetError());
+
+	// Awake cost: disturb the surface slightly (inject 0.5 m^3 at the corner) and measure.
+	Sim.InjectWater(50.0, 50.0, 50.0 + Lake.SurfaceZ, 50.0, 500000.0);
+	double PeakMs = 0.0, SumMs = 0.0;
+	for (int32_t i = 0; i < 100; ++i)
+	{
+		const auto A = std::chrono::high_resolution_clock::now();
+		Sim.Step();
+		const auto B = std::chrono::high_resolution_clock::now();
+		const double D = std::chrono::duration<double, std::milli>(B - A).count();
+		PeakMs = std::max(PeakMs, D); SumMs += D;
+	}
+	std::printf("  after 0.5 m3 corner perturbation (awake): avg %.3f ms/step, peak %.3f ms/step\n", SumMs / 100.0, PeakMs);
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: column activated while its chunks are not loaded yet (provisional solid):
+//  - saved delta overrides must survive activation (not be erased) and be restored on chunk load;
+//  - OnChunkReady must materialise the baseline hydrology water of the deep lake (surface + full depth);
+//  - after loading, the lake is at rest, no waterfall flags, ledger exact.
+// ---------------------------------------------------------------------------
+static void TestProvisionalActivationAndSavedOverride()
+{
+	std::printf("\n=== Test 11: deep lake activated before chunks load -> OnChunkReady restores water + saved override ===\n");
+	FLakeSpec Lake;
+	Lake.SurfaceZ = 1643.0;
+	Lake.BedZ = 500.0;
+	Lake.NaturalTerrainH = 600.0;
+	FTestWorld W;
+	FillLakeWorld(W, Lake, /*BedSolidZ=*/5);
+	bool bChunkLoaded = false;
+	W.Loaded = [&bChunkLoaded](int, int, int z) { return z < 0 ? true : bChunkLoaded; }; // chunk Z>=0 (the lake water) not loaded at activation
+	FHarnessHost H;
+	FSimulation Sim;
+	// Saved override for one deep cell, stored before the column exists (persistence restore path).
+	const FCellKey OverrideKey{ 10, 10, 10 };
+	const double OverrideVol = 400000.0;
+	H.World = &W;
+	Sim.Reset();
+	Sim.Host = &H;
+	Sim.SetVerticalRange(200, 800);
+	Sim.ApplyDeltaCell(OverrideKey, OverrideVol, false);
+	CHECK(Sim.DeltaVolumes.size() == 1 && Sim.DeltaVolumes[OverrideKey] == OverrideVol, "saved override not stored");
+	Sim.UpdateActiveRegions(0, 0, 0);
+	Sim.FlushAllPendingActivations();
+	const FColumn* Col = Sim.FindColumn(0, 0);
+	CHECK(Col != nullptr && Col->ZMin == -3 && Col->ZMax == 18, "column range wrong (ZMin=%d ZMax=%d)", Col ? Col->ZMin : 999, Col ? Col->ZMax : 999);
+	int32_t Active = 0, Water = 0, Falls = 0, Sleeping = 0, ActiveCols = 0;
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	std::printf("  before chunk load: columns=%d cells=%d waterCells=%d ledgerCurrent=%.0f deltaRecords=%zu (override must survive)\n",
+		ActiveCols, Active, Water, Sim.Ledger.CurrentVolumeCm3, Sim.DeltaVolumes.size());
+	CHECK(Water == 0, "provisional-solid column should hold no water yet");
+	CHECK(Sim.DeltaVolumes.count(OverrideKey) == 1 && Sim.DeltaVolumes[OverrideKey] == OverrideVol, "provisional activation erased the saved override");
+
+	// Chunk (0,0,0) becomes ready: layers Z=0..18 are re-evaluated; Z<0 was already solid/loaded.
+	bChunkLoaded = true;
+	Sim.OnChunkReady(0, 0, 0);
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	const FColumnWater CW = Sim.GetColumnWater(10, 10);
+	const FCell* Ov = Sim.FindCellPtr(10, 10, 10);
+	const FCell* FullCell = Sim.FindCellPtr(20, 20, 7);
+	const FCell* SurfCell = Sim.FindCellPtr(20, 20, 16);
+	const double ExpectedBaseline = 1024.0 * (11.0 * 1e6 + 0.43e6);
+	std::printf("  after OnChunkReady: waterCells=%d surface=%.1f bed=%.1f depth=%.1f | overrideCell=(%.0f, base %.0f) fullCell=%.0f surfCell=%.0f | ledger=%.0f (expected %.0f) err=%.4f fluent=%zu\n",
+		Water, CW.SurfaceZ, CW.BedZ, CW.SurfaceZ - CW.BedZ, Ov->Volume, static_cast<double>(Ov->BaseVol), FullCell->Volume, SurfCell->Volume, Sim.Ledger.CurrentVolumeCm3, ExpectedBaseline - 600000.0, Sim.Ledger.GetError(), Sim.Fluent.size() + Sim.PendingFluent.size());
+	CHECK(Water == 12 * 1024, "baseline water not materialised on chunk load (waterCells=%d)", Water);
+	CHECK(std::fabs(CW.SurfaceZ - 1643.0) < 1e-6 && std::fabs(CW.BedZ - 500.0) < 1e-6, "surface/bed wrong after load");
+	CHECK(std::fabs(Ov->Volume - OverrideVol) < 1e-6, "saved override not restored on chunk load (%.0f)", Ov->Volume);
+	CHECK(std::fabs(Ov->BaseVol - 1e6) < 1e-3, "baseline of restored cell not refreshed (%.0f)", Ov->BaseVol);
+	CHECK(FullCell->Volume == 1e6, "deep cell not full from baseline");
+	CHECK(std::fabs(SurfCell->Volume - 430000.0) < 1e-3, "surface cell not at baseline fill");
+	CHECK(std::fabs(Sim.Ledger.CurrentVolumeCm3 - (ExpectedBaseline - 600000.0)) < 1.0, "ledger current wrong after load");
+	CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error %.4f after load", Sim.Ledger.GetError());
+	CHECK(Sim.Fluent.size() + Sim.PendingFluent.size() < 4096, "too many fluent cells right after load (%zu): deep cells should stay dormant", Sim.Fluent.size() + Sim.PendingFluent.size());
+
+	int32_t Steps = 0;
+	RunUntilSleep(Sim, 20000, &Steps);
+	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
+	double MinS = 1e30, MaxS = -1e30, MeanS = 0.0;
+	for (int y = 0; y < 32; ++y) for (int x = 0; x < 32; ++x) { const double V = Sim.FindCellPtr(x, y, 16)->Volume; MinS = std::min(MinS, V); MaxS = std::max(MaxS, V); MeanS += V; }
+	MeanS /= 1024.0;
+	const double ExpectedMean = 430000.0 - 600000.0 / 1024.0;
+	std::printf("  settled in %d steps: surface mean=%.1f (expected %.1f) spread=%.3f cm, overrideCell=%.0f, falls=%d, err=%.4f\n",
+		Steps, MeanS, ExpectedMean, (MaxS - MinS) / 10000.0, Sim.FindCellPtr(10, 10, 10)->Volume, Falls, Sim.Ledger.GetError());
+	CHECK(AllAsleep(Sim), "loaded lake did not settle");
+	CHECK(std::fabs(MeanS - ExpectedMean) < 1500.0, "surface mean %.1f off %.1f", MeanS, ExpectedMean);
+	CHECK((MaxS - MinS) / 10000.0 < 32.0 * 0.05 + 0.1, "surface spread too large (%.2f cm)", (MaxS - MinS) / 10000.0);
+	CHECK(Sim.FindCellPtr(10, 10, 10)->Volume > 1e6 - 1000.0, "deep override cell did not refill to full");
+	CHECK(Sim.FindCellPtr(20, 20, 7)->Volume > 1e6 - 500.0, "deep full cell lost water");
+	CHECK(Falls == 0, "spurious waterfall flags");
+	CHECK(std::fabs(Sim.Ledger.GetError()) < 1e-3, "ledger error %.4f after settling", Sim.Ledger.GetError());
+}
+
 int main()
 {
 	std::printf("ExoWaterSimCore harness\n");
@@ -671,6 +1111,11 @@ int main()
 	TestBasinAndDeterminism();
 	TestGravityAndBarrierDisplacement();
 	TestPerformance();
+	TestColumnRangeMath();
+	TestDeepLakeLowTerrain();
+	TestDeepLakeBoundary();
+	TestProvisionalActivationAndSavedOverride();
+	TestDeepLakePerformance();
 	std::printf("\n==== %s (%d failure(s)) ====\n", GFailures == 0 ? "ALL TESTS PASSED" : "FAILURES", GFailures);
 	return GFailures == 0 ? 0 : 1;
 }

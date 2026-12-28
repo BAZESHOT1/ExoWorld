@@ -8,6 +8,7 @@
 #include "Mining/ExoStabilitySolver.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Water/ExoWaterSimulation.h"
+#include "Water/ExoHydrology.h"
 #include "Async/AsyncWork.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -394,14 +395,24 @@ void UExoChunkSubsystem::ShutdownWorld()
 	ChunkActors.Reset();
 	Records.Reset();
 	DesiredChunks.Reset();
+	PendingApplies.Reset();
+	PendingRemoveKeys.Reset();
 	OverlayOps.Reset();
 	DirtyOpKeys.Reset();
 	InstabilityMarkers.Reset();
 	ActiveJobKeys.Reset();
+	ActiveJobOpCount.Reset();
 	Persistence.Close();
 
 	bWorldInitialized = false;
 	bDesiredDirty = true;
+	LeadOffsetCm = FVector::ZeroVector;
+	LastFocusSampleCm = FVector::ZeroVector;
+	SmoothedFocusVelocity = FVector::ZeroVector;
+	LastFocusSampleTime = -1.0;
+	LastFocusMoveTime = -100.0;
+	DesiredViewCenterChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	bLoggedPendingRemoval = false;
 	StreamFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
 	DesiredFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
 	WorldSeed = 0;
@@ -426,17 +437,76 @@ void UExoChunkSubsystem::ShutdownWorld()
 
 void UExoChunkSubsystem::SetStreamFocus(const FVector& FocusCm)
 {
-	if (!FocusCm.ContainsNaN())
+	if (FocusCm.ContainsNaN())
 	{
-		StreamFocusCm = FocusCm;
-		const FIntVector NewChunk = FloorDivChunk(StreamFocusCm, ChunkExtentCm);
-		if (NewChunk != StreamFocusChunk)
+		return;
+	}
+	UWorld* World = GetWorld();
+	const double Now = World ? World->GetTimeSeconds() : 0.0;
+
+	// Stage 4 (Agent LF) hitch fix: predictive streaming focus. Estimate the horizontal velocity of
+	// the stream focus (pawn) and lead it by up to ~1 s so the chunks the player is about to enter are
+	// generated and applied BEFORE the chunk boundary is crossed (no apply burst at the crossing).
+	if (LastFocusSampleTime >= 0.0)
+	{
+		const double Dt = Now - LastFocusSampleTime;
+		const FVector Delta = FocusCm - LastFocusSampleCm;
+		if (Dt > (1.0 / 240.0) && Dt < 0.5)
 		{
-			StreamFocusChunk = NewChunk;
-			bDesiredDirty = true;
-			StreamRefreshTimer = 0.0f;
+			const FVector InstVel(Delta.X / Dt, Delta.Y / Dt, 0.0);
+			if (InstVel.SizeSquared() > FMath::Square(3000.0))
+			{
+				SmoothedFocusVelocity = FVector::ZeroVector; // teleport: drop velocity
+				LeadOffsetCm = FVector::ZeroVector;
+			}
+			else
+			{
+				const double Alpha = FMath::Clamp(Dt / 0.12, 0.0, 1.0);
+				SmoothedFocusVelocity = FMath::Lerp(SmoothedFocusVelocity, InstVel, Alpha);
+			}
+		}
+		else if (Dt >= 0.5)
+		{
+			SmoothedFocusVelocity = FVector::ZeroVector;
 		}
 	}
+	LastFocusSampleCm = FocusCm;
+	LastFocusSampleTime = Now;
+
+	const double Speed2D = SmoothedFocusVelocity.Size2D();
+	if (Speed2D > 120.0)
+	{
+		LastFocusMoveTime = Now;
+		const double LeadSeconds = 1.0;
+		const double MaxLeadCm = 700.0;
+		FVector Lead(SmoothedFocusVelocity.X * LeadSeconds, SmoothedFocusVelocity.Y * LeadSeconds, 0.0);
+		const double LeadLen = Lead.Size2D();
+		if (LeadLen > MaxLeadCm)
+		{
+			Lead *= MaxLeadCm / LeadLen;
+		}
+		LeadOffsetCm = Lead;
+	}
+	else
+	{
+		LeadOffsetCm = FVector::ZeroVector;
+	}
+
+	StreamFocusCm = FocusCm;
+	const FIntVector NewChunk = FloorDivChunk(StreamFocusCm, ChunkExtentCm);
+	if (NewChunk != StreamFocusChunk)
+	{
+		StreamFocusChunk = NewChunk;
+		bDesiredDirty = true;
+		StreamRefreshTimer = 0.0f;
+	}
+}
+
+bool UExoChunkSubsystem::IsStreamMoving() const
+{
+	const UWorld* World = GetWorld();
+	const double Now = World ? World->GetTimeSeconds() : 0.0;
+	return (Now - LastFocusMoveTime) < 0.75 || SmoothedFocusVelocity.Size2D() > 100.0;
 }
 
 FVector UExoChunkSubsystem::ChunkOriginCm(const FIntVector& Coord) const
@@ -495,7 +565,11 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 	const float ViewRadiusSq = (ViewRadius + 0.35f) * (ViewRadius + 0.35f);
 
 	// Unreal world: X/Y are horizontal, Z is up. Layers are selected along Z per column.
+	// Stage 4 (Agent LF): the desired XY disc is centred on the predicted (lead) streaming focus so
+	// chunks ahead of the walking pawn are pre-warmed before the pawn crosses the boundary; the Z
+	// window / 3x3x2 pawn gate / collision radius remain anchored to the actual focus chunk.
 	const FIntVector Focus = StreamFocusChunk;
+	const FIntVector ViewCenter = FloorDivChunk(StreamFocusCm + LeadOffsetCm, ChunkExtentCm);
 	for (int32 dy = -ViewRadius; dy <= ViewRadius; ++dy)
 	{
 		for (int32 dx = -ViewRadius; dx <= ViewRadius; ++dx)
@@ -506,14 +580,46 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 				continue;
 			}
 
-			const int32 CX = Focus.X + dx;
-			const int32 CY = Focus.Y + dy;
+			const int32 CX = ViewCenter.X + dx;
+			const int32 CY = ViewCenter.Y + dy;
 			const float CenterX = (static_cast<float>(CX) + 0.5f) * ChunkExtentCm;
 			const float CenterY = (static_cast<float>(CY) + 0.5f) * ChunkExtentCm;
 			const float HeightCm = Generator.GetHeightCm(CenterX, CenterY);
 
 			int32 ZBottom = FMath::FloorToInt((HeightCm - static_cast<float>(SubSurfaceDepthCm)) / ChunkExtentCm);
 			int32 ZTop = FMath::FloorToInt((HeightCm + 700.0f) / ChunkExtentCm);
+
+			// Water surfaces (deep lakes, rivers) can sit far above the natural terrain height of a column
+			// (the carve happens in the chunk SDF, not in GetHeightCm), and lake beds can sit below it. Without
+			// taking hydrology into account the chunk containing the water surface is never "desired", so a
+			// player swimming there fails IsAreaReadyForPawn() forever ("Generating world..." freeze far from spawn).
+			if (WorldSeed != 0)
+			{
+				const float HalfExtent = static_cast<float>(ChunkExtentCm) * 0.5f;
+				// Sample the column centre and the four corners so channels/lakes crossing a column edge are covered.
+				const float SampleX[5] = { CenterX, CenterX - HalfExtent, CenterX + HalfExtent, CenterX - HalfExtent, CenterX + HalfExtent };
+				const float SampleY[5] = { CenterY, CenterY - HalfExtent, CenterY - HalfExtent, CenterY + HalfExtent, CenterY + HalfExtent };
+				for (int32 S = 0; S < 5; ++S)
+				{
+					const FExoHydroSample HS = ExoHydrology::SampleColumn(WorldSeed, SampleX[S], SampleY[S]);
+					if (HS.Type == EExoWaterBody::None)
+					{
+						continue;
+					}
+					ZTop = FMath::Max(ZTop, FMath::FloorToInt((HS.SurfaceZcm + 700.0f) / ChunkExtentCm));
+					ZBottom = FMath::Min(ZBottom, FMath::FloorToInt((HS.BedZcm - 400.0f) / ChunkExtentCm));
+				}
+			}
+
+			// The 3x3x2 chunk neighbourhood that gates the pawn (IsAreaReadyForPawn) must ALWAYS be desired around
+			// the streaming focus, even on cliffs, overhangs or deep lakes where a neighbouring column's natural
+			// height (and therefore its own Z window) differs strongly from the focus column.
+			if (FMath::Abs(CX - Focus.X) <= 1 && FMath::Abs(CY - Focus.Y) <= 1)
+			{
+				ZTop = FMath::Max(ZTop, Focus.Z + 1);
+				ZBottom = FMath::Min(ZBottom, Focus.Z - 2);
+			}
+
 			ZBottom = FMath::Clamp(ZBottom, MinZ, MaxZ);
 			ZTop = FMath::Clamp(ZTop, MinZ, MaxZ);
 			if (ZTop < ZBottom)
@@ -521,8 +627,13 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 				ZTop = ZBottom;
 			}
 
+			// LOD follows the ring around the view centre so pre-warmed leading chunks keep the same
+			// LOD when the pawn crosses into them (no remesh at the boundary).
 			const int32 Chebyshev = FMath::Max(FMath::Abs(dx), FMath::Abs(dy));
 			const int32 LOD = ComputeLODForChunkDistance(Chebyshev);
+			const int32 RelX = CX - Focus.X;
+			const int32 RelY = CY - Focus.Y;
+			const float FocusDistSq = static_cast<float>(RelX * RelX + RelY * RelY);
 
 			for (int32 CZ = ZBottom; CZ <= ZTop; ++CZ)
 			{
@@ -530,7 +641,7 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 				Desired.LOD = LOD;
 				const int32 DZ = CZ - Focus.Z;
 				// Horizontal distance dominates; vertical layers below/above follow closely.
-				Desired.Priority = FMath::Sqrt(DistSq) + 0.35f * FMath::Abs(DZ) + ((CZ < Focus.Z - 1 || CZ > Focus.Z + 1) ? 0.5f : 0.0f);
+				Desired.Priority = FMath::Sqrt(FocusDistSq) + 0.35f * FMath::Abs(DZ) + ((CZ < Focus.Z - 1 || CZ > Focus.Z + 1) ? 0.5f : 0.0f);
 				DesiredChunks.Add(FExoChunkKey::Pack(FIntVector(CX, CY, CZ)), Desired);
 			}
 		}
@@ -538,50 +649,83 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 
 	bDesiredDirty = false;
 	DesiredFocusChunk = Focus;
+	DesiredViewCenterChunk = ViewCenter;
 	RemoveUndesiredChunks();
 }
 
 void UExoChunkSubsystem::RemoveUndesiredChunks()
 {
-	TArray<int64> ToRemove;
+	// Stage 4 (Agent LF) hitch fix: do not destroy/unload all out-of-range chunks in the same frame
+	// as the focus change. Queue them and unload a bounded number per frame in PumpPendingRemovals().
 	for (const auto& Pair : Records)
 	{
 		if (!DesiredChunks.Contains(Pair.Key))
 		{
-			ToRemove.Add(Pair.Key);
+			PendingRemoveKeys.Add(Pair.Key);
 		}
 	}
+	for (auto It = PendingRemoveKeys.CreateIterator(); It; ++It)
+	{
+		if (DesiredChunks.Contains(*It))
+		{
+			It.RemoveCurrent(); // became desired again (e.g. direction change)
+		}
+	}
+}
 
+int32 UExoChunkSubsystem::PumpPendingRemovals(int32 Budget)
+{
+	if (PendingRemoveKeys.Num() == 0 || Budget <= 0)
+	{
+		return 0;
+	}
 	UVegetationSubsystem* Veg = GetWorld() ? GetWorld()->GetSubsystem<UVegetationSubsystem>() : nullptr;
 	UExoWaterSubsystem* Water = GetWorld() ? GetWorld()->GetSubsystem<UExoWaterSubsystem>() : nullptr;
 	const bool bWaterReady = Water && Water->IsWorldInitialized();
-	for (int64 Key : ToRemove)
+	int32 Removed = 0;
+	TArray<int64> Candidates = PendingRemoveKeys.Array();
+	for (int64 Key : Candidates)
 	{
-		if (TSharedPtr<FChunkRecord>* RecordPtr = Records.Find(Key))
+		if (Removed >= Budget)
 		{
-			if ((*RecordPtr).IsValid())
+			break;
+		}
+		if (DesiredChunks.Contains(Key))
+		{
+			PendingRemoveKeys.Remove(Key);
+			continue;
+		}
+		if (Records.Contains(Key))
+		{
+			if (TSharedPtr<FChunkRecord>* RecordPtr = Records.Find(Key))
 			{
-				if ((*RecordPtr)->bVegLoaded && Veg)
+				if ((*RecordPtr).IsValid())
 				{
-					Veg->OnChunkUnloading((*RecordPtr)->Coord);
-				}
-				// Stage 3: water drops its active cells/regions for the unloaded chunk (deltas persist).
-				if (bWaterReady)
-				{
-					Water->OnChunkUnloading((*RecordPtr)->Coord);
+					if ((*RecordPtr)->bVegLoaded && Veg)
+					{
+						Veg->OnChunkUnloading((*RecordPtr)->Coord);
+					}
+					// Stage 3: water drops its active cells/regions for the unloaded chunk (deltas persist).
+					if (bWaterReady)
+					{
+						Water->OnChunkUnloading((*RecordPtr)->Coord);
+					}
 				}
 			}
-		}
-		if (TObjectPtr<AExoChunkActor>* ActorPtr = ChunkActors.Find(Key))
-		{
-			if (AExoChunkActor* Actor = ActorPtr->Get())
+			if (TObjectPtr<AExoChunkActor>* ActorPtr = ChunkActors.Find(Key))
 			{
-				Actor->Destroy();
+				if (AExoChunkActor* Actor = ActorPtr->Get())
+				{
+					Actor->Destroy();
+				}
+				ChunkActors.Remove(Key);
 			}
-			ChunkActors.Remove(Key);
+			Records.Remove(Key);
+			++Removed;
 		}
-		Records.Remove(Key);
+		PendingRemoveKeys.Remove(Key);
 	}
+	return Removed;
 }
 
 TArray<FExoDigOp> UExoChunkSubsystem::CollectOpsForChunk(const FIntVector& Coord) const
@@ -729,9 +873,6 @@ void UExoChunkSubsystem::PollJobs()
 		return;
 	}
 
-	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
-	const bool bCollideLOD1 = Settings && Settings->bCollideWithLOD1;
-
 	for (int32 i = Jobs.Num() - 1; i >= 0; --i)
 	{
 		TSharedPtr<FExoBuildJobHandle>& Handle = Jobs[i];
@@ -743,56 +884,133 @@ void UExoChunkSubsystem::PollJobs()
 		FExoChunkJobResult Result = Handle->TakeResult();
 		const int64 Key = FExoChunkKey::Pack(Result.Coord);
 		const int32 ExpectedOps = ActiveJobOpCount.Contains(Key) ? ActiveJobOpCount[Key] : -1;
-		ActiveJobKeys.Remove(Key);
-		ActiveJobOpCount.Remove(Key);
 		Jobs.RemoveAtSwap(i);
 
 		if (!Result.bSuccess || !bWorldInitialized)
 		{
+			ActiveJobKeys.Remove(Key);
+			ActiveJobOpCount.Remove(Key);
 			continue;
 		}
 
-		const FDesiredChunk* Desired = DesiredChunks.Find(Key);
-		if (!Desired || Desired->LOD != Result.LOD)
+		// Stage 4 (Agent LF) hitch fix: do not apply finished chunks inside PollJobs. Queue the result
+		// and let PumpPendingApplies() apply at most 1 heavy chunk per frame while the player moves
+		// (MaxChunkApplyPerTick when idle). ActiveJobKeys stays set until the result is applied or
+		// discarded, so ScheduleJobs never launches a duplicate job for a queued chunk.
+		FPendingApply Pending;
+		Pending.Result = MoveTemp(Result);
+		Pending.ExpectedOps = ExpectedOps;
+		Pending.bGeneration = Pending.Result.bGeneration;
+		PendingApplies.Add(MoveTemp(Pending));
+	}
+}
+
+bool UExoChunkSubsystem::IsPendingApplyValid(const FPendingApply& Pending, bool& bOutGeneration) const
+{
+	const FExoChunkJobResult& Result = Pending.Result;
+	bOutGeneration = Pending.bGeneration;
+	const int64 Key = FExoChunkKey::Pack(Result.Coord);
+	const FDesiredChunk* Desired = DesiredChunks.Find(Key);
+	if (!Desired || Desired->LOD != Result.LOD)
+	{
+		return false;
+	}
+	if (Pending.bGeneration)
+	{
+		// A record may have been primed synchronously while the job was in flight, or new edits
+		// may have arrived after the job captured its op list. Both make the result stale.
+		if (Records.Contains(Key))
 		{
+			return false;
+		}
+		const int32 CurrentOps = CollectOpsForChunk(Result.Coord).Num();
+		if (Pending.ExpectedOps >= 0 && CurrentOps != Pending.ExpectedOps)
+		{
+			return false;
+		}
+		return true;
+	}
+	const TSharedPtr<FChunkRecord>* Found = Records.Find(Key);
+	if (!Found || !Found->IsValid() || (*Found)->Serial != Result.Serial)
+	{
+		return false;
+	}
+	return true;
+}
+
+void UExoChunkSubsystem::ReleasePendingJobKey(int64 Key)
+{
+	ActiveJobKeys.Remove(Key);
+	ActiveJobOpCount.Remove(Key);
+}
+
+int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget)
+{
+	if (PendingApplies.Num() == 0 || Budget <= 0)
+	{
+		return 0;
+	}
+	int32 Applied = 0;
+	// Reject stale results first and release their job keys.
+	for (int32 Index = PendingApplies.Num() - 1; Index >= 0; --Index)
+	{
+		bool bGeneration = false;
+		if (!IsPendingApplyValid(PendingApplies[Index], bGeneration))
+		{
+			ReleasePendingJobKey(FExoChunkKey::Pack(PendingApplies[Index].Result.Coord));
+			PendingApplies.RemoveAtSwap(Index, EAllowShrinking::No);
+		}
+	}
+	while (Applied < Budget && PendingApplies.Num() > 0)
+	{
+		// Pick the most important valid result: nearest to the actual focus chunk (collision remeshes
+		// and the pawn's own column naturally come first).
+		int32 BestIndex = 0;
+		float BestPriority = FLT_MAX;
+		for (int32 Index = 0; Index < PendingApplies.Num(); ++Index)
+		{
+			const int64 Key = FExoChunkKey::Pack(PendingApplies[Index].Result.Coord);
+			float Priority = 1000.0f;
+			if (const FDesiredChunk* Desired = DesiredChunks.Find(Key))
+			{
+				Priority = Desired->Priority;
+			}
+			if (PendingApplies[Index].bGeneration)
+			{
+				Priority += 0.01f; // existing chunks (remesh/collision) slightly ahead of new chunks
+			}
+			if (Priority < BestPriority)
+			{
+				BestPriority = Priority;
+				BestIndex = Index;
+			}
+		}
+		FPendingApply Pending = MoveTemp(PendingApplies[BestIndex]);
+		PendingApplies.RemoveAtSwap(BestIndex, EAllowShrinking::No);
+		const int64 Key = FExoChunkKey::Pack(Pending.Result.Coord);
+		bool bGeneration = false;
+		if (!IsPendingApplyValid(Pending, bGeneration))
+		{
+			ReleasePendingJobKey(Key);
 			continue;
 		}
-
-		if (Result.bGeneration)
+		if (Pending.bGeneration)
 		{
-			// A record may have been primed synchronously while the job was in flight, or new edits
-			// may have arrived after the job captured its op list. Both make the result stale.
-			if (Records.Contains(Key))
-			{
-				continue;
-			}
-			const int32 CurrentOps = CollectOpsForChunk(Result.Coord).Num();
-			if (ExpectedOps >= 0 && CurrentOps != ExpectedOps)
-			{
-				continue;
-			}
-
 			TSharedPtr<FChunkRecord> Record = MakeShared<FChunkRecord>();
-			Record->Coord = Result.Coord;
-			Record->LOD = Result.LOD;
-			Record->Serial = Result.Serial;
-			Record->Data = Result.Data;
-			Record->VegData = Result.VegData;
+			Record->Coord = Pending.Result.Coord;
+			Record->LOD = Pending.Result.LOD;
+			Record->Serial = Pending.Result.Serial;
+			Record->Data = Pending.Result.Data;
+			Record->VegData = Pending.Result.VegData;
 			Record->bVegLoaded = false;
 			Record->bReady = false;
 			Records.Add(Key, Record);
-			ApplyJobResult(Result);
 		}
-		else
-		{
-			TSharedPtr<FChunkRecord>* Found = Records.Find(Key);
-			if (!Found || !Found->IsValid() || (*Found)->Serial != Result.Serial)
-			{
-				continue;
-			}
-			ApplyJobResult(Result);
-		}
+		ApplyJobResult(Pending.Result);
+		ReleasePendingJobKey(Key);
+		++Applied;
 	}
+	return Applied;
 }
 
 void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
@@ -1052,7 +1270,8 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 	StreamRefreshTimer -= DeltaTime;
 	if (bDesiredDirty || StreamRefreshTimer <= 0.0f)
 	{
-		if (bDesiredDirty || StreamFocusChunk != DesiredFocusChunk)
+		const FIntVector ViewCenterNow = FloorDivChunk(StreamFocusCm + LeadOffsetCm, ChunkExtentCm);
+		if (bDesiredDirty || StreamFocusChunk != DesiredFocusChunk || ViewCenterNow != DesiredViewCenterChunk)
 		{
 			RefreshDesiredChunks();
 		}
@@ -1060,6 +1279,18 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 	}
 
 	PollJobs();
+
+	// Stage 4 (Agent LF) hitch fix: heavy chunk work is budgeted per frame.
+	//  - while the player is moving: at most ONE heavy operation (apply or unload) per frame;
+	//  - when idle: up to MaxChunkApplyPerTick (default 2) per frame.
+	// This spreads chunk mesh uploads / collision cooks / vegetation builds across frames instead of
+	// bursting them in the frame the pawn crosses a chunk boundary.
+	const UExoWorldSettings* StreamSettings = UExoWorldSettings::Get();
+	const int32 IdleBudget = FMath::Clamp(StreamSettings ? StreamSettings->MaxChunkApplyPerTick : 2, 1, 4);
+	const int32 HeavyBudget = IsStreamMoving() ? 1 : IdleBudget;
+	const int32 RemovedNow = PumpPendingRemovals(HeavyBudget);
+	PumpPendingApplies(FMath::Max(0, HeavyBudget - RemovedNow));
+
 	ScheduleJobs();
 
 	// Stage 3: deliver OnChunkReady to the water subsystem for chunks applied before its world was
@@ -1439,7 +1670,12 @@ bool UExoChunkSubsystem::ApplyDigOp(const FExoDigOp& Op)
 	}
 	if (bChanged)
 	{
-		RefreshInstabilityMarkers(Op);
+		// Fill ops only add solid soil (dams/embankments); they never open cavities, so the
+		// overhang/instability markers are only refreshed for subtractive digs and collapses.
+		if (!Op.IsFillProfile())
+		{
+			RefreshInstabilityMarkers(Op);
+		}
 		// Stage 2: the authoritative server re-evaluates root support of trees/shrubs near fresh
 		// cavities. Clients never run this; they receive confirmed vegetation events instead.
 		if (bAuthoritative)
@@ -1510,6 +1746,15 @@ void UExoChunkSubsystem::ApplyRemoteBatch(const TArray<FExoDigOp>& Ops)
 			if (Water->IsWorldInitialized())
 			{
 				Water->OnTerrainEdited(Ops);
+			}
+		}
+		// Stage 3.2: remote ops on clients also re-couple grass to the edited terrain surface
+		// (deterministic, local only: no gameplay/root-support events for vegetation here).
+		if (UVegetationSubsystem* Veg = GetWorld() ? GetWorld()->GetSubsystem<UVegetationSubsystem>() : nullptr)
+		{
+			if (Veg->IsWorldInitialized())
+			{
+				Veg->OnTerrainEdited(Ops);
 			}
 		}
 	}

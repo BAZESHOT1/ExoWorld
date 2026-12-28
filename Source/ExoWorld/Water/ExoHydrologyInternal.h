@@ -113,4 +113,30 @@ namespace ExoHydrology
 	 * flowing surfaces stay below the local terrain, beds stay below surfaces, lake bodies are flat.
 	 */
 	void DebugValidateTile(uint32 WorldSeed, int32 TileX, int32 TileY, FFlowValidation& Out);
+
+	struct FDebugLakeInfo
+	{
+		FVector2D CenterCm = FVector2D::ZeroVector;
+		float RadiusCm = 0.0f;
+		float SurfaceZcm = 0.0f;      // lake level (flat)
+		float MaxDepthCm = 0.0f;      // deepest core cell of the body (level - terrain)
+		int32 CellCount = 0;
+		uint16 RegionId = 0;
+	};
+
+	/** Grouped lake bodies whose centre lies in BoxCm, with depth / radius statistics from the surrounding tiles. */
+	void DebugCollectLakeInfos(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FDebugLakeInfo>& OutLakes);
+
+	struct FDebugWaterfall
+	{
+		int32 GX = 0, GY = 0;
+		float XCm = 0.0f, YCm = 0.0f;
+		float TopZcm = 0.0f;          // waterfall cell surface
+		float BottomZcm = 0.0f;       // downstream water surface
+		float DropCm = 0.0f;
+		uint16 RegionId = 0;
+	};
+
+	/** All Waterfall-typed core cells of the tiles in [TX0..TX1] x [TY0..TY1] (deterministic tile-order scan). */
+	void DebugCollectWaterfalls(uint32 WorldSeed, int32 TX0, int32 TX1, int32 TY0, int32 TY1, TArray<FDebugWaterfall>& OutWaterfalls);
 }

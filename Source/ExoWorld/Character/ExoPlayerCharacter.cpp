@@ -6,6 +6,7 @@
 #include "Geology/ExoMaterialRegistry.h"
 #include "Mining/ExoMiningTools.h"
 #include "Networking/ExoVegEvents.h"
+#include "Trees/ExoTreeSubsystem.h"
 #include "Vegetation/ExoVegetationEffects.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Water/ExoWaterPhysics.h"
@@ -1514,29 +1515,39 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 void AExoPlayerCharacter::UpdateAxe(float DeltaSeconds)
 {
 	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
+	UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this);
 	AExoPlayerController* PC = GetExoController();
-	const bool bCanAct = IsLocallyControlled() && PC && !PC->IsMenuOpen() && !bMovementFrozen && Veg && Veg->IsWorldInitialized();
+	const bool bVegReady = Veg && Veg->IsWorldInitialized();
+	const bool bTreesReady = Trees && Trees->IsWorldInitialized();
+	const bool bCanAct = IsLocallyControlled() && PC && !PC->IsMenuOpen() && !bMovementFrozen && (bVegReady || bTreesReady);
 
 	if (!bCanAct)
 	{
 		if (bAxeHeld || bAxeSwinging || AxeTarget.bHit)
 		{
-			// Menu opened, world waiting/frozen or vegetation not initialised: drop the swing silently.
+			// Menu opened, world waiting/frozen or the vegetation/tree subsystems are not initialised: drop the swing silently.
 			ResetAxeState();
 		}
 		return;
 	}
 
 	// 1) Refresh the aim target every frame so the HUD crosshair reacts before LMB is pressed.
+	//    Black Alder trees come from the new tree subsystem; shrubs still come from the old
+	//    vegetation subsystem (old tree hits are ignored so the legacy tree layer can never be chopped).
 	FExoAxeTarget Aim;
-	if (Veg->TraceAxeTarget(GetCameraLocation(), GetCameraForward(), AxeReachCm, Aim) && Aim.bHit)
+	const bool bTreeHit = bTreesReady && Trees->TraceAxeTarget(GetCameraLocation(), GetCameraForward(), AxeReachCm, Aim) && Aim.bHit;
+	if (!bTreeHit)
 	{
-		AxeTarget = Aim;
+		Aim = FExoAxeTarget();
+		if (bVegReady && Veg->TraceAxeTarget(GetCameraLocation(), GetCameraForward(), AxeReachCm, Aim))
+		{
+			if (!Aim.bHit || Aim.Kind != EVegetationKind::Shrub)
+			{
+				Aim = FExoAxeTarget();
+			}
+		}
 	}
-	else
-	{
-		AxeTarget = FExoAxeTarget();
-	}
+	AxeTarget = Aim;
 
 	// 2) Advance an active swing; the hit request fires exactly once at AxeHitTime.
 	if (bAxeSwinging)
@@ -1583,7 +1594,10 @@ void AExoPlayerCharacter::PerformAxeHit()
 {
 	AExoPlayerController* PC = GetExoController();
 	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
-	if (!PC || !Veg || !Veg->IsWorldInitialized())
+	UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this);
+	const bool bVegReady = Veg && Veg->IsWorldInitialized();
+	const bool bTreesReady = Trees && Trees->IsWorldInitialized();
+	if (!PC || (!bVegReady && !bTreesReady))
 	{
 		return;
 	}
@@ -1592,9 +1606,14 @@ void AExoPlayerCharacter::PerformAxeHit()
 	const FVector Origin = GetCameraLocation();
 	const FVector Forward = GetCameraForward().GetSafeNormal();
 	FExoAxeTarget Target;
-	if (!Veg->TraceAxeTarget(Origin, Forward, AxeReachCm, Target) || !Target.bHit)
+	const bool bTreeHit = bTreesReady && Trees->TraceAxeTarget(Origin, Forward, AxeReachCm, Target) && Target.bHit;
+	if (!bTreeHit)
 	{
-		return; // whiff: the swing animation still plays
+		Target = FExoAxeTarget();
+		if (!bVegReady || !Veg->TraceAxeTarget(Origin, Forward, AxeReachCm, Target) || !Target.bHit || Target.Kind != EVegetationKind::Shrub)
+		{
+			return; // whiff: the swing animation still plays
+		}
 	}
 	// Keep the HUD in sync immediately (the per-frame trace refreshes it again next frame).
 	AxeTarget = Target;

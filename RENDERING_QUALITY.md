@@ -9,7 +9,25 @@ Result at the integrator's reference view (seed 12346, slot reset, spawn Pos −
 identical camera pose and HISM counts as `qa25c_spawn.png`): **48 FPS → 65 FPS**, native 1280×720 (100 %), no
 VSM overflow warning, image visibly sharper and with deeper shadows.
 
-Files changed by this workstream:
+> **STAGE 3.1 ADDENDUM (performance pass — see [STAGE_3_1_PERFORMANCE.md](STAGE_3_1_PERFORMANCE.md)).**
+> The rendering *look* defined in §2.3 (post-process grade, sharpen 0.80, sun/sky/fog, 100 % screen percentage,
+> no grain / fringe / motion blur) is unchanged. What changed in Stage 3.1 is **how the renderer is configured per
+> quality preset** and what the default is:
+> * Default quality is now **Medium** (`UExoWorldSettings::Quality = Medium`; `?Quality=Low|Medium|High|Ultra`,
+>   `-Quality=`, console `ExoQuality` / `Exo.Quality 0..3`). `UExoQualitySubsystem`
+>   (`Source/ExoWorld/Rendering/ExoQualitySubsystem.h/.cpp`) owns the Low/Medium/High/Ultra cvar tables, water quality
+>   and a frame-time logger (`Exo.PerfLog 1` / `-ExoPerfLog` → `ExoPerf:` log lines + `Saved/Profiling/ExoPerf.csv`).
+> * `[SystemSettings]` in `Config/DefaultEngine.ini` is now the **Medium baseline** (the engine boots straight into
+>   Medium); **High** reproduces the Stage 2.5/3 values of §2.2 (TSR, Lumen Screen Probe Gather GI + reflections,
+>   VSM LOD bias 0, 16 px volumetric fog, water High) — the tables in §2.2 below are the High preset reference.
+> * Medium (100 FPS @ 1080p on RTX 2070 SUPER): **TAA** instead of TSR (−2.4 ms), **Lumen GI via Irradiance Field
+>   Gather** (`r.Lumen.FinalGatherMethod 0`, −1.5 ms, GI kept on so shade is not flat), Lumen reflections off,
+>   VSM LOD bias 2.0 (−1.0 ms), no volumetric fog, Nanite MaxPixelsPerEdge 3.0, `r.ViewDistanceScale 0.6`, water
+>   quality 1, far-grass components (`MI_Grass_*_far`, no WPO, 1 sample) and grass excluded from Lumen cards.
+> * TSR-crispness notes of §4 (history 100 %, sharpen sweep) still apply to High/Ultra; at Medium the TAA resolve is
+>   0.57 ms vs 2.76 ms for TSR at 1080p and SHARPEN 0.80 keeps the image crisp.
+
+Files changed by this workstream (Stage 2.5; Stage 3.1 files are listed in STAGE_3_1_PERFORMANCE.md §4):
 
 | File | What changed |
 |---|---|

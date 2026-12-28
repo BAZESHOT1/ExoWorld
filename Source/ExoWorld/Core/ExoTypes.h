@@ -63,13 +63,20 @@ enum class EExoOreForm : uint8
 	CrystalGeode
 };
 
-/** Mining tool / carve profile. */
+/**
+ * Mining tool / terrain op profile. Values are persisted in saves (uint8 Profile byte) and
+ * replicated; never reorder existing entries. Profiles 0..2 are subtractive mining tools reserved
+ * for client requests; 4..5 are additive soil fill shapes, host-authoritative only (never accepted
+ * from remote mining requests). Value 3 is intentionally left unused.
+ */
 UENUM(BlueprintType)
 enum class EExoDigProfile : uint8
 {
 	Sphere = 0,
 	Capsule = 1,
-	Directional = 2
+	Directional = 2,
+	FillSphere = 4,
+	FillCapsule = 5
 };
 
 UENUM(BlueprintType)
@@ -136,7 +143,26 @@ struct FExoDigOp
 	UPROPERTY()
 	bool bCollapse = false;
 
-	EExoDigProfile GetProfile() const { return static_cast<EExoDigProfile>(FMath::Min<uint8>(Profile, 2)); }
+	/** Decodes the raw persisted/replicated byte; unknown values fall back to the safe Sphere dig. */
+	EExoDigProfile GetProfile() const
+	{
+		switch (Profile)
+		{
+		case static_cast<uint8>(EExoDigProfile::Sphere): return EExoDigProfile::Sphere;
+		case static_cast<uint8>(EExoDigProfile::Capsule): return EExoDigProfile::Capsule;
+		case static_cast<uint8>(EExoDigProfile::Directional): return EExoDigProfile::Directional;
+		case static_cast<uint8>(EExoDigProfile::FillSphere): return EExoDigProfile::FillSphere;
+		case static_cast<uint8>(EExoDigProfile::FillCapsule): return EExoDigProfile::FillCapsule;
+		default: return EExoDigProfile::Sphere;
+		}
+	}
+
+	/** True for additive fill profiles (FillSphere / FillCapsule). */
+	bool IsFillProfile() const
+	{
+		const EExoDigProfile P = GetProfile();
+		return P == EExoDigProfile::FillSphere || P == EExoDigProfile::FillCapsule;
+	}
 };
 
 /** Stable 63-bit chunk key from signed chunk coordinates. */

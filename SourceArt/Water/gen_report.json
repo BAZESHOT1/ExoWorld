@@ -6,11 +6,11 @@
       1024,
       3
     ],
-    "seam_vs_inner_x": 1.115,
-    "seam_vs_inner_y": 1.209,
-    "min": 0.2608675106427192,
-    "max": 0.9999999801844518,
-    "mean": 0.6622
+    "seam_vs_inner_x": 1.244,
+    "seam_vs_inner_y": 1.283,
+    "min": 0.264444088593988,
+    "max": 0.9999999993437256,
+    "mean": 0.6629
   },
   "T_WaterNormal_B": {
     "name": "T_WaterNormal_B",
@@ -19,11 +19,11 @@
       512,
       3
     ],
-    "seam_vs_inner_x": 0.949,
-    "seam_vs_inner_y": 0.787,
-    "min": 0.12623522257279596,
-    "max": 0.9999999766349913,
-    "mean": 0.6617
+    "seam_vs_inner_x": 0.95,
+    "seam_vs_inner_y": 0.91,
+    "min": 0.13096615142506746,
+    "max": 0.9999999738930472,
+    "mean": 0.661
   },
   "T_WaterFoam": {
     "name": "T_WaterFoam",
@@ -32,11 +32,11 @@
       1024,
       4
     ],
-    "seam_vs_inner_x": 0.992,
-    "seam_vs_inner_y": 1.143,
+    "seam_vs_inner_x": 1.635,
+    "seam_vs_inner_y": 0.977,
     "min": 0.0,
     "max": 1.0,
-    "mean": 0.3175
+    "mean": 0.3094
   },
   "T_WaterDetail": {
     "name": "T_WaterDetail",
@@ -51,6 +51,6 @@
     "max": 0.9999961853027344,
     "mean": 0.3625
   },
-  "seconds": 4.52,
+  "seconds": 8.09,
   "seed": 20261228
 }

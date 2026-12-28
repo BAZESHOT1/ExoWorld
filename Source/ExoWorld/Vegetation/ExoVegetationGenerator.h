@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Math/Box2D.h"
 #include "Vegetation/ExoVegetationTypes.h"
 #include "WorldGen/ExoWorldGenerator.h"
 
@@ -42,4 +43,21 @@ public:
 
 	/** Coarse ecological biome label from generator masks and two world-space noise fields. */
 	static EVegetationBiome ClassifyBiome(const FExoSurfaceSample& Surface, float ForestNoise, float EdgeNoise);
+
+	/**
+	 * Stage 3.2 terrain-edit refresh: regenerates grass only for the 50 cm cells whose jittered
+	 * anchor lies inside WorldXYBox (world cm) using the CURRENT (post-edit) chunk layer terrain
+	 * `Terrain` (the chunk that owns Coord; its SDF/material include the applied ops) and a small
+	 * climate cache around the box. Produces the identical plants (IDs, positions, SurfaceNormal,
+	 * species, look) as GenerateChunk() would on the same terrain for those cells, so unaffected
+	 * cells keep their IDs and edited cells follow the new surface.
+	 */
+	static void GenerateGrassCellsForChunk(const FIntVector& Coord, const FExoChunkData& Terrain, const FExoWorldGenerator& WorldGenerator, const FExoVegetationGenParams& Params, const FBox2D& WorldXYBox, TArray<FExoGrassSpawn>& Out);
+
+	/**
+	 * Jittered world anchor (cm) of the 50 cm grass candidate cell (CellX, CellY) for a world seed
+	 * (identical to FExoGrassSpawn::CellX/CellY generation). Edit refreshes use it to decide which
+	 * existing tufts fall inside a regeneration box without any dependence on the embedded base.
+	 */
+	static void GetGrassCellAnchor(uint32 Seed, int32 CellX, int32 CellY, double& OutX, double& OutY);
 };

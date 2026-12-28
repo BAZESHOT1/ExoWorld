@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "Core/ExoTypes.h"
 #include "ExoGameMode.generated.h"
 
 class AExoWorldManager;
@@ -51,6 +52,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|World")
 	bool ShouldResetSave() const { return bResetSave; }
 
+	/** Resolved quality preset (URL ?Quality=Low|Medium|High|Ultra, command line -Quality=, else UExoWorldSettings::Quality). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|World")
+	EExoQualityPreset GetConfiguredQuality() const { return ConfiguredQuality; }
+
+	/** True when the main menu is skipped (?SkipMenu=1 / -ExoSkipMenu) or the session is a client/dedicated server. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|World")
+	bool ShouldSkipMainMenu() const;
+
 private:
 	/** Parses URL options, command line and UExoWorldSettings into ConfiguredSeed / ConfiguredSaveSlot / bResetSave. */
 	void ResolveConfiguration(const FString& Options);
@@ -65,4 +74,9 @@ private:
 	FString ConfiguredSaveSlot = TEXT("Stage1");
 	bool bResetSave = false;
 	bool bWorldBootstrapped = false;
+	/** Stage 3.1: resolved quality preset; applied to the settings CDO before the world boots. */
+	EExoQualityPreset ConfiguredQuality = EExoQualityPreset::Medium;
+	bool bQualityFromOption = false;
+	/** Stage 4: true when launched with ?SkipMenu=1 / -ExoSkipMenu (QA, tests, quick resume). */
+	bool bSkipMenuOption = false;
 };

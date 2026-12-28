@@ -232,19 +232,19 @@
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0",
           "ground_offset_cm": 0.0,
-          "scale": 1.096
+          "scale": 1.066
         },
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1",
           "ground_offset_cm": 0.0,
-          "scale": 1.0
+          "scale": 0.999
         }
       ],
       "low": [
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod",
           "ground_offset_cm": 0.0,
-          "scale": 1.089
+          "scale": 1.066
         }
       ]
     },
@@ -253,7 +253,7 @@
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0",
           "ground_offset_cm": 0.0,
-          "scale": 1.334
+          "scale": 1.29
         },
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1",
@@ -265,7 +265,7 @@
         {
           "mesh": "/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod",
           "ground_offset_cm": 0.0,
-          "scale": 1.331
+          "scale": 1.29
         }
       ]
     }

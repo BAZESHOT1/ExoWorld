@@ -33,6 +33,7 @@
         "blend": "<BlendMode.BLEND_OPAQUE: 0>",
         "shading": "<MaterialShadingModel.MSM_DEFAULT_LIT: 1>",
         "used_with_nanite": true,
+        "used_with_static_mesh": true,
         "always_evaluate_world_position_offset": true,
         "max_world_position_offset_displacement": 12.0,
         "scalars": [
@@ -69,7 +70,7 @@
           "WindStrength",
           "WindTime"
         ],
-        "wpo_node": "MaterialExpressionCustom:MaterialExpressionCustom_11",
+        "wpo_node": "MaterialExpressionCustom:MaterialExpressionCustom_13",
         "compile_errors": [],
         "stats": {
           "vertex": 212,
@@ -80,14 +81,15 @@
         }
       },
       "M_ExoTreeFoliage": {
-        "expressions": 42,
+        "expressions": 44,
         "two_sided": true,
         "blend": "<BlendMode.BLEND_MASKED: 1>",
         "shading": "<MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE: 6>",
         "used_with_nanite": true,
+        "used_with_static_mesh": true,
         "always_evaluate_world_position_offset": true,
         "max_world_position_offset_displacement": 45.0,
-        "subsurface_node": "MaterialExpressionCustom:MaterialExpressionCustom_6",
+        "subsurface_node": "MaterialExpressionCustom:MaterialExpressionCustom_7",
         "scalars": [
           "AOAlbedoStrength",
           "AOStrength",
@@ -110,7 +112,8 @@
         ],
         "vectors": [
           "BaseColorTint",
-          "SubsurfaceTint"
+          "SubsurfaceTint",
+          "UVScale"
         ],
         "textures": [
           "ARMTex",
@@ -123,11 +126,11 @@
           "WindStrength",
           "WindTime"
         ],
-        "wpo_node": "MaterialExpressionCustom:MaterialExpressionCustom_11",
+        "wpo_node": "MaterialExpressionCustom:MaterialExpressionCustom_15",
         "compile_errors": [],
         "stats": {
           "vertex": 230,
-          "pixel": 284,
+          "pixel": 286,
           "samplers": 4,
           "pixel_samples": 3,
           "vertex_samples": 3
@@ -139,6 +142,7 @@
         "blend": "<BlendMode.BLEND_MASKED: 1>",
         "shading": "<MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE: 6>",
         "used_with_nanite": false,
+        "used_with_static_mesh": true,
         "always_evaluate_world_position_offset": true,
         "max_world_position_offset_displacement": 65.0,
         "subsurface_node": "MaterialExpressionCustom:MaterialExpressionCustom_7",
@@ -191,6 +195,37 @@
           "pixel": 306,
           "samplers": 4,
           "pixel_samples": 3,
+          "vertex_samples": 3
+        }
+      },
+      "M_ExoGrassFar": {
+        "expressions": 10,
+        "two_sided": true,
+        "blend": "<BlendMode.BLEND_MASKED: 1>",
+        "shading": "<MaterialShadingModel.MSM_DEFAULT_LIT: 1>",
+        "used_with_nanite": false,
+        "used_with_static_mesh": true,
+        "always_evaluate_world_position_offset": false,
+        "max_world_position_offset_displacement": 0.0,
+        "scalars": [
+          "AOAlbedoStrength",
+          "Desaturation",
+          "OpacityMaskStrength"
+        ],
+        "vectors": [
+          "BaseColorTint"
+        ],
+        "textures": [
+          "BaseColorTex"
+        ],
+        "mpc_parameters": [],
+        "wpo_node": null,
+        "compile_errors": [],
+        "stats": {
+          "vertex": 158,
+          "pixel": 210,
+          "samplers": 2,
+          "pixel_samples": 1,
           "vertex_samples": 3
         }
       }
@@ -678,9 +713,136 @@
           "WindFadeEndCm": 3400.0,
           "SwayFrequencyScale": 1.0
         }
+      },
+      "MI_Grass_meadow_far": {
+        "parent": "M_ExoGrassFar",
+        "textures": {
+          "BaseColorTex": "PH/grass_bermuda_01/T_grass_bermuda_01_D"
+        },
+        "scalars": {
+          "OpacityMaskStrength": 0.0
+        }
+      },
+      "MI_Grass_tall_far": {
+        "parent": "M_ExoGrassFar",
+        "textures": {
+          "BaseColorTex": "PH/grass_medium_02/T_grass_medium_02_D"
+        },
+        "scalars": {
+          "OpacityMaskStrength": 0.0
+        }
+      },
+      "MI_Grass_dry_far": {
+        "parent": "M_ExoGrassFar",
+        "textures": {
+          "BaseColorTex": "PH/grass_medium_02/T_grass_medium_02_dry_D"
+        },
+        "scalars": {
+          "OpacityMaskStrength": 0.0
+        }
+      },
+      "MI_Bark_hemlock": {
+        "parent": "M_ExoTreeBark",
+        "textures": {
+          "BaseColorTex": "Frostscape/T_FS_HemlockBark_D",
+          "NormalTex": "Frostscape/T_FS_HemlockBark_N",
+          "ARMTex": "Frostscape/T_FS_HemlockBark_ARM",
+          "HeightTex": "Frostscape/T_FS_HemlockBark_H"
+        },
+        "scalars": {
+          "SwayAmplitudeCm": 4.0,
+          "HeightCm": 2100.0,
+          "BarkTextureScale": 1.0,
+          "BarkNormalStrength": 1.15,
+          "BarkDetailScale": 0.8,
+          "BarkRelief": 0.45,
+          "WindFadeStartCm": 4000.0,
+          "WindFadeEndCm": 10000.0,
+          "SwayFrequencyScale": 1.0
+        }
+      },
+      "MI_Bark_bush": {
+        "parent": "M_ExoTreeBark",
+        "textures": {
+          "BaseColorTex": "Frostscape/T_FS_HemlockBark_D",
+          "NormalTex": "Frostscape/T_FS_HemlockBark_N",
+          "ARMTex": "Frostscape/T_FS_HemlockBark_ARM",
+          "HeightTex": "Frostscape/T_FS_HemlockBark_H"
+        },
+        "scalars": {
+          "SwayAmplitudeCm": 1.5,
+          "HeightCm": 190.0,
+          "BarkTextureScale": 1.0,
+          "BarkNormalStrength": 1.15,
+          "BarkDetailScale": 0.8,
+          "BarkRelief": 0.35,
+          "WindFadeStartCm": 2500.0,
+          "WindFadeEndCm": 8500.0,
+          "SwayFrequencyScale": 1.0
+        }
+      },
+      "MI_Foliage_hemlock": {
+        "parent": "M_ExoTreeFoliage",
+        "textures": {
+          "BaseColorTex": "Frostscape/T_FS_HemlockLeaves_D",
+          "NormalTex": "Frostscape/T_FS_HemlockLeaves_N",
+          "ARMTex": "Frostscape/T_FS_HemlockLeaves_ARM"
+        },
+        "scalars": {
+          "SwayAmplitudeCm": 15.0,
+          "HeightCm": 2100.0,
+          "FlutterAmplitudeCm": 1.8,
+          "FlutterFrequency": 2.8,
+          "OpacityMaskStrength": 1.0,
+          "SubsurfaceStrength": 0.55,
+          "InstanceVariation": 0.2,
+          "WindFadeStartCm": 4000.0,
+          "WindFadeEndCm": 10000.0,
+          "SwayFrequencyScale": 1.0
+        }
+      },
+      "MI_Foliage_fern": {
+        "parent": "M_ExoTreeFoliage",
+        "textures": {
+          "BaseColorTex": "Frostscape/T_FS_VegAtlas_D",
+          "NormalTex": "Frostscape/T_FS_VegAtlas_N",
+          "ARMTex": "Frostscape/T_FS_VegAtlas_ARM"
+        },
+        "scalars": {
+          "SwayAmplitudeCm": 8.0,
+          "HeightCm": 55.0,
+          "FlutterAmplitudeCm": 1.4,
+          "FlutterFrequency": 3.2,
+          "OpacityMaskStrength": 1.0,
+          "SubsurfaceStrength": 0.65,
+          "InstanceVariation": 0.2,
+          "WindFadeStartCm": 2500.0,
+          "WindFadeEndCm": 8500.0,
+          "SwayFrequencyScale": 1.0
+        }
+      },
+      "MI_Foliage_bush": {
+        "parent": "M_ExoTreeFoliage",
+        "textures": {
+          "BaseColorTex": "Frostscape/T_FS_VegAtlas_D",
+          "NormalTex": "Frostscape/T_FS_VegAtlas_N",
+          "ARMTex": "Frostscape/T_FS_VegAtlas_ARM"
+        },
+        "scalars": {
+          "SwayAmplitudeCm": 10.0,
+          "HeightCm": 185.0,
+          "FlutterAmplitudeCm": 1.5,
+          "FlutterFrequency": 3.0,
+          "OpacityMaskStrength": 1.0,
+          "SubsurfaceStrength": 0.65,
+          "InstanceVariation": 0.2,
+          "WindFadeStartCm": 2500.0,
+          "WindFadeEndCm": 8500.0,
+          "SwayFrequencyScale": 1.0
+        }
       }
     },
-    "texture_asset_count": 55,
+    "texture_asset_count": 65,
     "mesh_asset_count": 40,
     "imported_meshes": {
       "SM_Tree_spruce_0": {
@@ -1300,14 +1462,14 @@
           }
         ],
         "size_cm": [
-          44.6,
-          45.5,
+          36.9,
+          34.7,
           42.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 119
+        "triangles": 45
       },
       "SM_Grass_grass_meadow_1": {
         "slots": [
@@ -1317,14 +1479,14 @@
           }
         ],
         "size_cm": [
-          46.5,
-          33.4,
+          39.4,
+          49.0,
           48.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 146
+        "triangles": 60
       },
       "SM_Grass_grass_meadow_lod": {
         "slots": [
@@ -1334,14 +1496,14 @@
           }
         ],
         "size_cm": [
-          24.7,
-          30.1,
+          39.2,
+          37.4,
           42.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 30
+        "triangles": 9
       },
       "SM_Grass_grass_tall_0": {
         "slots": [
@@ -1351,14 +1513,14 @@
           }
         ],
         "size_cm": [
-          63.7,
-          42.8,
-          94.6
+          55.0,
+          51.6,
+          95.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 139
+        "triangles": 45
       },
       "SM_Grass_grass_tall_1": {
         "slots": [
@@ -1368,14 +1530,14 @@
           }
         ],
         "size_cm": [
-          71.3,
-          56.0,
-          103.7
+          68.0,
+          50.2,
+          101.4
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 173
+        "triangles": 69
       },
       "SM_Grass_grass_tall_lod": {
         "slots": [
@@ -1385,14 +1547,14 @@
           }
         ],
         "size_cm": [
-          47.2,
-          52.9,
-          95.2
+          48.2,
+          36.0,
+          95.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 34
+        "triangles": 11
       },
       "SM_Grass_grass_dry_0": {
         "slots": [
@@ -1402,14 +1564,14 @@
           }
         ],
         "size_cm": [
-          31.9,
-          30.7,
-          51.5
+          33.5,
+          28.3,
+          52.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 86
+        "triangles": 40
       },
       "SM_Grass_grass_dry_1": {
         "slots": [
@@ -1419,14 +1581,14 @@
           }
         ],
         "size_cm": [
-          37.2,
-          43.1,
-          68.7
+          35.6,
+          45.0,
+          67.1
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 115
+        "triangles": 59
       },
       "SM_Grass_grass_dry_lod": {
         "slots": [
@@ -1436,14 +1598,14 @@
           }
         ],
         "size_cm": [
-          32.5,
-          23.3,
-          51.6
+          28.8,
+          34.2,
+          52.0
         ],
         "offset": 0.0,
         "nanite": false,
         "nanite_info": {},
-        "triangles": 39
+        "triangles": 11
       }
     },
     "frostscape_bounds_notes": [
@@ -2246,8 +2408,8 @@
       "grass.grass_meadow:30:/Game/Meshes/Vegetation/SM_Grass_grass_meadow_0.SM_Grass_grass_meadow_0": {
         "source": "imported",
         "size_cm": [
-          44.6,
-          45.5,
+          36.9,
+          34.7,
           42.0
         ],
         "scale": 1.143,
@@ -2266,8 +2428,8 @@
       "grass.grass_meadow:31:/Game/Meshes/Vegetation/SM_Grass_grass_meadow_1.SM_Grass_grass_meadow_1": {
         "source": "imported",
         "size_cm": [
-          46.5,
-          33.4,
+          39.4,
+          49.0,
           48.0
         ],
         "scale": 1.0,
@@ -2286,13 +2448,13 @@
       "grass.grass_meadow:32:/Game/Meshes/Vegetation/SM_Grass_grass_meadow_lod.SM_Grass_grass_meadow_lod": {
         "source": "imported",
         "size_cm": [
-          24.7,
-          30.1,
+          39.2,
+          37.4,
           42.0
         ],
         "scale": 1.143,
         "offset": 0.0,
-        "measured_min_z_cm": -0.0,
+        "measured_min_z_cm": -0.03,
         "nanite": false,
         "slots": [
           {
@@ -2306,13 +2468,13 @@
       "grass.grass_tall:33:/Game/Meshes/Vegetation/SM_Grass_grass_tall_0.SM_Grass_grass_tall_0": {
         "source": "imported",
         "size_cm": [
-          63.7,
-          42.8,
-          94.6
+          55.0,
+          51.6,
+          95.0
         ],
-        "scale": 1.096,
+        "scale": 1.066,
         "offset": 0.0,
-        "measured_min_z_cm": -0.01,
+        "measured_min_z_cm": -0.02,
         "nanite": false,
         "slots": [
           {
@@ -2326,13 +2488,13 @@
       "grass.grass_tall:34:/Game/Meshes/Vegetation/SM_Grass_grass_tall_1.SM_Grass_grass_tall_1": {
         "source": "imported",
         "size_cm": [
-          71.3,
-          56.0,
-          103.7
+          68.0,
+          50.2,
+          101.4
         ],
-        "scale": 1.0,
+        "scale": 0.999,
         "offset": 0.0,
-        "measured_min_z_cm": -0.01,
+        "measured_min_z_cm": -0.02,
         "nanite": false,
         "slots": [
           {
@@ -2346,11 +2508,11 @@
       "grass.grass_tall:35:/Game/Meshes/Vegetation/SM_Grass_grass_tall_lod.SM_Grass_grass_tall_lod": {
         "source": "imported",
         "size_cm": [
-          47.2,
-          52.9,
-          95.2
+          48.2,
+          36.0,
+          95.0
         ],
-        "scale": 1.089,
+        "scale": 1.066,
         "offset": 0.0,
         "measured_min_z_cm": -0.02,
         "nanite": false,
@@ -2366,13 +2528,13 @@
       "grass.grass_dry:36:/Game/Meshes/Vegetation/SM_Grass_grass_dry_0.SM_Grass_grass_dry_0": {
         "source": "imported",
         "size_cm": [
-          31.9,
-          30.7,
-          51.5
+          33.5,
+          28.3,
+          52.0
         ],
-        "scale": 1.334,
+        "scale": 1.29,
         "offset": 0.0,
-        "measured_min_z_cm": -0.0,
+        "measured_min_z_cm": -0.01,
         "nanite": false,
         "slots": [
           {
@@ -2386,13 +2548,13 @@
       "grass.grass_dry:37:/Game/Meshes/Vegetation/SM_Grass_grass_dry_1.SM_Grass_grass_dry_1": {
         "source": "imported",
         "size_cm": [
-          37.2,
-          43.1,
-          68.7
+          35.6,
+          45.0,
+          67.1
         ],
         "scale": 1.0,
         "offset": 0.0,
-        "measured_min_z_cm": -0.0,
+        "measured_min_z_cm": -0.01,
         "nanite": false,
         "slots": [
           {
@@ -2406,13 +2568,13 @@
       "grass.grass_dry:38:/Game/Meshes/Vegetation/SM_Grass_grass_dry_lod.SM_Grass_grass_dry_lod": {
         "source": "imported",
         "size_cm": [
-          32.5,
-          23.3,
-          51.6
+          28.8,
+          34.2,
+          52.0
         ],
-        "scale": 1.331,
+        "scale": 1.29,
         "offset": 0.0,
-        "measured_min_z_cm": -0.0,
+        "measured_min_z_cm": -0.01,
         "nanite": false,
         "slots": [
           {

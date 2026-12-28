@@ -35,7 +35,8 @@ Conventions (see TREES.md for the full contract):
     outward-blended vertex normals; conifer whorls with paired needle sprays; low-LOD tree crowns
     rebuilt from 3D volumetric foliage puffs (random SO(3) rotation, 6 cards = 12 tris per puff,
     outer-shell bright + interior dark puffs, 1.8-3.4k tris); natural root flare (roots hug the
-    ground, <= 0.9 m long, 4-5 per tree); light procedural grass clumps (60-190 tris, 15-55 LOD).
+    ground, <= 0.9 m long, 4-5 per tree); light procedural grass clumps (rev 4 / Stage 3.1 perf:
+    40-69 tris + 44-75 verts detailed, 9-11 tris + 15-17 verts low LOD; wider card-like blades).
   * Materials per primitive: trees/shrubs "Bark" + "Foliage"; grass "Foliage";
     axe "Handle" + "AxeHead". Material index == primitive index.
 """
@@ -834,17 +835,23 @@ TREE_SPECIES = {
     "grass_dry": {"kind": "grass", "height_cm": (30, 70), "radius_cm": (20, 35), "variants": 2},
 }
 
-# Asset triangle budgets (triangles, all primitives). Rev 3: lush detailed crowns up to ~26k tris
+# Asset triangle budgets (triangles, all primitives). Rev 3 trees: lush detailed crowns up to ~26k tris
 # (3D rosette leaf clusters + outward-blended normals), low-LOD crowns built from 3D volumetric
-# foliage puffs (1.8-3.4k tris), light procedural grass clumps.
+# foliage puffs (1.8-3.4k tris). Rev 4 grass: much lighter vertex-shader load (detailed 25-90 tris
+# / <= 80 verts, low LOD 6-20 tris / <= 18 verts).
 BUDGETS = {
     "tree_detailed": (8000, 26500),
     "tree_lod": (1800, 3400),
     "shrub_detailed": (900, 6500),
     "shrub_lod": (80, 360),
-    "grass_detailed": (60, 190),
-    "grass_lod": (15, 55),
+    "grass_detailed": (25, 90),
+    "grass_lod": (6, 20),
     "axe": (200, 600),
+}
+# Maximum total vertex count per grass asset (vertex-shader load): detailed <= 80, low LOD <= 18.
+VERT_BUDGETS = {
+    "grass_detailed": 80,
+    "grass_lod": 18,
 }
 
 # Broadleaf crowns: primaries attach between crown_base and leader_t; env() gives the crown outline.
@@ -1955,10 +1962,11 @@ def gen_shrub_lod(key, rng):
 
 
 # =============================================================================================
-# Grass clumps (Stage 2.5): light, lush procedural tufts.
+# Grass clumps (Stage 2.5 rev 4, Stage 3.1 perf): light, lush procedural tufts.
 #   * curved tapered strip / V-folded keel blades with smooth upward normals (single-sided tris,
-#     M_ExoGrass is two-sided), optional broader leaf blades, optional seed stalks with spikelets.
-#   * Detailed 70-180 tris, low LOD 15-55 tris; origin at ground, clump footprint ~40-60 cm wide.
+#     M_ExoGrass is two-sided), optional seed stalks with spikelets. Fewer but wider card-like blades.
+#   * Detailed 40-60 tris / 44-64 verts (tall_1 + dry_1 with 1 seed stalk: 69 / 59 tris, 75 / 65
+#     verts); low LOD 9-11 tris / 15-17 verts; origin at ground, clump footprint ~40-60 cm wide.
 #
 # Vertex colour contract (grass) - matches M_ExoGrass + HLSL_GRASS_WPO in
 # Scripts/vegetation/import_vegetation_assets.py:
@@ -1986,34 +1994,46 @@ GRASS_UV_REGIONS = {
                       mean_srgb=(0.707, 0.593, 0.474), min_luminance=0.42, opaque=True),
 }
 
+# Rev 4 (Stage 3.1 performance): light grass clumps. Per-blade cost:
+#   V-folded 3-segment keel blade = 10 tris / 10 verts; flat 3-segment ribbon = 5 tris / 7 verts;
+#   flat 2-segment ribbon (LOD) = 3 tris / 5 verts; 3-seg seed stalk = 5 tris / 7 verts + 2 spikelets
+#   (2 tris / 4 verts each). Blades are ~1.7-2.2x wider than rev 3 (card-like silhouettes) so fewer
+#   triangles still give a full tuft; the dense ground turf carries the lushness.
+#   folded = (variant0, variant1) V-folded 3-seg blades; flat = flat 3-seg ribbon blades;
+#   stalks = seed stalks (max 1, tall/dry variant 1 only); low_counts = segment count per LOD blade
+#   (each LOD blade is a flat strip: 2-seg = 3 tris/5 verts, 3-seg = 5 tris/7 verts).
 GRASS = {
     "grass_meadow": dict(
-        heights=(0.42, 0.48), blades=(10, 13), broad_blades=(2, 2), stalks=(0, 0),
-        h_frac=(0.52, 1.0), w_base=(0.011, 0.017), w_broad=(0.020, 0.028),
-        bend=(12.0, 38.0), bend_broad=(22.0, 48.0), spread=0.075, fold=0.44,
+        heights=(0.42, 0.48), folded=(4, 5), flat=(1, 2), stalks=(0, 0),
+        h_frac=(0.55, 1.0), w_base=(0.022, 0.034),
+        bend=(16.0, 48.0), spread=0.112, fold=0.44,
         b_range=(0.66, 0.88), b_tip=(0.88, 1.0),
-        low_blades=6, low_stalks=0, low_seg=3, low_bend=(14.0, 38.0), low_w_scale=1.65, low_fold=0.0,
+        low_counts=(2, 2, 2), low_h_frac=(0.62, 1.0), low_bend=(18.0, 46.0), low_w_scale=1.30,
     ),
     "grass_tall": dict(
-        heights=(0.88, 0.98), blades=(10, 12), broad_blades=(1, 1), stalks=(2, 3),
-        h_frac=(0.56, 1.0), w_base=(0.014, 0.022), w_broad=(0.024, 0.032),
-        bend=(8.0, 24.0), bend_broad=(14.0, 30.0), spread=0.085, fold=0.42,
+        heights=(0.95, 0.99), folded=(4, 6), flat=(1, 0), stalks=(0, 1),
+        h_frac=(0.58, 1.0), w_base=(0.026, 0.040),
+        bend=(8.0, 23.0), spread=0.095, fold=0.42,
         b_range=(0.64, 0.86), b_tip=(0.86, 1.0),
-        low_blades=5, low_stalks=1, low_seg=3, low_bend=(8.0, 22.0), low_w_scale=1.45, low_fold=0.0,
+        low_counts=(2, 2, 3), low_h_frac=(0.64, 1.0), low_bend=(8.0, 23.0), low_w_scale=1.20,
     ),
     "grass_dry": dict(
-        heights=(0.50, 0.64), blades=(8, 10), broad_blades=(0, 0), stalks=(2, 3),
-        h_frac=(0.52, 1.0), w_base=(0.0070, 0.0105), w_broad=None,
-        bend=(8.0, 28.0), bend_broad=None, spread=0.070, fold=0.0,
+        heights=(0.52, 0.64), folded=(3, 5), flat=(2, 0), stalks=(0, 1),
+        h_frac=(0.55, 1.0), w_base=(0.016, 0.024),
+        bend=(12.0, 38.0), spread=0.100, fold=0.42,
         b_range=(0.66, 0.88), b_tip=(0.88, 1.0),
-        low_blades=6, low_stalks=1, low_seg=3, low_bend=(10.0, 28.0), low_w_scale=1.75, low_fold=0.0,
+        low_counts=(2, 2, 3), low_h_frac=(0.62, 1.0), low_bend=(14.0, 38.0), low_w_scale=1.30,
     ),
 }
 
 
-def _stratified_phases(n, rng, lo=0.06, hi=0.94):
-    """n values spread across [lo, hi] (then shuffled) -> guaranteed per-blade phase variation."""
-    vals = [lerp(lo, hi, (i + rng.uniform(0.15, 0.85)) / max(1, n)) for i in range(n)]
+def _stratified_phases(n, rng, lo=0.04, hi=0.96):
+    """n values spread across [lo, hi] (then shuffled) -> guaranteed per-blade phase variation,
+    even for the 3-blade low-LOD clumps (span >= ~0.7)."""
+    if n <= 1:
+        return [0.5] * n
+    step = (hi - lo) / (n - 1)
+    vals = [clamp(lo + i * step + rng.uniform(-0.22, 0.22) * step, 0.0, 1.0) for i in range(n)]
     rng.shuffle(vals)
     return vals
 
@@ -2194,70 +2214,61 @@ def add_grass_stalk(prim, rng, root, az, height, width, g_val, b_root, b_tip, uv
 
 
 def gen_grass(key, variant, rng, low=False):
+    """Rev 4 light grass clumps (same UV patches / vertex colour contract / heights as rev 3).
+
+    detailed _0: 4-5 blades = 40-45 tris, 44-47 verts (folded keel blades + flat ribbons, 3 segs)
+    detailed _1: 5-8 blades = 57-69 tris, 61-75 verts (tall/dry add 1 seed stalk with 2 spikelets)
+    _lod: 3 flat ribbons (2-3 segs) = 9-11 tris, 15-17 verts, no curvature segments beyond one bend row.
+    """
     cfg = GRASS[key]
     H = cfg["heights"][variant % len(cfg["heights"])]
     prim = Prim("Foliage")
     reg = GRASS_UV_REGIONS[key]
     uv_rect = (reg["u0"], reg["v0"], reg["u1"], reg["v1"])
     if low:
-        n_blades = cfg["low_blades"]
-        n_st = cfg["low_stalks"]
-        phases = _stratified_phases(n_blades + n_st, rng)
-        for i in range(n_blades):
-            az = (i / n_blades) * TAU + rng.uniform(-0.42, 0.42)
-            r = cfg["spread"] * 0.90 * (rng.uniform(0.15, 1.0) ** 0.85)
+        counts = cfg["low_counts"]
+        n_blades = len(counts)
+        phases = _stratified_phases(n_blades, rng)
+        az0 = rng.uniform(0.0, TAU)
+        for i, n_seg in enumerate(counts):
+            az = az0 + (i / n_blades) * TAU + rng.uniform(-0.35, 0.35)
+            r = cfg["spread"] * 0.90 * (rng.uniform(0.25, 1.0) ** 0.90)
             root = np.array([math.cos(az) * r, 0.0, math.sin(az) * r])
-            h = H * (1.0 if i == 0 else rng.uniform(*cfg["h_frac"]))
+            h = H * (1.0 if i == 0 else rng.uniform(*cfg["low_h_frac"]))
             w = rng.uniform(*cfg["w_base"]) * cfg["low_w_scale"]
             bend = rng.uniform(*cfg["low_bend"]) * (0.72 + 0.50 * (r / max(cfg["spread"], 1e-6)))
             add_grass_blade(prim, rng, root, az, h, bend, w, phases[i], rng.uniform(*cfg["b_range"]),
-                            rng.uniform(*cfg["b_tip"]), uv_rect, fold=cfg["low_fold"], n_seg=cfg["low_seg"])
-        for k in range(n_st):
-            az = rng.uniform(0.0, TAU)
-            r = rng.uniform(0.0, cfg["spread"] * 0.35)
-            root = np.array([math.cos(az) * r, 0.0, math.sin(az) * r])
-            add_grass_stalk(prim, rng, root, az, H * rng.uniform(1.03, 1.09), 0.0068, phases[n_blades + k],
-                            rng.uniform(*cfg["b_range"]) * 0.92, rng.uniform(*cfg["b_tip"]), uv_rect,
-                            n_spikelets=2, n_seg=3, spike_len=0.070, low=True)
-        metrics = {"blades": n_blades, "seed_stalks": n_st, "lod": "low"}
+                            rng.uniform(*cfg["b_tip"]), uv_rect, fold=0.0, n_seg=n_seg)
+        metrics = {"blades": n_blades, "blade_segments": list(counts), "seed_stalks": 0, "lod": "low"}
     else:
-        n_blades = cfg["blades"][min(variant, len(cfg["blades"]) - 1)]
-        n_broad = cfg["broad_blades"][min(variant, len(cfg["broad_blades"]) - 1)]
+        n_fold = cfg["folded"][min(variant, len(cfg["folded"]) - 1)]
+        n_flat = cfg["flat"][min(variant, len(cfg["flat"]) - 1)]
         n_st = cfg["stalks"][min(variant, len(cfg["stalks"]) - 1)]
-        phases = _stratified_phases(n_blades + n_broad + n_st, rng)
-        # main blades: ~2/3 V-folded 3-segment blades (10 tris) + 1/3 flat 4-segment blades (7 tris)
+        n_blades = n_fold + n_flat
+        phases = _stratified_phases(n_blades + n_st, rng)
+        az0 = rng.uniform(0.0, TAU)
         for i in range(n_blades):
-            az = (i / n_blades) * TAU + rng.uniform(-0.38, 0.38)
-            r = cfg["spread"] * (rng.uniform(0.12, 1.0) ** 0.85)
+            az = az0 + (i / n_blades) * TAU + rng.uniform(-0.32, 0.32)
+            r = cfg["spread"] * (rng.uniform(0.18, 1.0) ** 0.88)
             root = np.array([math.cos(az) * r, 0.0, math.sin(az) * r])
             h = H if i == 0 else H * rng.uniform(*cfg["h_frac"])
-            w = rng.uniform(*cfg["w_base"])
+            # first two blades are broader flag blades -> wide card-like silhouette from any view
+            w = rng.uniform(*cfg["w_base"]) * (1.18 if i < 2 else 0.95)
             bend = rng.uniform(*cfg["bend"]) * (0.72 + 0.50 * (r / max(cfg["spread"], 1e-6)))
-            use_fold = (cfg["fold"] > 1e-4) and (i % 3 != 2)
+            fold = cfg["fold"] if i < n_fold else 0.0
             add_grass_blade(prim, rng, root, az, h, bend, w, phases[i], rng.uniform(*cfg["b_range"]),
-                            rng.uniform(*cfg["b_tip"]), uv_rect, fold=cfg["fold"] if use_fold else 0.0,
-                            n_seg=3 if use_fold else 4)
-        # a couple of broader, more arching leaf blades near the clump centre (meadow / tall)
-        for k in range(n_broad):
-            az = rng.uniform(0.0, TAU)
-            r = cfg["spread"] * rng.uniform(0.10, 0.45)
-            root = np.array([math.cos(az) * r, 0.0, math.sin(az) * r])
-            h = H * rng.uniform(0.55, 0.80)
-            w = rng.uniform(*cfg["w_broad"])
-            bend = rng.uniform(*cfg["bend_broad"])
-            add_grass_blade(prim, rng, root, az, h, bend, w, phases[n_blades + k], rng.uniform(*cfg["b_range"]),
-                            rng.uniform(*cfg["b_tip"]), uv_rect, fold=cfg["fold"] if cfg["fold"] > 1e-4 else 0.0,
-                            n_seg=4)
+                            rng.uniform(*cfg["b_tip"]), uv_rect, fold=fold, n_seg=3)
         for k in range(n_st):
+            # single light seed stalk (tall_1 / dry_1): 3-seg thin strip + 2 diamond spikelets = 9 tris
             az = rng.uniform(0.0, TAU)
             r = rng.uniform(0.0, cfg["spread"] * 0.35)
             root = np.array([math.cos(az) * r, 0.0, math.sin(az) * r])
-            add_grass_stalk(prim, rng, root, az, H * rng.uniform(1.02, 1.08), 0.0075,
-                            phases[n_blades + n_broad + k], rng.uniform(*cfg["b_range"]),
+            add_grass_stalk(prim, rng, root, az, H * rng.uniform(1.02, 1.06), 0.010,
+                            phases[n_blades + k], rng.uniform(*cfg["b_range"]),
                             rng.uniform(*cfg["b_tip"]), uv_rect,
-                            n_spikelets=5 if key == "grass_tall" else 4, n_seg=4,
-                            spike_len=0.075 if key == "grass_tall" else 0.058, low=False)
-        metrics = {"blades": n_blades, "broad_blades": n_broad, "seed_stalks": n_st, "lod": "high"}
+                            n_spikelets=2, n_seg=3,
+                            spike_len=0.085 if key == "grass_tall" else 0.068, low=False)
+        metrics = {"blades": n_blades, "folded": n_fold, "flat": n_flat, "seed_stalks": n_st, "lod": "high"}
     return [prim], metrics
 
 
@@ -2593,6 +2604,10 @@ def validate_gltf_file(path, category, expect_materials):
     lo, hi = BUDGETS[category]
     if not (lo <= tris_total <= hi):
         errors.append(f"triangles {tris_total} outside budget [{lo}, {hi}]")
+    verts_total = int(sum(m["vertices"] for m in mats_info.values()))
+    vmax = VERT_BUDGETS.get(category)
+    if vmax is not None and verts_total > vmax:
+        errors.append(f"vertices {verts_total} exceed budget <= {vmax}")
     if not P_all:
         errors.append("no geometry")
         return {"ok": False, "errors": errors}
@@ -2638,6 +2653,7 @@ def validate_gltf_file(path, category, expect_materials):
         "ok": len(errors) == 0,
         "errors": errors,
         "triangles_total": int(tris_total),
+        "vertices_total": verts_total,
         "triangles": mats_info,
         "min_m": [round(float(x), 4) for x in bmin],
         "max_m": [round(float(x), 4) for x in bmax],
@@ -2760,6 +2776,7 @@ def build_manifest(jobs, validations, out_dir, gen_metrics=None):
             "triangles": {m: v["triangles"][m]["triangles"] for m in job["materials"]},
             "triangles_total": v["triangles_total"],
             "vertices": {m: v["triangles"][m]["vertices"] for m in job["materials"]},
+            "vertices_total": v.get("vertices_total", sum(v["triangles"][m]["vertices"] for m in job["materials"])),
             "height_m": round(h_m, 3),
             "height_cm_ue": h_cm,
             "footprint_radius_m": round(v["footprint_radius_m"], 3),
@@ -2817,9 +2834,9 @@ def build_manifest(jobs, validations, out_dir, gen_metrics=None):
     axe = next((a for a in assets if a["kind"] == "axe"), None)
     manifest = {
         "version": 1,
-        "revision": 3,
+        "revision": 4,
         "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
-        "description": "Procedural vegetation + axe meshes (glTF 2.0, embedded buffers). Stage 2.5 rev 3: detailed tree crowns with 3D rosette leaf clusters + outward-blended normals, low-LOD crowns rebuilt as 3D volumetric foliage puffs (randomly rotated 6-plane card stars, 12 tris/puff, outward normals), natural root flare, light procedural grass clumps (trees: variants 0,1,2 + lod; import uses 0,1 + lod).",
+        "description": "Procedural vegetation + axe meshes (glTF 2.0, embedded buffers). Rev 3 trees (detailed crowns with 3D rosette leaf clusters + outward-blended normals, low-LOD 3D volumetric foliage puffs) unchanged; Stage 3.1 rev 4: grass clumps rebuilt much lighter (detailed 40-69 tris / 44-75 verts, low LOD 9-11 tris / 15-17 verts, wider card-like blades, same UV patches + vertex colour contract + heights) (trees: variants 0,1,2 + lod; import uses 0,1 + lod).",
         "units": "glTF metres, +Y up. Unreal Interchange glTF import converts 1 unit -> 100 cm and Y-up -> Z-up.",
         "mesh_path_prefix": prefix,
         "mesh_layout": {
@@ -2833,7 +2850,7 @@ def build_manifest(jobs, validations, out_dir, gen_metrics=None):
             "tree_shrub": {"R": "sway weight 0 at base -> 1 at top / branch tips", "G": "flutter weight 0 on trunk -> ~1 on leaves/needles/cards",
                            "B": "ambient occlusion 0.55..1.0", "A": "1"},
             "grass": {"R": "height / bend weight 0 at root -> 1 at tip (HLSL_GRASS_WPO tip weight)",
-                      "G": "per-blade variation / flutter phase 0.06..0.94, stratified across blades (M_ExoGrass colour variation)",
+                      "G": "per-blade variation / flutter phase ~0.04..0.96, stratified across blades (M_ExoGrass colour variation)",
                       "B": "blade shade / AO + colour variation: darker at root (0.64..0.90) -> brighter at tip (0.86..1.0) (M_ExoGrass AO / AO-albedo)",
                       "A": "1"},
             "axe": {"R": "0", "G": "0", "B": "shading/AO factor 0.72..1.0", "A": "1"},
@@ -2853,7 +2870,7 @@ def build_manifest(jobs, validations, out_dir, gen_metrics=None):
             "render_manifest_snippet can be merged/written to Content/Vegetation/render_manifest.json if the CC0 assets are not used for a species.",
             "Low LOD foliage (rev 3) uses 3D volumetric puffs: 6 cards on 6 differently oriented planes (3 orthogonal + 3 diagonal of a uniform random SO(3) rotation) = 12 tris per puff, UV 0..1 full tile, vertex normals = 68% puff-outward + 32% crown-outward; outer-shell puffs are brighter, interior filler puffs darker (AO in vertex colour B).",
             "Detailed foliage (rev 3): broadleaf leaf quads are 40-42% paired into crossed 3D rosettes (second quad rolled 55-95 deg around the leaf axis), vertex normals blended 58% crown-outward; conifer needles are 0.50 outward-normal blended with 30% rolled companion needles.",
-            "Grass clumps are procedural (Stage 2.5): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight.",
+            "Grass clumps are procedural (Stage 3.1 rev 4, light): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight. Detailed: 40-69 tris / 44-75 verts; low LOD: 9-11 tris / 15-17 verts; wider card-like blades keep the tuft silhouette. Vertex counts are in vertices_total per asset.",
             "Tree gameplay/chop note: visual trunk radius at 120/140/160 cm is recorded per tree asset in generation.trunk_r_cm_120/140/160 (Bark mesh is a clean closed tube above the low root flare).",
         ],
     }
@@ -2951,17 +2968,17 @@ def main(argv=None):
         if v and not v["ok"]:
             print(f"[INVALID] {job['file']}: " + " | ".join(v["errors"]))
     ok = bool(all_ok and n_assets == len(jobs))
-    marker_path = out_dir / ".gen_v3_ready"
+    marker_path = out_dir / ".gen_v4_ready"
     if ok and not args.validate_only and args.only == "all":
         marker = {
             "ready": True,
-            "stage": "2.5",
-            "revision": 3,
+            "stage": "3.1",
+            "revision": 4,
             "assets": n_assets,
             "files": len(jobs),
             "total_triangles": int(sum(v["triangles_total"] for v in validations.values() if v)),
             "total_mb": round(total_mb, 2),
-            "changes": "rev3: 3D volumetric puffs for low-LOD trees (1800-3400 tris), 3D rosette leaf closer for detailed crowns, outward-blended normals",
+            "changes": "rev4 (Stage 3.1 perf): grass clumps rebuilt light - detailed 40-69 tris / 44-75 verts, low LOD 9-11 tris / 15-17 verts, wider card-like blades, same UV patches/vertex colours/heights; trees/shrubs/axe unchanged from rev3",
             "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
             "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }

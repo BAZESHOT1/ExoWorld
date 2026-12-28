@@ -2,20 +2,206 @@
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoChunkActor.h"
 #include "Core/ExoLog.h"
+#include "Core/ExoWorldSettings.h"
 #include "Character/ExoPlayerController.h"
 #include "Geology/ExoMaterialRegistry.h"
 #include "Mining/ExoMiningTools.h"
 #include "Networking/ExoDeltaBatcher.h"
 #include "Networking/ExoVegBatcher.h"
 #include "Networking/ExoWaterBatcher.h"
+#include "Stage4/ExoInventoryComponent.h"
+#include "Voxel/ExoVoxelData.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
+#include "Trees/ExoTreeSubsystem.h"
 #include "Physics/ExoDebrisField.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
+
+// ============================================================================
+// STAGE 4 — resource yield from terrain digs and vegetation removal (Agent CORE)
+// ============================================================================
+namespace
+{
+	/** ~1 resource item per 7 removed solid samples, at least 1 when anything was removed. */
+	constexpr int32 GDigRemovedSamplesPerItem = 7;
+	/** Per-dig cap so one big blast can never flood the inventory / network. */
+	constexpr int32 GDigMaxItemsPerOp = 40;
+	constexpr int32 GTreeWoodLogMin = 4;
+	constexpr int32 GTreeWoodLogMax = 6;
+	constexpr int32 GShrubFiberMin = 1;
+	constexpr int32 GShrubFiberMax = 2;
+
+	/** Stage 4: the player who should receive a resource yield (requester, else the local host / first player). */
+	AExoPlayerController* ResolveResourceRecipient(UWorld* World, AExoPlayerController* Requester)
+	{
+		if (Requester && Requester->GetInventory())
+		{
+			return Requester;
+		}
+		if (!World)
+		{
+			return nullptr;
+		}
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+			if (PC && PC->GetInventory() && PC->IsLocalController())
+			{
+				return PC;
+			}
+		}
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+			if (PC && PC->GetInventory())
+			{
+				return PC;
+			}
+		}
+		return nullptr;
+	}
+
+	FName ItemIdForRemovedMaterial(EExoMaterial Material)
+	{
+		switch (Material)
+		{
+		case EExoMaterial::Soil:      return FName(TEXT("soil"));
+		case EExoMaterial::Sand:      return FName(TEXT("sand"));
+		case EExoMaterial::Stone:     return FName(TEXT("stone"));
+		case EExoMaterial::Iron:      return FName(TEXT("iron_ore"));
+		case EExoMaterial::Copper:    return FName(TEXT("copper_ore"));
+		case EExoMaterial::Gold:      return FName(TEXT("gold_ore"));
+		case EExoMaterial::Silver:    return FName(TEXT("silver_ore"));
+		case EExoMaterial::Uranium:   return FName(TEXT("uranium_ore"));
+		case EExoMaterial::Cobalt:    return FName(TEXT("cobalt_ore"));
+		case EExoMaterial::Philonite: return FName(TEXT("philonite_ore"));
+		default:                      return NAME_None;
+		}
+	}
+
+	void GrantDigResources(AExoWorldManager* Manager, AExoPlayerController* Requester, const int32 RemovedByMaterial[16])
+	{
+		AExoPlayerController* Recipient = ResolveResourceRecipient(Manager ? Manager->GetWorld() : nullptr, Requester);
+		UExoInventoryComponent* Inventory = Recipient ? Recipient->GetInventory() : nullptr;
+		if (!Inventory)
+		{
+			return;
+		}
+		int32 Budget = GDigMaxItemsPerOp;
+		for (int32 MatIndex = 1; MatIndex < static_cast<int32>(EExoMaterial::Count) && Budget > 0; ++MatIndex)
+		{
+			const int32 Removed = RemovedByMaterial[MatIndex];
+			if (Removed <= 0)
+			{
+				continue;
+			}
+			const FName ItemId = ItemIdForRemovedMaterial(static_cast<EExoMaterial>(MatIndex));
+			if (ItemId.IsNone())
+			{
+				continue;
+			}
+			const int32 Amount = FMath::Clamp(Removed / GDigRemovedSamplesPerItem, 1, Budget);
+			if (Amount > 0)
+			{
+				Inventory->GrantItem(ItemId, Amount);
+				Budget -= Amount;
+			}
+		}
+	}
+
+	/** Vegetation events only carry the owning chunk coordinate: its centre is accurate enough to pick the nearest player. */
+	FVector ApproxVegEventLocation(const FExoVegEvent& Ev)
+	{
+		const UExoWorldSettings* Settings = UExoWorldSettings::Get();
+		const int32 Cells = FMath::Clamp(Settings ? Settings->ChunkCells : ExoWorldConst::DefaultChunkCells, 1, 4096);
+		const float VoxelSize = (Settings && Settings->VoxelSizeCm > 0.0f) ? Settings->VoxelSizeCm : ExoWorldConst::DefaultVoxelSizeCm;
+		const double Extent = static_cast<double>(Cells) * static_cast<double>(VoxelSize);
+		return FVector((Ev.ChunkCoord.X + 0.5) * Extent, (Ev.ChunkCoord.Y + 0.5) * Extent, (Ev.ChunkCoord.Z + 0.5) * Extent);
+	}
+
+	/** Nearest player (with a pawn + inventory) to the batch's vegetation events; falls back to the local host. */
+	AExoPlayerController* ResolveVegEventRecipient(UWorld* World, const TArray<FExoVegEvent>& Events)
+	{
+		if (!World)
+		{
+			return nullptr;
+		}
+		FVector Sum = FVector::ZeroVector;
+		int32 Count = 0;
+		for (const FExoVegEvent& Ev : Events)
+		{
+			const EVegEventType Type = static_cast<EVegEventType>(Ev.Type);
+			if (Type == EVegEventType::Fell || Type == EVegEventType::TreeDestroyed
+				|| Type == EVegEventType::ShrubRemoved || Type == EVegEventType::LogCreated)
+			{
+				Sum += ApproxVegEventLocation(Ev);
+				++Count;
+			}
+		}
+		if (Count == 0)
+		{
+			return ResolveResourceRecipient(World, nullptr);
+		}
+		const FVector Center = Sum / static_cast<double>(Count);
+		AExoPlayerController* Best = nullptr;
+		double BestDistSq = TNumericLimits<double>::Max();
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+			if (!PC || !PC->GetInventory() || !PC->GetPawn())
+			{
+				continue;
+			}
+			const double DistSq = FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Center);
+			if (DistSq < BestDistSq)
+			{
+				BestDistSq = DistSq;
+				Best = PC;
+			}
+		}
+		return Best ? Best : ResolveResourceRecipient(World, nullptr);
+	}
+
+	void GrantVegetationResources(AExoWorldManager* Manager, const TArray<FExoVegEvent>& Events)
+	{
+		if (!Manager)
+		{
+			return;
+		}
+		AExoPlayerController* Recipient = ResolveVegEventRecipient(Manager->GetWorld(), Events);
+		UExoInventoryComponent* Inventory = Recipient ? Recipient->GetInventory() : nullptr;
+		if (!Inventory)
+		{
+			return;
+		}
+		TSet<uint64> GrantedTrees;
+		for (const FExoVegEvent& Ev : Events)
+		{
+			const EVegEventType Type = static_cast<EVegEventType>(Ev.Type);
+			if (Type == EVegEventType::Fell || Type == EVegEventType::TreeDestroyed)
+			{
+				if (GrantedTrees.Contains(Ev.Id))
+				{
+					continue; // one wood yield per tree even if Fell + TreeDestroyed arrive in the same batch
+				}
+				GrantedTrees.Add(Ev.Id);
+				const uint64 Span = static_cast<uint64>(GTreeWoodLogMax - GTreeWoodLogMin + 1);
+				const int32 Logs = GTreeWoodLogMin + static_cast<int32>((Ev.Id ^ (Ev.Id >> 17)) % Span);
+				Inventory->GrantItem(FName(TEXT("wood_log")), Logs);
+			}
+			else if (Type == EVegEventType::ShrubRemoved)
+			{
+				const uint64 Span = static_cast<uint64>(GShrubFiberMax - GShrubFiberMin + 1);
+				const int32 Fibers = GShrubFiberMin + static_cast<int32>((Ev.Id ^ (Ev.Id >> 13)) % Span);
+				Inventory->GrantItem(FName(TEXT("plant_fiber")), Fibers);
+			}
+		}
+	}
+}
 
 AExoWorldManager::AExoWorldManager()
 {
@@ -142,6 +328,10 @@ void AExoWorldManager::InitializeAuthoritative(uint32 InSeed, const FString& InS
 	{
 		Veg->ShutdownWorld();
 	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		Trees->ShutdownWorld();
+	}
 	UExoWaterSubsystem* Water = GetWater();
 	if (Water)
 	{
@@ -150,7 +340,7 @@ void AExoWorldManager::InitializeAuthoritative(uint32 InSeed, const FString& InS
 
 	Subsystem->InitializeWorld(InSeed, InSaveSlot, bResetSave, true);
 	// Water is initialized right after the chunk subsystem (before PrimeArea) so active regions can
-	// materialize as soon as the first chunks stream in; vegetation stays after it.
+	// materialize as soon as the first chunks stream in; vegetation and trees stay after it.
 	if (Water)
 	{
 		Water->InitializeWorld(InSeed, true);
@@ -158,6 +348,10 @@ void AExoWorldManager::InitializeAuthoritative(uint32 InSeed, const FString& InS
 	if (Veg)
 	{
 		Veg->InitializeWorld(InSeed, true);
+	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		Trees->InitializeWorld(InSeed, true);
 	}
 	WorldSeed = InSeed;
 	ServerSequence = 0;
@@ -220,6 +414,10 @@ void AExoWorldManager::InitializeAsClient(uint32 InSeed, const FString& InSlot)
 	{
 		Veg->ShutdownWorld();
 	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		Trees->ShutdownWorld();
+	}
 	UExoWaterSubsystem* Water = GetWater();
 	if (Water)
 	{
@@ -233,6 +431,10 @@ void AExoWorldManager::InitializeAsClient(uint32 InSeed, const FString& InSlot)
 	if (Veg)
 	{
 		Veg->InitializeWorld(InSeed, false);
+	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		Trees->InitializeWorld(InSeed, false);
 	}
 	Subsystem->SetStreamFocus(Subsystem->FindSpawnPointCm());
 	EnsureDebrisField();
@@ -514,7 +716,10 @@ void AExoWorldManager::AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlay
 	{
 		Op.Profile = 0;
 	}
-	Op.RadiusCm = FMath::Clamp(Op.RadiusCm, 20.0f, 160.0f);
+	// Player tool requests (Requester != nullptr) stay inside the largest tool envelope; explicit
+	// host/debug digs (Requester == nullptr, e.g. ExoDig / ExoWaterUndam) may use larger radii.
+	const float MaxRadiusCm = Requester ? 160.0f : 400.0f;
+	Op.RadiusCm = FMath::Clamp(Op.RadiusCm, 20.0f, MaxRadiusCm);
 	Op.LengthCm = FMath::Clamp(Op.LengthCm, 0.0f, 320.0f);
 	FVector Axis = Op.Axis;
 	if (!Axis.Normalize())
@@ -555,7 +760,12 @@ void AExoWorldManager::AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlay
 
 	Op.Sequence = ++ServerSequence;
 	Op.bCollapse = false;
+	// Stage 4: capture how many solid samples of each material this dig opens to air (thread-local accumulator
+	// inside FExoVoxelOps::ApplyDigOp, collected across every loaded chunk the op touches).
+	FExoVoxelOps::BeginRemovedCountCapture();
 	const bool bChanged = Subsystem->ApplyDigOp(Op);
+	int32 RemovedByMaterial[16] = {};
+	FExoVoxelOps::EndRemovedCountCapture(RemovedByMaterial);
 
 	if (!bChanged)
 	{
@@ -567,6 +777,7 @@ void AExoWorldManager::AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlay
 	{
 		LastDigRequestTime[Requester] = Now;
 	}
+	GrantDigResources(this, Requester, RemovedByMaterial);
 
 	int32 CollapseCount = 0;
 	FString CollapseReason;
@@ -604,6 +815,57 @@ void AExoWorldManager::AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlay
 
 	UE_LOG(LogExoMining, Verbose, TEXT("Dig seq=%u center=(%.0f,%.0f,%.0f) r=%.0f mat=%s collapse=%d"),
 		Op.Sequence, Op.Center.X, Op.Center.Y, Op.Center.Z, Op.RadiusCm, *FExoMaterialRegistry::GetKey(Dominant), CollapseCount);
+}
+
+void AExoWorldManager::AuthoritativeApplyFill(const FExoDigOp& FillOp)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	UExoChunkSubsystem* Subsystem = GetSubsystem();
+	if (!Subsystem || !IsWorldReady())
+	{
+		return;
+	}
+
+	FExoDigOp Op = FillOp;
+	if (Op.Center.ContainsNaN() || Op.Axis.ContainsNaN() || !FMath::IsFinite(Op.RadiusCm) || !FMath::IsFinite(Op.LengthCm))
+	{
+		return;
+	}
+	if (!Op.IsFillProfile())
+	{
+		return; // additive fills only; subtractive mining goes through AuthoritativeApplyDig
+	}
+	Op.RadiusCm = FMath::Clamp(Op.RadiusCm, 20.0f, 800.0f);
+	Op.LengthCm = FMath::Clamp(Op.LengthCm, 0.0f, 800.0f);
+	FVector Axis = Op.Axis;
+	if (!Axis.Normalize())
+	{
+		Axis = FVector(0.0, 0.0, 1.0);
+	}
+	Op.Axis = Axis;
+	if (Op.GetProfile() == EExoDigProfile::FillSphere)
+	{
+		Op.LengthCm = 0.0f;
+	}
+	Op.bCollapse = false;
+
+	// Same op pipeline as digs: server sequence, chunk overlay/persistence dirty keys, synchronous
+	// remesh, vegetation support re-check and water terrain hook happen inside ApplyDigOp.
+	Op.Sequence = ++ServerSequence;
+	const bool bChanged = Subsystem->ApplyDigOp(Op);
+	if (!bChanged)
+	{
+		return;
+	}
+
+	OpLog.Add(Op);
+
+	// Adding soil never opens cavities: no stability evaluation and no collapse/debris fragments.
+	UE_LOG(LogExoMining, Verbose, TEXT("Fill seq=%u profile=%u center=(%.0f,%.0f,%.0f) r=%.0f len=%.0f"),
+		Op.Sequence, static_cast<uint32>(Op.Profile), Op.Center.X, Op.Center.Y, Op.Center.Z, Op.RadiusCm, Op.LengthCm);
 }
 
 void AExoWorldManager::HandleSyncRequest(AExoPlayerController* Requester, uint32 ClientLastSequence)
@@ -1058,6 +1320,9 @@ void AExoWorldManager::SubmitVegetationEvents(TArray<FExoVegEvent>& Events)
 		VegOverlayByChunk.FindOrAdd(Key).Add(Ev);
 		DirtyVegKeys.Add(Key);
 	}
+	// Stage 4: felled trees yield wood_log (4-6) and destroyed shrubs yield plant_fiber (1-2) to the player
+	// nearest to the event (the chopper / digger), falling back to the local host.
+	GrantVegetationResources(this, Events);
 	if (!HasAuthority())
 	{
 		return;
@@ -1113,8 +1378,10 @@ void AExoWorldManager::AuthoritativeAxeHit(uint64 TargetId, EVegTargetKind Targe
 	{
 		return;
 	}
-	UVegetationSubsystem* Veg = GetVeg();
-	if (!Veg || !Veg->IsWorldInitialized())
+	const bool bTreeHit = (TargetKind == EVegTargetKind::Tree);
+	UVegetationSubsystem* Veg = bTreeHit ? nullptr : GetVeg();
+	UExoTreeSubsystem* Trees = bTreeHit ? UExoTreeSubsystem::Get(this) : nullptr;
+	if (bTreeHit ? (!Trees || !Trees->IsWorldInitialized()) : (!Veg || !Veg->IsWorldInitialized()))
 	{
 		return;
 	}
@@ -1130,7 +1397,7 @@ void AExoWorldManager::AuthoritativeAxeHit(uint64 TargetId, EVegTargetKind Targe
 		if (const APawn* Pawn = Requester->GetPawn())
 		{
 			const FVector Eye = Pawn->GetActorLocation() + FVector(0.0, 0.0, 60.0);
-			if (FVector::Dist(Eye, HitPoint) > 480.0)
+			if (FVector::Dist(Eye, HitPoint) > 520.0)
 			{
 				UE_LOG(LogExoNet, Verbose, TEXT("Rejected out-of-range axe hit (%.0f cm)."), FVector::Dist(Eye, HitPoint));
 				return;
@@ -1147,7 +1414,45 @@ void AExoWorldManager::AuthoritativeAxeHit(uint64 TargetId, EVegTargetKind Targe
 	{
 		Dir = FVector::ForwardVector;
 	}
+	if (bTreeHit)
+	{
+		// Stage 4: every tree is a Black Alder from the new tree subsystem (own HP / felling / wood yield)
+		Trees->ApplyAxeHit(TargetId, HitPoint, Dir, ClampedDamage, Seed, Requester);
+		return;
+	}
+	// Shrubs keep using the Light Foliage era vegetation subsystem.
 	Veg->AuthoritativeAxeHit(TargetId, TargetKind, HitPoint, Dir, ClampedDamage, Seed);
+}
+
+// ============================================================================
+// STAGE 4 - Black Alder tree journal forwarding (events live in UExoTreeSubsystem)
+// ============================================================================
+
+void AExoWorldManager::BroadcastTreeEvent(const FExoTreeNetEvent& Event)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		Trees->BroadcastEvent(Event);
+	}
+}
+
+void AExoWorldManager::HandleTreeSyncRequest(AExoPlayerController* Requester)
+{
+	if (!HasAuthority() || !Requester)
+	{
+		return;
+	}
+	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+	{
+		if (Trees->IsWorldInitialized())
+		{
+			Trees->SendSyncTo(Requester);
+		}
+	}
 }
 
 // ============================================================================

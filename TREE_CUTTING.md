@@ -496,3 +496,13 @@ Seed удара: `((LocalSeed * 31 + HitCounter * 17) & 0xFF) | 1` — пере�
      поваленную beech и валит следующее дерево (oak `#712c68`) — `PASS`.
    * Ограничение камеры: `ExoAxeTest` не управляет обзором мыши; на некоторых seed'ах (как 12350) камера смотрит
      мимо цели, поэтому визуальную проверку conifer'а делали после `PASS` поворотом мыши (`Scripts/game_input.py move`).
+
+---
+
+## Stage 4 addendum (Agent ALDER) - superseded by `STAGE_4_TREES.md`
+
+The Stage 2 chop/fell logic (`UVegetationSubsystem::AuthoritativeAxeHit` + `Vegetation/ExoTreeActor.*`) is no
+longer used for trees. Tree hits (`EVegTargetKind::Tree`) are routed by `AExoWorldManager::AuthoritativeAxeHit`
+to `UExoTreeSubsystem::ApplyAxeHit` (`Source/ExoWorld/Trees/`): per-tree HP, procedural V-notch, shake, chips,
+terrain-aware hinge fall, `wood_log` grant through the Stage 4 inventory, `trees.exot` persistence and
+`FExoTreeNetEvent` replication. Shrub hits still go to the vegetation subsystem. See `STAGE_4_TREES.md` §3-§5.

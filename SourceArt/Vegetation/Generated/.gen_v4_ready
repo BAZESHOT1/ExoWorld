@@ -1,0 +1,12 @@
+{
+  "ready": true,
+  "stage": "3.1",
+  "revision": 4,
+  "assets": 46,
+  "files": 46,
+  "total_triangles": 449788,
+  "total_mb": 43.18,
+  "changes": "rev4 (Stage 3.1 perf): grass clumps rebuilt light - detailed 40-69 tris / 44-75 verts, low LOD 9-11 tris / 15-17 verts, wider card-like blades, same UV patches/vertex colours/heights; trees/shrubs/axe unchanged from rev3",
+  "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
+  "generated_at": "2026-12-28 14:04:03"
+}

@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "revision": 3,
+  "revision": 4,
   "generator": "Scripts/vegetation/gen_vegetation_meshes.py",
-  "description": "Procedural vegetation + axe meshes (glTF 2.0, embedded buffers). Stage 2.5 rev 3: detailed tree crowns with 3D rosette leaf clusters + outward-blended normals, low-LOD crowns rebuilt as 3D volumetric foliage puffs (randomly rotated 6-plane card stars, 12 tris/puff, outward normals), natural root flare, light procedural grass clumps (trees: variants 0,1,2 + lod; import uses 0,1 + lod).",
+  "description": "Procedural vegetation + axe meshes (glTF 2.0, embedded buffers). Rev 3 trees (detailed crowns with 3D rosette leaf clusters + outward-blended normals, low-LOD 3D volumetric foliage puffs) unchanged; Stage 3.1 rev 4: grass clumps rebuilt much lighter (detailed 40-69 tris / 44-75 verts, low LOD 9-11 tris / 15-17 verts, wider card-like blades, same UV patches + vertex colour contract + heights) (trees: variants 0,1,2 + lod; import uses 0,1 + lod).",
   "units": "glTF metres, +Y up. Unreal Interchange glTF import converts 1 unit -> 100 cm and Y-up -> Z-up.",
   "mesh_path_prefix": "/Game/Meshes/Vegetation/",
   "mesh_layout": {
@@ -26,7 +26,7 @@
     },
     "grass": {
       "R": "height / bend weight 0 at root -> 1 at tip (HLSL_GRASS_WPO tip weight)",
-      "G": "per-blade variation / flutter phase 0.06..0.94, stratified across blades (M_ExoGrass colour variation)",
+      "G": "per-blade variation / flutter phase ~0.04..0.96, stratified across blades (M_ExoGrass colour variation)",
       "B": "blade shade / AO + colour variation: darker at root (0.64..0.90) -> brighter at tip (0.86..1.0) (M_ExoGrass AO / AO-albedo)",
       "A": "1"
     },
@@ -128,6 +128,7 @@
         "Bark": 6611,
         "Foliage": 46209
       },
+      "vertices_total": 52820,
       "height_m": 25.358,
       "height_cm_ue": 2535.8,
       "footprint_radius_m": 5.207,
@@ -186,6 +187,7 @@
         "Bark": 6429,
         "Foliage": 49758
       },
+      "vertices_total": 56187,
       "height_m": 27.123,
       "height_cm_ue": 2712.3,
       "footprint_radius_m": 5.316,
@@ -244,6 +246,7 @@
         "Bark": 6526,
         "Foliage": 42954
       },
+      "vertices_total": 49480,
       "height_m": 24.801,
       "height_cm_ue": 2480.1,
       "footprint_radius_m": 4.877,
@@ -302,6 +305,7 @@
         "Bark": 285,
         "Foliage": 4560
       },
+      "vertices_total": 4845,
       "height_m": 25.5,
       "height_cm_ue": 2550.0,
       "footprint_radius_m": 5.579,
@@ -359,6 +363,7 @@
         "Bark": 6882,
         "Foliage": 44796
       },
+      "vertices_total": 51678,
       "height_m": 17.746,
       "height_cm_ue": 1774.6,
       "footprint_radius_m": 4.766,
@@ -417,6 +422,7 @@
         "Bark": 6863,
         "Foliage": 48537
       },
+      "vertices_total": 55400,
       "height_m": 18.738,
       "height_cm_ue": 1873.8,
       "footprint_radius_m": 5.084,
@@ -475,6 +481,7 @@
         "Bark": 6559,
         "Foliage": 42423
       },
+      "vertices_total": 48982,
       "height_m": 16.433,
       "height_cm_ue": 1643.3,
       "footprint_radius_m": 4.735,
@@ -533,6 +540,7 @@
         "Bark": 285,
         "Foliage": 4560
       },
+      "vertices_total": 4845,
       "height_m": 17.5,
       "height_cm_ue": 1750.0,
       "footprint_radius_m": 4.715,
@@ -590,6 +598,7 @@
         "Bark": 6067,
         "Foliage": 44718
       },
+      "vertices_total": 50785,
       "height_m": 19.804,
       "height_cm_ue": 1980.4,
       "footprint_radius_m": 6.977,
@@ -648,6 +657,7 @@
         "Bark": 6378,
         "Foliage": 48093
       },
+      "vertices_total": 54471,
       "height_m": 22.138,
       "height_cm_ue": 2213.8,
       "footprint_radius_m": 7.414,
@@ -706,6 +716,7 @@
         "Bark": 5408,
         "Foliage": 41313
       },
+      "vertices_total": 46721,
       "height_m": 17.956,
       "height_cm_ue": 1795.6,
       "footprint_radius_m": 6.248,
@@ -764,6 +775,7 @@
         "Bark": 272,
         "Foliage": 4032
       },
+      "vertices_total": 4304,
       "height_m": 20.0,
       "height_cm_ue": 2000.0,
       "footprint_radius_m": 7.721,
@@ -821,6 +833,7 @@
         "Bark": 6465,
         "Foliage": 16000
       },
+      "vertices_total": 22465,
       "height_m": 12.056,
       "height_cm_ue": 1205.6,
       "footprint_radius_m": 2.888,
@@ -881,6 +894,7 @@
         "Bark": 7661,
         "Foliage": 19200
       },
+      "vertices_total": 26861,
       "height_m": 13.787,
       "height_cm_ue": 1378.7,
       "footprint_radius_m": 3.359,
@@ -941,6 +955,7 @@
         "Bark": 6573,
         "Foliage": 14000
       },
+      "vertices_total": 20573,
       "height_m": 11.106,
       "height_cm_ue": 1110.6,
       "footprint_radius_m": 2.709,
@@ -1001,6 +1016,7 @@
         "Bark": 233,
         "Foliage": 4344
       },
+      "vertices_total": 4577,
       "height_m": 12.2,
       "height_cm_ue": 1220.0,
       "footprint_radius_m": 3.353,
@@ -1058,6 +1074,7 @@
         "Bark": 7190,
         "Foliage": 20800
       },
+      "vertices_total": 27990,
       "height_m": 14.579,
       "height_cm_ue": 1458.0,
       "footprint_radius_m": 7.325,
@@ -1118,6 +1135,7 @@
         "Bark": 7167,
         "Foliage": 26000
       },
+      "vertices_total": 33167,
       "height_m": 16.049,
       "height_cm_ue": 1604.9,
       "footprint_radius_m": 7.819,
@@ -1178,6 +1196,7 @@
         "Bark": 7329,
         "Foliage": 17600
       },
+      "vertices_total": 24929,
       "height_m": 13.12,
       "height_cm_ue": 1312.0,
       "footprint_radius_m": 6.419,
@@ -1238,6 +1257,7 @@
         "Bark": 246,
         "Foliage": 4752
       },
+      "vertices_total": 4998,
       "height_m": 14.6,
       "height_cm_ue": 1460.0,
       "footprint_radius_m": 7.519,
@@ -1295,6 +1315,7 @@
         "Bark": 7797,
         "Foliage": 20000
       },
+      "vertices_total": 27797,
       "height_m": 16.21,
       "height_cm_ue": 1621.0,
       "footprint_radius_m": 4.899,
@@ -1355,6 +1376,7 @@
         "Bark": 8071,
         "Foliage": 24800
       },
+      "vertices_total": 32871,
       "height_m": 18.257,
       "height_cm_ue": 1825.7,
       "footprint_radius_m": 5.683,
@@ -1415,6 +1437,7 @@
         "Bark": 8434,
         "Foliage": 17200
       },
+      "vertices_total": 25634,
       "height_m": 14.584,
       "height_cm_ue": 1458.4,
       "footprint_radius_m": 4.555,
@@ -1475,6 +1498,7 @@
         "Bark": 246,
         "Foliage": 4752
       },
+      "vertices_total": 4998,
       "height_m": 16.4,
       "height_cm_ue": 1640.0,
       "footprint_radius_m": 5.766,
@@ -1532,6 +1556,7 @@
         "Bark": 1035,
         "Foliage": 3920
       },
+      "vertices_total": 4955,
       "height_m": 0.62,
       "height_cm_ue": 62.0,
       "footprint_radius_m": 1.064,
@@ -1584,6 +1609,7 @@
         "Bark": 1380,
         "Foliage": 5000
       },
+      "vertices_total": 6380,
       "height_m": 0.7,
       "height_cm_ue": 70.0,
       "footprint_radius_m": 1.252,
@@ -1636,6 +1662,7 @@
         "Bark": 88,
         "Foliage": 96
       },
+      "vertices_total": 184,
       "height_m": 0.62,
       "height_cm_ue": 62.0,
       "footprint_radius_m": 1.113,
@@ -1687,6 +1714,7 @@
         "Bark": 1570,
         "Foliage": 4320
       },
+      "vertices_total": 5890,
       "height_m": 1.1,
       "height_cm_ue": 110.0,
       "footprint_radius_m": 1.04,
@@ -1739,6 +1767,7 @@
         "Bark": 1512,
         "Foliage": 5120
       },
+      "vertices_total": 6632,
       "height_m": 1.24,
       "height_cm_ue": 124.0,
       "footprint_radius_m": 0.859,
@@ -1791,6 +1820,7 @@
         "Bark": 159,
         "Foliage": 120
       },
+      "vertices_total": 279,
       "height_m": 1.1,
       "height_cm_ue": 110.0,
       "footprint_radius_m": 0.898,
@@ -1842,6 +1872,7 @@
         "Bark": 1003,
         "Foliage": 3520
       },
+      "vertices_total": 4523,
       "height_m": 1.8,
       "height_cm_ue": 180.0,
       "footprint_radius_m": 0.625,
@@ -1894,6 +1925,7 @@
         "Bark": 982,
         "Foliage": 4320
       },
+      "vertices_total": 5302,
       "height_m": 1.98,
       "height_cm_ue": 198.0,
       "footprint_radius_m": 0.713,
@@ -1946,6 +1978,7 @@
         "Bark": 124,
         "Foliage": 108
       },
+      "vertices_total": 232,
       "height_m": 1.8,
       "height_cm_ue": 180.0,
       "footprint_radius_m": 0.979,
@@ -1997,6 +2030,7 @@
         "Bark": 567,
         "Foliage": 2400
       },
+      "vertices_total": 2967,
       "height_m": 1.22,
       "height_cm_ue": 122.0,
       "footprint_radius_m": 1.248,
@@ -2049,6 +2083,7 @@
         "Bark": 618,
         "Foliage": 3120
       },
+      "vertices_total": 3738,
       "height_m": 1.36,
       "height_cm_ue": 136.0,
       "footprint_radius_m": 1.578,
@@ -2101,6 +2136,7 @@
         "Bark": 97,
         "Foliage": 108
       },
+      "vertices_total": 205,
       "height_m": 1.22,
       "height_cm_ue": 122.0,
       "footprint_radius_m": 1.029,
@@ -2143,33 +2179,35 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 119
+        "Foliage": 45
       },
-      "triangles_total": 119,
+      "triangles_total": 45,
       "vertices": {
-        "Foliage": 123
+        "Foliage": 47
       },
+      "vertices_total": 47,
       "height_m": 0.42,
       "height_cm_ue": 42.0,
-      "footprint_radius_m": 0.261,
+      "footprint_radius_m": 0.231,
       "bounds_min_m": [
-        -0.1958,
+        -0.1757,
         -0.0001,
-        -0.198
+        -0.1658
       ],
       "bounds_max_m": [
-        0.25,
+        0.1935,
         0.42,
-        0.2566
+        0.1807
       ],
       "seed": 3207424170348545389,
-      "size_bytes": 9229,
+      "size_bytes": 4581,
       "winding_agreement": {
         "Foliage": 0.0
       },
       "generation": {
-        "blades": 10,
-        "broad_blades": 2,
+        "blades": 5,
+        "folded": 4,
+        "flat": 1,
         "seed_stalks": 0,
         "lod": "high"
       },
@@ -2190,33 +2228,35 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 146
+        "Foliage": 60
       },
-      "triangles_total": 146,
+      "triangles_total": 60,
       "vertices": {
-        "Foliage": 152
+        "Foliage": 64
       },
+      "vertices_total": 64,
       "height_m": 0.48,
       "height_cm_ue": 48.0,
-      "footprint_radius_m": 0.299,
+      "footprint_radius_m": 0.305,
       "bounds_min_m": [
-        -0.2846,
+        -0.1902,
         -0.0001,
-        -0.1657
+        -0.2273
       ],
       "bounds_max_m": [
-        0.1806,
+        0.2035,
         0.48,
-        0.1686
+        0.2626
       ],
       "seed": 9548263463716410929,
-      "size_bytes": 10991,
+      "size_bytes": 5605,
       "winding_agreement": {
         "Foliage": 0.0
       },
       "generation": {
-        "blades": 13,
-        "broad_blades": 2,
+        "blades": 7,
+        "folded": 5,
+        "flat": 2,
         "seed_stalks": 0,
         "lod": "high"
       },
@@ -2237,32 +2277,38 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 30
+        "Foliage": 9
       },
-      "triangles_total": 30,
+      "triangles_total": 9,
       "vertices": {
-        "Foliage": 42
+        "Foliage": 15
       },
+      "vertices_total": 15,
       "height_m": 0.42,
       "height_cm_ue": 42.0,
-      "footprint_radius_m": 0.184,
+      "footprint_radius_m": 0.274,
       "bounds_min_m": [
-        -0.1321,
-        -0.0,
-        -0.1487
+        -0.1248,
+        -0.0003,
+        -0.1293
       ],
       "bounds_max_m": [
-        0.1147,
+        0.2677,
         0.42,
-        0.1526
+        0.2442
       ],
       "seed": 14922705881087365119,
-      "size_bytes": 4172,
+      "size_bytes": 2588,
       "winding_agreement": {
         "Foliage": 0.0
       },
       "generation": {
-        "blades": 6,
+        "blades": 3,
+        "blade_segments": [
+          2,
+          2,
+          2
+        ],
         "seed_stalks": 0,
         "lod": "low"
       },
@@ -2283,39 +2329,41 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 139
+        "Foliage": 45
       },
-      "triangles_total": 139,
+      "triangles_total": 45,
       "vertices": {
-        "Foliage": 168
+        "Foliage": 47
       },
-      "height_m": 0.946,
-      "height_cm_ue": 94.6,
-      "footprint_radius_m": 0.355,
+      "vertices_total": 47,
+      "height_m": 0.95,
+      "height_cm_ue": 95.0,
+      "footprint_radius_m": 0.412,
       "bounds_min_m": [
-        -0.3353,
-        -0.0001,
-        -0.197
+        -0.2629,
+        -0.0002,
+        -0.2207
       ],
       "bounds_max_m": [
-        0.3018,
-        0.9457,
-        0.2313
+        0.2874,
+        0.95,
+        0.2954
       ],
       "seed": 7019685599498602699,
-      "size_bytes": 11783,
+      "size_bytes": 4569,
       "winding_agreement": {
-        "Foliage": 0.1439
+        "Foliage": 0.0
       },
       "generation": {
-        "blades": 10,
-        "broad_blades": 1,
-        "seed_stalks": 2,
+        "blades": 5,
+        "folded": 4,
+        "flat": 1,
+        "seed_stalks": 0,
         "lod": "high"
       },
       "suggested_scale_range": [
-        0.634,
-        1.269
+        0.632,
+        1.263
       ]
     },
     {
@@ -2330,39 +2378,41 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 173
+        "Foliage": 69
       },
-      "triangles_total": 173,
+      "triangles_total": 69,
       "vertices": {
-        "Foliage": 216
+        "Foliage": 75
       },
-      "height_m": 1.037,
-      "height_cm_ue": 103.7,
-      "footprint_radius_m": 0.386,
+      "vertices_total": 75,
+      "height_m": 1.013,
+      "height_cm_ue": 101.3,
+      "footprint_radius_m": 0.401,
       "bounds_min_m": [
-        -0.3849,
-        -0.0001,
-        -0.2378
+        -0.3992,
+        -0.0002,
+        -0.2761
       ],
       "bounds_max_m": [
-        0.3281,
-        1.0366,
-        0.3223
+        0.2807,
+        1.0134,
+        0.2257
       ],
       "seed": 11832892299988861720,
-      "size_bytes": 14618,
+      "size_bytes": 6256,
       "winding_agreement": {
-        "Foliage": 0.1734
+        "Foliage": 0.058
       },
       "generation": {
-        "blades": 12,
-        "broad_blades": 1,
-        "seed_stalks": 3,
+        "blades": 6,
+        "folded": 6,
+        "flat": 0,
+        "seed_stalks": 1,
         "lod": "high"
       },
       "suggested_scale_range": [
-        0.579,
-        1.158
+        0.592,
+        1.184
       ]
     },
     {
@@ -2377,38 +2427,44 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 34
+        "Foliage": 11
       },
-      "triangles_total": 34,
+      "triangles_total": 11,
       "vertices": {
-        "Foliage": 50
+        "Foliage": 17
       },
-      "height_m": 0.952,
-      "height_cm_ue": 95.2,
-      "footprint_radius_m": 0.311,
+      "vertices_total": 17,
+      "height_m": 0.95,
+      "height_cm_ue": 95.0,
+      "footprint_radius_m": 0.278,
       "bounds_min_m": [
-        -0.2031,
+        -0.2154,
         -0.0002,
-        -0.2183
+        -0.2219
       ],
       "bounds_max_m": [
-        0.2688,
-        0.9517,
-        0.3106
+        0.2669,
+        0.95,
+        0.1377
       ],
       "seed": 537075644615267173,
-      "size_bytes": 4623,
+      "size_bytes": 2702,
       "winding_agreement": {
-        "Foliage": 0.1176
+        "Foliage": 0.0
       },
       "generation": {
-        "blades": 5,
-        "seed_stalks": 1,
+        "blades": 3,
+        "blade_segments": [
+          2,
+          2,
+          3
+        ],
+        "seed_stalks": 0,
         "lod": "low"
       },
       "suggested_scale_range": [
-        0.63,
-        1.261
+        0.632,
+        1.263
       ]
     },
     {
@@ -2423,39 +2479,41 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 86
+        "Foliage": 40
       },
-      "triangles_total": 86,
+      "triangles_total": 40,
       "vertices": {
-        "Foliage": 122
+        "Foliage": 44
       },
-      "height_m": 0.515,
-      "height_cm_ue": 51.5,
-      "footprint_radius_m": 0.194,
+      "vertices_total": 44,
+      "height_m": 0.52,
+      "height_cm_ue": 52.0,
+      "footprint_radius_m": 0.207,
       "bounds_min_m": [
-        -0.1529,
-        -0.0,
-        -0.1606
+        -0.1794,
+        -0.0001,
+        -0.1329
       ],
       "bounds_max_m": [
-        0.1658,
-        0.5147,
-        0.1467
+        0.1554,
+        0.52,
+        0.1497
       ],
       "seed": 17551094192898863124,
-      "size_bytes": 8897,
+      "size_bytes": 4365,
       "winding_agreement": {
-        "Foliage": 0.186
+        "Foliage": 0.0
       },
       "generation": {
-        "blades": 8,
-        "broad_blades": 0,
-        "seed_stalks": 2,
+        "blades": 5,
+        "folded": 3,
+        "flat": 2,
+        "seed_stalks": 0,
         "lod": "high"
       },
       "suggested_scale_range": [
-        0.583,
-        1.36
+        0.577,
+        1.346
       ]
     },
     {
@@ -2470,39 +2528,41 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 115
+        "Foliage": 59
       },
-      "triangles_total": 115,
+      "triangles_total": 59,
       "vertices": {
-        "Foliage": 165
+        "Foliage": 65
       },
-      "height_m": 0.687,
-      "height_cm_ue": 68.7,
-      "footprint_radius_m": 0.259,
+      "vertices_total": 65,
+      "height_m": 0.671,
+      "height_cm_ue": 67.1,
+      "footprint_radius_m": 0.234,
       "bounds_min_m": [
-        -0.1669,
-        -0.0,
-        -0.1733
+        -0.1894,
+        -0.0001,
+        -0.2177
       ],
       "bounds_max_m": [
-        0.2055,
-        0.687,
-        0.258
+        0.1664,
+        0.671,
+        0.2327
       ],
       "seed": 2385796246661515047,
-      "size_bytes": 11428,
+      "size_bytes": 5642,
       "winding_agreement": {
-        "Foliage": 0.2087
+        "Foliage": 0.0678
       },
       "generation": {
-        "blades": 10,
-        "broad_blades": 0,
-        "seed_stalks": 3,
+        "blades": 5,
+        "folded": 5,
+        "flat": 0,
+        "seed_stalks": 1,
         "lod": "high"
       },
       "suggested_scale_range": [
-        0.437,
-        1.019
+        0.447,
+        1.043
       ]
     },
     {
@@ -2517,38 +2577,44 @@
         "Foliage"
       ],
       "triangles": {
-        "Foliage": 39
+        "Foliage": 11
       },
-      "triangles_total": 39,
+      "triangles_total": 11,
       "vertices": {
-        "Foliage": 57
+        "Foliage": 17
       },
-      "height_m": 0.516,
-      "height_cm_ue": 51.6,
-      "footprint_radius_m": 0.176,
+      "vertices_total": 17,
+      "height_m": 0.52,
+      "height_cm_ue": 52.0,
+      "footprint_radius_m": 0.23,
       "bounds_min_m": [
-        -0.1748,
-        -0.0,
-        -0.1379
+        -0.2262,
+        -0.0001,
+        -0.1882
       ],
       "bounds_max_m": [
-        0.1507,
-        0.5163,
-        0.0954
+        0.0621,
+        0.52,
+        0.1542
       ],
       "seed": 5007276301625704446,
-      "size_bytes": 5036,
+      "size_bytes": 2700,
       "winding_agreement": {
-        "Foliage": 0.1026
+        "Foliage": 0.0
       },
       "generation": {
-        "blades": 6,
-        "seed_stalks": 1,
+        "blades": 3,
+        "blade_segments": [
+          2,
+          2,
+          3
+        ],
+        "seed_stalks": 0,
         "lod": "low"
       },
       "suggested_scale_range": [
-        0.581,
-        1.356
+        0.577,
+        1.346
       ]
     },
     {
@@ -2572,6 +2638,7 @@
         "Handle": 110,
         "AxeHead": 100
       },
+      "vertices_total": 210,
       "height_m": 0.777,
       "height_cm_ue": 77.7,
       "footprint_radius_m": 0.162,
@@ -3176,7 +3243,7 @@
           "variant": 0,
           "file": "SM_Grass_grass_meadow_0.gltf",
           "asset": "SM_Grass_grass_meadow_0",
-          "triangles": 119,
+          "triangles": 45,
           "height_cm_ue": 42.0,
           "scale_range": [
             0.595,
@@ -3187,7 +3254,7 @@
           "variant": 1,
           "file": "SM_Grass_grass_meadow_1.gltf",
           "asset": "SM_Grass_grass_meadow_1",
-          "triangles": 146,
+          "triangles": 60,
           "height_cm_ue": 48.0,
           "scale_range": [
             0.521,
@@ -3199,7 +3266,7 @@
         {
           "file": "SM_Grass_grass_meadow_lod.gltf",
           "asset": "SM_Grass_grass_meadow_lod",
-          "triangles": 30,
+          "triangles": 9,
           "height_cm_ue": 42.0
         }
       ]
@@ -3214,33 +3281,33 @@
         22,
         35
       ],
-      "nominal_height_m": 1.037,
-      "nominal_height_cm_ue": 103.7,
+      "nominal_height_m": 1.013,
+      "nominal_height_cm_ue": 101.3,
       "suggested_scale_range": [
-        0.579,
-        1.157
+        0.592,
+        1.185
       ],
       "detailed": [
         {
           "variant": 0,
           "file": "SM_Grass_grass_tall_0.gltf",
           "asset": "SM_Grass_grass_tall_0",
-          "triangles": 139,
-          "height_cm_ue": 94.6,
+          "triangles": 45,
+          "height_cm_ue": 95.0,
           "scale_range": [
-            0.634,
-            1.269
+            0.632,
+            1.263
           ]
         },
         {
           "variant": 1,
           "file": "SM_Grass_grass_tall_1.gltf",
           "asset": "SM_Grass_grass_tall_1",
-          "triangles": 173,
-          "height_cm_ue": 103.7,
+          "triangles": 69,
+          "height_cm_ue": 101.3,
           "scale_range": [
-            0.579,
-            1.158
+            0.592,
+            1.184
           ]
         }
       ],
@@ -3248,8 +3315,8 @@
         {
           "file": "SM_Grass_grass_tall_lod.gltf",
           "asset": "SM_Grass_grass_tall_lod",
-          "triangles": 34,
-          "height_cm_ue": 95.2
+          "triangles": 11,
+          "height_cm_ue": 95.0
         }
       ]
     },
@@ -3263,33 +3330,33 @@
         20,
         35
       ],
-      "nominal_height_m": 0.687,
-      "nominal_height_cm_ue": 68.7,
+      "nominal_height_m": 0.671,
+      "nominal_height_cm_ue": 67.1,
       "suggested_scale_range": [
-        0.437,
-        1.019
+        0.447,
+        1.043
       ],
       "detailed": [
         {
           "variant": 0,
           "file": "SM_Grass_grass_dry_0.gltf",
           "asset": "SM_Grass_grass_dry_0",
-          "triangles": 86,
-          "height_cm_ue": 51.5,
+          "triangles": 40,
+          "height_cm_ue": 52.0,
           "scale_range": [
-            0.583,
-            1.36
+            0.577,
+            1.346
           ]
         },
         {
           "variant": 1,
           "file": "SM_Grass_grass_dry_1.gltf",
           "asset": "SM_Grass_grass_dry_1",
-          "triangles": 115,
-          "height_cm_ue": 68.7,
+          "triangles": 59,
+          "height_cm_ue": 67.1,
           "scale_range": [
-            0.437,
-            1.019
+            0.447,
+            1.043
           ]
         }
       ],
@@ -3297,8 +3364,8 @@
         {
           "file": "SM_Grass_grass_dry_lod.gltf",
           "asset": "SM_Grass_grass_dry_lod",
-          "triangles": 39,
-          "height_cm_ue": 51.6
+          "triangles": 11,
+          "height_cm_ue": 52.0
         }
       ]
     }
@@ -3575,7 +3642,7 @@
     "render_manifest_snippet can be merged/written to Content/Vegetation/render_manifest.json if the CC0 assets are not used for a species.",
     "Low LOD foliage (rev 3) uses 3D volumetric puffs: 6 cards on 6 differently oriented planes (3 orthogonal + 3 diagonal of a uniform random SO(3) rotation) = 12 tris per puff, UV 0..1 full tile, vertex normals = 68% puff-outward + 32% crown-outward; outer-shell puffs are brighter, interior filler puffs darker (AO in vertex colour B).",
     "Detailed foliage (rev 3): broadleaf leaf quads are 40-42% paired into crossed 3D rosettes (second quad rolled 55-95 deg around the leaf axis), vertex normals blended 58% crown-outward; conifer needles are 0.50 outward-normal blended with 30% rolled companion needles.",
-    "Grass clumps are procedural (Stage 2.5): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight.",
+    "Grass clumps are procedural (Stage 3.1 rev 4, light): UV0 maps every blade/quad into the opaque grass patch listed in grass_uv_regions for the species MI diffuse texture; M_ExoGrass reads VC.G as variation, VC.B as shade/AO, VC.R as bend weight. Detailed: 40-69 tris / 44-75 verts; low LOD: 9-11 tris / 15-17 verts; wider card-like blades keep the tuft silhouette. Vertex counts are in vertices_total per asset.",
     "Tree gameplay/chop note: visual trunk radius at 120/140/160 cm is recorded per tree asset in generation.trunk_r_cm_120/140/160 (Bark mesh is a clean closed tube above the low root flare)."
   ]
 }

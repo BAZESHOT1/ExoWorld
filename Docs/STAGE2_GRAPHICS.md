@@ -651,6 +651,15 @@ read-only Frostscape assets at import time:
   `SetEvaluateWorldPositionOffset(false)` in `AExoVegetationWorldActor` (static conifers/shrubs — the pack's PP2
   hierarchy wind could not be tamed; see §12.9). `scale = nominal_cm / measured height` for both Frostscape and
   procedural grass entries.
+* **Round 5 (wind fix for the Frostscape-native plants):** the 21 Frostscape-native manifest entries (hemlocks,
+  `SM_Fern_*`, `SM_Bush_*`) keep their manifest mesh paths, scale, offsets and slot layout, but the runtime
+  re-skins their material slots with **our calm-wind material instances** (`MI_Foliage_hemlock` / `MI_Bark_hemlock`,
+  `MI_Foliage_fern`, `MI_Foliage_bush` / `MI_Bark_bush`, parents `M_ExoTreeFoliage` / `M_ExoTreeBark` + `MPC_ExoWind`;
+  the `Snow` slot stays native and invisible at `WinterAmount = 0`; `MPC_GlobalWind` stays frozen at 0.0). WPO is
+  on again for these components. The manifest itself did not change for this (39 entries / 31 unique meshes;
+  grass already uses our procedural clumps since round 4). See §12.10. The low-LOD grass components are assigned
+  the cheap static `MI_Grass_<meadow|tall|dry>_far` MIs by `AExoVegetationWorldActor` (Stage 3.1 performance pass,
+  see §12.11).
 * Entries: trees 12 detailed + 6 low, shrubs 8 + 4, grass 6 + 3 = 26 detailed + 13 low = 39 entries / 31 unique
   meshes (21 Frostscape native entries, all 21 Nanite: 6 hemlocks × (2+1) + 4 ferns/bushes × (2+1); 18 imported
   entries: 9 broadleaf trees + 9 procedural grass).
@@ -1020,3 +1029,149 @@ tamed through the collection, it is now **disabled**:
    9 grass). Note: the procedural grass clumps (42–104 cm, 86–173 tris) look sparser than the round-3 Frostscape
    grass carpet over the green turf — recommend a grass density bump (~2–2.5×) from the vegetation generator owner
    rather than changing wind here.
+   Update: §12.10 (round 5) re-skins the Frostscape-native conifers/ferns/bushes with our calm-wind materials; §12.11
+   adds the cheap static far-LOD grass master `M_ExoGrassFar` (+ 3 MIs) and records the runtime wiring.
+
+### 12.10 Stage 2.5 round 5 — Frostscape conifers / ferns / bushes animate with our calm wind
+
+User feedback after round 4: "the conifers / ferns / bushes are static" — they should get the same animation as the
+rest of the vegetation. The pack's native materials are read-only and their Pivot Painter 2.0 wind rotates the whole
+hierarchy (unusable), so the Frostscape-native meshes are re-skinned at runtime with our own calm-wind material
+instances (`M_ExoTreeBark` / `M_ExoTreeFoliage`, `MPC_ExoWind`, near-only camera fade). The pack wind stays off:
+`PushToFrostscapeWindCollection` is unchanged (`MPC_GlobalWind Strength = 0.0`), the native `Snow` slot stays
+native/invisible (`MPC_Season.WinterAmount = 0`).
+
+1. **Derived textures** — `Scripts/vegetation/make_frostscape_derived_textures.py` reads raw PNG exports of the
+   pack's 4K textures (one-off `unreal.TextureExporterPNG`; raw exports only in the temp folder, not committed) and
+   writes 10 2048×2048 PNGs to `SourceArt/Vegetation/FrostscapeDerived/` (39.3 MB; `--raw <dir> --size 2048`).
+   `import_vegetation_assets.py` (`FS_DERIVED_TEXTURES`) imports them into `/Game/Textures/Vegetation/Frostscape/`
+   (texture count 55 → **65**):
+
+   | Derived | Source | Channels | Import | Mean 0–255 |
+   |---|---|---|---|---|
+   | `T_FS_HemlockLeaves_D` | `T_HemlockLeaves_Basecolor` + `ORSSA.A` | RGB albedo, A opacity mask | `BC_ALPHA` sRGB, keep alpha | RGB 16.9/20.0/6.9, A 39.8 |
+   | `T_FS_HemlockLeaves_N` | `T_HemlockLeaves_Normal` | tangent normal (DX) | `N_DX` linear, no green flip | 126.9/128.7/247.6 |
+   | `T_FS_HemlockLeaves_ARM` | `T_HemlockLeaves_ORSSA` | R AO, G roughness, B = 0 | `DATA` linear | 54.9/140.3/0 |
+   | `T_FS_HemlockBark_D` | `T_HemlockBark_Basecolor` | RGB albedo | `BC` sRGB | 101.4/83.0/62.9 |
+   | `T_FS_HemlockBark_N` | `T_HemlockBark_Normal` | tangent normal | `N_DX` | 183.7/185.2/249.2 |
+   | `T_FS_HemlockBark_ARM` | `T_HemlockBark_ORM` | R AO, G roughness, B metal | `DATA` | 243.9/166.9/0 |
+   | `T_FS_HemlockBark_H` | `T_HemlockBark_ORM.R` | height proxy (AO) | `DATA` | 243.9 |
+   | `T_FS_VegAtlas_D` | `T_VegAtlas_Basecolor` + `ORSSA.A` | RGB albedo, A opacity mask (ferns + bushes) | `BC_ALPHA` | RGB 9.3/10.5/5.6, A 23.3 |
+   | `T_FS_VegAtlas_N` | `T_VegAtlas_Normal` | tangent normal | `N_DX` | 141.4/140.3/234.7 |
+   | `T_FS_VegAtlas_ARM` | `T_VegAtlas_ORSSA` | R AO, G roughness, B = 0 | `DATA` | 32.9/215.0/0 |
+
+   The pack's `ORSSA` layout is R occlusion mask, G roughness, B detail, A opacity mask; base colour has no usable
+   alpha and bark roughness/metal live in `ORM` (already R=AO, G=Roughness, B=Metal), so the leaf base + alpha and
+   ARM maps are merged here. Normal maps are already UE/DirectX convention.
+2. **UV scale** — `M_ExoTreeFoliage` gained a `UVScale` vector parameter (default `(1,1,1)`, `HLSL_FOLIAGE_UV`:
+   `UV0 * UVScale.xy`) on the BaseColor/Normal/ARM samples. Existing foliage/shrub MIs set `(1,1,1)` (no visual /
+   sampling change); the pack's meshes use native UV×2 on leaves/ferns/bushes → `MI_Foliage_hemlock/_fern/_bush`
+   use `UVScale = (2,2,1)`. Bark uses the existing `M_ExoTreeBark` `BarkTileUV = (5,5,1)` (native U=V=5). Master
+   compile stats after the change: `M_ExoTreeBark` 212 V / 285 P / 5 samplers; `M_ExoTreeFoliage` 230 V / 286 P /
+   4 samplers (was 230/284); `M_ExoGrass` 246 V / 306 P / 4; `M_ExoGrassFar` 158 V / 210 P / 2 (1 pixel sample).
+3. **Five new MIs** (all parented to our masters; 24 → 29 MIs, 32 incl. far grass):
+
+   | MI | Parent | Textures | Key parameters |
+   |---|---|---|---|
+   | `MI_Bark_hemlock` | `M_ExoTreeBark` | `T_FS_HemlockBark_D/N/ARM/H` | `BarkTileUV (5,5,1)`, tint (1.0,0.98,0.95), Sway 4 cm, Height 2100, BarkRelief 0.45, BarkDetailScale 0.8, Normal 1.15, AOAlbedo 0.45, fade 4000→10000 cm |
+   | `MI_Bark_bush` | `M_ExoTreeBark` | `T_FS_HemlockBark_D/N/ARM/H` | `BarkTileUV (5,5,1)`, tint (0.95,0.93,0.88), Sway 1.5 cm, Height 190, BarkRelief 0.35, fade 2500→8500 cm |
+   | `MI_Foliage_hemlock` | `M_ExoTreeFoliage` | `T_FS_HemlockLeaves_D/N/ARM` | `UVScale (2,2,1)`, SubsurfaceTint (0.86,1.05,0.55), Sway 15 cm, Height 2100, Flutter 1.8 cm / 2.8, OpacityMaskStrength 1.0 (clip 0.333), Subsurface 0.55, AOAlbedo 0.42, Normal 1.3, InstVar 0.2, TopLight 0.12, fade 4000→10000 cm |
+   | `MI_Foliage_fern` | `M_ExoTreeFoliage` | `T_FS_VegAtlas_D/N/ARM` | `UVScale (2,2,1)`, tint (1.0,1.02,0.94), SubsurfaceTint (0.95,1.08,0.45), Sway 8 cm, Height 55, Flutter 1.4 cm / 3.2, OpacityMaskStrength 1.0, Subsurface 0.65, AOAlbedo 0.35, Normal 1.2, fade 2500→8500 cm |
+   | `MI_Foliage_bush` | `M_ExoTreeFoliage` | `T_FS_VegAtlas_D/N/ARM` | `UVScale (2,2,1)`, tint (0.90,0.93,0.85), SubsurfaceTint (0.95,1.08,0.45), Sway 10 cm, Height 185, Flutter 1.5 cm / 3.0, OpacityMaskStrength 1.0, Subsurface 0.65, AOAlbedo 0.35, Normal 1.2, fade 2500→8500 cm |
+
+   Sway/flutter rates are the shared foliage wind model (slow 0.09–0.15 Hz sway, flutter ≤ 0.8 Hz, §9.2 of
+   WIND_ANIMATION.md); `HeightCm` only normalises the local height weight, manifest scale is applied by the HISM.
+4. **Runtime override** (`ExoVegetationRenderLibrary.h/.cpp`: `IsFrostscapeOverrideMesh` +
+   `ApplyFrostscapeMaterialOverrides`; called from `AExoVegetationWorldActor::EnsureComponent` and
+   `AExoTreeActor::ApplyTreeMeshVisual`):
+   * `IsFrostscapeOverrideMesh`: mesh base name starts with `SM_Hemlock`, `SM_Fern` or `SM_Bush`.
+   * `ApplyFrostscapeMaterialOverrides(UStaticMeshComponent*)`: matches slots **by name** (order differs per
+     mesh): `*snow*` skipped (native snow stays), `*leaf*` → `MI_Foliage_hemlock` / `MI_Foliage_fern` /
+     `MI_Foliage_bush`, `*bark*` / `*wood*` / `*stem*` / `*trunk*` → `MI_Bark_hemlock` / `MI_Bark_bush`; MIs are
+     loaded quietly (`LOAD_NoWarn | LOAD_Quiet`), returns the overridden slot count (hemlock 2 = Leafs + Bark,
+     fern 1 = Leafs, bush 2 = Bark + Leafs; Snow untouched).
+   * `EnsureComponent`: for `/Game/Frostscape/` meshes it sets `SetEvaluateWorldPositionOffsetInRayTracing(false)`;
+     override meshes then get the materials, `SetEvaluateWorldPositionOffset(true)`, `MarkRenderStateDirty()` and
+     one log line per family; any other `/Game/Frostscape/` mesh keeps `SetEvaluateWorldPositionOffset(false)`.
+     Log: `Frostscape-native <Hemlock|Fern|Bush> mesh '<path>' re-skinned with our calm-wind materials (N slot(s),
+     WPO on); pack Pivot Painter wind stays off.`
+   * `AExoTreeActor::ApplyTreeMeshVisual`: after `TreeMesh->EmptyOverrideMaterials()` the same pair is applied, so
+     standing / chopped / felled hemlocks keep `MI_Bark_hemlock` / `MI_Foliage_hemlock`; the cut notch keeps
+     `MI_CutWood` (separate notch material) and `MPC_GlobalWind` bridging is unchanged (`strength 0.00`).
+5. **Verify additions** (`verify_vegetation_assets.py`): `BASE_TEXTURE_COUNT = 65`; `FS_DERIVED_TEX` property
+   checks (exist, sRGB/linear, TC_NORMALMAP + `flip_green_channel == False` on `N_DX`, `compression_no_alpha ==
+   False` on the RGBA `_D` maps); `UVScale` in `M_ExoTreeFoliage` vectors; `FS_OVERRIDE_MIS` added to the expected
+   list (32 MIs); wind-rule checks — `MI_Foliage_hemlock` = `tree_foliage`, `MI_Bark_hemlock` = `tree_bark`,
+   `MI_Foliage_fern` + `MI_Foliage_bush` = `shrub_foliage`; `OpacityMaskStrength == 1.0` on the three foliage MIs;
+   `.../Textures/Vegetation/Frostscape/` path on BaseColor/Normal/ARM of all five.
+6. **Results** (logs `Saved/Logs/stage25_wind_r5_import.log`, `stage25_wind_r5_verify.log`,
+   `stage25_wind_r5_game.log`):
+   * Import: `Imported 65 vegetation textures`, `Built 32 material instances`, `Imported/finalized 40/40 meshes
+     (reused imports: 40)`, `DONE in 39.9s (errors=0)`. (The 14:04 run re-imported Agent I's 9 rev4 grass glTFs,
+     `reused imports: 31`; the final idempotent run reuses all 40.)
+   * Verify: PASS (`pass=true, fails=0, warns=0`), 4/4 masters, 32/32 MIs, 65 textures, manifest 39 entries /
+     31 unique meshes (21 Frostscape native, all Nanite; 18 imported), 40 meshes, 15/15 sounds.
+   * Windowed 1280×720, slot `QAFS4`, seed 12346, spawn 40000/19900/1970: log shows the three per-family
+     re-skin lines (Fern 1 slot, Bush 2 slots, Hemlock 2 slots, all `WPO on`), `MPC_GlobalWind strength 0.00`,
+     no `missing usage flag`, no material/shader warnings. Screenshots `Saved/Logs/stage25_wind_r5_frame0/1.png`
+     (`Saved/Screenshots/WindowsEditor/ScreenShot00012/13.png`), plus the clean first-build capture
+     `stage25_wind_r5a_frame0/1_clean_scene.png` (`ScreenShot00004/5.png`).
+   * Look: `Saved/Logs/stage25_wind_r5_ab_forest_r4_top_r5_bottom.png`,
+     `stage25_wind_r5_ab_left_r4_left_r5_right.png` — top/left = round-4 native Frostscape (static), bottom/right
+     = round-5 ours: the hemlock crowns are visually equivalent (same needle-frond silhouette, crisp alpha cut-out,
+     no black/missing-alpha cards, correct UV tiling, no default material); ours are marginally brighter in the
+     highlights (subsurface/top-light).
+   * Motion / FPS: `Saved/Logs/stage25_wind_r5_diffmap_r4_top_r5_bottom.png` (F12 pair diff ×6, crop x 240–760,
+     y 0–340) — the left dark canopies that were mostly black in round 4 (WPO off) now show thin leaf-edge outlines
+     across the crown with the trunk still (gentle sway, no trunk rotation as in round 3 PP2). Same-view 0.3 s
+     frame pairs (mean |ΔRGB| / share > 8), clean first round-5 capture (271 chunks, 93 240 grass, HUD FPS 74 vs
+     round-4 77): canopy right 5.23 / 14.4 % (r4 3.86 / 11.4 %), canopy centre 1.17 / 3.0 % (1.39 / 3.5 %), trees
+     left band 2.14 / 6.1 % (2.38 / 7.1 %), centre-left dark trees 1.70 / 4.5 % (1.98 / 5.5 %), grass 7.38 /
+     26.4 % (8.61 / 29.8 %); hemlock-zone boxes (>6): 1.21–2.05 mean / 4.6–7.0 % (r4 1.82–2.49 / 6.1–9.5 %);
+     F12 pair: hemlock-zone boxes 2.70–4.50 / 11.2–13.8 %, broadleaf 12.45 / 33.8 %; full metrics also in
+     `Saved/Logs/stage25_wind_r5_metrics.txt`. Final capture on the latest shared build (193 chunks, 347 trees,
+     56 885 grass; other agents were changing world/quality settings and running 2–3 UE processes): hemlock-zone
+     F12 diffs 0.98–1.44 mean / 2.6–4.8 % (>6), centre-left dark trees 0.84 / 1.5 % (0.3 s) and 1.28 / 2.8 %
+     (F12 pair) — still gentle nonzero motion; FPS 45–56 in that loaded capture (not comparable).
+   * Caveats: derived textures are 2048² (from 4K pack); bark height (`_H`) is an AO proxy; Snow slot stays
+     native (no wind, `WinterAmount = 0`); the dark near-grass blades in the latest captures belong to the near
+     detailed grass `M_ExoGrass` after the concurrent quality changes (a red-tint test on the far-grass MIs changed
+     zero visible pixels in that view), not to this work.
+
+### 12.11 Stage 3.1 — cheap far-LOD grass material `M_ExoGrassFar` (+ 3 `_far` MIs)
+
+For the 1080p FPS work (performance pass, Agent M/P1) a minimal far-LOD grass master was added to
+`import_vegetation_assets.py` (`build_grass_far_master`), built before the MIs and verified:
+
+* **`M_ExoGrassFar`** (`/Game/Materials/Vegetation/M_ExoGrassFar`): Masked, TwoSided, **Default Lit** (not
+  Two-Sided Foliage, no subsurface), **one** `BaseColorTex` sample shared with the matching near grass MI, constant
+  Metallic 0 / Roughness 0.86, base colour = `Texture RGB × BaseColorTint × lerp(1, VC.b, AOAlbedoStrength)`
+  (`HLSL_LITE_TINT`), opacity = `lerp(1, A, OpacityMaskStrength)` (`HLSL_OPACITY`; MIs set 0.0 = opaque, same as the
+  near MIs), **no Normal/ARM textures, no WPO input, no `MPC_ExoWind` parameters, no PerInstanceRandom**;
+  `always_evaluate_world_position_offset = False`, `used_with_nanite = False`, `used_with_static_mesh = True`,
+  `used_with_instanced_static_meshes = True`. Compile stats: **158 V / 210 P instructions, 2 samplers (base texture
+  + shared engine sampler), 1 pixel sample** vs near `M_ExoGrass` 246 V / 306 P, 4 samplers, 3 samples + WPO.
+  Parameters: `BaseColorTex`, `BaseColorTint` (vector), `OpacityMaskStrength`, `Desaturation`, `AOAlbedoStrength`.
+* **3 instances** (`/Game/Materials/Vegetation/`): `MI_Grass_meadow_far` ← `T_grass_bermuda_01_D`, tint
+  (0.68, 1.15, 0.78); `MI_Grass_tall_far` ← `T_grass_medium_02_D`, tint (0.52, 0.82, 0.46); `MI_Grass_dry_far` ←
+  `T_grass_medium_02_dry_D`, tint (0.95, 1.05, 0.68) — texture, tint and `OpacityMaskStrength` (0.0) copied from
+  `MI_Grass_grass_{meadow,tall,dry}` so far grass matches the near grass colour. Naming convention for the runtime:
+  `/Game/Materials/Vegetation/MI_Grass_<meadow|tall|dry>_far` (21 → 32 MIs with the five Frostscape MIs, textures
+  stay 65).
+* **Verify additions** (`verify_vegetation_assets.py`): `M_ExoGrassFar` in `MASTER_PARAMS` (compiles, no WPO input,
+  no MPC parameters, `used_with_nanite=False`, `used_with_static_mesh=True`, `max_samplers=2` incl. the shared
+  sampler, `max_pixel_samples=1`); `FAR_GRASS_MIS` expected in the MI list with parent `M_ExoGrassFar`; each far MI
+  must share `BaseColorTex`, `BaseColorTint` and `OpacityMaskStrength` with its near twin and expose no wind
+  parameters (`SwayAmplitudeCm`, `BendAmplitudeCm`, `FlutterAmplitudeCm`, `WindFadeStartCm`, `WindFadeEndCm`);
+  required-asset gate includes `M_ExoGrassFar` and the 3 far MIs.
+* **Runtime wiring (performance pass, `AExoVegetationWorldActor::EnsureComponent`)**: low-LOD grass components
+  (`bGrass && bLow`) get `MI_Grass_<key>_far` via `SetMaterial(0, FarMI)`,
+  `SetEvaluateWorldPositionOffset(false)` / `...InRayTracing(false)`, log `far grass component 'grass_<key>' uses
+  /Game/Materials/Vegetation/MI_Grass_<key>_far...`; silently falls back to the imported material if absent. Seen
+  working in `Saved/Logs/stage25_wind_r5_game.log` for `grass_meadow`, `grass_tall`, `grass_dry`. The near
+  (detailed) grass components keep `M_ExoGrass` + wind.
+* **Result**: import `65 textures / 32 MIs / 4 masters`, 0 errors/warnings; verify PASS 4/4 masters, 32/32 MIs,
+  65 textures. The far MIs were not visible in the spawn-view tests (all visible grass was within the detailed LOD
+  ring — a temporary red tint on the far MIs changed no visible pixel), so on-screen A/B of far vs near grass is
+  still to be checked when the runtime LOD distances / quality preset put the low ring in view.
+

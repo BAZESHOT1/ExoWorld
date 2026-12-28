@@ -11,16 +11,34 @@
 #include "ProceduralMeshComponent.h"
 #include "Water/ExoHydrology.h"
 #include "Water/ExoWaterSimulation.h"
+#include "World/ExoChunkSubsystem.h"
 
 namespace
 {
 	constexpr int32 ChunkCells = 32;          // 32 m x 32 m column chunk
-	/** 2-cell margin around every chunk: one ring for shared grid vertices + one ring for the 3x3 smoothing kernel. */
-	constexpr int32 Margin = 2;
-	constexpr int32 GridCols = ChunkCells + 2 * Margin;       // 36 columns  (local -2..33)
-	/** 1-vertex ring (-1..33) around the 0..32 chunk vertices for the 3x3 smoothing kernel -> 35 vertices per axis. */
-	constexpr int32 VertexGrid = ChunkCells + 2 * Margin - 1;
+	/**
+	 * 4-cell margin around every chunk: two 3x3 height-smoothing passes (radius 2) need raw columns up to 2 cells
+	 * outside the smoothed range that the 0.5 m sub-grid evaluates (smoothed cells -2..33 -> raw -4..35).
+	 */
+	constexpr int32 Margin = 4;
+	constexpr int32 GridCols = ChunkCells + 2 * Margin;       // 40 columns  (local -4..35)
 	constexpr double ChunkSizeCm = 3200.0;
+
+	/** Flat surface sub-grid: 0.5 m (2 sub-cells per 1 m column -> 64x64 sub-quads per chunk, 65x65 vertices). */
+	constexpr int32 SubX = 2;
+	constexpr int32 SubCellCm = 100 / SubX;                   // 50 cm
+	constexpr int32 SubN = ChunkCells * SubX;                 // 64 sub-cells per chunk axis
+	/** Sample lattice = chunk lattice (0..SubN) plus one ring on each side (ks = -1..SubN+1) for analytic normals. */
+	constexpr int32 SampleCount = SubN + 3;                   // 67 samples per axis
+
+	/** Shore skirt: water may continue over dry bank terrain below the water level up to this far from a wet column. */
+	constexpr float ExtendDistCm = 100.0f;
+	/** Bank vertices are placed this far BELOW the sampled bank surface so the sheet's outer edge is buried. */
+	constexpr float BankSinkCm = 3.0f;
+	/** A bank vertex never rises more than this above the local water level (steeper banks stay buried inside the cliff). */
+	constexpr float MaxBankRiseCm = 120.0f;
+	/** Two neighbouring 1 m water columns with a height jump above this are NOT blended by the smoothing passes. */
+	constexpr float SmoothMaxStepCm = 70.0f;
 
 	// PMC sections per chunk column: 0 = lake / standing, 1 = river / flowing, 2 = waterfall drop faces.
 	constexpr int32 SectionLake = 0;
@@ -114,15 +132,39 @@ namespace
 		uint8 Body = 0;
 	};
 
-	struct FVertInfo
+	/** One 0.5 m sub-grid sample of the water surface / shoreline field. */
+	struct FSubSample
 	{
+		/** Bilinear wet-column weight sum > 0: the sample lies inside the wet-column interpolation support. */
 		bool bWet = false;
+		/** Corner of at least one emitted flat quad: wet support or extended water / bank skirt vertex. */
+		bool bWater = false;
+		/** Dry column but covered by water at the local water level (sheet continues to the real waterline). */
+		bool bExt = false;
+		/** Dry bank vertex: placed at the sampled bank terrain (buried slightly below it). */
+		bool bBank = false;
 		float Z = 0.0f;
-		float DepthM = 0.0f;
+		/** Wet weight sum (0..1): < 1 near the edge of the wet columns -> shoreline foam hint. */
+		float W = 0.0f;
 		float Speed = 0.0f;
-		float Shallow = 0.0f;
+		float DepthM = 0.0f;
 		float Body01 = 0.0f;
-		FVector2D FlowDir = WindDriftDir;
+		float Shallow = 0.0f;
+		FVector2D Flow = WindDriftDir;
+		FVector Normal = FVector(0.0, 0.0, 1.0);
+	};
+
+	/** Extrapolated water level / attributes at a dry sub-vertex (kernel-weighted wet columns within 180 cm). */
+	struct FExtrapResult
+	{
+		bool bAny = false;
+		float Z = 0.0f;
+		float Speed = 0.0f;
+		float DepthM = 0.0f;
+		float Body01 = 0.0f;
+		float Lip = 0.0f;
+		float MinDistCm = 1.0e9f;
+		FVector2D Flow = WindDriftDir;
 	};
 
 	FORCEINLINE float Clamp01(float V)
@@ -374,10 +416,11 @@ void AExoWaterWorldActor::ApplyQualityToMaterials()
 	const float NormMul = bFlat ? 0.0f : (Quality == 0 ? 0.85f : Quality == 1 ? 0.95f : Quality == 2 ? 1.0f : 1.1f);
 	const float Refrac = (bFlat || !bRefraction) ? 1.0f : (Quality == 0 ? 1.0f : Quality >= 3 ? 1.35f : 1.33f);
 
-	// Base values mirror the MI assets built by Scripts/water/build_water_assets.py (NormalStrength, SparkleStrength,
-	// Roughness, Specular, FoamStrength, BaseOpacity). White-out guard: weak dielectric specular 0.28-0.32 with
-	// roughness 0.12-0.22 keeps the 60000-lux sun lobe from flooding the screen; no emissive sparkle/foam lift.
-	struct FBase { float Normal; float Sparkle; float Rough; float Spec; float Foam; float Opacity; };
+	// Base values mirror the MI assets built by Scripts/water/build_water_assets.py (Stage 4: NormalStrength,
+	// NormalStrengthB, SparkleStrength, Roughness, Specular, FoamStrength, BaseOpacity, FresnelOpacity,
+	// GeoNormalStrength). F0 = 0.16 * Specular^2 (0.35 -> ~0.02), roughness 0.085-0.18 clear water, foam matte,
+	// no emissive foam/sparkle lift: the 60000-lux sun never blooms into a white wall.
+	struct FBase { float Normal; float NormalB; float Sparkle; float Rough; float Spec; float Foam; float Opacity; float FresnelOp; float GeoNormal; };
 	auto Apply = [&](UMaterialInstanceDynamic* MID, const FBase& B)
 	{
 		if (!MID)
@@ -386,6 +429,8 @@ void AExoWaterWorldActor::ApplyQualityToMaterials()
 		}
 		MID->SetScalarParameterValue(TEXT("SecondLayerStrength"), Layer2);
 		MID->SetScalarParameterValue(TEXT("NormalStrength"), B.Normal * NormMul);
+		MID->SetScalarParameterValue(TEXT("NormalStrengthB"), B.NormalB * NormMul);
+		MID->SetScalarParameterValue(TEXT("GeoNormalStrength"), bFlat ? 0.0f : B.GeoNormal);
 		MID->SetScalarParameterValue(TEXT("SparkleStrength"), B.Sparkle * SparkMul);
 		MID->SetScalarParameterValue(TEXT("FoamEmissive"), 0.0f);
 		MID->SetScalarParameterValue(TEXT("RefractionStrength"), Refrac);
@@ -393,10 +438,11 @@ void AExoWaterWorldActor::ApplyQualityToMaterials()
 		MID->SetScalarParameterValue(TEXT("Specular"), bFlat ? 0.0f : (OverSpec >= 0.0f ? OverSpec : B.Spec));
 		MID->SetScalarParameterValue(TEXT("FoamStrength"), bFlat ? 0.0f : (OverFoam >= 0.0f ? OverFoam : B.Foam));
 		MID->SetScalarParameterValue(TEXT("BaseOpacity"), bFlat ? 1.0f : (OverOpacity >= 0.0f ? OverOpacity : B.Opacity));
+		MID->SetScalarParameterValue(TEXT("FresnelOpacity"), bFlat ? 0.0f : B.FresnelOp);
 	};
-	Apply(LakeMID, { 0.55f, 0.15f, 0.115f, 0.32f, 0.55f, 0.74f });
-	Apply(RiverMID, { 0.78f, 0.20f, 0.14f, 0.32f, 0.70f, 0.84f });
-	Apply(WaterfallMID, { 0.95f, 0.25f, 0.22f, 0.28f, 0.85f, 0.80f });
+	Apply(LakeMID, { 0.52f, 0.32f, 0.15f, 0.085f, 0.35f, 0.62f, 0.72f, 0.50f, 1.0f });
+	Apply(RiverMID, { 0.72f, 0.44f, 0.20f, 0.10f, 0.35f, 0.74f, 0.82f, 0.50f, 1.0f });
+	Apply(WaterfallMID, { 0.95f, 0.62f, 0.20f, 0.18f, 0.32f, 0.90f, 0.80f, 0.35f, 0.6f });
 }
 
 void AExoWaterWorldActor::SetQuality(int32 Level)
@@ -668,33 +714,52 @@ void AExoWaterWorldActor::UpdateFromWater(UExoWaterSubsystem& Water, float Delta
 	}
 
 	// --- Budgeted rebuild. Flowing water dirties its chunks every sim step (10 Hz); rebuilding a chunk recreates
-	// its PMC scene proxy, so each chunk is throttled to at most once per MinInterval (0.10-0.35 s by quality).
+	// its PMC scene proxy, so each chunk is throttled to at most once per MinInterval (by quality), the least
+	// recently built eligible chunk is picked first (no chunk starves under continuous dirtying) and the update
+	// stops after ~4.5 ms so a heavy rebuild never stalls the frame twice.
 	const double NowSeconds = FPlatformTime::Seconds();
-	const double MinInterval = Quality <= 0 ? 0.35 : Quality == 1 ? 0.20 : Quality == 2 ? 0.14 : 0.10;
-	int32 Budget = FMath::Max(1, MaxChunksPerUpdate);
-	if (bForce)
-	{
-		Budget = FMath::Max(Budget, 4);
-	}
+	const double MinInterval = Quality <= 0 ? 0.60 : Quality == 1 ? 0.35 : Quality == 2 ? 0.25 : 0.15;
+	const int32 Budget = bForce ? FMath::Max(FMath::Max(1, MaxChunksPerUpdate), 4) : FMath::Max(1, MaxChunksPerUpdate);
 	int32 Rebuilt = 0;
 	bool bChanged = false;
-	// NOTE: TSet iterators must always be incremented after RemoveCurrent() (TSparseArray slot stays in place
-	// as a free slot), hence ++It lives in the for-header for every branch.
-	for (auto It = PendingChunks.CreateIterator(); It && Rebuilt < Budget; ++It)
+	for (auto It = PendingChunks.CreateIterator(); It; ++It)
 	{
-		const FIntPoint C = *It;
-		if (!InRadius(C, NewFocus, RenderRadiusChunks))
+		if (!InRadius(*It, NewFocus, RenderRadiusChunks))
 		{
 			It.RemoveCurrent();
-			continue;
 		}
-		const FExoWaterChunkRender* Existing = Chunks.Find(C);
-		if (Existing && Existing->bBuilt && (NowSeconds - Existing->LastRebuildSeconds) < MinInterval)
+	}
+	while (Rebuilt < Budget)
+	{
+		if (Rebuilt > 0 && (FPlatformTime::Seconds() - StartSeconds) * 1000.0 > 4.5)
 		{
-			continue; // keep queued for a later tick
+			break;
 		}
-		RebuildChunk(C, Water);
-		It.RemoveCurrent();
+		FIntPoint Best(0, 0);
+		double BestLast = TNumericLimits<double>::Max();
+		bool bFound = false;
+		for (const FIntPoint& C : PendingChunks)
+		{
+			const FExoWaterChunkRender* Existing = Chunks.Find(C);
+			const bool bWasBuilt = Existing && Existing->bBuilt;
+			if (bWasBuilt && !bForce && (NowSeconds - Existing->LastRebuildSeconds) < MinInterval)
+			{
+				continue; // keep queued for a later tick
+			}
+			const double Last = bWasBuilt ? Existing->LastRebuildSeconds : -1.0;
+			if (!bFound || Last < BestLast)
+			{
+				Best = C;
+				BestLast = Last;
+				bFound = true;
+			}
+		}
+		if (!bFound)
+		{
+			break;
+		}
+		RebuildChunk(Best, Water);
+		PendingChunks.Remove(Best);
 		++Rebuilt;
 		bChanged = true;
 	}
@@ -735,9 +800,9 @@ void AExoWaterWorldActor::UpdateFromWater(UExoWaterSubsystem& Water, float Delta
 		LastSummaryLogTime = EndSeconds;
 		if (Stats.ActiveChunks > 0 || Stats.PendingChunks > 0)
 		{
-			UE_LOG(LogExoRender, Log, TEXT("ExoWaterRender: chunks=%d pending=%d verts=%d tris=%d waterfalls=%d rebuilds=%d lastMs=%.2f peakMs=%.2f quality=%d radius=%d."),
+			UE_LOG(LogExoRender, Log, TEXT("ExoWaterRender: chunks=%d pending=%d verts=%d tris=%d waterfalls=%d rebuilds=%d skips=%d uploads=%d lastMs=%.2f peakMs=%.2f rebuildMs=%.2f quality=%d radius=%d."),
 				Stats.ActiveChunks, Stats.PendingChunks, Stats.Vertices, Stats.Triangles, Stats.WaterfallMarkers,
-				Stats.Rebuilds, Stats.LastUpdateMs, Stats.PeakUpdateMs, Quality, RenderRadiusChunks);
+				Stats.Rebuilds, Stats.RebuildSkips, Stats.Uploads, Stats.LastUpdateMs, Stats.PeakUpdateMs, Stats.LastRebuildMs, Quality, RenderRadiusChunks);
 		}
 	}
 }
@@ -748,7 +813,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 	const double X0 = static_cast<double>(ChunkCoord.X) * ChunkSizeCm;
 	const double Y0 = static_cast<double>(ChunkCoord.Y) * ChunkSizeCm;
 
-	// --- 1. Collect live cells in the chunk + 2 m margin (36 x 36 columns, full vertical range).
+	// --- 1. Collect live cells in the chunk + 4 m margin (40 x 40 columns, full vertical range).
 	const double MarginCm = static_cast<double>(Margin) * 100.0;
 	const FBox QueryBox(FVector(X0 - MarginCm, Y0 - MarginCm, -1000000.0), FVector(X0 + ChunkSizeCm + MarginCm, Y0 + ChunkSizeCm + MarginCm, 1000000.0));
 	TArray<FExoWaterCellView> Cells;
@@ -785,9 +850,9 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 	}
 
 	// --- 2. Lip foam hint: only columns with an outgoing waterfall drop face (plus their neighbours) get foam.
-	for (int32 GY = 1; GY <= ChunkCells + 2 * Margin - 2; ++GY)
+	for (int32 GY = 1; GY <= GridCols - 2; ++GY)
 	{
-		for (int32 GX = 1; GX <= ChunkCells + 2 * Margin - 2; ++GX)
+		for (int32 GX = 1; GX <= GridCols - 2; ++GX)
 		{
 			FColInfo& A = Cols[GY * GridCols + GX];
 			if (!A.bWet || !A.bWaterfall)
@@ -805,94 +870,628 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		}
 	}
 
-	// --- 3. Grid vertex data (35 x 35 extended vertices, v = 0..34 <-> local vertex coordinate i = v - 1, i.e.
-	// -1..33): mean of the up-to-4 wet columns touching the vertex. Extended vertex v touches grid columns (v, v+1).
-	TArray<FVertInfo> Verts;
-	Verts.SetNumZeroed(VertexGrid * VertexGrid);
-	for (int32 VY = 0; VY < VertexGrid; ++VY)
+	// --- 3. Height smoothing over the 1 m columns: two deterministic 3x3 passes (centre 4, edges 2, corners 1)
+	// normalised over wet neighbours, skipping neighbours that differ by more than SmoothMaxStepCm so waterfall lips
+	// and sharp rapids stay crisp. Pass 1 covers local columns -3..34 (grid 1..GridCols-2), pass 2 covers -2..33
+	// (grid 2..GridCols-3) = SmoothZ. Deterministic from the column data only -> identical at shared chunk borders.
+	TArray<float> Pass1;
+	Pass1.SetNumZeroed(GridCols * GridCols);
+	for (int32 GY = 1; GY <= GridCols - 2; ++GY)
 	{
-		for (int32 VX = 0; VX < VertexGrid; ++VX)
+		for (int32 GX = 1; GX <= GridCols - 2; ++GX)
 		{
-			int32 WetCount = 0;
-			bool bLip = false;
-			float SumZ = 0.0f;
-			float SumSpeed = 0.0f;
-			float SumDepthM = 0.0f;
-			float SumBody = 0.0f;
-			FVector2D SumFlow(0.0f, 0.0f);
-			for (int32 AY = 0; AY <= 1; ++AY)
-			{
-				for (int32 AX = 0; AX <= 1; ++AX)
-				{
-					const FColInfo& Col = Cols[(VY + AY) * GridCols + (VX + AX)];
-					if (!Col.bWet)
-					{
-						continue;
-					}
-					++WetCount;
-					bLip |= Col.bLipFoam;
-					SumZ += Col.SurfaceZ;
-					SumSpeed += Col.Speed;
-					SumDepthM += Col.DepthCm * 0.01f;
-					SumFlow += Col.Flow;
-					SumBody += Col.bFlowingBody ? 1.0f : 0.0f;
-				}
-			}
-			if (WetCount == 0)
+			const FColInfo& C = Cols[GY * GridCols + GX];
+			if (!C.bWet)
 			{
 				continue;
 			}
-			FVertInfo& V = Verts[VY * VertexGrid + VX];
-			V.bWet = true;
-			const float Inv = 1.0f / static_cast<float>(WetCount);
-			V.Z = SumZ * Inv;
-			V.Speed = SumSpeed * Inv;
-			V.DepthM = SumDepthM * Inv;
-			V.Body01 = SumBody * Inv;
-			const FVector2D AvgFlow = SumFlow * Inv;
-			V.FlowDir = AvgFlow.SizeSquared() > 9.0f ? AvgFlow.GetSafeNormal() : WindDriftDir;
-			// ShallowFoam01: waterline rim (vertex touches a dry/border column), waterfall lip, or shallow water.
-			const float Boundary = WetCount < 4 ? 1.0f : 0.0f;
-			const float ShallowDepth = Clamp01(1.0f - V.DepthM / 0.45f);
-			V.Shallow = FMath::Max3(Boundary, bLip ? 1.0f : 0.0f, ShallowDepth);
+			float Sum = 0.0f;
+			float Weight = 0.0f;
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					const FColInfo& N = Cols[(GY + DY) * GridCols + GX + DX];
+					if (!N.bWet || FMath::Abs(N.SurfaceZ - C.SurfaceZ) > SmoothMaxStepCm)
+					{
+						continue;
+					}
+					const float W = static_cast<float>((DX == 0 ? 2 : 1) * (DY == 0 ? 2 : 1));
+					Sum += N.SurfaceZ * W;
+					Weight += W;
+				}
+			}
+			Pass1[GY * GridCols + GX] = Sum / FMath::Max(Weight, 1.0f);
+		}
+	}
+	TArray<float> SmoothZ;
+	SmoothZ.SetNumZeroed(GridCols * GridCols);
+	for (int32 GY = 2; GY <= GridCols - 3; ++GY)
+	{
+		for (int32 GX = 2; GX <= GridCols - 3; ++GX)
+		{
+			const FColInfo& C = Cols[GY * GridCols + GX];
+			if (!C.bWet)
+			{
+				continue;
+			}
+			float Sum = 0.0f;
+			float Weight = 0.0f;
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					const int32 NGX = GX + DX;
+					const int32 NGY = GY + DY;
+					const FColInfo& N = Cols[NGY * GridCols + NGX];
+					if (!N.bWet || FMath::Abs(N.SurfaceZ - C.SurfaceZ) > SmoothMaxStepCm)
+					{
+						continue;
+					}
+					const float W = static_cast<float>((DX == 0 ? 2 : 1) * (DY == 0 ? 2 : 1));
+					Sum += Pass1[NGY * GridCols + NGX] * W;
+					Weight += W;
+				}
+			}
+			SmoothZ[GY * GridCols + GX] = Sum / FMath::Max(Weight, 1.0f);
 		}
 	}
 
-	// --- 3b. Height smoothing: 3x3 kernel (centre weight 2, wet 4-neighbours weight 1) over the extended vertex grid.
-	// Deterministic from column data and identical at shared chunk borders (the 2-cell margin covers the full
-	// kernel), so the two chunks meeting at a border compute bit-identical border heights and the sheet reads as one
-	// continuous surface without per-cell steps. Dry vertices keep Z = 0 and are never used as wet.
+	// 3b. Smooth the flow attributes (speed, direction, depth, body) with one 3x3 pass over wet neighbours so
+	// flow streaks / normal panning do not jump between neighbouring 1 m columns (no triangle-shaped seams).
+	TArray<float> SmSpeed, SmDepth, SmFlowX, SmFlowY, SmBody;
+	SmSpeed.SetNumZeroed(GridCols * GridCols);
+	SmDepth.SetNumZeroed(GridCols * GridCols);
+	SmFlowX.SetNumZeroed(GridCols * GridCols);
+	SmFlowY.SetNumZeroed(GridCols * GridCols);
+	SmBody.SetNumZeroed(GridCols * GridCols);
+	for (int32 GY = 1; GY <= GridCols - 2; ++GY)
 	{
-		TArray<float> RawZ;
-		RawZ.SetNumZeroed(VertexGrid * VertexGrid);
-		for (int32 VY = 0; VY < VertexGrid; ++VY)
+		for (int32 GX = 1; GX <= GridCols - 2; ++GX)
 		{
-			for (int32 VX = 0; VX < VertexGrid; ++VX)
+			const FColInfo& C = Cols[GY * GridCols + GX];
+			if (!C.bWet)
 			{
-				RawZ[VY * VertexGrid + VX] = Verts[VY * VertexGrid + VX].Z;
+				continue;
+			}
+			float SumSpeed = 0.0f, SumDepth = 0.0f, SumFX = 0.0f, SumFY = 0.0f, SumBody = 0.0f, Weight = 0.0f;
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					const FColInfo& N = Cols[(GY + DY) * GridCols + GX + DX];
+					if (!N.bWet)
+					{
+						continue;
+					}
+					const float W = static_cast<float>((DX == 0 ? 2 : 1) * (DY == 0 ? 2 : 1));
+					SumSpeed += N.Speed * W;
+					SumDepth += N.DepthCm * W;
+					SumFX += N.Flow.X * W;
+					SumFY += N.Flow.Y * W;
+					SumBody += (N.bFlowingBody ? 1.0f : 0.0f) * W;
+					Weight += W;
+				}
+			}
+			const float Inv = 1.0f / FMath::Max(Weight, 1.0f);
+			const int32 Idx = GY * GridCols + GX;
+			SmSpeed[Idx] = SumSpeed * Inv;
+			SmDepth[Idx] = SumDepth * Inv;
+			SmFlowX[Idx] = SumFX * Inv;
+			SmFlowY[Idx] = SumFY * Inv;
+			SmBody[Idx] = SumBody * Inv;
+		}
+	}
+
+	// Flat-water section per CHUNK: River when the majority of the chunk's wet columns are flowing bodies
+	// (Stream / River / Waterfall), Lake otherwise. One material per chunk removes per-cell material seams
+	// (rectangular patches) where the hydrology body type changes along a reach.
+	int32 WetOwned = 0;
+	int32 FlowingOwned = 0;
+	for (int32 GY = Margin; GY < Margin + ChunkCells; ++GY)
+	{
+		for (int32 GX = Margin; GX < Margin + ChunkCells; ++GX)
+		{
+			const FColInfo& C = Cols[GY * GridCols + GX];
+			if (!C.bWet)
+			{
+				continue;
+			}
+			++WetOwned;
+			if (C.bFlowingBody || C.bWaterfall)
+			{
+				++FlowingOwned;
 			}
 		}
-		for (int32 VY = 0; VY < VertexGrid; ++VY)
+	}
+	const bool bChunkRiver = (FlowingOwned * 2 > WetOwned);
+	const int32 FlatSection = bChunkRiver ? SectionRiver : SectionLake;
+
+	// --- 4. Continuous water-surface / shoreline sampling on the global 0.5 m sub-grid ---------------------------
+	auto FloorDiv2 = [](int32 V) -> int32 { return V >= 0 ? (V >> 1) : -((1 - V) >> 1); };
+	auto CellAt = [&](int32 CX, int32 CY) -> const FColInfo*
+	{
+		const int32 GX = CX - BaseCellX;
+		const int32 GY = CY - BaseCellY;
+		if (GX < 0 || GX >= GridCols || GY < 0 || GY >= GridCols)
 		{
-			for (int32 VX = 0; VX < VertexGrid; ++VX)
+			return nullptr;
+		}
+		return &Cols[GY * GridCols + GX];
+	};
+
+	/**
+	 * Water-surface height at a global sub-grid point (Px, Py in 50 cm units). Depends only on global inputs, so
+	 * neighbouring chunks evaluate shared border points bit-identically. Catmull-Rom over a fully wet 4x4 stencil
+	 * (C1-continuous, no per-metre gradient kinks); otherwise normalised bilinear among the wet columns only (the
+	 * sheet never sags toward dry zeros). OutW = wet bilinear weight sum (0..1); false when there is no wet support.
+	 */
+	auto EvalWaterHeight = [&](int32 Px, int32 Py, float& OutZ, float& OutW) -> bool
+	{
+		const int32 I0 = FloorDiv2(Px - 1);
+		const int32 J0 = FloorDiv2(Py - 1);
+		const float TX = 0.5f * static_cast<float>(Px - (2 * I0 + 1));
+		const float TY = 0.5f * static_cast<float>(Py - (2 * J0 + 1));
+		const int32 IX[4] = { I0 - 1, I0, I0 + 1, I0 + 2 };
+		const int32 JY[4] = { J0 - 1, J0, J0 + 1, J0 + 2 };
+		const FColInfo* Stencil[4][4];
+		float SZ[4][4];
+		bool bCubic = true;
+		for (int32 B = 0; B < 4; ++B)
+		{
+			for (int32 A = 0; A < 4; ++A)
 			{
-				FVertInfo& V = Verts[VY * VertexGrid + VX];
-				if (!V.bWet)
+				const FColInfo* C = CellAt(IX[A], JY[B]);
+				Stencil[B][A] = C;
+				const int32 GX = IX[A] - BaseCellX;
+				const int32 GY = JY[B] - BaseCellY;
+				if (!C || !C->bWet || GX < 2 || GX > GridCols - 3 || GY < 2 || GY > GridCols - 3)
+				{
+					bCubic = false;
+					SZ[B][A] = 0.0f;
+				}
+				else
+				{
+					SZ[B][A] = SmoothZ[GY * GridCols + GX];
+				}
+			}
+		}
+		const float MX[2] = { 1.0f - TX, TX };
+		const float MY[2] = { 1.0f - TY, TY };
+		float WSum = 0.0f;
+		float ZSum = 0.0f;
+		float MinZ = 1.0e9f;
+		float MaxZ = -1.0e9f;
+		for (int32 B = 0; B < 2; ++B)
+		{
+			for (int32 A = 0; A < 2; ++A)
+			{
+				const FColInfo* C = Stencil[B + 1][A + 1];
+				if (!C || !C->bWet)
 				{
 					continue;
 				}
-				float Sum = RawZ[VY * VertexGrid + VX] * 2.0f;
-				float Weight = 2.0f;
-				if (VX > 0 && Verts[VY * VertexGrid + VX - 1].bWet) { Sum += RawZ[VY * VertexGrid + VX - 1]; Weight += 1.0f; }
-				if (VX + 1 < VertexGrid && Verts[VY * VertexGrid + VX + 1].bWet) { Sum += RawZ[VY * VertexGrid + VX + 1]; Weight += 1.0f; }
-				if (VY > 0 && Verts[(VY - 1) * VertexGrid + VX].bWet) { Sum += RawZ[(VY - 1) * VertexGrid + VX]; Weight += 1.0f; }
-				if (VY + 1 < VertexGrid && Verts[(VY + 1) * VertexGrid + VX].bWet) { Sum += RawZ[(VY + 1) * VertexGrid + VX]; Weight += 1.0f; }
-				V.Z = Sum / Weight;
+				const float W = MX[A] * MY[B];
+				if (W <= 0.0f)
+				{
+					continue;
+				}
+				// The 2x2 corners of any lattice sample (ks -1..SubN+1) lie inside the pass-2 smoothed range.
+				const float Z = SmoothZ[(JY[B + 1] - BaseCellY) * GridCols + (IX[A + 1] - BaseCellX)];
+				WSum += W;
+				ZSum += W * Z;
+				MinZ = FMath::Min(MinZ, Z);
+				MaxZ = FMath::Max(MaxZ, Z);
+			}
+		}
+		if (WSum <= 1.0e-6f)
+		{
+			OutZ = 0.0f;
+			OutW = 0.0f;
+			return false;
+		}
+		if (bCubic)
+		{
+			const float T2X = TX * TX, T3X = T2X * TX;
+			const float T2Y = TY * TY, T3Y = T2Y * TY;
+			const float CXW[4] = { -0.5f * T3X + T2X - 0.5f * TX, 1.5f * T3X - 2.5f * T2X + 1.0f, -1.5f * T3X + 2.0f * T2X + 0.5f * TX, 0.5f * T3X - 0.5f * T2X };
+			const float CYW[4] = { -0.5f * T3Y + T2Y - 0.5f * TY, 1.5f * T3Y - 2.5f * T2Y + 1.0f, -1.5f * T3Y + 2.0f * T2Y + 0.5f * TY, 0.5f * T3Y - 0.5f * T2Y };
+			float CubicZ = 0.0f;
+			for (int32 B = 0; B < 4; ++B)
+			{
+				for (int32 A = 0; A < 4; ++A)
+				{
+					CubicZ += CXW[A] * CYW[B] * SZ[B][A];
+				}
+			}
+			OutZ = FMath::Clamp(CubicZ, MinZ, MaxZ);
+			OutW = WSum;
+			return true;
+		}
+		OutZ = ZSum / WSum;
+		OutW = WSum;
+		return true;
+	};
+
+	/** Kernel-weighted water level / attributes extrapolated from wet columns near a dry sub-vertex (inverse-square distance kernel, columns within 180 cm). */
+	auto EvalExtrap = [&](int32 Px, int32 Py, FExtrapResult& Out) -> void
+	{
+		Out = FExtrapResult();
+		const int32 PCX = FloorDiv2(Px);
+		const int32 PCY = FloorDiv2(Py);
+		const double WX = static_cast<double>(Px) * static_cast<double>(SubCellCm);
+		const double WY = static_cast<double>(Py) * static_cast<double>(SubCellCm);
+		double SumW = 0.0, SumZ = 0.0, SumSpeed = 0.0, SumDepth = 0.0, SumBody = 0.0;
+		FVector2D SumFlow(0.0f, 0.0f);
+		float MinDist = 1.0e9f;
+		bool bLip = false;
+		for (int32 DY = -2; DY <= 2; ++DY)
+		{
+			for (int32 DX = -2; DX <= 2; ++DX)
+			{
+				const int32 GX = PCX + DX - BaseCellX;
+				const int32 GY = PCY + DY - BaseCellY;
+				if (GX < 0 || GX >= GridCols || GY < 0 || GY >= GridCols)
+				{
+					continue;
+				}
+				const FColInfo& C = Cols[GY * GridCols + GX];
+				if (!C.bWet)
+				{
+					continue;
+				}
+				const double MinX = static_cast<double>(PCX + DX) * 100.0;
+				const double MinY = static_cast<double>(PCY + DY) * 100.0;
+				const double RX = FMath::Max3(MinX - WX, 0.0, WX - (MinX + 100.0));
+				const double RY = FMath::Max3(MinY - WY, 0.0, WY - (MinY + 100.0));
+				const double D = FMath::Sqrt(RX * RX + RY * RY);
+				if (D < static_cast<double>(MinDist))
+				{
+					MinDist = static_cast<float>(D);
+				}
+				if (D > 180.0 || GX < 2 || GX > GridCols - 3 || GY < 2 || GY > GridCols - 3)
+				{
+					continue;
+				}
+				const double Wgt = 1.0 / (D * D + 45.0 * 45.0);
+				const int32 Idx = GY * GridCols + GX;
+				SumW += Wgt;
+				SumZ += Wgt * static_cast<double>(SmoothZ[Idx]);
+				SumSpeed += Wgt * static_cast<double>(SmSpeed[Idx]);
+				SumDepth += Wgt * static_cast<double>(SmDepth[Idx]);
+				SumBody += Wgt * static_cast<double>(SmBody[Idx]);
+				SumFlow += static_cast<float>(Wgt) * FVector2D(SmFlowX[Idx], SmFlowY[Idx]);
+				bLip |= C.bLipFoam;
+			}
+		}
+		if (SumW <= 0.0)
+		{
+			return;
+		}
+		Out.bAny = true;
+		Out.Z = static_cast<float>(SumZ / SumW);
+		Out.Speed = static_cast<float>(SumSpeed / SumW);
+		Out.DepthM = static_cast<float>(SumDepth / SumW) * 0.01f;
+		Out.Body01 = static_cast<float>(SumBody / SumW);
+		Out.MinDistCm = MinDist;
+		Out.Lip = bLip ? 1.0f : 0.0f;
+		const FVector2D AvgFlow = SumFlow * static_cast<float>(1.0 / SumW);
+		Out.Flow = AvgFlow.SizeSquared() > 9.0f ? AvgFlow.GetSafeNormal() : WindDriftDir;
+	};
+
+	/** Lean variant of EvalExtrap returning only the extrapolated water level (used for shoreline normals). */
+	auto EvalExtrapLevel = [&](int32 Px, int32 Py, float& OutLevel) -> bool
+	{
+		const int32 PCX = FloorDiv2(Px);
+		const int32 PCY = FloorDiv2(Py);
+		const double WX = static_cast<double>(Px) * static_cast<double>(SubCellCm);
+		const double WY = static_cast<double>(Py) * static_cast<double>(SubCellCm);
+		double SumW = 0.0, SumZ = 0.0;
+		for (int32 DY = -2; DY <= 2; ++DY)
+		{
+			for (int32 DX = -2; DX <= 2; ++DX)
+			{
+				const int32 GX = PCX + DX - BaseCellX;
+				const int32 GY = PCY + DY - BaseCellY;
+				if (GX < 2 || GX > GridCols - 3 || GY < 2 || GY > GridCols - 3)
+				{
+					continue;
+				}
+				const FColInfo& C = Cols[GY * GridCols + GX];
+				if (!C.bWet)
+				{
+					continue;
+				}
+				const double MinX = static_cast<double>(PCX + DX) * 100.0;
+				const double MinY = static_cast<double>(PCY + DY) * 100.0;
+				const double RX = FMath::Max3(MinX - WX, 0.0, WX - (MinX + 100.0));
+				const double RY = FMath::Max3(MinY - WY, 0.0, WY - (MinY + 100.0));
+				const double D = FMath::Sqrt(RX * RX + RY * RY);
+				if (D > 180.0)
+				{
+					continue;
+				}
+				const double Wgt = 1.0 / (D * D + 45.0 * 45.0);
+				SumW += Wgt;
+				SumZ += Wgt * static_cast<double>(SmoothZ[GY * GridCols + GX]);
+			}
+		}
+		if (SumW <= 0.0)
+		{
+			return false;
+		}
+		OutLevel = static_cast<float>(SumZ / SumW);
+		return true;
+	};
+
+	// Terrain surface query around the local water level using the loaded chunk SDF (air > 0, solid < 0). Returns
+	// the zero crossing in world Z (cm). Falls back to the analytic terrain height when no chunk is loaded.
+	UExoChunkSubsystem* ChunkSub = GetWorld() ? GetWorld()->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	auto QueryTerrainZ = [ChunkSub](double WX, double WY, float RefZ, float& OutT) -> bool
+	{
+		if (ChunkSub && ChunkSub->IsWorldInitialized())
+		{
+			float S0 = 0.0f;
+			if (ChunkSub->SampleLoadedSdfCm(FVector(WX, WY, static_cast<double>(RefZ)), S0))
+			{
+				constexpr float StepCm = 12.0f;
+				if (S0 >= 0.0f)
+				{
+					// Air at the water level: terrain lies below (beach / lake bed). Probe downward.
+					float ZPrev = RefZ;
+					float SPrev = S0;
+					for (int32 K = 1; K <= 12; ++K)
+					{
+						const float Z = RefZ - StepCm * static_cast<float>(K);
+						float S = 0.0f;
+						if (!ChunkSub->SampleLoadedSdfCm(FVector(WX, WY, static_cast<double>(Z)), S))
+						{
+							break;
+						}
+						if (S < 0.0f)
+						{
+							const float F = FMath::Clamp(SPrev / FMath::Max(SPrev - S, 1.0e-4f), 0.0f, 1.0f);
+							OutT = ZPrev + (Z - ZPrev) * F;
+							return true;
+						}
+						ZPrev = Z;
+						SPrev = S;
+					}
+					OutT = RefZ - StepCm * 12.0f - 50.0f; // no solid within 144 cm: deep water / inactive-region edge
+					return true;
+				}
+				// Solid at the water level: bank / cliff above. Probe upward.
+				float ZPrev = RefZ;
+				float SPrev = S0;
+				for (int32 K = 1; K <= 24; ++K)
+				{
+					const float Z = RefZ + StepCm * static_cast<float>(K);
+					float S = 0.0f;
+					if (!ChunkSub->SampleLoadedSdfCm(FVector(WX, WY, static_cast<double>(Z)), S))
+					{
+						break;
+					}
+					if (S >= 0.0f)
+					{
+						const float F = FMath::Clamp(SPrev / FMath::Max(SPrev - S, 1.0e-4f), 0.0f, 1.0f);
+						OutT = ZPrev + (Z - ZPrev) * F;
+						return true;
+					}
+					ZPrev = Z;
+					SPrev = S;
+				}
+				OutT = RefZ + StepCm * 24.0f + 50.0f; // cliff higher than the probe (capped when placed)
+				return true;
+			}
+			OutT = ChunkSub->GetTerrainHeightCm(static_cast<float>(WX), static_cast<float>(WY));
+			return true;
+		}
+		OutT = RefZ;
+		return false;
+	};
+
+	// --- 5. Sub-grid samples ------------------------------------------------------------------------------------
+	TArray<FSubSample> Samples;
+	Samples.SetNumZeroed(SampleCount * SampleCount);
+	const int32 ChunkSubOriginX = ChunkCoord.X * (ChunkCells * SubX);
+	const int32 ChunkSubOriginY = ChunkCoord.Y * (ChunkCells * SubX);
+
+	// 5a. Water-supported samples (bilinear / Catmull-Rom surface + attributes from the wet columns).
+	for (int32 SJ = 0; SJ < SampleCount; ++SJ)
+	{
+		for (int32 SI = 0; SI < SampleCount; ++SI)
+		{
+			const int32 Px = ChunkSubOriginX + (SI - 1);
+			const int32 Py = ChunkSubOriginY + (SJ - 1);
+			float Z = 0.0f, W = 0.0f;
+			if (!EvalWaterHeight(Px, Py, Z, W))
+			{
+				continue;
+			}
+			const int32 I0 = FloorDiv2(Px - 1);
+			const int32 J0 = FloorDiv2(Py - 1);
+			const float TX = 0.5f * static_cast<float>(Px - (2 * I0 + 1));
+			const float TY = 0.5f * static_cast<float>(Py - (2 * J0 + 1));
+			const float MX[2] = { 1.0f - TX, TX };
+			const float MY[2] = { 1.0f - TY, TY };
+			float SumW = 0.0f, SumSpeed = 0.0f, SumDepth = 0.0f, SumBody = 0.0f;
+			FVector2D SumFlow(0.0f, 0.0f);
+			bool bLip = false;
+			for (int32 B = 0; B < 2; ++B)
+			{
+				for (int32 A = 0; A < 2; ++A)
+				{
+					const FColInfo* C = CellAt(I0 + A, J0 + B);
+					if (!C || !C->bWet)
+					{
+						continue;
+					}
+					const float CW = MX[A] * MY[B];
+					if (CW <= 0.0f)
+					{
+						continue;
+					}
+					const int32 AttrIdx = (J0 + B - BaseCellY) * GridCols + (I0 + A - BaseCellX);
+					SumW += CW;
+					SumSpeed += CW * SmSpeed[AttrIdx];
+					SumDepth += CW * SmDepth[AttrIdx];
+					SumBody += CW * SmBody[AttrIdx];
+					SumFlow += CW * FVector2D(SmFlowX[AttrIdx], SmFlowY[AttrIdx]);
+					bLip |= C->bLipFoam;
+				}
+			}
+			const float Inv = 1.0f / FMath::Max(SumW, 1.0e-6f);
+			FSubSample& S = Samples[SJ * SampleCount + SI];
+			S.bWet = true;
+			S.bWater = true;
+			S.Z = Z;
+			S.W = W;
+			S.Speed = SumSpeed * Inv;
+			S.DepthM = FMath::Max(SumDepth * Inv * 0.01f, 0.0f);
+			S.Body01 = SumBody * Inv;
+			const FVector2D AvgFlow = SumFlow * Inv;
+			S.Flow = AvgFlow.SizeSquared() > 9.0f ? AvgFlow.GetSafeNormal() : WindDriftDir;
+			const float Boundary = Clamp01((1.0f - W) * 2.0f);
+			const float ShallowDepth = Clamp01(1.0f - S.DepthM / 0.45f);
+			S.Shallow = FMath::Max3(Boundary, bLip ? 1.0f : 0.0f, ShallowDepth);
+		}
+	}
+
+	// 5b. Dry lattice samples near water: extend the sheet over bank terrain below the water level (up to 1 m from a
+	// wet column) or place a bank vertex slightly below the terrain surface so the sheet intersects the bank.
+	for (int32 SJ = 1; SJ <= SubN + 1; ++SJ)
+	{
+		for (int32 SI = 1; SI <= SubN + 1; ++SI)
+		{
+			FSubSample& S = Samples[SJ * SampleCount + SI];
+			if (S.bWet)
+			{
+				continue;
+			}
+			const int32 Px = ChunkSubOriginX + (SI - 1);
+			const int32 Py = ChunkSubOriginY + (SJ - 1);
+			FExtrapResult E;
+			EvalExtrap(Px, Py, E);
+			if (!E.bAny)
+			{
+				continue;
+			}
+			const double WX = static_cast<double>(Px) * static_cast<double>(SubCellCm);
+			const double WY = static_cast<double>(Py) * static_cast<double>(SubCellCm);
+			float T = E.Z;
+			if (!QueryTerrainZ(WX, WY, E.Z, T))
+			{
+				continue;
+			}
+			S.Speed = E.Speed * 0.5f;
+			S.DepthM = 0.0f;
+			S.Body01 = E.Body01;
+			S.Flow = E.Flow;
+			S.Shallow = 1.0f;
+			const bool bCovered = (T < E.Z - 0.5f);
+			if (bCovered && E.MinDistCm <= ExtendDistCm + 0.01f)
+			{
+				// Water continues over the dry bank at the local water level until the real waterline.
+				S.bWater = true;
+				S.bExt = true;
+				S.Z = E.Z;
+				S.DepthM = FMath::Max(0.0f, (E.Z - T) * 0.01f);
+				S.Shallow = FMath::Max(Clamp01(1.0f - S.DepthM / 0.45f), 0.85f);
+			}
+			else
+			{
+				S.bBank = true;
+				if (bCovered)
+				{
+					// Terrain below water but beyond the 1 m skirt (active-region edge / barrier drop): gentle lip.
+					S.Z = E.Z - 2.0f;
+				}
+				else
+				{
+					// Bank vertex slightly BELOW the sampled bank surface: the sheet dives into the bank and the
+					// terrain hides the outer edge along the real waterline. Steep banks are capped (buried inside).
+					S.Z = FMath::Min(T, E.Z + MaxBankRiseCm) - BankSinkCm;
+				}
 			}
 		}
 	}
 
-	// --- 4. Build mesh sections.
+	// 5c. Vertex normals: central differences of the sampled height grid (+-50 cm); one-sided at wet boundaries.
+	// Dry bank/extended samples use finite differences of the extrapolated water-level field. Sanitised, up-clamped.
+	for (int32 SJ = 0; SJ < SampleCount; ++SJ)
+	{
+		for (int32 SI = 0; SI < SampleCount; ++SI)
+		{
+			FSubSample& S = Samples[SJ * SampleCount + SI];
+			if (!S.bWet && !S.bWater && !S.bBank)
+			{
+				S.Normal = FVector(0.0, 0.0, 1.0);
+				continue;
+			}
+			float Hx = 0.0f;
+			float Hy = 0.0f;
+			if (S.bWet)
+			{
+				auto WetNeighborZ = [&](int32 NSI, int32 NSJ, float& OutZ) -> bool
+				{
+					if (NSI < 0 || NSI >= SampleCount || NSJ < 0 || NSJ >= SampleCount)
+					{
+						return false;
+					}
+					const FSubSample& N = Samples[NSJ * SampleCount + NSI];
+					if (!N.bWet)
+					{
+						return false;
+					}
+					OutZ = N.Z;
+					return true;
+				};
+				float ZL = 0.0f, ZR = 0.0f, ZD = 0.0f, ZU = 0.0f;
+				const bool bL = WetNeighborZ(SI - 1, SJ, ZL);
+				const bool bR = WetNeighborZ(SI + 1, SJ, ZR);
+				const bool bD = WetNeighborZ(SI, SJ - 1, ZD);
+				const bool bU = WetNeighborZ(SI, SJ + 1, ZU);
+				const float Z0X = bL ? ZL : S.Z;
+				const float Z1X = bR ? ZR : S.Z;
+				const float Z0Y = bD ? ZD : S.Z;
+				const float Z1Y = bU ? ZU : S.Z;
+				const float Dx = (bL ? static_cast<float>(SubCellCm) : 0.0f) + (bR ? static_cast<float>(SubCellCm) : 0.0f);
+				const float Dy = (bD ? static_cast<float>(SubCellCm) : 0.0f) + (bU ? static_cast<float>(SubCellCm) : 0.0f);
+				Hx = Dx > 0.5f ? (Z1X - Z0X) / Dx : 0.0f;
+				Hy = Dy > 0.5f ? (Z1Y - Z0Y) / Dy : 0.0f;
+			}
+			else
+			{
+				const int32 Px = ChunkSubOriginX + (SI - 1);
+				const int32 Py = ChunkSubOriginY + (SJ - 1);
+				float Base = 0.0f;
+				const float LRef = EvalExtrapLevel(Px, Py, Base) ? Base : S.Z;
+				float ZL = LRef, ZR = LRef, ZD = LRef, ZU = LRef, Tmp = 0.0f;
+				if (EvalExtrapLevel(Px - 1, Py, Tmp)) { ZL = Tmp; }
+				if (EvalExtrapLevel(Px + 1, Py, Tmp)) { ZR = Tmp; }
+				if (EvalExtrapLevel(Px, Py - 1, Tmp)) { ZD = Tmp; }
+				if (EvalExtrapLevel(Px, Py + 1, Tmp)) { ZU = Tmp; }
+				const float InvStep = 1.0f / (2.0f * static_cast<float>(SubCellCm));
+				Hx = (ZR - ZL) * InvStep;
+				Hy = (ZU - ZD) * InvStep;
+			}
+			const float SlopeLen = FMath::Sqrt(Hx * Hx + Hy * Hy);
+			if (SlopeLen > 1.2f)
+			{
+				const float Scale = 1.2f / SlopeLen;
+				Hx *= Scale;
+				Hy *= Scale;
+			}
+			FVector N(-Hx, -Hy, 1.0);
+			if (!FMath::IsFinite(N.X) || !FMath::IsFinite(N.Y) || !FMath::IsFinite(N.Z) || !N.Normalize(1.0e-4))
+			{
+				N = FVector(0.0, 0.0, 1.0);
+			}
+			S.Normal = N;
+		}
+	}
+
+	// --- 6. Build mesh sections (indexed 0.5 m grid per section).
 	TArray<FVector> LV[3];
 	TArray<int32> LT[3];
 	TArray<FVector> LN[3];
@@ -901,102 +1500,75 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 	TArray<FVector2D> LUV2[3];
 	TArray<FLinearColor> LC[3];
 	TArray<FProcMeshTangent> LTG[3];
+	TArray<int32> VIdx[3];
+	for (int32 Sec = 0; Sec < 3; ++Sec)
+	{
+		VIdx[Sec].Init(-1, SampleCount * SampleCount);
+	}
 	TArray<FExoWaterfallMarker> Markers;
 
-	auto AddFlatVertex = [&](int32 Section, const FVertInfo& V, double WX, double WY)
+	auto AddFlatVertex = [&](int32 Section, int32 SI, int32 SJ) -> int32
 	{
+		int32& Existing = VIdx[Section][SJ * SampleCount + SI];
+		if (Existing >= 0)
+		{
+			return Existing;
+		}
+		const FSubSample& S = Samples[SJ * SampleCount + SI];
 		const int32 Index = LV[Section].Num();
-		LV[Section].Add(FVector(WX, WY, static_cast<double>(V.Z)));
-		LN[Section].Add(FVector(0.0, 0.0, 1.0));
+		Existing = Index;
+		const double WX = X0 + static_cast<double>(SI - 1) * static_cast<double>(SubCellCm);
+		const double WY = Y0 + static_cast<double>(SJ - 1) * static_cast<double>(SubCellCm);
+		const float Z = FMath::IsFinite(S.Z) ? S.Z : 0.0f;
+		FVector N = S.Normal;
+		if (!FMath::IsFinite(N.X) || !FMath::IsFinite(N.Y) || !FMath::IsFinite(N.Z) || N.SizeSquared() < 1.0e-6)
+		{
+			N = FVector(0.0, 0.0, 1.0);
+		}
+		N = N.GetSafeNormal();
+		if (N.Z < 0.25)
+		{
+			N.Z = 0.25;
+			N = N.GetSafeNormal();
+		}
+		const FVector2D Flow = (FMath::IsFinite(S.Flow.X) && FMath::IsFinite(S.Flow.Y)) ? S.Flow : WindDriftDir;
+		LV[Section].Add(FVector(WX, WY, static_cast<double>(Z)));
+		LN[Section].Add(N);
 		LUV0[Section].Add(FVector2D(WX * 0.01, WY * 0.01));
-		LUV1[Section].Add(V.FlowDir);
-		LUV2[Section].Add(FVector2D(Clamp01(V.Speed / 200.0f), FMath::Max(V.DepthM, 0.0f)));
-		LC[Section].Add(FLinearColor(V.Shallow, 0.0f, V.Body01, 1.0f));
+		LUV1[Section].Add(Flow);
+		LUV2[Section].Add(FVector2D(Clamp01(S.Speed / 200.0f), FMath::Max(S.DepthM, 0.0f)));
+		LC[Section].Add(FLinearColor(Clamp01(S.Shallow), 0.0f, Clamp01(S.Body01), 1.0f));
 		LTG[Section].Add(FProcMeshTangent(1.0f, 0.0f, 0.0f));
 		return Index;
 	};
 
-	// 4a. Flat top surface quads (emit when >= 2 of 4 corners are wet).
-	for (int32 J = 0; J < ChunkCells; ++J)
+	// 6a. Flat water surface: 64x64 sub-quads per chunk; a quad is emitted when at least one corner is water
+	// (wet support or extended water). Dry corners are shoreline/bank vertices placed on the bank terrain.
+	for (int32 J = 0; J < SubN; ++J)
 	{
-		for (int32 I = 0; I < ChunkCells; ++I)
+		for (int32 I = 0; I < SubN; ++I)
 		{
-			// Chunk vertex (I,J) = extended vertex (I+1, J+1); wet flags and smoothed heights come from the 35x35 grid.
-			const FVertInfo& R00 = Verts[(J + 1) * VertexGrid + (I + 1)];
-			const FVertInfo& R01 = Verts[(J + 2) * VertexGrid + (I + 1)];
-			const FVertInfo& R10 = Verts[(J + 1) * VertexGrid + (I + 2)];
-			const FVertInfo& R11 = Verts[(J + 2) * VertexGrid + (I + 2)];
-			const int32 WetCount = (R00.bWet ? 1 : 0) + (R01.bWet ? 1 : 0) + (R10.bWet ? 1 : 0) + (R11.bWet ? 1 : 0);
-			if (WetCount < 2)
+			const FSubSample& S00 = Samples[(J + 1) * SampleCount + (I + 1)];
+			const FSubSample& S01 = Samples[(J + 2) * SampleCount + (I + 1)];
+			const FSubSample& S10 = Samples[(J + 1) * SampleCount + (I + 2)];
+			const FSubSample& S11 = Samples[(J + 2) * SampleCount + (I + 2)];
+			const int32 WaterCount = (S00.bWater ? 1 : 0) + (S01.bWater ? 1 : 0) + (S10.bWater ? 1 : 0) + (S11.bWater ? 1 : 0);
+			if (WaterCount == 0)
 			{
 				continue;
 			}
-			// Shoreline quads (2-3 wet corners) extend ~0.5-1 m into the dry bank. Their dry corners must NOT keep
-			// the zero-initialised height (Z = 0 would stretch the quad into a cliff down to world zero): clamp every
-			// dry corner to the mean of this quad's wet corners and mark it as shoreline foam (ShallowFoam01 = 1).
-			FVertInfo V[4] = { R00, R01, R10, R11 };
-			if (WetCount < 4)
-			{
-				float AvgZ = 0.0f;
-				float AvgSpeed = 0.0f;
-				float AvgDepthM = 0.0f;
-				float AvgBody = 0.0f;
-				FVector2D AvgFlow(0.0f, 0.0f);
-				for (int32 C = 0; C < 4; ++C)
-				{
-					const FVertInfo& Src = (C == 0) ? R00 : (C == 1) ? R01 : (C == 2) ? R10 : R11;
-					if (Src.bWet)
-					{
-						AvgZ += Src.Z;
-						AvgSpeed += Src.Speed;
-						AvgDepthM += Src.DepthM;
-						AvgBody += Src.Body01;
-						AvgFlow += Src.FlowDir;
-					}
-				}
-				const float InvW = 1.0f / static_cast<float>(WetCount);
-				AvgZ *= InvW;
-				AvgSpeed *= InvW;
-				AvgDepthM *= InvW;
-				AvgBody *= InvW;
-				for (int32 C = 0; C < 4; ++C)
-				{
-					if (!V[C].bWet)
-					{
-						V[C].bWet = true;
-						V[C].Z = AvgZ;
-						V[C].Speed = AvgSpeed;
-						V[C].DepthM = AvgDepthM;
-						V[C].Body01 = AvgBody;
-						V[C].FlowDir = AvgFlow.SizeSquared() > 1e-4f ? AvgFlow.GetSafeNormal() : WindDriftDir;
-						V[C].Shallow = 1.0f;
-					}
-				}
-			}
-			const FVertInfo& V00 = V[0];
-			const FVertInfo& V01 = V[1];
-			const FVertInfo& V10 = V[2];
-			const FVertInfo& V11 = V[3];
-			// Section choice is per COLUMN (body type), not per speed threshold: no lake/river material alternation
-			// between neighbouring cells. Shoreline quads whose own cell is dry take the majority of their wet corners.
-			const FColInfo& OwnCol = Cols[(J + Margin) * GridCols + (I + Margin)];
-			const float MaxBody = FMath::Max(FMath::Max(V00.Body01, V01.Body01), FMath::Max(V10.Body01, V11.Body01));
-			const bool bFlowing = OwnCol.bWet ? (OwnCol.bFlowingBody || OwnCol.bWaterfall) : (MaxBody >= 0.5f);
-			const int32 Section = bFlowing ? SectionRiver : SectionLake;
-
-			const double QX = X0 + static_cast<double>(I) * 100.0;
-			const double QY = Y0 + static_cast<double>(J) * 100.0;
-			// Winding: front face up (+Z): (v00, v01, v10) and (v10, v01, v11)  [cross(C-A, B-A) = +Z].
-			const int32 A = AddFlatVertex(Section, V00, QX, QY);
-			const int32 B = AddFlatVertex(Section, V01, QX, QY + 100.0);
-			const int32 C = AddFlatVertex(Section, V10, QX + 100.0, QY);
-			const int32 D = AddFlatVertex(Section, V11, QX + 100.0, QY + 100.0);
+			const int32 Section = FlatSection;
+			// Winding: front face up (+Z): (v00, v01, v10) and (v10, v01, v11).
+			const int32 A = AddFlatVertex(Section, I + 1, J + 1);
+			const int32 B = AddFlatVertex(Section, I + 1, J + 2);
+			const int32 C = AddFlatVertex(Section, I + 2, J + 1);
+			const int32 D = AddFlatVertex(Section, I + 2, J + 2);
 			LT[Section].Add(A); LT[Section].Add(B); LT[Section].Add(C);
 			LT[Section].Add(C); LT[Section].Add(B); LT[Section].Add(D);
 		}
 	}
 
-	// 4b. Waterfall / drop faces (owned by the chunk containing the high column).
+	// 6b. Waterfall / drop faces (owned by the chunk containing the high column).
 	auto EmitDropFace = [&](const FColInfo& A, const FColInfo& B, int32 DirX, int32 DirY, double EdgeMidX, double EdgeMidY)
 	{
 		const FVector2D Nf(static_cast<float>(DirX), static_cast<float>(DirY));
@@ -1004,7 +1576,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		const FVector2D S(Nf.Y, -Nf.X);
 		const FVector2D P0 = FVector2D(EdgeMidX, EdgeMidY) - S * 50.0f;
 		const FVector2D P1 = FVector2D(EdgeMidX, EdgeMidY) + S * 50.0f;
-		const float ZTop = A.SurfaceZ;
+		const float ZTop = A.SurfaceZ + 8.0f; // small overlap up into the lip sheet so no slit shows at the top edge
 		const float ZBot = DropFaceBottomZ(A, B);
 		const float Drop = ZTop - (B.bWet ? B.SurfaceZ : ZBot);
 		if (Drop <= MinDropFaceCm)
@@ -1017,7 +1589,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		const FVector2D FlowDir = (A.Speed > 10.0f && !A.Flow.IsNearlyZero()) ? A.Flow.GetSafeNormal() : Nf;
 		const FVector2D UV2(Clamp01(A.Speed / 200.0f), FMath::Max(A.DepthCm * 0.01f, 0.0f));
 
-		auto AddDropVertex = [&](const FVector2D& P, float Z)
+		auto AddDropVertex = [&](const FVector2D& P, float Z, float V) -> int32
 		{
 			const int32 Index = LV[SectionWaterfall].Num();
 			LV[SectionWaterfall].Add(FVector(P.X, P.Y, static_cast<double>(Z)));
@@ -1026,15 +1598,16 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 			LUV0[SectionWaterfall].Add(FVector2D(U, -static_cast<double>(Z) * 0.01));
 			LUV1[SectionWaterfall].Add(FlowDir);
 			LUV2[SectionWaterfall].Add(UV2);
-			LC[SectionWaterfall].Add(FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			// A = 0 at the lip, 1 at the plunge: the material fades the lower edge into the splash zone.
+			LC[SectionWaterfall].Add(FLinearColor(1.0f, 1.0f, 1.0f, V));
 			LTG[SectionWaterfall].Add(FProcMeshTangent(TangentX.X, TangentX.Y, 0.0f));
 			return Index;
 		};
 		// A0 = top P0, B0 = bottom P0, A1 = top P1, B1 = bottom P1; triangles (A0, B0, A1) and (A1, B0, B1).
-		const int32 IA0 = AddDropVertex(P0, ZTop);
-		const int32 IB0 = AddDropVertex(P0, ZBot);
-		const int32 IA1 = AddDropVertex(P1, ZTop);
-		const int32 IB1 = AddDropVertex(P1, ZBot);
+		const int32 IA0 = AddDropVertex(P0, ZTop, 0.0f);
+		const int32 IB0 = AddDropVertex(P0, ZBot, 1.0f);
+		const int32 IA1 = AddDropVertex(P1, ZTop, 0.0f);
+		const int32 IB1 = AddDropVertex(P1, ZBot, 1.0f);
 		LT[SectionWaterfall].Add(IA0); LT[SectionWaterfall].Add(IB0); LT[SectionWaterfall].Add(IA1);
 		LT[SectionWaterfall].Add(IA1); LT[SectionWaterfall].Add(IB0); LT[SectionWaterfall].Add(IB1);
 
@@ -1096,7 +1669,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		}
 	}
 
-	// --- 5. Upload to the chunk's PMC (or clear it when empty).
+	// --- 7. Upload to the chunk's PMC (or clear it when empty).
 	FExoWaterChunkRender& Render = Chunks.FindOrAdd(ChunkCoord);
 	int32 TotalVerts = 0;
 	int32 TotalTris = 0;
@@ -1118,7 +1691,59 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		{
 			Render.Component->ClearAllMeshSections();
 		}
+		Render.bHasGeometry = false;
+		Render.GeometryHash = 0;
 		++Stats.Rebuilds;
+		Stats.LastRebuildMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+		return;
+	}
+
+	// FNV-1a hash of the sections that will be uploaded: an identical rebuild (settled lake / unchanged shore)
+	// skips the PMC proxy update entirely.
+	const int32 SectionMask = FMath::Clamp(CVarWaterSections.GetValueOnGameThread(), 0, 7);
+	uint64 GeoHash = 1469598103934665603ull ^ static_cast<uint64>(SectionMask);
+	auto HashArray = [&GeoHash](const void* Data, SIZE_T Bytes)
+	{
+		if (!Data || Bytes == 0)
+		{
+			return;
+		}
+		const uint8* P = static_cast<const uint8*>(Data);
+		SIZE_T i = 0;
+		if ((reinterpret_cast<uintptr_t>(P) & 7u) == 0)
+		{
+			for (; i + 8 <= Bytes; i += 8)
+			{
+				uint64 V = 0;
+				FMemory::Memcpy(&V, P + i, 8);
+				GeoHash ^= V;
+				GeoHash *= 1099511628211ull;
+			}
+		}
+		for (; i < Bytes; ++i)
+		{
+			GeoHash ^= P[i];
+			GeoHash *= 1099511628211ull;
+		}
+	};
+	for (int32 Sec = 0; Sec < 3; ++Sec)
+	{
+		if (LT[Sec].Num() < 3 || !(SectionMask & (1 << Sec)))
+		{
+			continue;
+		}
+		HashArray(LV[Sec].GetData(), LV[Sec].Num() * sizeof(FVector));
+		HashArray(LT[Sec].GetData(), LT[Sec].Num() * sizeof(int32));
+		HashArray(LUV0[Sec].GetData(), LUV0[Sec].Num() * sizeof(FVector2D));
+		HashArray(LUV1[Sec].GetData(), LUV1[Sec].Num() * sizeof(FVector2D));
+		HashArray(LUV2[Sec].GetData(), LUV2[Sec].Num() * sizeof(FVector2D));
+		HashArray(LC[Sec].GetData(), LC[Sec].Num() * sizeof(FLinearColor));
+	}
+	if (Render.bHasGeometry && Render.Component && Render.GeometryHash == GeoHash)
+	{
+		// Bit-identical geometry: keep the existing PMC sections, no proxy recreation, no GPU upload.
+		++Stats.Rebuilds;
+		++Stats.RebuildSkips;
 		Stats.LastRebuildMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
 		return;
 	}
@@ -1129,7 +1754,6 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		return;
 	}
 	static const TArray<FVector2D> EmptyUV3;
-	const int32 SectionMask = FMath::Clamp(CVarWaterSections.GetValueOnGameThread(), 0, 7);
 	for (int32 Sec = 0; Sec < 3; ++Sec)
 	{
 		if (LT[Sec].Num() >= 3 && (SectionMask & (1 << Sec)))
@@ -1141,6 +1765,9 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 			Comp->ClearMeshSection(Sec);
 		}
 	}
+	Render.bHasGeometry = true;
+	Render.GeometryHash = GeoHash;
+	++Stats.Uploads;
 
 	// One-shot geometry diagnostics per chunk (kinds, counts, Z ranges) - helps identify runaway/oversized sections.
 	if (bFirstNonEmptyBuild && TotalTris > 0)

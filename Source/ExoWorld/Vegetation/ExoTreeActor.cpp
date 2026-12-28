@@ -656,6 +656,12 @@ void AExoTreeActor::ApplyTreeMeshVisual(uint8 InSpecies, uint8 InVariant, float 
 	{
 		TreeMesh->SetStaticMesh(Mesh);
 		TreeMesh->EmptyOverrideMaterials(); // use the materials that came with the manifest mesh
+		// Frostscape-native trees (Hemlock): re-skin with our calm-wind material instances (same shared table as
+		// the HISM visuals) so standing, chopped and felled hemlocks render with our materials and slow wind.
+		if (FExoVegetationRenderLibrary::IsFrostscapeOverrideMesh(Entry.MeshPath))
+		{
+			FExoVegetationRenderLibrary::ApplyFrostscapeMaterialOverrides(TreeMesh);
+		}
 		// Same convention as the HISM visuals (AExoVegetationWorldActor::AddInstanceInternal): instance
 		// scale = Scale * manifest Entry.Scale (normalises large source meshes such as the Frostscape
 		// hemlocks); ground offset is a world-space lift in cm at the base contact point (not scaled).

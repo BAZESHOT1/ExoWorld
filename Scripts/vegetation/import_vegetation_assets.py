@@ -81,7 +81,16 @@ MPC_PATH = f"{VEG_DIR}/{MPC_NAME}"
 PH_TEX_DIR = f"{TEX_DIR}/PH"
 ACG_TEX_DIR = f"{TEX_DIR}/ACG"
 LEAF_TEX_DIR = f"{TEX_DIR}/Leaves"
+FS_TEX_DIR = f"{TEX_DIR}/Frostscape"
 COMMON_TEX_DIR = f"{TEX_DIR}/common"
+# Derived Frostscape textures (made from the read-only pack textures by Scripts/vegetation/make_frostscape_derived_textures.py)
+# imported into /Game/Textures/Vegetation/Frostscape so our calm-wind MIs can use them on the hemlock/fern/bush meshes.
+FS_DERIVED_TEXTURES = [
+    ("T_FS_HemlockLeaves_D", "BC_ALPHA"), ("T_FS_HemlockLeaves_N", "N_DX"), ("T_FS_HemlockLeaves_ARM", "DATA"),
+    ("T_FS_HemlockBark_D", "BC"), ("T_FS_HemlockBark_N", "N_DX"), ("T_FS_HemlockBark_ARM", "DATA"),
+    ("T_FS_HemlockBark_H", "DATA"),
+    ("T_FS_VegAtlas_D", "BC_ALPHA"), ("T_FS_VegAtlas_N", "N_DX"), ("T_FS_VegAtlas_ARM", "DATA"),
+]
 
 ERRORS: list[str] = []
 REPORT: dict = {"textures": [], "materials": {}, "instances": {}, "meshes": {}, "sounds": [], "warnings": []}
@@ -307,6 +316,11 @@ def import_all_textures(src_root: Path) -> None:
     # --- Composed leaf-card tiles (RGBA: alpha = opacity mask)
     for name in ("T_Leaf_Fir_D", "T_Leaf_Spruce_D", "T_Leaf_Pine_D", "T_Leaf_Birch_D", "T_Leaf_Oak_D", "T_Leaf_Beech_D"):
         import_texture(prepared_tex / f"{name}.png", LEAF_TEX_DIR, name, "BC_ALPHA")
+
+    # --- Derived Frostscape textures (from the read-only pack, see make_frostscape_derived_textures.py)
+    fs_derived = src_root / "FrostscapeDerived"
+    for name, kind in FS_DERIVED_TEXTURES:
+        import_texture(fs_derived / f"{name}.png", FS_TEX_DIR, name, kind)
 
     # --- Utility textures
     import_texture(prepared_tex / "T_VegFlatNormal.png", COMMON_TEX_DIR, "T_VegFlatNormal", "N_DX")
@@ -645,6 +659,13 @@ float h = saturate(VCR);
 float rootAO = lerp(1.0 - 0.35 * saturate(AOS), 1.0, smoothstep(0.0, 0.75, h));
 return saturate(ArmR * lerp(1.0, saturate(VCB), saturate(AOS)) * rootAO);"""
 
+HLSL_LITE_TINT = """// Far-LOD grass colour: desat + tint + vertex shade/AO. One base-colour look-up, no PBR textures, no WPO.
+float lum = dot(C, float3(0.2126, 0.7152, 0.0722));
+float3 c = lerp(C, float3(lum, lum, lum), saturate(Desat));
+c *= Tint;
+c *= lerp(1.0, saturate(VCB), saturate(AOAlbedo));
+return c;"""
+
 HLSL_GRASS_UV = """// Base-colour UV remap: UV * GrassUVTiling.xy + GrassUVOffset.xy (identity by default: tiling 1, offset 0).
 return UV * Tile.xy + Offset.xy;"""
 
@@ -665,6 +686,9 @@ return lerp(1.0, A, saturate(S));"""
 
 HLSL_BARK_UV = """// Bark UV tiling: UV0 * BarkTileUV.xy * BarkTextureScale
 return UV * Tile.xy * Scale;"""
+
+HLSL_FOLIAGE_UV = """// Foliage UV scale: UV0 * UVScale.xy (Frostscape hemlock/fern/bush meshes use native U/V = 2; our atlases use 1).
+return UV * Scale.xy;"""
 
 
 def _set_mat_prop(mat, prop: str, value, label: str = "") -> bool:
@@ -888,11 +912,15 @@ def build_foliage_master(mpc, do_compile: bool):
         wn = g.expr("VertexNormalWS", -3000, -150)
         pir = g.expr("PerInstanceRandom", -3000, -300)
 
+        p_uvscale = g.vector("UVScale", (1.0, 1.0, 1.0), -2000, 1600)
+        uv_calc = g.custom(-1720, 1050, HLSL_FOLIAGE_UV, ["UV", "Scale"], "FLOAT2", "Foliage UV scale")
+        g.link(uv0, "", uv_calc, "UV")
+        g.link(p_uvscale, ["RGB", "RGBA", ""], uv_calc, "Scale")
         s_base = g.tex_sample("BaseColorTex", t["LeafD"], ST.SAMPLERTYPE_COLOR, -2000, -700)
         s_nrm = g.tex_sample("NormalTex", t["FlatN"], ST.SAMPLERTYPE_NORMAL, -2000, -300)
         s_arm = g.tex_sample("ARMTex", t["ArmDef"], ST.SAMPLERTYPE_LINEAR_COLOR, -2000, 100)
         for s in (s_base, s_nrm, s_arm):
-            g.link(uv0, "", s, "UVs")
+            g.link(uv_calc, "", s, "UVs")
 
         # --- Base colour (desat + tint + per-instance/world hue-value variation + top-facing lift + vertex AO)
         p_tint = g.vector("BaseColorTint", (1.0, 1.0, 1.0), -2000, -1000)
@@ -1168,6 +1196,55 @@ def build_grass_master(mpc, do_compile: bool):
     return mat
 
 
+def build_grass_far_master(mpc, do_compile: bool):
+    """Cheap far-LOD grass master (M_ExoGrassFar): Masked, TwoSided, Default Lit, ONE base-colour/opacity texture
+    sample, constant roughness, vertex-colour shade, NO subsurface, NO normal/ARM textures, NO World Position
+    Offset (no wind, no flutter, no push, no PerInstanceRandom). Used by the low-LOD grass HISM components
+    (runtime assigns MI_Grass_<meadow|tall|dry>_far) -> minimal pixel & vertex shader cost at distance."""
+    name = "M_ExoGrassFar"
+    path = f"{MAT_DIR}/{name}"
+    mat, _ = ensure_material(name)
+    REPORT["materials"][path] = {"kind": "master", "blend": "MASKED", "two_sided": True, "shading": "DEFAULT_LIT",
+                                 "far_lod": True, "wpo": False}
+    try:
+        _prep_master(mat, True, BM.BLEND_MASKED, used_with_nanite=False)
+        _set_mat_prop(mat, "always_evaluate_world_position_offset", False)
+        g = Graph(mat, mpc)
+        t = _default_tex()
+
+        vc = g.expr("VertexColor", -1600, 350)
+        s_base = g.tex_sample("BaseColorTex", t["GrassD"], ST.SAMPLERTYPE_COLOR, -1400, -100)
+
+        p_tint = g.vector("BaseColorTint", (1.0, 1.0, 1.0), -1400, 350)
+        p_desat = g.scalar("Desaturation", 0.0, -1400, 200)
+        p_aoalb = g.scalar("AOAlbedoStrength", 0.55, -1400, 100)
+        c_bc = g.custom(-800, 0, HLSL_LITE_TINT, ["C", "VCB", "Tint", "Desat", "AOAlbedo"], "FLOAT3", "GrassFar BaseColor")
+        g.link(s_base, ["RGB", "RGBA"], c_bc, "C")
+        g.link(vc, "B", c_bc, "VCB")
+        g.link(p_tint, ["RGB", "RGBA", ""], c_bc, "Tint")
+        g.link(p_desat, "", c_bc, "Desat")
+        g.link(p_aoalb, "", c_bc, "AOAlbedo")
+        g.out(c_bc, "", MP.MP_BASE_COLOR)
+
+        p_opac = g.scalar("OpacityMaskStrength", 0.0, -1400, -250)
+        c_op = g.custom(-800, -200, HLSL_OPACITY, ["A", "S"], "FLOAT1", "GrassFar Opacity Mask")
+        g.link(s_base, ["A"], c_op, "A")
+        g.link(p_opac, "", c_op, "S")
+        g.out(c_op, "", MP.MP_OPACITY_MASK)
+
+        g.out(g.expr("Constant", -800, -350, r=0.0), "", MP.MP_METALLIC)
+        g.out(g.expr("Constant", -800, -450, r=0.86), "", MP.MP_ROUGHNESS)
+        # Deliberately no Normal / AO texture / Emissive / World Position Offset: the far LOD is static + 1 sample.
+
+        _layout(mat)
+        compile_check(mat, path, do_compile)
+    except Exception as exc:  # noqa: BLE001
+        error(f"Building {path} failed: {exc}\n{traceback.format_exc()}")
+    if not EAL.save_loaded_asset(mat, False):
+        error(f"Failed to save {path}")
+    return mat
+
+
 def _layout(mat) -> None:
     try:
         MEL.layout_material_expressions(mat)
@@ -1248,6 +1325,7 @@ def build_all_mis(mpc) -> dict:
     bark = load_asset(f"{MAT_DIR}/M_ExoTreeBark", unreal.Material)
     foliage = load_asset(f"{MAT_DIR}/M_ExoTreeFoliage", unreal.Material)
     grass = load_asset(f"{MAT_DIR}/M_ExoGrass", unreal.Material)
+    grass_far = load_asset(f"{MAT_DIR}/M_ExoGrassFar", unreal.Material)
     flat_n = tex(f"{COMMON_TEX_DIR}/T_VegFlatNormal")
     arm_def = tex(f"{COMMON_TEX_DIR}/T_VegArmDefault")
     default_h = tex(f"{ACG_TEX_DIR}/Bark012/T_Bark012_H")
@@ -1294,7 +1372,7 @@ def build_all_mis(mpc) -> dict:
                    fstart=4000.0, fend=10000.0, fscale=1.0):
         return make_mi(name, foliage,
                        textures={"BaseColorTex": dtex, "NormalTex": flat_n, "ARMTex": arm_def},
-                       vectors={"BaseColorTint": tint, "SubsurfaceTint": subtint},
+                       vectors={"BaseColorTint": tint, "SubsurfaceTint": subtint, "UVScale": (1.0, 1.0, 1.0)},
                        scalars={"SwayAmplitudeCm": sway, "HeightCm": height, "FlutterAmplitudeCm": flamp,
                                 "FlutterFrequency": flfreq, "OpacityMaskStrength": opacity,
                                 "RoughnessScale": rscale, "RoughnessBias": rbias, "Desaturation": 0.0,
@@ -1333,7 +1411,7 @@ def build_all_mis(mpc) -> dict:
         s = ph_set(aid)
         return make_mi(name, foliage,
                        textures={"BaseColorTex": s["D"], "NormalTex": s["N"], "ARMTex": s["ARM"]},
-                       vectors={"BaseColorTint": tint, "SubsurfaceTint": subtint},
+                       vectors={"BaseColorTint": tint, "SubsurfaceTint": subtint, "UVScale": (1.0, 1.0, 1.0)},
                        scalars={"SwayAmplitudeCm": sway, "HeightCm": height, "FlutterAmplitudeCm": flamp,
                                 "FlutterFrequency": flfreq, "OpacityMaskStrength": 0.0,
                                 "RoughnessScale": rscale, "RoughnessBias": 0.0, "Desaturation": 0.0,
@@ -1384,6 +1462,78 @@ def build_all_mis(mpc) -> dict:
              (1.0, 1.06, 0.40), 0.90, 0.20, 0.45, 0.40, 0.10, 1.0, 0.55)
     grass_mi("MI_Grass_grass_dry", g_dry, (0.95, 1.05, 0.68), 64, 20, 2.0, 3.6, 1.05, 0.22, 0.8,
              (1.05, 1.00, 0.50), 0.80, 0.18, 0.38, 0.30, 0.10, 1.0, 0.55)
+
+    # ---- Far-LOD grass instances (cheap M_ExoGrassFar for the low-LOD grass HISM components; the runtime assigns
+    #      /Game/Materials/Vegetation/MI_Grass_<meadow|tall|dry>_far by naming convention). They reuse the matching
+    #      MI_Grass_grass_* base-colour texture, tint and opacity setting so far grass matches the near grass colour.
+    for key in ("meadow", "tall", "dry"):
+        near = REPORT["instances"].get(f"{MAT_DIR}/MI_Grass_grass_{key}", {})
+        near_tex = (near.get("textures") or {}).get("BaseColorTex")
+        near_tint = (near.get("vectors") or {}).get("BaseColorTint", [1.0, 1.0, 1.0])
+        far_tex = load_asset(near_tex, unreal.Texture2D) if near_tex else None
+        if far_tex is None:
+            error(f"MI_Grass_{key}_far: near grass base colour texture missing ({near_tex})")
+        make_mi(f"MI_Grass_{key}_far", grass_far,
+                textures={"BaseColorTex": far_tex},
+                vectors={"BaseColorTint": tuple(near_tint[:3])},
+                scalars={"OpacityMaskStrength": 0.0, "Desaturation": 0.0, "AOAlbedoStrength": 0.55})
+
+    # ---- Frostscape-native vegetation re-skinned with our calm-wind masters (Stage 2.5 round 5).
+    #      Derived textures from the read-only Frostscape pack (make_frostscape_derived_textures.py):
+    #      *_D = RGBA basecolor+opacity, *_N = normal, *_ARM = R:AO G:Roughness B:2=0; bark H = ORM.AO height proxy.
+    #      UVScale (2,2) matches the pack's native U/V tiling (hemlock leaves U=V=2, ferns/bushes leaves 2, bark 5).
+    def fs_tex(name):
+        return tex(f"{FS_TEX_DIR}/{name}")
+
+    # Hemlock bark: native bark set, 5x tiling, small slow lean (~4.5 cm) + fade 40->100 m.
+    make_mi("MI_Bark_hemlock", bark,
+            textures={"BaseColorTex": fs_tex("T_FS_HemlockBark_D"), "NormalTex": fs_tex("T_FS_HemlockBark_N"),
+                      "ARMTex": fs_tex("T_FS_HemlockBark_ARM"), "HeightTex": fs_tex("T_FS_HemlockBark_H")},
+            vectors={"BaseColorTint": (1.0, 0.98, 0.95), "BarkTileUV": (5.0, 5.0, 1.0)},
+            scalars={"SwayAmplitudeCm": 4.0, "HeightCm": 2100.0, "BarkTextureScale": 1.0, "RoughnessScale": 1.0,
+                     "RoughnessBias": 0.0, "Desaturation": 0.0, "AOAlbedoStrength": 0.45, "AOStrength": 0.8,
+                     "BarkNormalStrength": 1.15, "BarkDetailStrength": 0.5, "BarkDetailScale": 0.8, "BarkRelief": 0.45,
+                     "BarkInstanceVariation": 0.14, "WindFadeStartCm": 4000.0, "WindFadeEndCm": 10000.0,
+                     "SwayFrequencyScale": 1.0})
+    # Bush woody stems (same hemlock bark textures, tiny shrub lean, fade 25->85 m).
+    make_mi("MI_Bark_bush", bark,
+            textures={"BaseColorTex": fs_tex("T_FS_HemlockBark_D"), "NormalTex": fs_tex("T_FS_HemlockBark_N"),
+                      "ARMTex": fs_tex("T_FS_HemlockBark_ARM"), "HeightTex": fs_tex("T_FS_HemlockBark_H")},
+            vectors={"BaseColorTint": (0.95, 0.93, 0.88), "BarkTileUV": (5.0, 5.0, 1.0)},
+            scalars={"SwayAmplitudeCm": 1.5, "HeightCm": 190.0, "BarkTextureScale": 1.0, "RoughnessScale": 1.0,
+                     "RoughnessBias": 0.0, "Desaturation": 0.0, "AOAlbedoStrength": 0.45, "AOStrength": 0.8,
+                     "BarkNormalStrength": 1.15, "BarkDetailStrength": 0.4, "BarkDetailScale": 0.8, "BarkRelief": 0.35,
+                     "BarkInstanceVariation": 0.14, "WindFadeStartCm": 2500.0, "WindFadeEndCm": 8500.0,
+                     "SwayFrequencyScale": 1.0})
+    # Hemlock leaves: derived Atlas RGBA, tree wind (sway 15 cm, flutter 1.8 cm / 2.8 rad/s, fade 40->100 m).
+    make_mi("MI_Foliage_hemlock", foliage,
+            textures={"BaseColorTex": fs_tex("T_FS_HemlockLeaves_D"), "NormalTex": fs_tex("T_FS_HemlockLeaves_N"),
+                      "ARMTex": fs_tex("T_FS_HemlockLeaves_ARM")},
+            vectors={"BaseColorTint": (1.0, 1.0, 1.0), "SubsurfaceTint": (0.86, 1.05, 0.55), "UVScale": (2.0, 2.0, 1.0)},
+            scalars={"SwayAmplitudeCm": 15.0, "HeightCm": 2100.0, "FlutterAmplitudeCm": 1.8, "FlutterFrequency": 2.8,
+                     "OpacityMaskStrength": 1.0, "RoughnessScale": 1.0, "RoughnessBias": 0.0, "Desaturation": 0.0,
+                     "AOAlbedoStrength": 0.42, "AOStrength": 0.8, "SubsurfaceStrength": 0.55, "SubsurfaceAOStrength": 0.6,
+                     "InstanceVariation": 0.20, "TopLightBoost": 0.12, "NormalStrength": 1.3,
+                     "WindFadeStartCm": 4000.0, "WindFadeEndCm": 10000.0, "SwayFrequencyScale": 1.0})
+    # Ferns / bushes leaves: derived VegAtlas RGBA, shrub wind (fade 25->85 m).
+    make_mi("MI_Foliage_fern", foliage,
+            textures={"BaseColorTex": fs_tex("T_FS_VegAtlas_D"), "NormalTex": fs_tex("T_FS_VegAtlas_N"),
+                      "ARMTex": fs_tex("T_FS_VegAtlas_ARM")},
+            vectors={"BaseColorTint": (1.0, 1.02, 0.94), "SubsurfaceTint": (0.95, 1.08, 0.45), "UVScale": (2.0, 2.0, 1.0)},
+            scalars={"SwayAmplitudeCm": 8.0, "HeightCm": 55.0, "FlutterAmplitudeCm": 1.4, "FlutterFrequency": 3.2,
+                     "OpacityMaskStrength": 1.0, "RoughnessScale": 1.0, "RoughnessBias": 0.0, "Desaturation": 0.0,
+                     "AOAlbedoStrength": 0.35, "AOStrength": 0.85, "SubsurfaceStrength": 0.65, "SubsurfaceAOStrength": 0.6,
+                     "InstanceVariation": 0.20, "TopLightBoost": 0.10, "NormalStrength": 1.2,
+                     "WindFadeStartCm": 2500.0, "WindFadeEndCm": 8500.0, "SwayFrequencyScale": 1.0})
+    make_mi("MI_Foliage_bush", foliage,
+            textures={"BaseColorTex": fs_tex("T_FS_VegAtlas_D"), "NormalTex": fs_tex("T_FS_VegAtlas_N"),
+                      "ARMTex": fs_tex("T_FS_VegAtlas_ARM")},
+            vectors={"BaseColorTint": (0.90, 0.93, 0.85), "SubsurfaceTint": (0.95, 1.08, 0.45), "UVScale": (2.0, 2.0, 1.0)},
+            scalars={"SwayAmplitudeCm": 10.0, "HeightCm": 185.0, "FlutterAmplitudeCm": 1.5, "FlutterFrequency": 3.0,
+                     "OpacityMaskStrength": 1.0, "RoughnessScale": 1.0, "RoughnessBias": 0.0, "Desaturation": 0.0,
+                     "AOAlbedoStrength": 0.35, "AOStrength": 0.85, "SubsurfaceStrength": 0.65, "SubsurfaceAOStrength": 0.6,
+                     "InstanceVariation": 0.20, "TopLightBoost": 0.10, "NormalStrength": 1.2,
+                     "WindFadeStartCm": 2500.0, "WindFadeEndCm": 8500.0, "SwayFrequencyScale": 1.0})
 
     log(f"Built {len(REPORT['instances'])} material instances")
     return {"trees": {k: {"bark": f"{MAT_DIR}/MI_Bark_{k}", "foliage": f"{MAT_DIR}/MI_Foliage_{k}"}
@@ -2021,6 +2171,7 @@ def run() -> None:
     build_bark_master(mpc, do_compile)
     build_foliage_master(mpc, do_compile)
     build_grass_master(mpc, do_compile)
+    build_grass_far_master(mpc, do_compile)
     log(f"Masters done in {time.time() - t1:.1f}s")
 
     # 4) Material instances
@@ -2069,13 +2220,14 @@ def run() -> None:
 
     # 8) Verify required assets
     required = [MPC_PATH, f"{MAT_DIR}/M_ExoTreeBark", f"{MAT_DIR}/M_ExoTreeFoliage", f"{MAT_DIR}/M_ExoGrass",
+                f"{MAT_DIR}/M_ExoGrassFar",
                 f"{MAT_DIR}/MI_CutWood", f"{MAT_DIR}/MI_VegetationDebris", f"{MESH_DIR}/SM_Axe"]
     for key in TREE_KEYS:
         required += [f"{MAT_DIR}/MI_Bark_{key}", f"{MAT_DIR}/MI_Foliage_{key}", mesh_asset_path(f"SM_Tree_{key}_lod")]
     for key in SHRUB_KEYS:
         required += [mesh_asset_path(f"SM_Shrub_{key}_lod")]
     for key in GRASS_KEYS:
-        required += [mesh_asset_path(f"SM_Grass_{key}_lod"), f"{MAT_DIR}/MI_Grass_{key}"]
+        required += [mesh_asset_path(f"SM_Grass_{key}_lod"), f"{MAT_DIR}/MI_Grass_{key}", f"{MAT_DIR}/MI_Grass_{key.replace('grass_', '')}_far"]
     missing = [p for p in required if not asset_exists(p)]
     if missing:
         error(f"Missing required assets after pipeline run: {missing}")

@@ -22,9 +22,9 @@ namespace
 	}
 
 	/**
-	 * World-space description of a dig volume.
-	 *  - Sphere:      Tail == Head == Center, radius R.
-	 *  - Capsule:     Tail = Center - Axis*L/2, Head = Center + Axis*L/2, radius R at both ends.
+	 * World-space description of a dig / fill volume.
+	 *  - Sphere / FillSphere:       Tail == Head == Center, radius R.
+	 *  - Capsule / FillCapsule:     Tail = Center - Axis*L/2, Head = Center + Axis*L/2, radius R at both ends.
 	 *  - Directional: rounded cone (teardrop). Head = Center + Axis*L/2 has radius R, the tail
 	 *                 (Center - Axis*L/2) has radius 0.35R when Length >= 0.65R; for shorter
 	 *                 shapes the taper is reduced to min(0.65R, 0.9L) so the cone stays valid
@@ -51,6 +51,7 @@ namespace
 		switch (G.Profile)
 		{
 		case EExoDigProfile::Capsule:
+		case EExoDigProfile::FillCapsule:
 			G.Tail = Op.Center - Half;
 			G.Head = Op.Center + Half;
 			G.TailRadius = Radius;
@@ -63,6 +64,7 @@ namespace
 			G.TailRadius = Radius - FMath::Min(0.65 * Radius, 0.9 * Length);
 			break;
 		case EExoDigProfile::Sphere:
+		case EExoDigProfile::FillSphere:
 		default:
 			G.Tail = G.Head = Op.Center;
 			G.TailRadius = Radius;
@@ -214,7 +216,7 @@ float FExoVoxelOps::DigShapeSignedDistanceCm(const FVector& PointCm, const FExoD
 	const FVector BA = G.Head - G.Tail;
 	const double L2 = BA.SizeSquared();
 
-	if (G.Profile == EExoDigProfile::Capsule)
+	if (G.Profile == EExoDigProfile::Capsule || G.Profile == EExoDigProfile::FillCapsule)
 	{
 		if (L2 <= 1e-9)
 		{
@@ -278,8 +280,55 @@ void FExoVoxelOps::GetDigBoundsCm(const FExoDigOp& Op, FVector& OutMinCm, FVecto
 	OutMaxCm.X += Pad; OutMaxCm.Y += Pad; OutMaxCm.Z += Pad;
 }
 
-bool FExoVoxelOps::ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op)
+namespace
 {
+	/** Stage 4 removed-material capture (per-thread so background generation jobs never mix with the game thread). */
+	thread_local bool GVoxelRemovedCaptureActive = false;
+	thread_local int32 GVoxelRemovedCaptureCounts[16] = {};
+	constexpr int32 GVoxelRemovedMaterialSlots = 16;
+
+	FORCEINLINE void CountRemovedSample(uint8 Material, int32* OutRemovedByMaterial)
+	{
+		if (Material >= static_cast<uint8>(GVoxelRemovedMaterialSlots))
+		{
+			return;
+		}
+		if (OutRemovedByMaterial)
+		{
+			++OutRemovedByMaterial[Material];
+		}
+		if (GVoxelRemovedCaptureActive)
+		{
+			++GVoxelRemovedCaptureCounts[Material];
+		}
+	}
+}
+
+void FExoVoxelOps::BeginRemovedCountCapture()
+{
+	GVoxelRemovedCaptureActive = true;
+	FMemory::Memzero(GVoxelRemovedCaptureCounts, sizeof(GVoxelRemovedCaptureCounts));
+}
+
+void FExoVoxelOps::EndRemovedCountCapture(int32 OutCounts[16])
+{
+	GVoxelRemovedCaptureActive = false;
+	if (OutCounts)
+	{
+		for (int32 I = 0; I < GVoxelRemovedMaterialSlots; ++I)
+		{
+			OutCounts[I] = GVoxelRemovedCaptureCounts[I];
+		}
+	}
+	FMemory::Memzero(GVoxelRemovedCaptureCounts, sizeof(GVoxelRemovedCaptureCounts));
+}
+
+bool FExoVoxelOps::ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op, int32* OutRemovedByMaterial)
+{
+	if (OutRemovedByMaterial)
+	{
+		FMemory::Memzero(OutRemovedByMaterial, GVoxelRemovedMaterialSlots * sizeof(int32));
+	}
 	if (!Data.IsAllocated() || !(Op.RadiusCm > 0.0f))
 	{
 		return false;
@@ -324,6 +373,7 @@ bool FExoVoxelOps::ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op)
 	int16* SdfData = Data.Sdf.GetData();
 	uint8* MatData = Data.Material.GetData();
 	const int32 D2 = D * D;
+	const bool bFill = Op.IsFillProfile();
 	int32 NumChanged = 0;
 
 	for (int32 IX = 0; IX < NumX; ++IX)
@@ -338,23 +388,50 @@ bool FExoVoxelOps::ApplyDigOp(FExoChunkData& Data, const FExoDigOp& Op)
 			for (int32 IZ = 0; IZ < NumZ; ++IZ)
 			{
 				P.Z = WorldZ[IZ];
-				const float DigDistanceCm = DigShapeSignedDistanceCm(P, Op);
-				if (!(DigDistanceCm > 0.0f))
+				const float ShapeDistanceCm = DigShapeSignedDistanceCm(P, Op);
+				if (!(ShapeDistanceCm > 0.0f))
 				{
-					// Outside (or on the boundary of) the carved volume: never touched. This keeps
-					// cuts strictly monotonic and avoids rounding drift outside the shape.
+					// Outside (or on the boundary of) the shaped volume: never touched. This keeps
+					// both cuts and fills strictly monotonic and avoids rounding drift outside the shape.
 					continue;
 				}
 
 				const int32 SampleIndex = RowBase + (Z0 + IZ);
 				const int16 OldSdf = SdfData[SampleIndex];
-				const int16 DigSdf = ExoSdf::CmToUnits(DigDistanceCm);
+				if (bFill)
+				{
+					// Additive fill: move the SDF toward solid, symmetric to digging. CmToUnits clamps
+					// to +/-MaxAbsSdf, so the negation cannot overflow int16. Solid only grows
+					// (min), so replaying the same op is idempotent.
+					const int16 ShapeSdf = ExoSdf::CmToUnits(ShapeDistanceCm);
+					const int16 FillSdf = static_cast<int16>(-ShapeSdf);
+					if (FillSdf < OldSdf)
+					{
+						SdfData[SampleIndex] = FillSdf;
+						if (FillSdf < 0 && OldSdf >= 0)
+						{
+							// Newly solidified sample: Soil. Samples that were already solid keep
+							// their original material (Stone/Sand/ore/Soil).
+							MatData[SampleIndex] = static_cast<uint8>(EExoMaterial::Soil);
+						}
+						++NumChanged;
+					}
+					continue;
+				}
+
+				const int16 DigSdf = ExoSdf::CmToUnits(ShapeDistanceCm);
 				if (DigSdf > OldSdf)
 				{
+					const uint8 OldMaterial = MatData[SampleIndex];
 					SdfData[SampleIndex] = DigSdf;
 					if (DigSdf >= 0)
 					{
 						MatData[SampleIndex] = static_cast<uint8>(EExoMaterial::Air);
+						if (OldSdf < 0)
+						{
+							// This solid sample just became air: count it for the Stage 4 resource yield.
+							CountRemovedSample(OldMaterial, OutRemovedByMaterial);
+						}
 					}
 					++NumChanged;
 				}

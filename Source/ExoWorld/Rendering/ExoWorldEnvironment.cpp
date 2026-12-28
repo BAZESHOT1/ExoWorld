@@ -19,6 +19,7 @@
 #include "UnrealClient.h"
 #include "Core/ExoLog.h"
 #include "Water/ExoWaterAtmosphere.h"
+#include "Water/ExoWaterAudio.h"
 #include "Water/ExoWaterRenderer.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterTypes.h"
@@ -179,18 +180,34 @@ void AExoWorldEnvironment::UpdateUnderwater(float DeltaSeconds)
 		TargetBlend = FMath::SmoothStep(0.0f, Ramp, ForceCm);
 	}
 
+	// Ear pressure from the (real or debug-forced) submersion: 0 below 0.7 m, 0.11 at 2 m, 0.19 at 3 m, 0.36 at 5 m, 1 at >= 12.7 m.
+	const float TargetPressure = ExoWaterAudio::ComputeEarPressureFromSubmersion(TargetBlend > 0.0f ? TargetDepthCm : 0.0f);
+
 	const bool bNowUnderwater = TargetBlend > 0.001f;
 	if (bNowUnderwater != bCameraUnderwater)
 	{
 		bCameraUnderwater = bNowUnderwater;
+		LastLoggedPressure = TargetPressure;
 		if (bCameraUnderwater)
 		{
-			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera UNDERWATER (submersion %.0f cm, blend target %.2f) - blending underwater visuals in over %.2f s."), TargetDepthCm, TargetBlend, UnderwaterBlendSeconds);
+			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera UNDERWATER depth=%.0f cm pressure=%.2f (blend target %.2f) - blending underwater visuals + ear pressure in over %.2f s."), TargetDepthCm, TargetPressure, TargetBlend, UnderwaterBlendSeconds);
 		}
 		else
 		{
-			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera ABOVE water - blending back to the static grade/fog over %.2f s."), UnderwaterBlendSeconds);
+			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera ABOVE water - pressure target 0.00, blending back to the static grade/fog over %.2f s."), UnderwaterBlendSeconds);
 		}
+	}
+	else if (bCameraUnderwater && FMath::Abs(TargetPressure - LastLoggedPressure) >= 0.08f)
+	{
+		// Log each meaningful pressure step while underwater (depth/pressure -> effective post-process values).
+		LastLoggedPressure = TargetPressure;
+		UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: underwater pressure %.2f at depth %.0f cm (vignette %.2f + throb, saturation x%.2f, exposure %.2f EV, AO %.2f, bloom %.2f)."),
+			TargetPressure, TargetDepthCm,
+			FMath::Lerp(VignetteIntensity, UnderwaterVignetteIntensity, 1.0f) + UnderwaterPressureVignetteGain * TargetPressure,
+			UnderwaterSaturationScale * FMath::Lerp(1.0f, 1.0f - UnderwaterPressureSaturationDrop, TargetPressure),
+			ExposureCompensation + UnderwaterExposureBias - UnderwaterPressureExposureBias * TargetPressure,
+			AmbientOcclusionIntensity + UnderwaterPressureAOBoost * TargetPressure,
+			FMath::Max(0.0f, BloomIntensity + 0.12f - UnderwaterPressureBloomDrop * TargetPressure));
 	}
 
 	const float Rate = 1.0f / FMath::Max(UnderwaterBlendSeconds, 0.02f);
@@ -198,10 +215,12 @@ void AExoWorldEnvironment::UpdateUnderwater(float DeltaSeconds)
 	UnderwaterDepthCm = FMath::FInterpTo(UnderwaterDepthCm, bCameraUnderwater ? TargetDepthCm : 0.0f, DeltaSeconds, Rate);
 	const float DepthVis = FMath::Clamp(UnderwaterDepthCm / 500.0f, 0.0f, 1.0f);
 	UnderwaterDepthVis = DepthVis;
+	// Pressure follows the smoothed depth with a slightly slower slew so the tunnel vision swells in as you sink.
+	UnderwaterPressure = FMath::FInterpTo(UnderwaterPressure, bCameraUnderwater ? TargetPressure : 0.0f, DeltaSeconds, 2.5f);
 
 	if (UnderwaterBlend > 0.0001f)
 	{
-		ApplyUnderwaterVisuals(UnderwaterBlend, DepthVis);
+		ApplyUnderwaterVisuals(UnderwaterBlend, DepthVis, UnderwaterPressure);
 		bUnderwaterApplied = true;
 	}
 	else if (bUnderwaterApplied)
@@ -209,14 +228,18 @@ void AExoWorldEnvironment::UpdateUnderwater(float DeltaSeconds)
 		UnderwaterBlend = 0.0f;
 		UnderwaterDepthCm = 0.0f;
 		UnderwaterDepthVis = 0.0f;
+		UnderwaterPressure = 0.0f;
+		LastLoggedPressure = -1.0f;
 		RestoreUnderwaterBaseline();
 		bUnderwaterApplied = false;
 	}
 }
 
-void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis)
+void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, float Pressure)
 {
 	const float B = FMath::Clamp(Blend, 0.0f, 1.0f);
+	const float P = FMath::Clamp(Pressure, 0.0f, 1.0f);
+	const float PB = P * B;
 	const float DepthMetres = UnderwaterDepthCm * 0.01f;
 
 	// --- Height fog: denser, bluer-green, near-uniform with depth (visibility shrinks as the camera goes deeper).
@@ -231,7 +254,10 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis)
 			Fog->SetStartDistance(FMath::Lerp(BaseFogStartDistance, UnderwaterFogStartDistanceCm, B));
 			Fog->SetFogInscatteringColor(FMath::Lerp(BaseFogInscatteringLuminance, UnderwaterFogInscattering, B));
 			const FLinearColor UnderAlbedo(UnderwaterVolumetricAlbedo);
-			Fog->SetVolumetricFogAlbedo(FMath::Lerp(FLinearColor(BaseVolumetricAlbedo), UnderAlbedo, B).ToFColor(false));
+			// Depth pressure deepens the fog colour slightly (darker, cooler) on top of the A4 blend.
+			const FLinearColor PressureFog = UnderwaterFogInscattering * FMath::Lerp(FLinearColor(1.0f, 1.0f, 1.0f, 1.0f), FLinearColor(0.72f, 0.80f, 0.94f, 1.0f), P);
+			Fog->SetFogInscatteringColor(FMath::Lerp(BaseFogInscatteringLuminance, FMath::Lerp(UnderwaterFogInscattering, PressureFog, B), B));
+			Fog->SetVolumetricFogAlbedo(FMath::Lerp(FLinearColor(BaseVolumetricAlbedo), UnderAlbedo * FMath::Lerp(1.0f, 0.86f, PB), B).ToFColor(false));
 		}
 	}
 
@@ -245,17 +271,21 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis)
 	}
 
 	// --- Post process: subtle teal-green tint, less saturation/contrast, more vignette, slightly darker.
+	//     Depth pressure (A9) layers on top of the A4 underwater grade as P rises 0 -> 1 (PB = Pressure * Blend):
+	//     tunnel vision (+vignette, +/- throb), darker/bluer tint, less saturation/bloom, more SSAO, darker exposure.
 	if (PostProcess)
 	{
 		FPostProcessSettings& S = PostProcess->Settings;
+		const FLinearColor PressureMul = FMath::Lerp(FLinearColor(1.0f, 1.0f, 1.0f, 1.0f), UnderwaterPressureTint, P);
 		S.bOverride_SceneColorTint = true;
 		S.SceneColorTint = FLinearColor(
-			FMath::Lerp(1.0f, UnderwaterTint.R, B),
-			FMath::Lerp(1.0f, UnderwaterTint.G, B),
-			FMath::Lerp(1.0f, UnderwaterTint.B, B),
+			FMath::Lerp(1.0f, UnderwaterTint.R, B) * PressureMul.R,
+			FMath::Lerp(1.0f, UnderwaterTint.G, B) * PressureMul.G,
+			FMath::Lerp(1.0f, UnderwaterTint.B, B) * PressureMul.B,
 			1.0f);
 
-		const float Sat = ColorSaturation * FMath::Lerp(1.0f, UnderwaterSaturationScale, B);
+		const float SatBase = ColorSaturation * FMath::Lerp(1.0f, UnderwaterSaturationScale, B);
+		const float Sat = SatBase * FMath::Lerp(1.0f, 1.0f - UnderwaterPressureSaturationDrop, P);
 		S.bOverride_ColorSaturation = true;
 		S.ColorSaturation = FVector4(Sat, Sat, Sat, 1.0);
 
@@ -263,14 +293,23 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis)
 		S.bOverride_ColorContrast = true;
 		S.ColorContrast = FVector4(Con, Con, Con, 1.0);
 
+		// Vignette: A4 underwater base + tunnel-vision pressure gain + a gentle 2.2 Hz "ear throb" at full pressure.
+		const UWorld* TickWorld = GetWorld();
+		const float Now = TickWorld ? static_cast<float>(TickWorld->GetTimeSeconds()) : 0.0f;
+		const float Throb = FMath::Sin(Now * 2.0f * PI * UnderwaterPressurePulseHz) * UnderwaterPressurePulseAmplitude * PB;
 		S.bOverride_VignetteIntensity = true;
-		S.VignetteIntensity = FMath::Lerp(VignetteIntensity, UnderwaterVignetteIntensity, B);
+		S.VignetteIntensity = FMath::Max(0.0f,
+			FMath::Lerp(VignetteIntensity, UnderwaterVignetteIntensity, B) + UnderwaterPressureVignetteGain * PB + Throb);
 
 		S.bOverride_AutoExposureBias = true;
-		S.AutoExposureBias = ExposureCompensation + UnderwaterExposureBias * B;
+		S.AutoExposureBias = ExposureCompensation + UnderwaterExposureBias * B - UnderwaterPressureExposureBias * PB;
 
 		S.bOverride_BloomIntensity = true;
-		S.BloomIntensity = BloomIntensity + 0.12f * B;
+		S.BloomIntensity = FMath::Max(0.0f, BloomIntensity + 0.12f * B - UnderwaterPressureBloomDrop * PB);
+
+		// SSAO strengthens in the deep (contact shadows tighten -> heavier, more enclosed feeling).
+		S.bOverride_AmbientOcclusionIntensity = true;
+		S.AmbientOcclusionIntensity = AmbientOcclusionIntensity + UnderwaterPressureAOBoost * PB;
 
 		S.bOverride_Sharpen = true;
 		S.Sharpen = FMath::Clamp(FMath::Lerp(Sharpness, Sharpness * 0.65f, B), 0.0f, 10.0f);
@@ -315,6 +354,8 @@ void AExoWorldEnvironment::RestoreUnderwaterBaseline()
 		S.AutoExposureBias = ExposureCompensation;
 		S.bOverride_BloomIntensity = true;
 		S.BloomIntensity = BloomIntensity;
+		S.bOverride_AmbientOcclusionIntensity = true;
+		S.AmbientOcclusionIntensity = AmbientOcclusionIntensity;
 		S.bOverride_Sharpen = true;
 		S.Sharpen = FMath::Clamp(Sharpness, 0.0f, 10.0f);
 	}

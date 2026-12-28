@@ -5,36 +5,40 @@
       "source": "SourceArt\\Water\\T_WaterNormal_A.png",
       "kind": "N_DX",
       "size": [
-        1024,
-        1024
-      ]
+        32,
+        32
+      ],
+      "reused": true
     },
     {
       "path": "/Game/Water/Textures/T_WaterNormal_B",
       "source": "SourceArt\\Water\\T_WaterNormal_B.png",
       "kind": "N_DX",
       "size": [
-        512,
-        512
-      ]
+        32,
+        32
+      ],
+      "reused": true
     },
     {
       "path": "/Game/Water/Textures/T_WaterFoam",
       "source": "SourceArt\\Water\\T_WaterFoam.png",
       "kind": "DATA_RGBA",
       "size": [
-        1024,
-        1024
-      ]
+        32,
+        32
+      ],
+      "reused": true
     },
     {
       "path": "/Game/Water/Textures/T_WaterDetail",
       "source": "SourceArt\\Water\\T_WaterDetail.png",
       "kind": "DATA_RGB",
       "size": [
-        512,
-        512
-      ]
+        32,
+        32
+      ],
+      "reused": true
     }
   ],
   "material": {
@@ -46,9 +50,9 @@
     "compile_errors": [],
     "stats": {
       "vertex_instructions": 353,
-      "pixel_instructions": 1562,
+      "pixel_instructions": 1613,
       "samplers": 11,
-      "pixel_texture_samples": 8,
+      "pixel_texture_samples": 9,
       "vertex_texture_samples": 3
     },
     "compiled": true
@@ -62,35 +66,42 @@
         "WaveSpeedB": 0.08,
         "SpeedScale": 0.6,
         "FlowStrength": 0.35,
-        "NormalStrength": 0.55,
-        "NormalStrengthB": 0.34,
+        "NormalStrength": 0.52,
+        "NormalStrengthB": 0.32,
         "SecondLayerStrength": 1.0,
+        "GeoNormalStrength": 1.0,
         "WaveDistort": 0.035,
         "DetailScale": 0.05,
         "SparkleStrength": 0.15,
-        "AbsorptionDepth": 4.0,
-        "BaseOpacity": 0.74,
-        "FoamStrength": 0.55,
+        "AbsorptionDepth": 3.4,
+        "BaseOpacity": 0.76,
+        "FresnelOpacity": 0.5,
+        "FresnelF0": 0.02,
+        "FoamStrength": 0.62,
         "FoamScale": 0.32,
         "FoamEdgeStrength": 1.0,
         "FlowFoamThreshold": 0.58,
         "FoamRoughness": 0.5,
-        "Roughness": 0.115,
-        "Specular": 0.32,
+        "Roughness": 0.085,
+        "Specular": 0.35,
         "RefractionStrength": 1.33,
+        "RefractionDepthFade": 20.0,
         "DepthFadeDistance": 16.0,
-        "FoamEmissive": 0.0
+        "FoamEmissive": 0.0,
+        "ShoreFoamDepth": 3.0,
+        "ShoreFoamStrength": 0.85,
+        "CausticStrength": 0.3
       },
       "vectors": {
         "TintShallow": [
-          0.02,
-          0.18,
-          0.19
+          0.022,
+          0.155,
+          0.16
         ],
         "TintDeep": [
           0.004,
-          0.03,
-          0.055
+          0.028,
+          0.048
         ]
       }
     },
@@ -102,35 +113,42 @@
         "WaveSpeedB": 0.15,
         "SpeedScale": 1.0,
         "FlowStrength": 1.15,
-        "NormalStrength": 0.78,
-        "NormalStrengthB": 0.48,
+        "NormalStrength": 0.72,
+        "NormalStrengthB": 0.44,
         "SecondLayerStrength": 1.0,
+        "GeoNormalStrength": 1.0,
         "WaveDistort": 0.04,
         "DetailScale": 0.08,
         "SparkleStrength": 0.2,
-        "AbsorptionDepth": 1.1,
-        "BaseOpacity": 0.84,
-        "FoamStrength": 0.7,
+        "AbsorptionDepth": 1.0,
+        "BaseOpacity": 0.86,
+        "FresnelOpacity": 0.5,
+        "FresnelF0": 0.02,
+        "FoamStrength": 0.58,
         "FoamScale": 0.6,
         "FoamEdgeStrength": 1.0,
-        "FlowFoamThreshold": 0.64,
+        "FlowFoamThreshold": 0.72,
         "FoamRoughness": 0.5,
-        "Roughness": 0.14,
-        "Specular": 0.32,
+        "Roughness": 0.1,
+        "Specular": 0.35,
         "RefractionStrength": 1.33,
+        "RefractionDepthFade": 16.0,
         "DepthFadeDistance": 12.0,
-        "FoamEmissive": 0.0
+        "FoamEmissive": 0.0,
+        "ShoreFoamDepth": 2.5,
+        "ShoreFoamStrength": 0.88,
+        "CausticStrength": 0.22
       },
       "vectors": {
         "TintShallow": [
-          0.03,
-          0.19,
-          0.165
+          0.02,
+          0.118,
+          0.108
         ],
         "TintDeep": [
-          0.007,
-          0.045,
-          0.04
+          0.005,
+          0.03,
+          0.032
         ]
       }
     },
@@ -143,34 +161,41 @@
         "SpeedScale": 1.0,
         "FlowStrength": 1.2,
         "NormalStrength": 0.95,
-        "NormalStrengthB": 0.65,
+        "NormalStrengthB": 0.62,
         "SecondLayerStrength": 1.0,
+        "GeoNormalStrength": 0.5,
         "WaveDistort": 0.05,
         "DetailScale": 0.1,
-        "SparkleStrength": 0.25,
+        "SparkleStrength": 0.2,
         "AbsorptionDepth": 0.9,
-        "BaseOpacity": 0.8,
-        "FoamStrength": 0.85,
+        "BaseOpacity": 0.82,
+        "FresnelOpacity": 0.3,
+        "FresnelF0": 0.02,
+        "FoamStrength": 0.8,
         "FoamScale": 0.85,
         "FoamEdgeStrength": 1.0,
-        "FlowFoamThreshold": 0.45,
+        "FlowFoamThreshold": 0.5,
         "FoamRoughness": 0.5,
-        "Roughness": 0.22,
-        "Specular": 0.28,
+        "Roughness": 0.18,
+        "Specular": 0.32,
         "RefractionStrength": 1.33,
+        "RefractionDepthFade": 10.0,
         "DepthFadeDistance": 10.0,
-        "FoamEmissive": 0.0
+        "FoamEmissive": 0.0,
+        "ShoreFoamDepth": 1.5,
+        "ShoreFoamStrength": 0.35,
+        "CausticStrength": 0.1
       },
       "vectors": {
         "TintShallow": [
-          0.16,
-          0.27,
-          0.28
+          0.13,
+          0.23,
+          0.25
         ],
         "TintDeep": [
-          0.05,
-          0.09,
-          0.11
+          0.045,
+          0.08,
+          0.095
         ]
       }
     }
@@ -182,6 +207,6 @@
     "/Game/Water/Textures/T_WaterFoam": "SourceArt/Water/T_WaterFoam.png (original procedural CC0)",
     "/Game/Water/Textures/T_WaterDetail": "SourceArt/Water/T_WaterDetail.png (original procedural CC0)"
   },
-  "seconds": 2.27,
+  "seconds": 6.85,
   "errors": []
 }

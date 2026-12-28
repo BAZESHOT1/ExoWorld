@@ -149,6 +149,58 @@ Deciduous 3.3, Conifer 4.8, Mixed 5.0, Woodland 7.7, Shrubland 8.6 per chunk).
 Timing: Stage 3 harness 2.39 ms/chunk avg for 815-mean LUSH; Stage 3.1 is ~1.5x the grass calls
 (UE selftest 6.07 ms/chunk incl. terrain gen vs 5.98 ms in Stage 3 — within noise; budget <= 6-8 ms).
 
+## Stage 3.2 — grass surface coupling + terrain-edit refresh
+
+**Bug 2 (tufts hovering / not following relief) — `ExoVegetationGenerator.cpp`, `ExoVegetationSubsystem.cpp`:**
+- `FExoGrassSpawn` gained additive fields (end of struct in `ExoVegetationTypes.h`):
+  `FVector SurfaceNormal = FVector::UpVector;` and `int32 CellX = 0, CellY = 0` (50 cm candidate
+  cell, used for exact edit-box membership).
+- `ResolveSurface` (grass profile): max slope tan 0.85 -> **0.80**; slope-aware embed
+  `Embed = 4 + min(16, SlopeTan * 30)` cm (flat 4 cm, slope tan 0.5 -> 19 cm, max 20 cm) instead of a
+  fixed 3 cm; support probe 15 -> 22 cm deep; **footprint support**: the 4 diagonal corners
+  (38 cm radius) of the tilted base plane (perpendicular to the surface normal through the embedded
+  base) are probed in the same trilinear SDF - the tuft is rejected when a corner has > 3 cm of air
+  under the base plane (bank / cliff edge / overhang) or when the ground rises more than
+  24 cm + embed through the footprint (wall).
+- Exact acceptance additionally thins steep cells: `SlopeThin = 1 - 0.70 * SmoothStep(0.45, 0.80, SlopeTan)`
+  (inside `min(Exact, Pre)`, so the strict-subset/density semantics are unchanged).
+- Subsystem visual transform: `MakeGrassTransform` = `TiltQuat(FindBetweenNormals(Up, N_clamped)) * YawQuat`
+  with the tilt clamped to 32 deg, so each HISM clump follows the local terrain slope without ever
+  lying flat; legacy spawns with `SurfaceNormal = Up` stay upright.
+- Effect on the selftest spawn sample: grass 16,377 -> **13,406** (-18 %: steep banks / overhang
+  edges rejected or thinned, flat-meadow density unchanged); mean embed below the surface 4.96 cm,
+  0 tufts floating (SDF(base) > 1.5 cm) or with bad normals.
+
+**Bug 1 (grass stays after digging) — generator API + subsystem edit refresh:**
+- New reusable generator API: `FExoVegetationGenerator::GenerateGrassCellsForChunk(Coord, Terrain,
+  WorldGenerator, Params, WorldXYBox, Out)` and `GetGrassCellAnchor(Seed, CellX, CellY, OutX, OutY)`.
+  Grass cell evaluation was factored into `EvaluateGrassCell(Ctx, Cx, Cy, Spawn)` shared by the
+  full-chunk pass and the boxed pass; `GenerateGrassCellsForChunk` builds the context on the given
+  (post-edit) `FExoChunkData`, scans only the box (+400 cm) climate cache and returns the identical
+  plants/IDs/fields that a full `GenerateChunk` would produce on the same terrain for the box cells.
+- `UVegetationSubsystem`:
+  - `OnTerrainEditedAuthoritative(Ops)` (server/standalone, dig + collapse + fill ops) and new
+    `OnTerrainEdited(Ops)` (clients, called from a single new hook in
+    `UExoChunkSubsystem::ApplyRemoteBatch`) enqueue the op bounds + 250 cm XY margin / 150 cm Z
+    margin per overlapping loaded vegetation chunk (`QueueGrassRegenForOps`, boxes merged per chunk).
+  - `Tick` -> `ProcessPendingGrassRegen` drains the queue with a budget of 700 candidate cells/tick
+    (a typical 100-300 cm dig box costs 0.5-1 ms, measured 0.93 ms for 216 box tufts); huge collapse
+    batches spread over several ticks. Missing chunks are skipped (a later chunk load replays ops
+    before generating vegetation, so it is already consistent).
+  - `RegenerateGrassChunk`: removes old tufts whose cell anchor lies in the box (data, per-tuft
+    HISM handles, flood marks) and appends the regenerated tufts using the CURRENT chunk SDF from
+    `UExoChunkSubsystem::FindLoadedChunkData` (updated synchronously by `ApplyDigOpInternal` before
+    the hook, ghosts included). Per-tuft handle list: `FChunkVegetationRuntime::GrassRefs` (aligned
+    1:1 with `Data->Grass`, detailed + low LOD handles) enables incremental removal/addition instead
+    of rebuilding the whole chunk's HISM instances. New tufts respect the density filter, are
+    immediately checked against the water subsystem (hidden + added to `FloodedIds` when water is
+    > base + 15 cm), keep `SurfaceNormal`/tilt, and never duplicate IDs.
+- Selftest additions (vegetation block): unit normal / embedded-base checks over all tufts and a
+  dig-regeneration test on the densest chunk: apply a 260 cm sphere dig at a tuft, regenerate the
+  affected box - 216 tufts in 0.93 ms, bit-deterministic, identical to a full `GenerateChunk` on the
+  dug terrain (mismatch 0), none floating (SDF(base) <= 1.5 cm) or inside the carved air, untouched
+  tufts outside the box keep their exact IDs (changed 0). Final run: **90 checks, 0 failures, exit 0**.
+
 ## Files changed (Stage 3.1)
 
 - `Source/ExoWorld/Vegetation/ExoVegetationGenerator.cpp` — Stage 3.1 lush grass factors (Grassland
@@ -163,6 +215,16 @@ Timing: Stage 3 harness 2.39 ms/chunk avg for 815-mean LUSH; Stage 3.1 is ~1.5x 
 - `Source/ExoWorld/Tests/ExoSelfTestCommandlet.cpp` — vegetation block only: dense-cover check
   `VegGrass > 8000 && MaxGrassInChunk >= 1500 && DenseGrassChunks >= 3`, lush quadrat mean >= 4.0;
   strict-subset check on the densest chunk with a 40-62 % kept window.
+- `Source/ExoWorld/Vegetation/ExoVegetationTypes.h` — additive fields on `FExoGrassSpawn`
+  (`SurfaceNormal`, `CellX`, `CellY`); no enum/ID changes.
+- `Source/ExoWorld/Vegetation/ExoVegetationGenerator.h/.cpp` — Stage 3.2 slope embed / footprint
+  support / slope thinning in `ResolveSurface` + `EvaluateGrassCell`; new
+  `GenerateGrassCellsForChunk` and `GetGrassCellAnchor`.
+- `Source/ExoWorld/Vegetation/ExoVegetationSubsystem.h/.cpp` — Stage 3.2 per-tuft `GrassRefs`,
+  tilted `MakeGrassTransform`, `OnTerrainEdited`, queued/budgeted grass regeneration
+  (`QueueGrassRegenForOps` / `ProcessPendingGrassRegen` / `RegenerateGrassChunk`).
+- `Source/ExoWorld/World/ExoChunkSubsystem.cpp` — ONE targeted hook in `ApplyRemoteBatch` calling
+  `Veg->OnTerrainEdited(Ops)` so clients refresh grass too (water block already there).
 - `VEGETATION_DENSITY.md`.
 
 ## Notes for integrator / Agent G / Agent K
@@ -176,3 +238,59 @@ Timing: Stage 3 harness 2.39 ms/chunk avg for 815-mean LUSH; Stage 3.1 is ~1.5x 
   WPO grass fade beyond ~32-36 m.
 - `ExoTurf::Sample` still paints soil green in dry-sand provinces (SandMask ignored), so soil-topped
   DryScrub chunks carry sparse grass; a SandMask/dryness factor there would need Agent G's header.
+- Stage 3.2 grass surface coupling: `FExoGrassSpawn::SurfaceNormal/CellX/CellY` are additive
+  (legacy spawns default to Up / cell 0). The edit refresh costs ~1 ms per dig box and is drained in
+  `Tick` (700 cells/tick); for client refreshes `UExoChunkSubsystem::ApplyRemoteBatch` has one new
+  `Veg->OnTerrainEdited(Ops)` call next to the existing water call (A8's fill ops go through
+  `ApplyDigOp` on the server and `ApplyRemoteBatch` on clients, so both dig and fill refresh grass).
+- LOD note for P1/M: grass far cull must stay <= terrain LOD0 radius (chunks * 3200 cm). High 5500 cm
+  needs LOD0 >= 2 chunks (6400 cm); Medium 3800 cm needs LOD0 >= 1.2 chunks; Low 2800 cm >= 1 chunk.
+  If Medium/Low LOD0 radius is reduced below that, trim GrassFar accordingly (filtered in
+  `ExoVegetationSubsystem.cpp::EnsureWorldActor`).
+- Optional density compensation: the footprint/slope fix trims ~18 % of tufts in hilly spawn chunks
+  (flat meadows unchanged: 13,406 vs 16,377 in the selftest sample). If QA wants the previous lush
+  count back on rolling terrain, raise `GrassBiomeFactor` Grassland 1.10 -> ~1.20 and Woodland
+  0.72 -> ~0.78 in `ExoVegetationGenerator.cpp`.
+- Manual QA steps for the fixes: (1) walk to green grass on a slope/bank - clumps tilt with the
+  ground and sink into the bank, no hovering clumps over the lip; (2) dig with LMB (sphere) into
+  grass: the tufts in/around the hole disappear at once and only regrow on the new (lower) surface;
+  if the hole exposes stone/rock, no grass appears on the hole floor; (3) join as a client / host a
+  second window: remote digs update grass the same way; (4) dig a hole next to water: new grass in
+  the flooded zone stays hidden until the water recedes.
+
+## Stage 4 addendum — Light Foliage grass/shrub layer (Agent LF)
+
+Full details: `STAGE_4_VEGETATION.md`. Summary of what changed in the density model on top of Stage 3.2:
+
+- **Meshes/materials**: grass and shrub/small-plant species now render Light Foliage pack meshes
+  (`/Game/Light_Foliage/Meshes`) with pack master `M_Master_Foliage` via derived MIs under
+  `/Game/Vegetation/LF` (`MI_LF_*` near, `MI_LF_*_Far` static far ring). Old procedural grass
+  clumps and Frostscape ferns/bushes are no longer spawned; old trees are disabled (Agent ALDER owns
+  the new Black Alder tree system in `Trees/`). Species keys, gameplay (HP, timer, radii, axe
+  targets, shrub removal, flooding hide) and ID hashing are unchanged.
+- **Density**: pack clumps are 0.8–2.2 m wide (vs 0.42–1.04 m procedural clumps), so
+  `LightFoliageGrassDensityScale = 0.22` multiplies the grass acceptance inside `ComputeGrassAccept`
+  (pre-roll, exact acceptance and strict-subset density semantics unchanged). `MaxGrassPerChunk`
+  1600. Shrub density logic unchanged (300 cm grid, `MaxShrubAccept = 0.36`).
+- **Grass look**: spawn scale range 0.72..1.20 (was 0.80..1.45). Species mapping by measured pack
+  mesh height: meadow → SM_Grass_01/05/04/07, tall → SM_Grass_03/02/06/08, dry → SM_Grass_07/04/08/01
+  with `MI_LF_Dry_Grass_*` straw palette. Sparse decorative `SM_Flowers_01` = GrassMeadow variant 4
+  (deterministic 6.5 % of meadow tufts where Green ≥ 0.55 and Dry ≤ 0.35).
+- **Shrubs**: shrub_low → SM_Bush_04@0.62 / SM_Bush_03@0.55; shrub_thicket → SM_Bush_01@0.80 /
+  SM_Bush_05@0.80; shrub_tall → SM_Bush_02@0.92 / SM_Shrub_02@0.55; shrub_broad → SM_Shrub_01@0.85 /
+  SM_Bush_04@1.15. Shrub axe-trace proxy: radius = clamp(0.85·TrunkRadiusCm + 5, 20, 150) cm, height
+  = min(Plant.HeightCm, 240) cm.
+- **Ground coupling (Stage 3.2 kept)**: `SurfaceNormal` tilt ≤32°, slope-aware embed 4–20 cm,
+  footprint corner support radius widened 38 → 55 cm (new clump footprint), slope thinning, strict
+  subset, dig/fill regeneration (identical IDs/fields), flooding hide.
+- **Selftest measurements (seed 20261227, 5×5×2 spawn sample, 50 chunks, 36 non-empty)**:
+  trees **0** (old layer disabled), shrubs 161, grass **2966** clumps (max/chunk 403, 4 chunks ≥ 250);
+  species meadow/tall/dry 1527/1027/412 (flowers 68); anchor Green 0.891 vs random soil 0.512
+  (0.4 % on Green<0.05); 250 cm quadrats lush 1.58 vs bare 0.06 clumps; density 0.5 keeps 195 of 403
+  dated identically (strict subset, 0 mismatches), scale 0 removes all; shrub 121/161 on green,
+  101 in lush with 49 low/broad small shrubs; mean embed 4.96–4.98 cm, normal bad 0, floating 0;
+  dig test: 42 tufts regenerated in 0.64 ms, identical to full generation (0 mismatch, 0 dup,
+  0 untouched changed), none floating/in air.
+- **Hitch/streaming**: HISM instance insertion is batched per chunk (`AddInstances` once per
+  species/variant/LOD group), chunk applies/removals are budgeted per frame and the streaming focus
+  leads the pawn by up to 1 s — see `STAGE_3_1_PERFORMANCE.md` Stage 4 addendum.

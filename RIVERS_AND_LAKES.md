@@ -1,4 +1,4 @@
-# RIVERS_AND_LAKES.md — Stage 3 rivers, streams, lakes, waterfalls, carving & baseline water
+NOT FOUND: * **Lakes** are capped to compact basins (≤ 128 m bbox, 0.35 # RIVERS_AND_LAKES.md — Stage 3 rivers, streams, lakes, waterfalls, carving & baseline water
 
 Companion to `HYDROLOGY.md` (grid, priority-flood, thresholds, caches, determinism). This file describes what
 the water bodies look like, how terrain is carved around them, how baseline fills/wetness are derived and how
@@ -14,8 +14,10 @@ All values are world centimetres; water cells are 1 m columns addressed by `FInt
 > polyline and switched material per sample, which produced sawtooth cliffs and sand/stone triangle checkers in
 > close-up screenshots (`Docs/Screenshots/water_river_stream.png`, `water_lake_mist_final.png`). The carve was
 > redesigned: smoothed spline centreline, cosine U bed, gentle 0.4 bank slope that fades smoothly into the
-> natural terrain, per-column material with Soil banks and Sand only on the submerged bed, a deeper-lake cap and
-> a smooth lake shore profile. See §3 and §8.
+> natural terrain, per-column material with Soil banks and Sand only on the submerged bed and a smooth lake shore
+> profile. See §3 and §8. A later follow-up removed the 6.5 m depth / 128 m size caps: lakes are now big deep
+> basins (up to 480 m across, natural depth) with a small-pass / big-pass trust rule, and waterfalls are tuned to
+> occur on steep river reaches (see §1, §2 and §6).
 
 ---
 
@@ -25,8 +27,8 @@ All values are world centimetres; water cells are 1 m columns addressed by `FInt
 |---|---|---|---|---|
 | `Stream` | `Acc ∈ [110, 200)` and not lake | band around the smoothed centreline, radius 0.7–1.35 m | 20–45 cm | 1.4–2.7 m |
 | `River` | `Acc ≥ 200`, not lake | band around the smoothed centreline, radius 1.35–3.1 m | 45–115 cm | 2.7–6.2 m |
-| `Waterfall` | flowing cell whose downstream D8 water cell surface drops ≥ 150 cm **and** drop/distance ≥ 0.45 | same as stream/river | same | same |
-| `Lake` | cell of a compact filled basin (bbox ≤ 16×16 cells, ≥ 12 cells deeper than 350 cm, deepest point ≤ 650 cm below level) or absorbed backwater arm | bilinear depth field, shoreline where interpolated depth = 8 cm | 1–6.5 m (capped basins) | basin size, ≤ ~128 m |
+| `Waterfall` | flowing cell whose downstream D8 water cell surface drops ≥ 120 cm **and** drop/distance ≥ 0.15 (steep reach) | same as stream/river | same | same |
+| `Lake` | cell of a trusted filled basin (fully inside the compute grid, bbox ≤ 60 cells / 480 m, ≥ 24 cells deeper than 900 cm, deepest point ≤ 8000 cm safety cap) or absorbed backwater arm | bilinear depth field, shoreline where interpolated depth = 8 cm | up to natural basin depth (observed 10–31 m; 80 m safety cap) | basin size, ≤ 480 m |
 
 Formulas (A = inclusive upstream count, 1 cell = 64 m²):
 
@@ -78,8 +80,10 @@ depth(e) = D·S1 + 24·S2       (0 at the shoreline, slope 0 at e = 0; -> D + 24
 * The zero-slope toe gives a smooth waterline; the 24 cm offset (`LakeBedOffsetCm`) shaves small bumps off the
   basin floor and gives the lake bed a uniform Soil/Sand lining.
 * Lake `RegionId` = hash(seed, basin root = argmin FE cell); absorbed backwater arms inherit it.
-* Deep pit basins (> 6.5 m deepest point) are rejected (`LakeMaxDepthCm`) so flooded natural "quarry" terraces do
-  not appear as lakes.
+* Basin depth is not capped (only a high 80 m safety guard, `LakeMaxDepthCm = 8000 cm`): priority-flood fills
+  deep natural basins / valleys up to 480 m across (60-cell span cap) and ~31 m deep in the scanned areas. A lake is
+  accepted only when ≥ 24 cells are deeper than 900 cm (`LakeMinDepthCm`/`LakeMinCells`), i.e. lakes are real deep
+  basins; see `HYDROLOGY.md` §1–§3 for the small-pass / big-pass trust rule that keeps their flat levels seam-safe.
 
 ### Candidate selection
 
@@ -102,7 +106,9 @@ segments and evaluates the lake bilinear field. It picks:
 3. **Monotone passes:** upstream-min (a cell is never above any upstream water cell) and downstream-max
    (backwater from lakes raises inflowing channels). Result: along every D8 link from a flowing cell to water,
    `S[c] ≥ S[receiver]` (self-test: 0 uphill links over 377 links in 9 tiles). Larger terrain steps become
-   150 cm+ drops → `Waterfall`.
+   drops ≥ 120 cm with slope ≥ 0.15 → `Waterfall` (the source cell is `Waterfall`, the downstream cell continues as
+   `River`/`Stream`; a waterfall cell keeps its surface 15–35 cm below its *own* terrain, so the freeboard check still
+   passes — the vertical drop is realised on the link to the lower downstream cell).
 4. **Backwater absorption:** if the backwater pass raises a flow cell to within 1 cm of its terrain
    (`S > H0 - 1 cm`), it is reclassified as a flat `Lake` cell at that level (flooded inlet arm). After this
    step every flowing cell has `S ≤ H0 - 1 cm` (self-test: 0 freeboard violations).
@@ -236,29 +242,39 @@ their thresholds.
 
 ## 6. Test results (`ExoSelfTest`, seed 20261227, final build)
 
-72 checks total (63 existing + 9 hydrology checks), 0 failures, exit code 0. Hydrology additions:
+90 checks total (hydrology block: 11 checks; the rest are the existing tools/vegetation/persistence/fill checks
+including A8's additions), 0 failures, exit code 0. Hydrology additions:
 
 1. `DescribeAlgorithm` lists tile size, thresholds, body types.
 2. 1 m scan (160 m × 160 m around spawn): 453 water cells = 1.77 % (stream 150, river 303, waterfall 0, lake 0);
    sample sanity 0 bad (bed < surface, depth > 0, speed 20–250 cm/s, non-zero region id).
 3. Baseline fill / wetness / dry columns sane (453 fill checks, 0 bad).
-4. D8 validation on 9 tiles: 377 links, 0 uphill (max 0), 0 bed errors; 0 freeboard violations, 0 lake level
-   steps (flat lakes).
-5. Lakes in the 2 km box: 10 lakes via `CollectLakesInBox`, 434 lake cells in 7×7 tiles (10 tiles with lakes),
-   max depth 711 cm, max radius 52 m; two calls identical.
-6. Determinism: 128 sample points bit-identical on immediate repeat and again after LRU eviction (70 fresh tiles).
-7. Carved river channel: chunk at cell `(-474, 113)`, river depth 67 cm, bed 1727 cm, surface 1794 cm:
+4. D8 validation on 9 tiles: 338 links, 0 uphill (max 0), 0 bed errors, 0 freeboard violations (943 water cells),
+   0 lake level steps (flat lakes, including multi-metre deep basins).
+5. Lakes in the 2 km box: 16 lakes via `CollectLakesInBox` (deterministic on repeat), 3 639 lake cells in 7×7
+   tiles (12 tiles with lakes), max depth 1885 cm, max radius 125 m.
+6. **Deep/large lakes**: 13 lakes ≥ 6 m deep (max deep-lake radius 99 m); nearest lake / nearest deep lake
+   centre `(-21119, -5367)` cm, radius 74 m, max depth 1022 cm, level 572 cm, 296 m from spawn (shoreline ≈ 212 m).
+7. **Waterfalls** in 9×9 tiles: 522 cells, 330 within 1 km of spawn; nearest `(-53200, 17200)` cm (cell `(-67, 21)`):
+   top 1728 cm → bottom 1418 cm, drop 310 cm, 97 m from spawn.
+8. Determinism: 128 sample points bit-identical on immediate repeat and again after LRU eviction (100 fresh tiles).
+9. Carved river channel: chunk at cell `(-474, 113)`, river depth 67 cm, bed 1727 cm, surface 1794 cm:
    SDF at `Bed+30` = +22.2 cm (air), at `Bed-45` = −46.9 cm (solid), bed material `Sand` (2), bank 390 cm
    lateral at `Surface+15` = −27.6 cm (solid) with bank material `Soil` (1, asserted Soil/Stone — not Sand),
    `SampleField` matches the chunk sample, chunk bit-deterministic and seams identical with the east neighbour.
-8. Spawn point clear of water/wet banks within 9 m.
+10. Spawn point clear of water/wet banks within 9 m.
 
-Timing (same build): carved river chunk `GenerateChunk` 3.57 ms average (10 repeats); the carve column pass
-(Hermite projection + `cos` cross-section) keeps chunk generation in the same 3.5–5 ms range as dry chunks.
-Hydrology self-test block ≈ 0.8 s.
+Seed 12346 clean scan (default game seed): 12 lakes in the 2 km box (all ≥ 6 m deep), max depth 31.4 m, max radius
+100 m; nearest deep lake `(-49483, -5935)` cm, radius 66 m, max depth 12.0 m, level 1643 cm, 269 m from spawn;
+`ExoWaterLake` in-game teleports to its shore at `(-46766, 1373, 1783)` and logs
+`lake r=66 m at (-49483, -5935), surface 16.4 m; ... 269 m from the lake`. Nearest waterfall `(-42800, 15600)` cm
+(cell `(-54, 19)`), top 1397 → bottom 1183 cm, drop 214 cm, 46 m from spawn (713 waterfall cells in 9×9 tiles, 445
+within 1 km).
 
----
-
+Timing (same build): small-pass tiles ≈ 1.2–2.2 ms, big-pass tiles ≈ 10–16 ms; 16 consecutive fresh tiles avg
+5.95 ms / max 14.97 ms (seed 20261227) and avg 6.15 ms / max 16.30 ms (seed 12346); 2 km lake scan 150–330 ms;
+carved river chunk `GenerateChunk` ≈ 3.6–4.9 ms (unchanged carve path); hydrology self-test block ≈ 1.6 s; whole
+self-test wall ≈ 17 s.
 ## 7. Visual verification (QA follow-up)
 
 Screenshots taken with the final build (`python Scripts\capture_window.py`), copied to
@@ -277,8 +293,9 @@ What changed versus `water_river_stream.png` / `water_lake_mist_final.png`:
 * No sand/stone triangle checker on banks: banks are Soil (Stone only as a whole-body choice on steep slopes),
   bed material is Sand(Stone) selected per column from 5×5-smoothed terrain slope, and the Sand/Soil boundary
   moved to the underwater 24 cm depth contour.
-* No stepped terrace plates around lakes: lake shore toe starts with zero slope, basin depth capped at 6.5 m,
-  banks are gentle soil that merge into the surrounding terrain.
+* No stepped terrace plates around lakes: lake shore toe starts with zero slope, banks are gentle soil that
+  merge into the surrounding terrain into the surrounding terrain (depth is no longer capped; the shallow carved bed
+  ring is Sand, deeper carved bed Soil).
 
 ---
 
@@ -294,10 +311,13 @@ What changed versus `water_river_stream.png` / `water_lake_mist_final.png`:
   static baseline may extend slightly downhill — the live simulation will spill/move that water.
 * **Bank cut width** is limited to 2.6 m laterally from the footprint edge; on very steep terrain the cut is a
   smooth 22°-ish shelf up to 2.6 m wide, not a cliff.
-* **Lakes** are capped to compact basins (≤ 128 m bbox, 0.35–6.5 m deep). Deeper or larger flooded lows are dry /
-  river-fed.
-* **Waterfalls** require both a 150 cm drop and slope ≥ 0.45 over one 8 m D8 link; gentler steep reaches stay
-  `River`/`Stream` with high flow speed.
+* **Lakes**: big deep basins up to 480 m across and natural basin depth (80 m safety cap) are flooded; lakes must
+  have ≥ 24 cells deeper than 9 m (`LakeMinDepthCm`/`LakeMinCells`), so shallow ponds are not lakes with the
+  final tuning. Basins larger than 60 cells / 480 m stay dry / river-fed. In the 7×7 spawn tile block lakes are
+  ≈ 7 % of hydro cells (3 639 of 50 176); the 160 m spawn meadow scan itself has no lake cells.
+* **Waterfalls** require a ≥ 120 cm surface drop and slope ≥ 0.15 over one D8 link; the drop is quantised to the
+  8 m D8 link (source cell = top level, downstream cell = lower level). Basins larger than 480 m, tile corners and
+  the 1 m voxel material boundary remain the known limitations listed in `HYDROLOGY.md` §7.
 * **Tile borders.** Major rivers keep continuity thanks to the 160 m compute pad and the smoothed centreline;
   minor residual effects are listed in `HYDROLOGY.md` §7 (single corner cells where a river passes diagonally
   across a tile corner). Note: the smoothed centreline offsets/tangents of the 2-cell stored query ring are
