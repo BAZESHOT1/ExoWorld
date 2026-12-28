@@ -620,11 +620,14 @@ void AExoAlderActor::FinishFall()
 {
 	State = EState::Felled;
 	FallElapsed = FallDuration;
-	SetActorLocationAndRotation(RestLoc, RestRot, false, nullptr, ETeleportType::TeleportPhysics);
+	// Clear the local root rotation BEFORE applying the world-space lying transform: the root is the actor
+	// transform, so zeroing its relative rotation after SetActorLocationAndRotation() would snap the tree
+	// back upright (the old "felled tree returns to its spawn pose" bug).
 	if (Root)
 	{
 		Root->SetRelativeRotation(FRotator::ZeroRotator);
 	}
+	SetActorLocationAndRotation(RestLoc, RestRot, false, nullptr, ETeleportType::TeleportPhysics);
 	EnableLogCollision();
 	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx settled at rest (%.0f, %.0f, %.0f) theta %.1f deg after %.2f s."),
 		static_cast<unsigned long long>(TreeId), RestLoc.X, RestLoc.Y, RestLoc.Z, ThetaRestDeg, FallDuration);
