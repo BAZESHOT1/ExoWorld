@@ -12,6 +12,7 @@
 #include "Stage4/ExoChatComponent.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "Stage4/ExoBuildComponent.h"
+#include "Construction/ExoConstructionTypes.h"
 #include "Trees/ExoTreeTypes.h"
 #include "ExoPlayerController.generated.h"
 
@@ -182,6 +183,19 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
 	bool HasPendingWaterSyncRequest() const { return bWaterSyncRequested; }
 
+	// ==================================================================== Construction RPC contract (Stage 5)
+	/** Client -> Server: validated construction request (place / upgrade / remove / toggle / battery / filter / queue / move item / access). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_ConRequest(const FExoConRequest& Req);
+
+	/** Client -> Server: request a full structure snapshot (one StructureSync event per structure, to this requester only). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_ConSyncRequest();
+
+	/** Server -> Client: construction event; StructureSync carries the whole structure JSON in Blob. */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveConEvent(const FExoConEvent& Event);
+
 	// ==================================================================== UI / input state
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|UI")
 	void SetMenuOpen(bool bOpen);
@@ -329,6 +343,32 @@ public:
 	UFUNCTION(Exec)
 	void ExoTrees();
 
+	// ---------------------------------------------------------------- Stage 5 construction debug commands
+	/**
+	 * Host/standalone QA: builds a complete demo engineering base ~6.5 m in front of the player through the real
+	 * request pipeline (PlaceBlock + 4x UpgradeBlock mallet hits per block, debug stock granted to the inventory):
+	 * 3x1 wood_wall row, 2x1 stone_floor, container -> refiner -> pipe -> assembler -> pipe -> container chain,
+	 * solar_panel on top of battery_large + battery_small, ores in the container/refiner and an assembler queue.
+	 * Logs "ExoConDemo: built structure #id with N blocks ...". Run ExoConInfo after ~10 s for power/industry state.
+	 */
+	UFUNCTION(Exec)
+	void ExoConDemo();
+
+	/** Log every structure: blocks, functional block states, power totals and inventories (server + synced clients). */
+	UFUNCTION(Exec)
+	void ExoConInfo();
+
+	/**
+	 * QA: open the structure control panel (local player). StructureId < 0 = first structure with a complete functional
+	 * block; StructureId 0 = close the panel; BlockIndex < 0 = nearest functional block to the camera.
+	 */
+	UFUNCTION(Exec)
+	void ExoConPanel(int32 StructureId = -1, int32 BlockIndex = -1);
+
+	/** QA: enter block build mode with the given block id (e.g. ExoConBuild stone_wall) or leave it when empty. */
+	UFUNCTION(Exec)
+	void ExoConBuild(const FString& BlockId);
+
 	// ---------------------------------------------------------------- Stage 3 water debug commands
 	/** Log water subsystem statistics (cells, regions, mass ledger, sim ms, pending events) and show a toast. */
 	UFUNCTION(Exec)
@@ -454,6 +494,7 @@ protected:
 	void UpdateTreeSync(float DeltaSeconds);
 	void UpdateWaterSync(float DeltaSeconds);
 	void TickAxeTest();
+	void TickConDemo();
 	void UpdatePing(float DeltaSeconds);
 	void ResetSyncState(uint32 NewSeed, bool bPinTracker);
 	void ResetVegSyncState(uint32 NewSeed);
@@ -551,6 +592,13 @@ protected:
 	double AxeTestStartTime = 0.0;
 	double AxeTestDeadline = 0.0;
 	double AxeTestNextHitTime = 0.0;
+
+	// ExoConDemo (QA) deferred-start state (-ExecCmds fires before the world/pawn are ready; -ExoConDemo also works)
+	bool bConDemoPending = false;
+	bool bConDemoAutoChecked = false;
+	double ConDemoRequestTime = 0.0;
+	double ConInfoAtRealTime = -1.0;
+	double ConInfoDelaySeconds = 0.0;
 
 	// Ping
 	float PingSeconds = 0.0f;

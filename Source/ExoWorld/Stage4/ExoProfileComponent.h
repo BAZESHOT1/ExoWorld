@@ -70,6 +70,19 @@ public:
 	UFUNCTION(Server, Reliable)
 	void Server_RequestDrink();
 
+	// ------------------------------------------------------------------ eating (edible food items: berries, mushroom)
+	/**
+	 * Server: eats one edible item from the owning player's inventory. Validates ExoItems::IsEdible(ItemId) and
+	 * CountItem(ItemId) > 0, consumes one item, applies ExoItems::ApplyFoodEffect(Health, Water, Energy),
+	 * clamps the stats to 0..100, marks the profile dirty and broadcasts OnChanged. Returns true when eaten.
+	 */
+	bool Server_Eat(FName ItemId);
+	/** Client request used by the inventory/crafting context menu ("Съесть" / "Eat"). */
+	UFUNCTION(Server, Reliable)
+	void Server_RequestEat(FName ItemId);
+	/** Wrapper: authority -> Server_Eat, client -> Server_RequestEat RPC. */
+	void RequestEat(FName ItemId);
+
 	FOnExoProfileChanged OnChanged;
 
 	// ------------------------------------------------------------------ persistence (profile.exop in the slot folder, server)

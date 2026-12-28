@@ -7,7 +7,8 @@
 //   MainMenu  — full-screen main menu over the live 3D world backdrop (slow cinematic camera)
 //   Gameplay  — playing: Slate HUD visible; Enter chat / I inventory / B build / Esc pause handled by the manager
 //   Paused    — pause menu overlay (main-menu widget in pause mode); world paused in standalone only
-// Modals inside Gameplay: Inventory panel (tabs: Inventory / Craft / Build; B opens it on the Build tab) and
+// Modals inside Gameplay: Inventory panel (tabs: Inventory / Craft / Build; B opens it on the Build tab),
+// the Stage 5 structure control panel (F on a completed functional block; OpenControlPanel/CloseControlPanel) and
 // Chat input (overlay inside the HUD; blocks character input while typing).
 #pragma once
 
@@ -85,10 +86,14 @@ public:
 	/** True when the inventory panel was opened with B (build tab forced, compact "quick build" presentation). */
 	bool IsQuickBuildOpen() const { return bInventoryOpen && bQuickBuild; }
 	bool IsChatInputOpen() const { return bChatInputOpen; }
-	/** HUD is drawn in Gameplay and Paused (hidden in MainMenu; inventory panel overlays it). */
+	/** Structure control panel modal (Stage 5): opened by F on a completed functional block. */
+	bool IsControlPanelOpen() const { return bControlPanelOpen; }
+	int32 GetControlPanelStructureId() const { return ControlPanelStructureId; }
+	int32 GetControlPanelBlockIndex() const { return ControlPanelBlockIndex; }
+	/** HUD is drawn in Gameplay and Paused (hidden in MainMenu; inventory / control panel overlay it). */
 	bool IsHudVisible() const { return State == EExoUIState::Gameplay || State == EExoUIState::Paused; }
-	/** True while a UI surface owns the mouse/keyboard (main menu, pause, inventory, chat input). */
-	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen; }
+	/** True while a UI surface owns the mouse/keyboard (main menu, pause, inventory, chat input, control panel). */
+	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen; }
 	/** True while the build-mode HUD hints should be visible. */
 	bool IsBuildModeActive() const;
 
@@ -110,6 +115,11 @@ public:
 	void OpenBuildMenu();
 	void OpenChatInput();
 	void CloseChatInput();
+	/** Opens the structure control panel on a functional block (falls back to the nearest functional block of the structure). */
+	void OpenControlPanel(int32 StructureId, int32 BlockIndex);
+	void CloseControlPanel();
+	/** Selects another functional block of the currently open control panel (ignored when closed / invalid). */
+	void SetControlPanelBlock(int32 BlockIndex);
 
 	// ------------------------------------------------------------------ input entry points (called by AExoPlayerController / widgets)
 	void OnGameKey_Inventory();
@@ -119,6 +129,11 @@ public:
 	void OnEscape();
 	/** Mouse wheel in gameplay: cycles the hotbar selection (-1/+1). Ignored while input is blocked. */
 	void OnMouseWheel(float Delta);
+	/**
+	 * Shared double-right-click helper for the HUD hotbar (used by SExoHud, SExoInventory and SExoControlPanel):
+	 * two right clicks on the same cell within 0.35 s send RequestClearHotbar (clears the item binding + pinned block).
+	 */
+	void HandleHotbarRightClick(int32 SlotIndex);
 	void SetMainMenuPage(EExoMainMenuPage Page);
 
 	// ------------------------------------------------------------------ main menu actions (SExoMainMenu → here)
@@ -158,6 +173,7 @@ public:
 	TSharedPtr<SWidget> GetMainMenuWidget() const { return MainMenuWidget; }
 	TSharedPtr<SWidget> GetHudWidget() const { return HudWidget; }
 	TSharedPtr<SWidget> GetInventoryWidget() const { return InventoryWidget; }
+	TSharedPtr<SWidget> GetControlPanelWidget() const { return ControlPanelWidget; }
 
 private:
 	void EnsureWidgets();
@@ -173,11 +189,15 @@ private:
 	bool bInventoryOpen = false;
 	bool bQuickBuild = false;
 	bool bChatInputOpen = false;
+	bool bControlPanelOpen = false;
+	int32 ControlPanelStructureId = 0;
+	int32 ControlPanelBlockIndex = INDEX_NONE;
 	EExoInventoryTab InventoryTab = EExoInventoryTab::Inventory;
 
 	TSharedPtr<SWidget> MainMenuWidget;
 	TSharedPtr<SWidget> HudWidget;
 	TSharedPtr<SWidget> InventoryWidget;
+	TSharedPtr<SWidget> ControlPanelWidget;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACameraActor> MenuCamera;
@@ -190,4 +210,8 @@ private:
 	bool bWorldPauseApplied = false;
 	bool bMenuCameraActive = false;
 	bool bSavesDirty = true;
+
+	// Double right-click tracking for the HUD hotbar (HandleHotbarRightClick).
+	int32 LastHotbarRClickSlot = INDEX_NONE;
+	double LastHotbarRClickTime = -100.0;
 };

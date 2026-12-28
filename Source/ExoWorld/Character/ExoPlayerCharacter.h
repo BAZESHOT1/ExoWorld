@@ -113,8 +113,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	float GetAxeReachCm() const { return AxeReachCm; }
 
+	/** Effective axe damage per hit: 34 with tool_axe owned (Stage 5), 20 without. */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
-	float GetAxeDamage() const { return FMath::Clamp(AxeBaseDamage, 1.0f, 100.0f); }
+	float GetAxeDamage() const { return GetEffectiveAxeDamage(); }
+
+	/** True when the owning player's inventory holds at least one of ItemId. */
+	bool PlayerOwnsItem(FName ItemId) const;
 
 	// ==================================================================== Tool / lamp control
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Mining")
@@ -271,6 +275,9 @@ protected:
 	void ResetMiningState(bool bKeepAim);
 	void ResetAxeState();
 	bool StartAxeSwing();
+	/** Stage 5 mallet feedback: plays the swing envelope without ever landing an axe hit (bAxeHitApplied = true). */
+	bool StartMalletSwing();
+	float GetEffectiveAxeDamage() const;
 	void PerformAxeHit();
 	void ApplyToolMeshForMode();
 

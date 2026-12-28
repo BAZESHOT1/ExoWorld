@@ -1,0 +1,267 @@
+// ExoWorld Stage 5 — Engineering construction / power / industry shared data model (contract).
+// Owned by integrator: all Stage 5 agents code against these types; additive changes only.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Stage4/ExoStage4Types.h"
+#include "ExoConstructionTypes.generated.h"
+
+// ------------------------------------------------------------------------------------------------ enums
+UENUM()
+enum class EExoBuildAlign : uint8 { Surface = 0, World = 1, Structure = 2, Free = 3 };
+
+UENUM()
+enum class EExoBlockFamily : uint8
+{
+	Block = 0, Wall, Floor, Ceiling, Corner, Stairs, Slope, Frame,
+	Pipe, Container, Battery, Solar, Refiner, Assembler
+};
+
+UENUM()
+enum class EExoBlockCategory : uint8 { Wood = 0, Stone = 1, Functional = 2 };
+
+UENUM()
+enum class EExoBatteryMode : uint8 { Auto = 0, ChargeOnly = 1, DischargeOnly = 2 };
+
+UENUM()
+enum class EExoMachineState : uint8 { Off = 0, Idle, Working, NoPower, NoInput, OutputFull, Blocked };
+
+UENUM()
+enum class EExoItemFilter : uint8 { All = 0, Ores, Ingots, Components, Tools, Misc };
+
+UENUM()
+enum class EExoConRequestType : uint8
+{
+	PlaceBlock = 1,     // FExoBuildComponent -> server: place a frame at a world transform (fields: Key=BlockDefId, GridId=snap mode (0/1), Loc, Rot(yaw/pitch/roll) or Quat parts, TargetGrid, ParentCell)
+	UpgradeBlock = 2,   // mallet hit on a block: A=StructureId, B=BlockIndex, C=Hardness hint (server validates cost/range)
+	RemoveBlock = 3,    // A=StructureId, B=BlockIndex
+	ToggleBlock = 4,    // A=StructureId, B=BlockIndex (enabled on/off)
+	SetBatteryMode = 5, // A=StructureId, B=BlockIndex, C=mode
+	SetFilter = 6,      // A=StructureId, B=BlockIndex, C=filter
+	SetBlockFilter = 7, // A=StructureId, B=BlockIndex, C=filter value
+	QueueRecipe = 8,    // A=StructureId, B=BlockIndex, Key=RecipeId, C=count
+	CancelQueue = 9,    // A=StructureId, B=BlockIndex, C=queue index (-1 = clear)
+	PrioritizeQueue = 10, // A=StructureId, B=BlockIndex, C=queue index, IntD=delta (-1/+1)
+	MoveItem = 11,      // inventory transfer: A=StructureId, B=BlockIndex, IntA=fromInv (0 input/container,1 output,2 player), IntB=fromSlot, IntC=toInv, IntD=toSlot, IntE=count (<=0 all), Key=ItemId hint
+	SetAccess = 12,     // A=StructureId, C=mode (0 private, 1 public use, 2 public build)
+	ClaimStructure = 13 // A=StructureId
+};
+
+UENUM()
+enum class EExoConEventType : uint8
+{
+	StructureCreated = 1,   // full snapshot follows via fields / items
+	StructureRemoved = 2,
+	StructureSync = 3,      // whole structure snapshot (small arrays in Items/Ids/Ints)
+	BlockChanged = 4,       // A=StructureId, B=BlockIndex: block state updated (Progress/Enabled/stage/inventories)
+	BlockRemoved = 5,
+	PowerSync = 6,          // A=StructureId: Power fields synced via FloatA..F, Int arrays
+	MachineSync = 7,        // A=StructureId, B=BlockIndex: machine state + inventories
+	StructureMerged = 8,    // A=old, B=new (snapshot)
+	ItemMoved = 9           // sync of inventories (A=StructureId, B=BlockIndex; Items)
+};
+
+// ------------------------------------------------------------------------------------------------ definitions
+struct FExoPortDef
+{
+	FIntVector CellOffset = FIntVector::ZeroValue; // in 25 cm cells relative to block min corner
+	FIntVector Dir = FIntVector(1, 0, 0);          // face direction (local structure axes)
+	EExoItemFilter Filter = EExoItemFilter::All;
+	bool bInput = true;
+	bool bOutput = true;
+};
+
+/** Static definition of a placeable block (built by ExoBlocks registry, Agent BLOCKS). All sizes in 25 cm cells. */
+struct FExoBlockDef
+{
+	FName Id;
+	FString NameRu;
+	FString NameEn;
+	FString DescRu;
+	FString DescEn;
+	EExoBlockCategory Category = EExoBlockCategory::Wood;
+	EExoBlockFamily Family = EExoBlockFamily::Block;
+	/**
+	 * Occupancy footprint in structure cells (each cell = 1 m on a Big-grid structure, 0.25 m on a Small-grid structure).
+	 * Construction blocks/walls/stairs/slopes/frames/pipes: (1,1,1) on both grids (1 m vs 0.25 m cubes).
+	 * Functional blocks keep physical sizes: battery_large big (1,1,1) / small (4,4,4) = 1 m cube both;
+	 * battery_small big (1,1,1) / small (1,1,2) = 0.25x0.25x0.5 m on small grid (mesh 0.25x0.25x0.5 inside the 1 m cell on big);
+	 * solar_panel big (2,1,1) / small (8,4,1) = 2x1 m, mesh 0.25 m thick; refiner/assembler big (2,1,1) / small (8,4,4) = 2x1x1 m;
+	 * container big (1,1,1) / small (4,4,4) = 1 m cube; conveyor big (1,1,1) / small (1,1,1) = 1 m / 0.25 m pipe segment.
+	 */
+	FIntVector SizeCellsBig = FIntVector(1, 1, 1);
+	FIntVector SizeCellsSmall = FIntVector(1, 1, 1);
+	/** Total material cost for a 1 m-grid structure (complete block). */
+	TArray<FExoCraftIngredient> CostBig;
+	/** Total material cost for a 0.25 m-grid structure (complete block). */
+	TArray<FExoCraftIngredient> CostSmall;
+	/** Game content paths for the 3 visual stages (complete mesh, grey partial material, frame ghost material, HUD icon). */
+	FString MeshCompletePath;
+	FString PartialMaterialPath;
+	FString FrameMaterialPath;
+	FName IconId;
+	FLinearColor Tint = FLinearColor::White;
+	// Functional capabilities
+	bool bFunctional = false;
+	bool bConductive = true;      // completed blocks always conduct power (all construction blocks included)
+	bool bStoresItems = false;    // exposes inventories (container, machines)
+	bool bIsPipe = false;         // conveyor tube
+	bool bGeneratesPower = false; // solar panel
+	bool bConsumesPower = false;  // refiner/assembler
+	bool bStoresPower = false;    // battery
+	float PowerPeakW = 0.0f;      // solar peak W (at 100% illumination)
+	float PowerUseW = 0.0f;       // nominal consumption W when working
+	float PowerCapWh = 0.0f;      // battery capacity Wh
+	float MaxChargeW = 0.0f;      // battery charge limit W
+	float MaxDischargeW = 0.0f;   // battery discharge limit W
+	int32 InputSlots = 0;         // machine input / container storage slots (containers: InputSlots = capacity, OutputSlots = 0)
+	int32 OutputSlots = 0;
+	TArray<FExoPortDef> Ports;    // item ports (local cells/directions)
+	/** Default item filter for containers. */
+	EExoItemFilter DefaultFilter = EExoItemFilter::All;
+};
+
+/** Crafting machine recipe (ExoIndustry registry). */
+struct FExoMachineRecipe
+{
+	FName Id;
+	FString NameRu;
+	FString NameEn;
+	FName Machine = TEXT("refiner"); // "refiner" or "assembler"
+	FName InputItem;
+	int32 InputCount = 1;
+	/** Additional ingredients beyond InputItem/InputCount (multi-ingredient assembler recipes).
+	 *  Use ExoIndustry::GetRecipeIngredients(Recipe, Out) to read the complete ingredient list. */
+	TArray<FExoCraftIngredient> ExtraInputs;
+	FName OutputItem;
+	int32 OutputCount = 1;
+	float TimeSeconds = 4.0f;
+	float PowerW = 25.0f;
+};
+
+struct FExoQueueItem
+{
+	FName RecipeId;
+	int32 Count = 0;
+};
+
+// ------------------------------------------------------------------------------------------------ runtime state
+/** One placed block inside a structure. Cell = min corner in 25 cm cells of the structure lattice (may be negative). */
+struct FExoBlockInstance
+{
+	int32 Index = 0;                 // index inside FExoStructure::Blocks (stable while structure lives)
+	FName DefId;
+	FIntVector Cell = FIntVector::ZeroValue;
+	/** Rotation of the mesh relative to the structure lattice axes (yaw/pitch/roll multiples of 45°, free for the first block is baked into structure axes). */
+	FQuat LocalRot = FQuat::Identity;
+	/** 0..100 build progress; 0 = frame/ghost, 1..99 = partially built (grey), 100 = complete. */
+	uint8 Progress = 0;
+	bool bEnabled = true;
+	// power / battery
+	EExoBatteryMode BatteryMode = EExoBatteryMode::Auto;
+	float ChargeWh = 0.0f;
+	// runtime power snapshot (server, replicated via events)
+	float OutPowerW = 0.0f;    // current generation (solar)
+	float InPowerW = 0.0f;     // current consumption (machines)
+	float ChargeW = 0.0f;      // current battery charging power (+)
+	float DischargeW = 0.0f;   // current battery discharging power (+)
+	/** Set by ExoPower::TickStructure: true when this consumer got the power it requested this tick. */
+	bool bPowered = false;
+	/** Set by ExoIndustrySim::TickStructure: true when the machine wants to work (drives power demand). */
+	bool bRequestPower = false;
+	/** Power (W) requested by the active recipe while bRequestPower is true (informational for UI; power sim may use Def.PowerUseW). */
+	float RequestedPowerW = 0.0f;
+	// machine
+	EExoMachineState MachineState = EExoMachineState::Off;
+	FName CurrentRecipe;
+	float ProgressSeconds = 0.0f;
+	float ProgressTotal = 0.0f;
+	TArray<FExoItemStack> InputItems;   // size = Def.InputSlots (containers: storage)
+	TArray<FExoItemStack> OutputItems;  // size = Def.OutputSlots (machines)
+	TArray<FExoQueueItem> Queue;        // assembler production queue
+	EExoItemFilter Filter = EExoItemFilter::All; // container filter
+	/** Cached power-graph component id (recomputed on structure change). */
+	int32 PowerComponent = -1;
+
+	bool IsComplete() const { return Progress >= 100; }
+};
+
+/** Universal structure / grid entity. Local coordinate system: OriginCm + Axes (unit vectors). */
+struct FExoStructure
+{
+	int32 Id = 0;
+	int32 OwnerPlayerId = 0;
+	/** Access mode: 0 private, 1 public use (interact), 2 public build. */
+	uint8 AccessMode = 1;
+	/** World transform of the lattice cell (0,0,0) corner and local axes: X = forward, Y = right, Z = up of the structure. */
+	FVector OriginCm = FVector::ZeroVector;
+	FQuat Rotation = FQuat::Identity;
+	/** 0 = Big grid (1 m snapping), 1 = Small grid (0.25 m snapping). */
+	uint8 GridKind = 0;
+	TArray<FExoBlockInstance> Blocks;
+	/** Occupancy: every occupied 25 cm cell -> Block index. */
+	TMap<FIntVector, int32> CellToBlock;
+	// Aggregated power snapshot (server, synced for UI)
+	float TotalGenW = 0.0f;
+	float TotalUseW = 0.0f;
+	float TotalChargeW = 0.0f;
+	float TotalDischargeW = 0.0f;
+	float StoredWh = 0.0f;
+	float CapacityWh = 0.0f;
+	float BalanceW = 0.0f;
+	uint32 Version = 0;
+	uint8 bDirtyPower : 1;
+	// helpers implemented in ExoStructure.cpp (Agent 1)
+	FVector CellToLocalCm(const FIntVector& Cell) const;      // cell min corner -> local cm (25 cm units)
+	FVector CellToWorldCm(const FIntVector& Cell) const;
+	FTransform CellToWorldTransform(const FIntVector& Cell, const FQuat& LocalBlockRot = FQuat::Identity) const;
+	bool WorldToCell(const FVector& WorldCm, const FQuat& LocalBlockRot, FIntVector& OutCell) const;
+	bool IsCellFree(const FIntVector& MinCell, const FIntVector& SizeCells, int32 IgnoreBlock = -1) const;
+	void Occupy(const FExoBlockInstance& B, const FIntVector& SizeCells);
+	void Vacate(const FExoBlockInstance& B, const FIntVector& SizeCells);
+	int32 FindBlockAtCell(const FIntVector& Cell) const;
+	FBox GetBoundsWorld() const;
+};
+
+// ------------------------------------------------------------------------------------------------ RPC payloads (USTRUCT for replication)
+USTRUCT()
+struct FExoConRequest
+{
+	GENERATED_BODY()
+	UPROPERTY() uint8 Type = 0;
+	UPROPERTY() int32 A = 0;
+	UPROPERTY() int32 B = 0;
+	UPROPERTY() int32 C = 0;
+	UPROPERTY() int32 D = 0;
+	UPROPERTY() int32 E = 0;
+	UPROPERTY() int32 F = 0;
+	UPROPERTY() int32 G = 0;
+	UPROPERTY() FName Key;
+	UPROPERTY() FVector Loc = FVector::ZeroVector;
+	UPROPERTY() FRotator Rot = FRotator::ZeroRotator;
+	UPROPERTY() int32 GridKind = 0;
+	UPROPERTY() int32 AlignMode = 0;
+	UPROPERTY() float FloatA = 0.0f;
+};
+
+USTRUCT()
+struct FExoConEvent
+{
+	GENERATED_BODY()
+	UPROPERTY() uint8 Type = 0;
+	UPROPERTY() int32 GridId = 0;
+	UPROPERTY() int32 BlockIndex = 0;
+	UPROPERTY() int32 IntA = 0;
+	UPROPERTY() int32 IntB = 0;
+	UPROPERTY() int32 IntC = 0;
+	UPROPERTY() int32 IntD = 0;
+	UPROPERTY() FName Key;
+	UPROPERTY() FVector VecA = FVector::ZeroVector;
+	UPROPERTY() FRotator RotA = FRotator::ZeroRotator;
+	UPROPERTY() float FloatA = 0.0f;
+	UPROPERTY() float FloatB = 0.0f;
+	UPROPERTY() float FloatC = 0.0f;
+	UPROPERTY() float FloatD = 0.0f;
+	UPROPERTY() TArray<FExoItemStack> Items;
+	UPROPERTY() FString Blob; // serialized snapshot for full sync (optional, JSON)
+};

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Trees/ExoTreeTypes.h"
+#include "Vegetation/ExoVegetationTypes.h" // EVegetationSpecies (MapToLegacySpecies): needed explicitly since Stage 5 unity regrouping
 
 class UStaticMesh;
 

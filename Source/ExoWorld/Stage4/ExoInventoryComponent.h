@@ -37,6 +37,13 @@ public:
 	UPROPERTY(ReplicatedUsing = OnRep_Hotbar)
 	TArray<int32> Hotbar;
 
+	/**
+	 * 8 hotbar cells with a pinned construction block id (NAME_None = no pinned block). A hotbar cell is either an item
+	 * slot (Hotbar[cell] >= 0) or a pinned block (HotbarBlockIds[cell] != None, Hotbar[cell] == INDEX_NONE).
+	 */
+	UPROPERTY(ReplicatedUsing = OnRep_Hotbar)
+	TArray<FName> HotbarBlockIds;
+
 	UPROPERTY(ReplicatedUsing = OnRep_Selected)
 	int32 SelectedHotbar = 0;
 
@@ -52,6 +59,8 @@ public:
 	int32 GetHotbarSlot(int32 HotbarIndex) const;
 	/** Stack currently bound to a hotbar cell (empty stack when unassigned). */
 	FExoItemStack GetHotbarStack(int32 HotbarIndex) const;
+	/** Construction block pinned to a hotbar cell (NAME_None when the cell holds an item binding, is empty or invalid). */
+	FName GetHotbarBlockId(int32 HotbarIndex) const;
 	int32 GetSelectedHotbar() const { return SelectedHotbar; }
 	int32 CountItem(FName ItemId) const;
 	float GetTotalMassKg() const;
@@ -85,12 +94,26 @@ public:
 	void DropSlot_Server(int32 FromSlot, int32 Count = -1);
 	/** Atomically consumes ingredients and grants the recipe result Count times. Server only. */
 	bool Craft_Server(FName RecipeId, int32 Count = 1);
-	/** Assigns a slot to a hotbar cell (swapping if the slot is already bound to another cell; SlotIndex INDEX_NONE clears). */
+	/** Assigns a slot to a hotbar cell (swapping if the slot is already bound to another cell; SlotIndex INDEX_NONE clears). Clears a pinned block in that cell. */
 	void AssignHotbar_Server(int32 HotbarIndex, int32 SlotIndex);
+	/** Pins a construction block to a hotbar cell (validated via ExoBlocks::Find; replaces the cell's item binding; moves the pin if the block is pinned in another cell). */
+	void AssignBlockHotbar_Server(int32 HotbarIndex, FName BlockId);
+	/** Clears both the item binding and the pinned block of a hotbar cell (the inventory item stays in its slot). */
+	void ClearHotbar_Server(int32 HotbarIndex);
 	void SwapHotbar_Server(int32 A, int32 B);
 	void SelectHotbar_Server(int32 HotbarIndex);
 	/** Server-side pickup validation + grant (destroys the pickup on success). */
 	bool Pickup_Server(AExoItemPickupActor* Pickup);
+
+	// ------------------------------------------------------------------ Stage 5 slot helpers (Agent MP: used by construction MoveItem / build costs)
+	/** Removes up to Count items from a single slot (atomic). OutTaken = removed stack; false when empty/invalid/Count <= 0. */
+	bool ServerTakeFromSlot(int32 Slot, int32 Count, FExoItemStack& OutTaken);
+	/** Places as many items of Stack into the given slot (merges same item up to MaxStack, fills an empty slot). Returns leftover count (0 = all placed). */
+	int32 ServerPutToSlot(int32 Slot, const FExoItemStack& Stack);
+	/** Places as many items of Stack into existing matching stacks, then the first empty slot. Returns leftover count. */
+	int32 ServerPutToAnySlot(const FExoItemStack& Stack);
+	/** Broadcasts OnInventoryChanged/OnHotbarChanged and marks the inventory dirty for autosave (safe without world/BeginPlay). */
+	void NotifyInventoryChanged();
 
 	// ------------------------------------------------------------------ RPCs (implemented by CORE, bound to PlayerController ownership)
 	UFUNCTION(Server, Reliable)
@@ -109,6 +132,12 @@ public:
 	void Server_AssignHotbar(int32 HotbarIndex, int32 SlotIndex);
 
 	UFUNCTION(Server, Reliable)
+	void Server_AssignBlockHotbar(int32 HotbarIndex, FName BlockId);
+
+	UFUNCTION(Server, Reliable)
+	void Server_ClearHotbar(int32 HotbarIndex);
+
+	UFUNCTION(Server, Reliable)
 	void Server_SwapHotbar(int32 A, int32 B);
 
 	UFUNCTION(Server, Reliable)
@@ -123,6 +152,10 @@ public:
 	void RequestDropSlot(int32 FromSlot, int32 Count = -1);
 	void RequestCraft(FName RecipeId, int32 Count = 1);
 	void RequestAssignHotbar(int32 HotbarIndex, int32 SlotIndex);
+	/** Client -> server: pin a construction block to a hotbar cell (empty cell bound to the block's build mode). */
+	void RequestAssignBlockHotbar(int32 HotbarIndex, FName BlockId);
+	/** Client -> server: clear a hotbar cell (item binding and pinned block). */
+	void RequestClearHotbar(int32 HotbarIndex);
 	void RequestSwapHotbar(int32 A, int32 B);
 	void RequestPickup(AExoItemPickupActor* Pickup);
 
@@ -146,6 +179,14 @@ private:
 	bool IsAuthority() const;
 	void ClearHotbarRefsToSlot(int32 SlotIndex);
 	void RemapHotbarSlot(int32 FromSlot, int32 ToSlot, bool bSwap);
+	/** Sizes HotbarBlockIds to NumHotbar (NAME_None entries). */
+	void EnsureHotbarBlockIds();
+	/**
+	 * Auto hotbar rule (server): only tools (Def.Category == Tool) and edible items (ExoItems::IsEdible) are placed into
+	 * the first free hotbar cell (no item binding and no pinned block) unless a cell is already bound to a slot holding
+	 * the same item id. Resources/components/ores/blocks are never auto-bound.
+	 */
+	void AutoAssignHotbarForSlot(int32 SlotIndex);
 	void GrantStartingKit();
 	bool ResolveSaveFilePath(FString& OutPath) const;
 	AExoItemPickupActor* SpawnPickupServer(FName ItemId, int32 Count, const FVector& Origin, const FVector& Forward) const;

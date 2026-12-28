@@ -12,6 +12,9 @@
 #include "Camera/CameraComponent.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoConstructionSubsystem.h"
+#include "Containers/Ticker.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
 #include "Engine/Engine.h"
@@ -55,6 +58,37 @@ static FAutoConsoleVariableRef CVarExoUIQASettingsCat(
 	TEXT("ExoWorld UI QA: force Settings category 0..4 (-1 = off). Read by SExoMainMenu."),
 	ECVF_Cheat);
 
+// Stage 5 QA hooks (harmless debug cvars used by automated screenshots; never touched by gameplay code).
+static int32 GExoUIQAPanel = -2;
+static FAutoConsoleVariableRef CVarExoUIQAPanel(
+	TEXT("Exo.UI.QAPanel"), GExoUIQAPanel,
+	TEXT("ExoWorld UI QA: structure control panel. -2 = closed, -1 = open on the nearest functional block, >=0 = open on that block index."),
+	ECVF_Cheat);
+
+static int32 GExoUIQAPanelStruct = 0;
+static FAutoConsoleVariableRef CVarExoUIQAPanelStruct(
+	TEXT("Exo.UI.QAPanelStruct"), GExoUIQAPanelStruct,
+	TEXT("ExoWorld UI QA: structure id for Exo.UI.QAPanel (0 = lowest existing structure id)."),
+	ECVF_Cheat);
+
+static int32 GExoUIQAPanelBlock = -1;
+static FAutoConsoleVariableRef CVarExoUIQAPanelBlock(
+	TEXT("Exo.UI.QAPanelBlock"), GExoUIQAPanelBlock,
+	TEXT("ExoWorld UI QA: select a functional block index in the open control panel (live)."),
+	ECVF_Cheat);
+
+static int32 GExoUIQABuild = 0;
+static FAutoConsoleVariableRef CVarExoUIQABuild(
+	TEXT("Exo.UI.QABuild"), GExoUIQABuild,
+	TEXT("ExoWorld UI QA: 1 = enter build mode with the Exo.UI.QABuildBlock block, 0 = exit build mode."),
+	ECVF_Cheat);
+
+static FString GExoUIQABuildBlock = TEXT("wood_wall");
+static FAutoConsoleVariableRef CVarExoUIQABuildBlock(
+	TEXT("Exo.UI.QABuildBlock"), GExoUIQABuildBlock,
+	TEXT("ExoWorld UI QA: block id used by Exo.UI.QABuild 1 (default wood_wall)."),
+	ECVF_Cheat);
+
 namespace
 {
 	const TCHAR* const GSettingsSection = TEXT("ExoWorld.Settings");
@@ -85,6 +119,7 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 
 	constexpr int32 ZOrderHud = 10;
 	constexpr int32 ZOrderInventory = 20;
+	constexpr int32 ZOrderControlPanel = 22;
 	constexpr int32 ZOrderMainMenu = 30;
 
 	/** Per-instance runtime bookkeeping that is not part of the contract header. */
@@ -93,8 +128,13 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		bool bMenuAdded = false;
 		bool bHudAdded = false;
 		bool bInvAdded = false;
+		bool bControlAdded = false;
 		int32 LastQAState = 0;
 		FString LastQALang;
+		int32 LastQAPanel = -2;
+		int32 LastQAPanelBlock = -1;
+		int32 LastQAPanelStruct = 0;
+		int32 LastQABuild = 0;
 	};
 
 	TMap<TWeakObjectPtr<const UExoUISubsystem>, FExoUIRuntime> GExoUIRuntime;
@@ -145,7 +185,7 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		}
 	}
 
-	/** Adds/removes the three viewport widgets according to the current state (HUD 10, inventory 20, menu 30). */
+	/** Adds/removes the viewport widgets according to the current state (HUD 10, inventory 20, control panel 22, menu 30). */
 	void SyncViewportWidgets(UExoUISubsystem* UI)
 	{
 		if (!UI)
@@ -158,9 +198,11 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		const bool bMenuWant = (St == EExoUIState::MainMenu || St == EExoUIState::Paused);
 		const bool bHudWant = (St == EExoUIState::Gameplay || St == EExoUIState::Paused) && !(PC && PC->IsHudHidden());
 		const bool bInvWant = (St == EExoUIState::Gameplay) && UI->IsInventoryOpen();
+		const bool bControlWant = (St == EExoUIState::Gameplay) && UI->IsControlPanelOpen();
 		SyncOneWidget(UI->GetMainMenuWidget(), bMenuWant, ZOrderMainMenu, RT.bMenuAdded);
 		SyncOneWidget(UI->GetHudWidget(), bHudWant, ZOrderHud, RT.bHudAdded);
 		SyncOneWidget(UI->GetInventoryWidget(), bInvWant, ZOrderInventory, RT.bInvAdded);
+		SyncOneWidget(UI->GetControlPanelWidget(), bControlWant, ZOrderControlPanel, RT.bControlAdded);
 	}
 
 }
@@ -185,6 +227,9 @@ void UExoUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bInventoryOpen = false;
 	bQuickBuild = false;
 	bChatInputOpen = false;
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
 	bWorldPauseApplied = false;
 	bMenuCameraActive = false;
 	bSavesDirty = true;
@@ -200,8 +245,13 @@ void UExoUISubsystem::Deinitialize()
 	const bool bMenuAdded = RT ? RT->bMenuAdded : false;
 	const bool bHudAdded = RT ? RT->bHudAdded : false;
 	const bool bInvAdded = RT ? RT->bInvAdded : false;
+	const bool bControlAdded = RT ? RT->bControlAdded : false;
 	if (GEngine && GEngine->GameViewport)
 	{
+		if (bControlAdded && ControlPanelWidget.IsValid())
+		{
+			GEngine->GameViewport->RemoveViewportWidgetContent(ControlPanelWidget.ToSharedRef());
+		}
 		if (bInvAdded && InventoryWidget.IsValid())
 		{
 			GEngine->GameViewport->RemoveViewportWidgetContent(InventoryWidget.ToSharedRef());
@@ -243,6 +293,8 @@ void UExoUISubsystem::Deinitialize()
 	MainMenuWidget.Reset();
 	HudWidget.Reset();
 	InventoryWidget.Reset();
+	ControlPanelWidget.Reset();
+	bControlPanelOpen = false;
 
 	State = EExoUIState::Boot;
 	Super::Deinitialize();
@@ -381,6 +433,83 @@ void UExoUISubsystem::Tick(float DeltaTime)
 	}
 	else if (State == EExoUIState::Gameplay)
 	{
+		// ---- QA hooks: control panel + build mode (applied once the world / structures exist) ----------------
+		if (PC)
+		{
+			if (GExoUIQAPanel != RT.LastQAPanel || GExoUIQAPanelStruct != RT.LastQAPanelStruct)
+			{
+				if (GExoUIQAPanel == -2)
+				{
+					RT.LastQAPanel = -2;
+					RT.LastQAPanelStruct = GExoUIQAPanelStruct;
+					if (bControlPanelOpen)
+					{
+						CloseControlPanel();
+					}
+				}
+				else if (UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(World))
+				{
+					int32 Sid = GExoUIQAPanelStruct;
+					TSharedPtr<FExoStructure> S = Con->FindStructure(Sid);
+					if (!S.IsValid())
+					{
+						Sid = 0;
+						for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+						{
+							if (Pair.Value.IsValid() && (Sid == 0 || Pair.Key < Sid))
+							{
+								Sid = Pair.Key;
+							}
+						}
+						S = Con->FindStructure(Sid);
+					}
+					if (S.IsValid())
+					{
+						RT.LastQAPanel = GExoUIQAPanel;
+						RT.LastQAPanelStruct = GExoUIQAPanelStruct;
+						if (bInventoryOpen)
+						{
+							CloseInventory();
+						}
+						OpenControlPanel(Sid, GExoUIQAPanel >= 0 ? GExoUIQAPanel : INDEX_NONE);
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QAPanel request=%d -> structure=%d block=%d (open=%d)."),
+							GExoUIQAPanel, ControlPanelStructureId, ControlPanelBlockIndex, IsControlPanelOpen() ? 1 : 0);
+					}
+				}
+			}
+			if (bControlPanelOpen && GExoUIQAPanelBlock >= 0 && GExoUIQAPanelBlock != RT.LastQAPanelBlock)
+			{
+				RT.LastQAPanelBlock = GExoUIQAPanelBlock;
+				SetControlPanelBlock(GExoUIQAPanelBlock);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QAPanelBlock -> %d (selected=%d)."), GExoUIQAPanelBlock, ControlPanelBlockIndex);
+			}
+			if (GExoUIQABuild != RT.LastQABuild)
+			{
+				RT.LastQABuild = GExoUIQABuild;
+				if (UExoBuildComponent* Build = PC->GetBuildSystem())
+				{
+					if (GExoUIQABuild != 0)
+					{
+						if (bInventoryOpen)
+						{
+							CloseInventory();
+						}
+						if (bControlPanelOpen)
+						{
+							CloseControlPanel();
+						}
+						ExoBlocks::EnsureInit();
+						Build->EnterBuildMode(FName(*GExoUIQABuildBlock));
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QABuild -> enter build mode with '%s'."), *GExoUIQABuildBlock);
+					}
+					else
+					{
+						Build->ExitBuildMode();
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QABuild -> exit build mode."));
+					}
+				}
+			}
+		}
 		// Picks up toggles that bypass the subsystem (e.g. F1 hides the HUD via the player controller).
 		SyncViewportWidgets(this);
 	}
@@ -435,6 +564,9 @@ void UExoUISubsystem::StartMainMenu()
 	bInventoryOpen = false;
 	bQuickBuild = false;
 	bChatInputOpen = false;
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
 	InventoryTab = EExoInventoryTab::Inventory;
 	bSavesDirty = true;
 
@@ -502,6 +634,9 @@ void UExoUISubsystem::StartGameplay()
 	bInventoryOpen = false;
 	bQuickBuild = false;
 	bChatInputOpen = false;
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
 	InventoryTab = EExoInventoryTab::Inventory;
 
 	SetPausedInternal(false);
@@ -550,6 +685,9 @@ void UExoUISubsystem::EnterPause()
 	bInventoryOpen = false;
 	bQuickBuild = false;
 	bChatInputOpen = false;
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
 	SetPausedInternal(true);
 	EnsureWidgets();
 	SyncViewportWidgets(this);
@@ -571,7 +709,7 @@ void UExoUISubsystem::ResumeFromPause()
 
 void UExoUISubsystem::OpenInventory(EExoInventoryTab Tab)
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
@@ -603,7 +741,7 @@ void UExoUISubsystem::SetInventoryTab(EExoInventoryTab Tab)
 
 void UExoUISubsystem::OpenBuildMenu()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
@@ -632,12 +770,122 @@ void UExoUISubsystem::OpenBuildMenu()
 
 void UExoUISubsystem::OpenChatInput()
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
 	bChatInputOpen = true;
 	ApplyInputMode();
+}
+
+// ---------------------------------------------------------------------------- structure control panel modal (Stage 5)
+
+void UExoUISubsystem::OpenControlPanel(int32 StructureId, int32 BlockIndex)
+{
+	if (State != EExoUIState::Gameplay || bChatInputOpen)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+	TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(StructureId) : nullptr;
+	if (!Struct.IsValid())
+	{
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	auto IsUsable = [&Struct](int32 Idx) -> bool
+	{
+		if (!Struct->Blocks.IsValidIndex(Idx))
+		{
+			return false;
+		}
+		const FExoBlockInstance& B = Struct->Blocks[Idx];
+		const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+		return Def && B.IsComplete() && (Def->bFunctional || Def->bStoresItems);
+	};
+	int32 Resolved = BlockIndex;
+	if (!IsUsable(Resolved))
+	{
+		// Fall back to the nearest functional block of the structure (to the local player's view point).
+		Resolved = INDEX_NONE;
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		if (AExoPlayerController* P = GetExoPC())
+		{
+			P->GetPlayerViewPoint(ViewLoc, ViewRot);
+		}
+		const int32 Nearest = Con->FindNearestFunctionalBlock(StructureId, ViewLoc);
+		if (IsUsable(Nearest))
+		{
+			Resolved = Nearest;
+		}
+		else
+		{
+			for (int32 i = 0; i < Struct->Blocks.Num(); ++i)
+			{
+				if (IsUsable(i))
+				{
+					Resolved = i;
+					break;
+				}
+			}
+		}
+		if (Resolved == INDEX_NONE)
+		{
+			return; // no functional blocks on this structure
+		}
+	}
+	if (bInventoryOpen)
+	{
+		// The control panel replaces the inventory modal.
+		bInventoryOpen = false;
+		bQuickBuild = false;
+	}
+	bControlPanelOpen = true;
+	ControlPanelStructureId = StructureId;
+	ControlPanelBlockIndex = Resolved;
+	EnsureWidgets();
+	SyncViewportWidgets(this);
+	ApplyInputMode();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: control panel opened (structure=%d, block=%d, requested block=%d)."), StructureId, Resolved, BlockIndex);
+}
+
+void UExoUISubsystem::CloseControlPanel()
+{
+	if (!bControlPanelOpen)
+	{
+		return;
+	}
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
+	SyncViewportWidgets(this);
+	ApplyInputMode();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: control panel closed."));
+}
+
+void UExoUISubsystem::SetControlPanelBlock(int32 BlockIndex)
+{
+	if (!bControlPanelOpen || BlockIndex < 0)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+	TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(ControlPanelStructureId) : nullptr;
+	if (!Struct.IsValid() || !Struct->Blocks.IsValidIndex(BlockIndex))
+	{
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	const FExoBlockInstance& B = Struct->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+	if (!Def || !(Def->bFunctional || Def->bStoresItems))
+	{
+		return;
+	}
+	ControlPanelBlockIndex = BlockIndex;
 }
 
 void UExoUISubsystem::CloseChatInput()
@@ -654,9 +902,9 @@ void UExoUISubsystem::CloseChatInput()
 
 void UExoUISubsystem::OnGameKey_Inventory()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen)
 	{
-		return;
+		return; // I/B are ignored while the structure control panel is open
 	}
 	if (bInventoryOpen)
 	{
@@ -670,7 +918,7 @@ void UExoUISubsystem::OnGameKey_Inventory()
 
 void UExoUISubsystem::OnGameKey_Build()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
@@ -679,7 +927,7 @@ void UExoUISubsystem::OnGameKey_Build()
 
 void UExoUISubsystem::OnGameKey_Chat()
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
@@ -697,6 +945,10 @@ void UExoUISubsystem::OnEscape()
 		if (bChatInputOpen)
 		{
 			CloseChatInput();
+		}
+		else if (bControlPanelOpen)
+		{
+			CloseControlPanel();
 		}
 		else if (bInventoryOpen)
 		{
@@ -730,7 +982,7 @@ void UExoUISubsystem::OnEscape()
 
 void UExoUISubsystem::OnMouseWheel(float Delta)
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen)
 	{
 		return;
 	}
@@ -744,6 +996,34 @@ void UExoUISubsystem::OnMouseWheel(float Delta)
 	const int32 Cur = Inv->GetSelectedHotbar();
 	const int32 Step = Delta > 0.0f ? -1 : 1; // wheel up = previous slot
 	Inv->PreviewSelectHotbar((Cur + Step + N) % N);
+}
+
+void UExoUISubsystem::HandleHotbarRightClick(int32 SlotIndex)
+{
+	if (SlotIndex < 0 || SlotIndex >= UExoInventoryComponent::NumHotbar)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (LastHotbarRClickSlot == SlotIndex && (Now - LastHotbarRClickTime) <= 0.35)
+	{
+		// Second right click on the same cell within 0.35 s: clear the hotbar cell (item binding + pinned block).
+		LastHotbarRClickSlot = INDEX_NONE;
+		LastHotbarRClickTime = -100.0;
+		if (AExoPlayerController* PC = GetExoPC())
+		{
+			if (UExoInventoryComponent* Inv = PC->GetInventory())
+			{
+				Inv->RequestClearHotbar(SlotIndex);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: hotbar slot %d cleared (double RMB)."), SlotIndex + 1);
+			}
+		}
+	}
+	else
+	{
+		LastHotbarRClickSlot = SlotIndex;
+		LastHotbarRClickTime = Now;
+	}
 }
 
 void UExoUISubsystem::SetMainMenuPage(EExoMainMenuPage Page)
@@ -1000,6 +1280,7 @@ void UExoUISubsystem::ReopenLevelWithOptions(const FString& Options, bool bListe
 		SyncOneWidget(MainMenuWidget, false, ZOrderMainMenu, RT.bMenuAdded);
 		SyncOneWidget(HudWidget, false, ZOrderHud, RT.bHudAdded);
 		SyncOneWidget(InventoryWidget, false, ZOrderInventory, RT.bInvAdded);
+		SyncOneWidget(ControlPanelWidget, false, ZOrderControlPanel, RT.bControlAdded);
 	}
 	if (GConfig)
 	{
@@ -1348,11 +1629,12 @@ void UExoUISubsystem::ApplyInputMode()
 	// Dropping held keys on every transition keeps movement/mining from sticking.
 	PC->FlushPressedKeys();
 
-	const bool bInventory = (State == EExoUIState::Gameplay) && bInventoryOpen;
-	const bool bChat = (State == EExoUIState::Gameplay) && bChatInputOpen && !bInventoryOpen;
+	const bool bControl = (State == EExoUIState::Gameplay) && bControlPanelOpen;
+	const bool bInventory = (State == EExoUIState::Gameplay) && bInventoryOpen && !bControl;
+	const bool bChat = (State == EExoUIState::Gameplay) && bChatInputOpen && !bInventoryOpen && !bControl;
 	const bool bMenu = (State == EExoUIState::MainMenu) || (State == EExoUIState::Paused);
 
-	if (State == EExoUIState::Gameplay && !bInventory && !bChat)
+	if (State == EExoUIState::Gameplay && !bInventory && !bChat && !bControl)
 	{
 		// Pure gameplay: mouse captured, no cursor, keyboard focus back on the game viewport.
 		FInputModeGameOnly Mode;
@@ -1364,6 +1646,25 @@ void UExoUISubsystem::ApplyInputMode()
 		if (FSlateApplication::IsInitialized())
 		{
 			FSlateApplication::Get().SetAllUserFocusToGameViewport();
+		}
+	}
+	else if (bControl)
+	{
+		// Structure control panel modal: cursor visible, widget focused for keyboard (Esc → OnEscape), character locked.
+		FInputModeGameAndUI Mode;
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		if (ControlPanelWidget.IsValid())
+		{
+			Mode.SetWidgetToFocus(ControlPanelWidget);
+		}
+		PC->SetInputMode(Mode);
+		PC->bShowMouseCursor = true;
+		PC->SetIgnoreMoveInput(true);
+		PC->SetIgnoreLookInput(true);
+		if (ControlPanelWidget.IsValid() && FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().SetAllUserFocus(ControlPanelWidget.ToSharedRef(), EFocusCause::SetDirectly);
 		}
 	}
 	else if (bInventory)
@@ -1485,6 +1786,10 @@ void UExoUISubsystem::EnsureWidgets()
 	{
 		InventoryWidget = ExoUI::CreateInventoryWidget(this);
 	}
+	if (!ControlPanelWidget.IsValid())
+	{
+		ControlPanelWidget = ExoUI::CreateControlPanelWidget(this);
+	}
 }
 
 void UExoUISubsystem::UpdateMenuCamera(float DeltaSeconds)
@@ -1523,4 +1828,186 @@ void UExoUISubsystem::DestroyMenuCamera()
 		MenuCamera = nullptr;
 	}
 	bMenuCameraActive = false;
+}
+
+// ============================================================================ QA deferred script (Stage 5: control panel / build HUD / inventory)
+// Harmless QA-only hook: "-ExecCmds=`"Exo.UI.QAScript 'wait 2; panel -1; wait 2; block 8; mark refiner'`"".
+// Steps run on the core ticker once Gameplay is active (so -ExecCmds at engine start can drive the UI):
+//   wait <s> | panel <-2|-1|idx> | pstruct <id> | block <idx> | build <0|1> | buildblock <id> | buildrot <yawSteps> <pitchSteps> <rollSteps>
+//   | tab <n> | invtab <n> | closeinv | close | lang <ru|en> | mark <text> (logs "ExoUI QA: MARK <text>")
+namespace
+{
+	FString GExoUIQAScriptStr;
+	TArray<FString> GExoUIQASteps;
+	int32 GExoUIQAStepIdx = 0;
+	double GExoUIQANextTime = 0.0;
+	double GExoUIQAStartTime = 0.0;
+	FTSTicker::FDelegateHandle GExoUIQATicker;
+
+	UExoUISubsystem* ExoUIQA_FindUI()
+	{
+		if (!GEngine)
+		{
+			return nullptr;
+		}
+		for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+		{
+			UWorld* World = Ctx.World();
+			if (World && (Ctx.WorldType == EWorldType::Game || Ctx.WorldType == EWorldType::PIE))
+			{
+				if (UExoUISubsystem* U = UExoUISubsystem::Get(World))
+				{
+					return U;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	void ExoUIQA_StopScript()
+	{
+		if (GExoUIQATicker.IsValid())
+		{
+			FTSTicker::GetCoreTicker().RemoveTicker(GExoUIQATicker);
+			GExoUIQATicker.Reset();
+		}
+	}
+
+	bool ExoUIQA_ScriptTick(float DeltaTime)
+	{
+		const double TNow = FPlatformTime::Seconds();
+		if (TNow - GExoUIQAStartTime > 300.0)
+		{
+			ExoUIQA_StopScript();
+			return false;
+		}
+		UExoUISubsystem* U = ExoUIQA_FindUI();
+		if (!U || U->GetState() != EExoUIState::Gameplay)
+		{
+			return true; // wait for the world / main menu to settle into gameplay
+		}
+		if (TNow < GExoUIQANextTime)
+		{
+			return true;
+		}
+		if (GExoUIQAStepIdx >= GExoUIQASteps.Num())
+		{
+			ExoUIQA_StopScript();
+			return false;
+		}
+		const FString Step = GExoUIQASteps[GExoUIQAStepIdx++];
+		FString Cmd = Step;
+		FString Args;
+		Step.Split(TEXT(" "), &Cmd, &Args);
+		Cmd = Cmd.ToLower();
+		Args = Args.TrimStartAndEnd();
+		AExoPlayerController* PC = U->GetExoPC();
+		double Delay = 0.25;
+
+		if (Cmd == TEXT("wait"))
+		{
+			Delay = FMath::Clamp(FCString::Atof(*Args), 0.0, 60.0);
+		}
+		else if (Cmd == TEXT("panel"))
+		{
+			GExoUIQAPanel = FCString::Atoi(*Args);
+			Delay = 0.9;
+		}
+		else if (Cmd == TEXT("pstruct"))
+		{
+			GExoUIQAPanelStruct = FCString::Atoi(*Args);
+			Delay = 0.3;
+		}
+		else if (Cmd == TEXT("block"))
+		{
+			GExoUIQAPanelBlock = FCString::Atoi(*Args);
+			Delay = 0.6;
+		}
+		else if (Cmd == TEXT("build"))
+		{
+			GExoUIQABuild = FCString::Atoi(*Args);
+			Delay = 1.0;
+		}
+		else if (Cmd == TEXT("buildblock"))
+		{
+			GExoUIQABuildBlock = Args;
+			Delay = 0.2;
+		}
+		else if (Cmd == TEXT("buildrot"))
+		{
+			TArray<FString> Parts;
+			Args.ParseIntoArray(Parts, TEXT(" "), true);
+			if (UExoBuildComponent* Build = PC ? PC->GetBuildSystem() : nullptr)
+			{
+				const int32 YawSteps = Parts.Num() > 0 ? FCString::Atoi(*Parts[0]) : 0;
+				const int32 PitchSteps = Parts.Num() > 1 ? FCString::Atoi(*Parts[1]) : 0;
+				const int32 RollSteps = Parts.Num() > 2 ? FCString::Atoi(*Parts[2]) : 0;
+				if (YawSteps != 0) { Build->RotateYaw(YawSteps); }
+				if (PitchSteps != 0) { Build->RotatePitch(PitchSteps); }
+				if (RollSteps != 0) { Build->RotateRoll(RollSteps); }
+			}
+			Delay = 0.5;
+		}
+		else if (Cmd == TEXT("tab"))
+		{
+			U->OpenInventory((EExoInventoryTab)FMath::Clamp(FCString::Atoi(*Args), 0, 2));
+			Delay = 0.8;
+		}
+		else if (Cmd == TEXT("invtab"))
+		{
+			U->SetInventoryTab((EExoInventoryTab)FMath::Clamp(FCString::Atoi(*Args), 0, 2));
+			Delay = 0.6;
+		}
+		else if (Cmd == TEXT("closeinv") || Cmd == TEXT("close"))
+		{
+			if (U->IsInventoryOpen()) { U->CloseInventory(); }
+			if (U->IsControlPanelOpen()) { U->CloseControlPanel(); }
+			Delay = 0.5;
+		}
+		else if (Cmd == TEXT("lang"))
+		{
+			ExoLoc::SetLanguage(Args.StartsWith(TEXT("en"), ESearchCase::IgnoreCase) ? EExoLanguage::English : EExoLanguage::Russian);
+			Delay = 0.3;
+		}
+		else if (Cmd == TEXT("mark"))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: MARK %s"), *Args);
+			Delay = 0.05;
+		}
+		GExoUIQANextTime = FPlatformTime::Seconds() + Delay;
+		return true;
+	}
+
+	void ExoUIQA_StartScript(const FString& Script)
+	{
+		ExoUIQA_StopScript();
+		GExoUIQASteps.Reset();
+		Script.ParseIntoArray(GExoUIQASteps, TEXT(";"), true);
+		for (FString& S : GExoUIQASteps)
+		{
+			S.TrimStartAndEndInline();
+		}
+		GExoUIQASteps.RemoveAll([](const FString& S) { return S.IsEmpty(); });
+		GExoUIQAStepIdx = 0;
+		GExoUIQANextTime = 0.0;
+		GExoUIQAStartTime = FPlatformTime::Seconds();
+		if (GExoUIQASteps.Num() > 0)
+		{
+			GExoUIQATicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&ExoUIQA_ScriptTick), 0.0f);
+		}
+	}
+
+	void ExoUIQA_ScriptChanged(IConsoleVariable* Var)
+	{
+		const FString S = Var->GetString().TrimStartAndEnd();
+		if (!S.IsEmpty())
+		{
+			ExoUIQA_StartScript(S);
+		}
+	}
+
+	FAutoConsoleVariableRef GCVarExoUIQAScript(
+		TEXT("Exo.UI.QAScript"), GExoUIQAScriptStr,
+		TEXT("QA hook: ';'-separated deferred UI script (wait, panel, pstruct, block, build, buildblock, buildrot, tab, invtab, closeinv, lang, mark)."),
+		FConsoleVariableDelegate::CreateStatic(&ExoUIQA_ScriptChanged));
 }

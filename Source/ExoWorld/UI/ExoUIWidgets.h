@@ -3,6 +3,7 @@
 //   - CreateMainMenuWidget  → UI/SExoMainMenu.cpp   (Agent UI-FOUNDATION)
 //   - CreateHudWidget       → UI/SExoHud.cpp        (Agent HUD/CHAT)
 //   - CreateInventoryWidget → UI/SExoInventory.cpp  (Agent INVENTORY-UI)
+//   - CreateControlPanelWidget → UI/SExoControlPanel.cpp (Stage 5 structure control panel modal)
 #pragma once
 
 #include "CoreMinimal.h"
@@ -15,4 +16,5 @@ namespace ExoUI
 	TSharedRef<SWidget> CreateMainMenuWidget(UExoUISubsystem* UISubsystem);
 	TSharedRef<SWidget> CreateHudWidget(UExoUISubsystem* UISubsystem);
 	TSharedRef<SWidget> CreateInventoryWidget(UExoUISubsystem* UISubsystem);
+	TSharedRef<SWidget> CreateControlPanelWidget(UExoUISubsystem* UISubsystem);
 }

@@ -130,6 +130,21 @@ namespace ExoUI
 	}
 
 	// ------------------------------------------------------------------ primitives
+	void HotbarSlotRects(const FVector2D& LocalSize, FBox2D OutRects[HotbarNumSlots])
+	{
+		const float S = FMath::Max(0.1f, Scale(LocalSize));
+		const float Cell = 56.0f * S;
+		const float Gap = 6.0f * S;
+		const float TotalW = (float)HotbarNumSlots * Cell + (float)(HotbarNumSlots - 1) * Gap;
+		const float X0 = ((float)LocalSize.X - TotalW) * 0.5f;
+		const float Y0 = (float)LocalSize.Y - 22.0f * S - Cell;
+		for (int32 i = 0; i < HotbarNumSlots; ++i)
+		{
+			const float X = X0 + (float)i * (Cell + Gap);
+			OutRects[i] = FBox2D(FVector2D(X, Y0), FVector2D(X + Cell, Y0 + Cell));
+		}
+	}
+
 	void DrawRect(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size, const FLinearColor& Color)
 	{
 		if (Size.X <= 0.0 || Size.Y <= 0.0 || Color.A <= 0.001f)
@@ -861,6 +876,145 @@ namespace ExoUI
 		{
 			DrawHammerGlyph(P, true);
 		}
+		// ---- Stage 5 construction block icons (vector glyphs; drawn on the rounded tile fallback of DrawItemIcon)
+		else if (Id == TEXT("wall_wood"))
+		{
+			P.StrokeRect(-0.80f, -0.62f, 0.80f, 0.62f, 0.06f);
+			for (int32 i = 1; i < 4; ++i)
+			{
+				P.L(-0.80f, -0.62f + 0.31f * (float)i, 0.80f, -0.62f + 0.31f * (float)i, 0.75f);
+			}
+			P.L(-0.22f, -0.62f, -0.22f, -0.31f, 0.7f);
+			P.L(0.24f, -0.31f, 0.24f, 0.0f, 0.7f);
+			P.L(-0.24f, 0.0f, -0.24f, 0.31f, 0.7f);
+			P.L(0.20f, 0.31f, 0.20f, 0.62f, 0.7f);
+		}
+		else if (Id == TEXT("wall_stone"))
+		{
+			P.StrokeRect(-0.80f, -0.62f, 0.80f, 0.62f, 0.06f);
+			P.L(-0.80f, -0.21f, 0.80f, -0.21f, 0.75f);
+			P.L(-0.80f, 0.21f, 0.80f, 0.21f, 0.75f);
+			P.L(-0.26f, -0.62f, -0.26f, -0.21f, 0.7f);
+			P.L(0.30f, -0.62f, 0.30f, -0.21f, 0.7f);
+			P.L(-0.48f, -0.21f, -0.48f, 0.21f, 0.7f);
+			P.L(0.02f, -0.21f, 0.02f, 0.21f, 0.7f);
+			P.L(0.50f, -0.21f, 0.50f, 0.21f, 0.7f);
+			P.L(-0.26f, 0.21f, -0.26f, 0.62f, 0.7f);
+			P.L(0.30f, 0.21f, 0.30f, 0.62f, 0.7f);
+		}
+		else if (Id == TEXT("floor_wood") || Id == TEXT("floor_stone"))
+		{
+			P.Poly({ FVector2D(-0.86f, 0.20f), FVector2D(0.50f, -0.34f), FVector2D(0.86f, -0.10f), FVector2D(-0.50f, 0.44f) }, true);
+			P.Poly({ FVector2D(-0.86f, 0.20f), FVector2D(-0.50f, 0.44f), FVector2D(-0.50f, 0.66f), FVector2D(-0.86f, 0.42f) }, true);
+			P.Poly({ FVector2D(-0.50f, 0.44f), FVector2D(0.86f, -0.10f), FVector2D(0.86f, 0.12f), FVector2D(-0.50f, 0.66f) }, true);
+			if (Id == TEXT("floor_wood"))
+			{
+				P.L(-0.56f, 0.28f, 0.62f, -0.16f, 0.7f);
+				P.L(-0.22f, 0.40f, 0.80f, 0.02f, 0.7f);
+			}
+			else
+			{
+				P.L(-0.42f, 0.02f, 0.14f, 0.32f, 0.7f);
+				P.L(0.12f, -0.20f, 0.66f, 0.10f, 0.7f);
+			}
+		}
+		else if (Id == TEXT("ceiling_wood") || Id == TEXT("ceiling_stone"))
+		{
+			P.Poly({ FVector2D(-0.86f, -0.22f), FVector2D(-0.50f, -0.46f), FVector2D(0.86f, 0.12f), FVector2D(0.50f, 0.36f) }, true);
+			P.Poly({ FVector2D(-0.86f, -0.22f), FVector2D(-0.50f, -0.46f), FVector2D(-0.50f, -0.24f), FVector2D(-0.86f, 0.0f) }, true);
+			P.Poly({ FVector2D(-0.50f, -0.46f), FVector2D(0.86f, 0.12f), FVector2D(0.86f, 0.34f), FVector2D(-0.50f, -0.24f) }, true);
+			P.L(-0.28f, 0.14f, -0.28f, 0.44f, 0.85f);
+			P.L(0.30f, 0.38f, 0.30f, 0.68f, 0.85f);
+		}
+		else if (Id == TEXT("corner_wood") || Id == TEXT("corner_stone"))
+		{
+			P.Poly({ FVector2D(-0.62f, -0.84f), FVector2D(-0.26f, -0.84f), FVector2D(-0.26f, 0.44f), FVector2D(0.84f, 0.44f), FVector2D(0.84f, 0.80f), FVector2D(-0.62f, 0.80f) }, true);
+			P.L(-0.44f, -0.84f, -0.44f, 0.62f, 0.65f);
+			P.L(-0.44f, 0.62f, 0.84f, 0.62f, 0.65f);
+		}
+		else if (Id == TEXT("stairs_wood") || Id == TEXT("stairs_stone"))
+		{
+			P.Poly({ FVector2D(-0.80f, 0.76f), FVector2D(-0.80f, 0.24f), FVector2D(-0.30f, 0.24f), FVector2D(-0.30f, -0.26f), FVector2D(0.30f, -0.26f), FVector2D(0.30f, -0.76f), FVector2D(0.80f, -0.76f), FVector2D(0.80f, 0.76f) }, true);
+			P.L(-0.55f, 0.24f, -0.30f, 0.24f, 0.6f);
+			P.L(-0.05f, -0.26f, 0.30f, -0.26f, 0.6f);
+		}
+		else if (Id == TEXT("slope_wood") || Id == TEXT("slope_stone"))
+		{
+			P.Poly({ FVector2D(-0.80f, 0.76f), FVector2D(0.80f, 0.76f), FVector2D(0.80f, -0.76f) }, true);
+			P.L(-0.26f, 0.76f, 0.30f, 0.20f, 0.65f);
+			P.L(0.22f, 0.76f, 0.58f, 0.40f, 0.65f);
+		}
+		else if (Id == TEXT("pipe"))
+		{
+			P.StrokeRect(-0.86f, -0.46f, -0.60f, 0.46f, 0.08f);
+			P.StrokeRect(0.60f, -0.46f, 0.86f, 0.46f, 0.08f);
+			P.L(-0.60f, -0.26f, 0.60f, -0.26f, 1.1f);
+			P.L(-0.60f, 0.26f, 0.60f, 0.26f, 1.1f);
+			P.L(-0.24f, -0.26f, -0.24f, 0.26f, 0.55f);
+			P.L(0.24f, -0.26f, 0.24f, 0.26f, 0.55f);
+		}
+		else if (Id == TEXT("container"))
+		{
+			P.StrokeRect(-0.78f, -0.62f, 0.78f, 0.62f, 0.08f);
+			P.StrokeRect(-0.62f, -0.46f, 0.62f, 0.46f, 0.04f);
+			P.L(-0.36f, -0.46f, -0.36f, 0.46f, 0.8f);
+			P.L(0.36f, -0.46f, 0.36f, 0.46f, 0.8f);
+			P.FillRect(-0.10f, -0.08f, 0.10f, 0.08f);
+		}
+		else if (Id == TEXT("battery_large") || Id == TEXT("battery_small"))
+		{
+			const bool bSmall = Id == TEXT("battery_small");
+			const float HX = bSmall ? 0.36f : 0.54f;
+			const float Top = -0.42f;
+			P.StrokeRect(-HX, Top, HX, 0.80f, 0.10f);
+			P.StrokeRect(-0.20f, -0.76f, -0.06f, Top, 0.03f);
+			P.StrokeRect(0.06f, -0.76f, 0.20f, Top, 0.03f);
+			if (!bSmall)
+			{
+				P.L(0.0f, Top, 0.0f, 0.80f, 0.6f);
+				P.ScanFill({ FVector2D(-0.26f, -0.16f), FVector2D(-0.42f, 0.14f), FVector2D(-0.27f, 0.14f), FVector2D(-0.34f, 0.46f), FVector2D(-0.08f, 0.06f), FVector2D(-0.24f, 0.06f) });
+				P.ScanFill({ FVector2D(0.26f, -0.16f), FVector2D(0.10f, 0.14f), FVector2D(0.25f, 0.14f), FVector2D(0.18f, 0.46f), FVector2D(0.44f, 0.06f), FVector2D(0.28f, 0.06f) });
+			}
+			else
+			{
+				P.FillRect(-0.22f, 0.50f, 0.22f, 0.64f);
+				P.FillRect(-0.22f, 0.26f, 0.22f, 0.40f);
+				P.FillRect(-0.22f, 0.02f, 0.22f, 0.16f);
+			}
+		}
+		else if (Id == TEXT("solar"))
+		{
+			P.Poly({ FVector2D(-0.82f, -0.30f), FVector2D(0.42f, -0.76f), FVector2D(0.86f, -0.16f), FVector2D(-0.38f, 0.30f) }, true);
+			P.L(-0.673f, -0.10f, 0.567f, -0.56f, 0.65f);
+			P.L(-0.527f, 0.10f, 0.713f, -0.36f, 0.65f);
+			P.L(-0.407f, -0.453f, 0.0f, 0.097f, 0.65f);
+			P.L(0.007f, -0.607f, 0.383f, -0.147f, 0.65f);
+			P.L(-0.38f, 0.30f, -0.38f, 0.74f, 1.0f);
+			P.L(0.80f, -0.14f, 0.80f, 0.46f, 1.0f);
+			P.L(-0.60f, 0.74f, -0.16f, 0.74f, 1.0f);
+			P.L(0.58f, 0.46f, 0.80f, 0.46f, 1.0f);
+		}
+		else if (Id == TEXT("refiner"))
+		{
+			P.Poly({ FVector2D(-0.62f, -0.80f), FVector2D(0.62f, -0.80f), FVector2D(0.24f, -0.34f), FVector2D(-0.24f, -0.34f) }, true);
+			P.StrokeRect(-0.70f, -0.34f, 0.70f, 0.76f, 0.08f);
+			P.Circ(-0.26f, 0.08f, 0.18f, false);
+			P.L(-0.26f, 0.08f, -0.14f, -0.04f, 0.9f);
+			P.FillRect(0.12f, -0.10f, 0.56f, 0.02f);
+			P.FillRect(0.12f, 0.14f, 0.42f, 0.26f);
+			P.L(-0.70f, 0.52f, 0.70f, 0.52f, 0.75f);
+		}
+		else if (Id == TEXT("assembler"))
+		{
+			P.StrokeRect(-0.78f, 0.48f, 0.78f, 0.82f, 0.06f);
+			P.L(-0.30f, 0.48f, -0.44f, -0.10f, 1.25f);
+			P.L(-0.44f, -0.10f, 0.28f, -0.52f, 1.25f);
+			P.L(0.28f, -0.52f, 0.56f, -0.06f, 1.05f);
+			P.Circ(-0.30f, 0.48f, 0.15f, false);
+			P.Circ(-0.44f, -0.10f, 0.13f, false);
+			P.Circ(0.28f, -0.52f, 0.13f, false);
+			P.Poly({ FVector2D(0.44f, -0.02f), FVector2D(0.38f, 0.22f), FVector2D(0.54f, 0.22f), FVector2D(0.68f, -0.02f) });
+		}
 		else
 		{
 			// Unknown ids: neutral rounded square with a dot.
@@ -874,7 +1028,7 @@ namespace ExoUI
 	{
 		constexpr int32 GCell = 128;
 		constexpr int32 GAtlasCols = 8;
-		constexpr int32 GAtlasRows = 4;
+		constexpr int32 GAtlasRows = 6;
 		constexpr int32 GAtlasW = GCell * GAtlasCols;
 		constexpr int32 GAtlasH = GCell * GAtlasRows;
 
@@ -1187,6 +1341,95 @@ namespace ExoUI
 			R.ShapeCapsule(74.0f, 40.0f, 92.0f, 36.0f, 4.0f, CWoodD, CWoodD);
 		}
 
+		// ---- Stage 5 component cells (ingots, steel plate, gear, wire, circuit, motor)
+		void DrawSteelPlateCell(FCellRaster& R)
+		{
+			const FLinearColor L(0.86f, 0.89f, 0.94f), M(0.60f, 0.64f, 0.72f), D(0.34f, 0.37f, 0.44f);
+			R.ShapeBox(64.0f, 70.0f, 46.0f, 34.0f, 8.0f, -8.0f, M, D);
+			R.ShapeBox(64.0f, 60.0f, 46.0f, 34.0f, 8.0f, -8.0f, L, M);
+			R.Line(30.0f, 54.0f, 94.0f, 46.0f, 2.2f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float X = (i % 2 == 0) ? 34.0f : 94.0f;
+				const float Y = (i < 2) ? 46.0f : 76.0f;
+				R.ShapeCircle(X, Y - (X - 64.0f) * 0.14f, 4.2f, D, D);
+				R.ShapeCircle(X - 1.0f, Y - (X - 64.0f) * 0.14f - 1.0f, 1.8f, Mix(L, FLinearColor::White, 0.5f), L);
+			}
+		}
+
+		void DrawGearCell(FCellRaster& R)
+		{
+			const FLinearColor L(0.88f, 0.90f, 0.94f), M(0.62f, 0.66f, 0.74f), D(0.36f, 0.40f, 0.48f);
+			for (int32 i = 0; i < 8; ++i)
+			{
+				const float A = 45.0f * static_cast<float>(i);
+				const float Rad = FMath::DegreesToRadians(A);
+				R.ShapeBox(64.0f + FMath::Cos(Rad) * 38.0f, 64.0f + FMath::Sin(Rad) * 38.0f, 9.0f, 12.0f, 3.0f, A + 90.0f, L, D);
+			}
+			R.ShapeCircle(64.0f, 64.0f, 32.0f, L, M);
+			R.ShapeCircle(64.0f, 64.0f, 22.0f, Mix(M, D, 0.5f), D);
+			R.ShapeCircle(64.0f, 64.0f, 13.0f, FLinearColor(0.20f, 0.23f, 0.28f), FLinearColor(0.11f, 0.13f, 0.17f));
+			R.Ring(64.0f, 64.0f, 27.0f, 1.8f, D);
+		}
+
+		void DrawWireCell(FCellRaster& R)
+		{
+			const FLinearColor L(0.99f, 0.68f, 0.38f), D(0.78f, 0.42f, 0.19f);
+			R.Line(30.0f, 64.0f, 14.0f, 86.0f, 5.0f, D);
+			R.Line(98.0f, 64.0f, 114.0f, 42.0f, 5.0f, L);
+			for (int32 i = 2; i >= 0; --i)
+			{
+				const float X = 46.0f + 18.0f * static_cast<float>(i);
+				R.ShapeCircle(X, 64.0f, 24.0f, FLinearColor(0.30f, 0.33f, 0.40f), FLinearColor(0.18f, 0.20f, 0.26f));
+				R.Ring(X, 64.0f, 23.0f, 6.5f, (i == 1) ? L : D);
+			}
+			R.Ring(64.0f, 64.0f, 23.0f, 2.0f, Mix(L, FLinearColor::White, 0.4f));
+		}
+
+		void DrawCircuitCell(FCellRaster& R)
+		{
+			const FLinearColor BL(0.18f, 0.62f, 0.36f), BD(0.08f, 0.36f, 0.20f);
+			const FLinearColor Gold(0.95f, 0.80f, 0.36f), Dark(0.62f, 0.50f, 0.20f);
+			R.ShapeBox(64.0f, 64.0f, 48.0f, 42.0f, 7.0f, 0.0f, BL, BD);
+			R.Line(24.0f, 36.0f, 44.0f, 36.0f, 2.2f, Gold);
+			R.Line(44.0f, 36.0f, 52.0f, 28.0f, 2.2f, Gold);
+			R.Line(24.0f, 92.0f, 40.0f, 92.0f, 2.2f, Gold);
+			R.Line(40.0f, 92.0f, 50.0f, 100.0f, 2.2f, Dark);
+			R.Line(84.0f, 36.0f, 104.0f, 36.0f, 2.2f, Gold);
+			R.Line(84.0f, 94.0f, 104.0f, 94.0f, 2.2f, Gold);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float O = -10.0f + 6.6f * static_cast<float>(i);
+				R.Line(64.0f + O, 43.0f, 64.0f + O, 49.0f, 1.8f, Gold);
+				R.Line(64.0f + O, 79.0f, 64.0f + O, 85.0f, 1.8f, Gold);
+				R.Line(43.0f, 64.0f + O, 49.0f, 64.0f + O, 1.8f, Gold);
+				R.Line(79.0f, 64.0f + O, 85.0f, 64.0f + O, 1.8f, Gold);
+			}
+			R.ShapeBox(64.0f, 64.0f, 16.0f, 16.0f, 3.0f, 0.0f, FLinearColor(0.15f, 0.17f, 0.21f), FLinearColor(0.06f, 0.07f, 0.09f));
+			R.ShapeCircle(64.0f, 60.0f, 3.2f, FLinearColor(0.35f, 0.95f, 0.55f), FLinearColor(0.35f, 0.95f, 0.55f));
+			R.ShapeCircle(34.0f, 28.0f, 4.2f, Gold, Dark);
+			R.ShapeCircle(96.0f, 100.0f, 4.2f, Gold, Dark);
+			R.ShapeCircle(30.0f, 100.0f, 3.6f, Gold, Dark);
+		}
+
+		void DrawMotorCell(FCellRaster& R)
+		{
+			const FLinearColor L(0.76f, 0.80f, 0.86f), M(0.50f, 0.54f, 0.62f), D(0.24f, 0.27f, 0.33f);
+			const FLinearColor CuL(0.95f, 0.62f, 0.36f), CuD(0.72f, 0.38f, 0.17f);
+			R.ShapeBox(26.0f, 64.0f, 10.0f, 8.0f, 3.0f, 0.0f, L, M);
+			R.ShapeBox(74.0f, 64.0f, 36.0f, 28.0f, 10.0f, 0.0f, L, D);
+			for (int32 i = 0; i < 3; ++i)
+			{
+				R.Line(52.0f + 17.0f * static_cast<float>(i), 38.0f, 52.0f + 17.0f * static_cast<float>(i), 90.0f, 2.2f, D);
+			}
+			R.ShapeBox(108.0f, 64.0f, 9.0f, 22.0f, 5.0f, 0.0f, M, D);
+			R.ShapeBox(80.0f, 30.0f, 6.0f, 9.0f, 2.0f, 0.0f, CuL, CuD);
+			R.ShapeBox(98.0f, 30.0f, 6.0f, 9.0f, 2.0f, 0.0f, CuL, CuD);
+			R.Line(48.0f, 48.0f, 96.0f, 48.0f, 2.2f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+			R.ShapeCircle(64.0f, 64.0f, 9.0f, M, M);
+			R.ShapeCircle(64.0f, 64.0f, 4.0f, D, D);
+		}
+
 		struct FAtlasState
 		{
 			TStrongObjectPtr<UTexture2D> Texture;
@@ -1380,6 +1623,75 @@ namespace ExoUI
 				R.Line(52.0f, 58.0f, 52.0f, 92.0f, 2.4f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
 			});
 			BuildCell(S, Pixels, Cell++, { TEXT("gem_blue") }, [](FCellRaster& R) { DrawGemCell(R, CBlueGemL, CBlueGemM, CBlueGemD); });
+
+			// Row 4: Stage 5 crafting components (placed on the next atlas row explicitly: cells 32..)
+			Cell = GAtlasCols * 4;
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_gold"), TEXT("gold_ingot") }, [](FCellRaster& R) { DrawIngotCell(R, CGoldL, CGoldD); });
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_silver"), TEXT("silver_ingot") }, [](FCellRaster& R)
+			{
+				DrawIngotCell(R, FLinearColor(0.95f, 0.97f, 1.0f, 1.0f), FLinearColor(0.62f, 0.68f, 0.78f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_uranium"), TEXT("uranium_ingot") }, [](FCellRaster& R)
+			{
+				DrawIngotCell(R, FLinearColor(0.78f, 1.0f, 0.48f, 1.0f), FLinearColor(0.32f, 0.68f, 0.18f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_cobalt"), TEXT("cobalt_ingot") }, [](FCellRaster& R)
+			{
+				DrawIngotCell(R, FLinearColor(0.48f, 0.68f, 1.0f, 1.0f), FLinearColor(0.16f, 0.34f, 0.82f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("ingot_philonite"), TEXT("philonite_ingot") }, [](FCellRaster& R)
+			{
+				DrawIngotCell(R, FLinearColor(0.88f, 0.64f, 1.0f, 1.0f), FLinearColor(0.50f, 0.22f, 0.84f, 1.0f));
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("steel_plate") }, [](FCellRaster& R) { DrawSteelPlateCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("gear") }, [](FCellRaster& R) { DrawGearCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("wire") }, [](FCellRaster& R) { DrawWireCell(R); });
+
+			// Row 5: circuit, motor, edible food items (berries, mushroom)
+			BuildCell(S, Pixels, Cell++, { TEXT("circuit") }, [](FCellRaster& R) { DrawCircuitCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("motor") }, [](FCellRaster& R) { DrawMotorCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("berries") }, [](FCellRaster& R)
+			{
+				// leaves + berry cluster
+				const FLinearColor LL(0.44f, 0.74f, 0.36f, 1.0f), LD(0.16f, 0.44f, 0.20f, 1.0f);
+				R.ShapePoly(Poly({ FVector2D(64, 42), FVector2D(38, 20), FVector2D(18, 32), FVector2D(46, 50) }), LL, LD);
+				R.ShapePoly(Poly({ FVector2D(66, 40), FVector2D(94, 16), FVector2D(112, 28), FVector2D(84, 48) }), LL, LD);
+				const FLinearColor BL(0.98f, 0.34f, 0.40f, 1.0f), BM(0.80f, 0.13f, 0.23f, 1.0f), BD(0.48f, 0.06f, 0.14f, 1.0f);
+				R.ShapeCircle(44.0f, 64.0f, 17.0f, BM, BD);
+				R.ShapeCircle(86.0f, 62.0f, 16.0f, BM, BD);
+				R.ShapeCircle(65.0f, 44.0f, 15.0f, BM, BD);
+				R.ShapeCircle(51.0f, 88.0f, 18.0f, BL, BM);
+				R.ShapeCircle(83.0f, 86.0f, 17.0f, BL, BM);
+				R.ShapeCircle(66.0f, 62.0f, 20.0f, BL, BM);
+				const FLinearColor Hi(1.0f, 0.84f, 0.86f, 1.0f);
+				R.ShapeCircle(59.0f, 54.0f, 4.2f, Hi, Hi);
+				R.ShapeCircle(45.0f, 81.0f, 3.8f, Hi, Hi);
+				R.ShapeCircle(77.0f, 79.0f, 3.6f, Hi, Hi);
+			});
+			BuildCell(S, Pixels, Cell++, { TEXT("mushroom") }, [](FCellRaster& R)
+			{
+				const FLinearColor CL(0.76f, 0.52f, 0.33f, 1.0f), CM(0.54f, 0.32f, 0.18f, 1.0f), CD(0.34f, 0.18f, 0.09f, 1.0f);
+				// domed cap
+				TArray<FVector2D> Cap;
+				Cap.Reserve(18);
+				Cap.Add(FVector2D(14.0f, 64.0f));
+				for (int32 i = 0; i <= 14; ++i)
+				{
+					const float A = PI + PI * static_cast<float>(i) / 14.0f;
+					Cap.Add(FVector2D(64.0f + FMath::Cos(A) * 50.0f, 64.0f + FMath::Sin(A) * 44.0f));
+				}
+				Cap.Add(FVector2D(114.0f, 64.0f));
+				R.ShapePoly(Cap, CL, CM);
+				// underside gills band + stem
+				R.ShapeBox(64.0f, 67.0f, 46.0f, 5.0f, 4.0f, 0.0f, FLinearColor(0.88f, 0.76f, 0.58f, 1.0f), FLinearColor(0.62f, 0.48f, 0.32f, 1.0f));
+				R.ShapeBox(64.0f, 94.0f, 13.0f, 22.0f, 6.0f, 0.0f, FLinearColor(0.93f, 0.87f, 0.76f, 1.0f), FLinearColor(0.66f, 0.58f, 0.46f, 1.0f));
+				// spots on the cap
+				const FLinearColor SL(0.97f, 0.90f, 0.76f, 1.0f), SD(0.86f, 0.76f, 0.60f, 1.0f);
+				R.ShapeCircle(46.0f, 46.0f, 6.5f, SL, SD);
+				R.ShapeCircle(78.0f, 34.0f, 5.5f, SL, SD);
+				R.ShapeCircle(90.0f, 54.0f, 4.5f, SL, SD);
+				R.ShapeCircle(62.0f, 28.0f, 4.0f, SL, SD);
+			});
 			// Remaining cells stay fully transparent (the atlas buffer is zero-initialised).
 			(void)Cell;
 

@@ -19,6 +19,11 @@
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 #include "Stage4/ExoInteraction.h"
+#include "Stage4/ExoItemRegistry.h"
+#include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoConstructionPersistence.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoIndustryRegistry.h"
 #include "UI/ExoUISubsystem.h"
 
 #include "Camera/PlayerCameraManager.h"
@@ -130,6 +135,7 @@ void AExoPlayerController::SetupInputComponent()
 	// Stage 4 / UI: single routing point — every key is handed to the centralized UI State Manager (UExoUISubsystem),
 	// which decides whether the key belongs to gameplay, the inventory, chat or the menu.
 	InputComponent->BindKey(EKeys::I, IE_Pressed, this, &AExoPlayerController::HandleUIToggleInventory);
+	InputComponent->BindKey(EKeys::E, IE_Pressed, this, &AExoPlayerController::HandleUIToggleInventory);
 	InputComponent->BindKey(EKeys::B, IE_Pressed, this, &AExoPlayerController::HandleUIBuildMenu);
 	InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &AExoPlayerController::HandleUIChat);
 	InputComponent->BindKey(EKeys::F, IE_Pressed, this, &AExoPlayerController::HandleUIInteract);
@@ -171,6 +177,7 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 		if (HasAuthority())
 		{
 			TickAxeTest();
+			TickConDemo();
 		}
 	}
 }
@@ -917,6 +924,78 @@ void AExoPlayerController::Server_RequestStickPilePickup_Implementation(uint64 T
 bool AExoPlayerController::Server_RequestStickPilePickup_Validate(uint64 TreeId)
 {
 	return TreeId != 0;
+}
+
+// ============================================================================ Construction RPCs (Stage 5)
+
+void AExoPlayerController::Server_ConRequest_Implementation(const FExoConRequest& Req)
+{
+	// Server side: the construction subsystem validates access rights, distance, indices and materials,
+	// applies the request authoritatively and queues the resulting events for broadcast.
+	if (UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(this))
+	{
+		Sub->HandleRequestServer(this, Req);
+	}
+	else
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Server_ConRequest ignored: construction subsystem unavailable (%s)."), *GetName());
+	}
+}
+
+bool AExoPlayerController::Server_ConRequest_Validate(const FExoConRequest& Req)
+{
+	if (Req.Type < static_cast<uint8>(EExoConRequestType::PlaceBlock) || Req.Type > static_cast<uint8>(EExoConRequestType::ClaimStructure))
+	{
+		return false;
+	}
+	if (Req.Loc.ContainsNaN() || Req.Rot.ContainsNaN())
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(Req.FloatA))
+	{
+		return false;
+	}
+	return true;
+}
+
+void AExoPlayerController::Server_ConSyncRequest_Implementation()
+{
+	// Server side: send one full StructureSync snapshot per structure to THIS requester only.
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(this);
+	if (!Sub)
+	{
+		return;
+	}
+	int32 Sent = 0;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Sub->GetStructures())
+	{
+		const TSharedPtr<FExoStructure>& S = Pair.Value;
+		if (!S.IsValid())
+		{
+			continue;
+		}
+		FExoConEvent Ev;
+		Ev.Type = static_cast<uint8>(EExoConEventType::StructureSync);
+		Ev.GridId = S->Id;
+		Ev.Blob = ExoConPersist::ExportStructureJson(*S);
+		Client_ReceiveConEvent(Ev);
+		++Sent;
+	}
+	UE_LOG(LogExoNet, Log, TEXT("Server_ConSyncRequest: sent %d structure snapshot(s) to %s."), Sent, *GetName());
+}
+
+bool AExoPlayerController::Server_ConSyncRequest_Validate()
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveConEvent_Implementation(const FExoConEvent& Event)
+{
+	if (UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(this))
+	{
+		Sub->HandleEvent(Event);
+	}
 }
 
 // ============================================================================ Water RPCs (Stage 3)
@@ -2590,6 +2669,665 @@ void AExoPlayerController::ExoSetTime(float Hour)
 	}
 }
 
+// ============================================================================ Stage 5 construction debug exec commands
+
+namespace
+{
+	/** World position (cm) of a structure cell min corner (Big-grid demo: cell = 100 cm along the structure axes). */
+	FVector ExoConCellToWorldCm(const FExoStructure& S, const FIntVector& Cell)
+	{
+		return S.OriginCm + S.Rotation.RotateVector(FVector(Cell.X, Cell.Y, Cell.Z) * 100.0);
+	}
+
+	FString ExoConFormatStacks(const TArray<FExoItemStack>& Stacks)
+	{
+		FString Out;
+		for (int32 I = 0; I < Stacks.Num(); ++I)
+		{
+			if (Stacks[I].IsEmpty())
+			{
+				continue;
+			}
+			if (!Out.IsEmpty())
+			{
+				Out += TEXT(", ");
+			}
+			Out += FString::Printf(TEXT("[%d] %s x%d"), I, *Stacks[I].ItemId.ToString(), Stacks[I].Count);
+		}
+		return Out.IsEmpty() ? FString(TEXT("-")) : Out;
+	}
+
+	const TCHAR* ExoConMachineStateName(EExoMachineState State)
+	{
+		switch (State)
+		{
+		case EExoMachineState::Off: return TEXT("Off");
+		case EExoMachineState::Idle: return TEXT("Idle");
+		case EExoMachineState::Working: return TEXT("Working");
+		case EExoMachineState::NoPower: return TEXT("NoPower");
+		case EExoMachineState::NoInput: return TEXT("NoInput");
+		case EExoMachineState::OutputFull: return TEXT("OutputFull");
+		case EExoMachineState::Blocked: return TEXT("Blocked");
+		default: return TEXT("?");
+		}
+	}
+
+	bool ExoConIsFunctional(const FExoBlockDef* Def)
+	{
+		return Def && (Def->bFunctional || Def->bStoresItems || Def->bIsPipe || Def->bGeneratesPower || Def->bConsumesPower || Def->bStoresPower);
+	}
+
+	void ExoConLogStructure(const FExoStructure& S)
+	{
+		int32 Complete = 0;
+		int32 Functional = 0;
+		for (const FExoBlockInstance& B : S.Blocks)
+		{
+			Complete += B.IsComplete() ? 1 : 0;
+			Functional += ExoConIsFunctional(ExoBlocks::Find(B.DefId)) ? 1 : 0;
+		}
+		const FVector OriginLocal = S.Rotation.UnrotateVector(S.OriginCm);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoConInfo: structure #%d owner=%d access=%d grid=%s origin=(%.1f, %.1f, %.1f) blocks=%d complete=%d functional=%d version=%u"),
+			S.Id, S.OwnerPlayerId, static_cast<int32>(S.AccessMode), S.GridKind == 0 ? TEXT("Big 1m") : TEXT("Small 0.25m"),
+			S.OriginCm.X, S.OriginCm.Y, S.OriginCm.Z, S.Blocks.Num(), Complete, Functional, S.Version);
+		UE_LOG(LogExoWorld, Log, TEXT("  power: gen=%.1fW use=%.1fW charge=%.1fW discharge=%.1fW stored=%.1f/%.1fWh balance=%.1fW (|origin|=%.0f)"),
+			S.TotalGenW, S.TotalUseW, S.TotalChargeW, S.TotalDischargeW, S.StoredWh, S.CapacityWh, S.BalanceW, OriginLocal.Size());
+		for (const FExoBlockInstance& B : S.Blocks)
+		{
+			const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+			FString Line = FString::Printf(TEXT("  block #%d %s cell=(%d,%d,%d) progress=%d enabled=%d"),
+				B.Index, *B.DefId.ToString(), B.Cell.X, B.Cell.Y, B.Cell.Z, static_cast<int32>(B.Progress), B.bEnabled ? 1 : 0);
+			if (ExoConIsFunctional(Def))
+			{
+				Line += FString::Printf(TEXT(" | state=%s"), ExoConMachineStateName(B.MachineState));
+				if (Def->bGeneratesPower)
+				{
+					Line += FString::Printf(TEXT(" out=%.1fW"), B.OutPowerW);
+				}
+				if (Def->bConsumesPower)
+				{
+					Line += FString::Printf(TEXT(" in=%.1fW request=%d powered=%d"), B.InPowerW, B.bRequestPower ? 1 : 0, B.bPowered ? 1 : 0);
+				}
+				if (Def->bStoresPower)
+				{
+					Line += FString::Printf(TEXT(" batteryMode=%d charge=%.1f/%.1fWh chg=%.1fW dis=%.1fW"),
+						static_cast<int32>(B.BatteryMode), B.ChargeWh, Def->PowerCapWh, B.ChargeW, B.DischargeW);
+				}
+				if (!B.CurrentRecipe.IsNone())
+				{
+					Line += FString::Printf(TEXT(" recipe=%s %.2f/%.2fs"), *B.CurrentRecipe.ToString(), B.ProgressSeconds, B.ProgressTotal);
+				}
+				if (B.Queue.Num() > 0)
+				{
+					FString QueueStr;
+					for (int32 I = 0; I < B.Queue.Num(); ++I)
+					{
+						QueueStr += FString::Printf(TEXT("%s%s x%d"), I > 0 ? TEXT(", ") : TEXT(""), *B.Queue[I].RecipeId.ToString(), B.Queue[I].Count);
+					}
+					Line += FString::Printf(TEXT(" queue=[%s]"), *QueueStr);
+				}
+				if (Def->bStoresItems)
+				{
+					Line += FString::Printf(TEXT(" input=[%s] output=[%s]"), *ExoConFormatStacks(B.InputItems), *ExoConFormatStacks(B.OutputItems));
+					if (Def->Family == EExoBlockFamily::Container)
+					{
+						Line += FString::Printf(TEXT(" filter=%d"), static_cast<int32>(B.Filter));
+					}
+				}
+			}
+			UE_LOG(LogExoWorld, Log, TEXT("%s"), *Line);
+		}
+	}
+}
+
+void AExoPlayerController::ExoConDemo()
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoConDemo: host/standalone only (run it on the server / listen host)."), true, true);
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoConstructionSubsystem* Sub = World ? UExoConstructionSubsystem::Get(this) : nullptr;
+	if (!Sub)
+	{
+		PrintMessage(TEXT("ExoConDemo: construction subsystem is not available."), true, true);
+		return;
+	}
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+	if (!Manager || !Manager->IsWorldReady() || !Chunks || !Chunks->IsWorldInitialized())
+	{
+		// -ExecCmds="ExoConDemo" fires at startup before the world/pawn exist: defer until Tick sees a ready world.
+		if (!bConDemoPending)
+		{
+			bConDemoPending = true;
+			ConDemoRequestTime = FPlatformTime::Seconds();
+			UE_LOG(LogExoWorld, Log, TEXT("ExoConDemo: world is not ready yet - deferred until the world has loaded."));
+			PrintMessage(TEXT("ExoConDemo: queued until the world has loaded..."), true, false);
+		}
+		return;
+	}
+	APawn* LocalPawn = GetPawn();
+	UExoInventoryComponent* Inv = GetInventory();
+	if (!LocalPawn || !Inv)
+	{
+		PrintMessage(TEXT("ExoConDemo: no local pawn / inventory on this controller."), true, true);
+		return;
+	}
+	bConDemoPending = false;
+	ExoBlocks::EnsureInit();
+	ExoIndustry::EnsureInit();
+
+	FVector ViewLoc = LocalPawn->GetActorLocation();
+	FRotator ViewRot = FRotator::ZeroRotator;
+	GetPlayerViewPoint(ViewLoc, ViewRot);
+	const FVector Forward2D = FRotator(0.0f, ViewRot.Yaw, 0.0f).Vector();
+	const FVector PawnLoc = LocalPawn->GetActorLocation();
+
+	// ---- 1) Debug stock: frame placement (1 unit of the first ingredient) + 4 mallet hits per block are paid from here.
+	struct FStockEntry { const TCHAR* Id; int32 Count; };
+	const FStockEntry Stock[] = {
+		{ TEXT("plank"), 80 }, { TEXT("stick"), 20 }, { TEXT("stone"), 80 }, { TEXT("frame"), 48 },
+		{ TEXT("iron_ingot"), 48 }, { TEXT("copper_ingot"), 48 }, { TEXT("wire"), 24 }, { TEXT("circuit"), 14 },
+		{ TEXT("motor"), 10 }, { TEXT("gear"), 8 }, { TEXT("steel_plate"), 8 },
+	};
+	for (const FStockEntry& Entry : Stock)
+	{
+		Inv->GrantItem(FName(Entry.Id), Entry.Count);
+	}
+
+	// ---- 2) Pick a world-aligned footprint ~6.5 m ahead of the player: base spans 8 m x 2 m x 2 m (Big grid, 1 m cells).
+	const FVector BaseCenterXY = PawnLoc + Forward2D * 650.0;
+	const double OriginX = FMath::RoundToDouble((BaseCenterXY.X - 400.0) / 100.0) * 100.0;
+	const double OriginY = FMath::RoundToDouble((BaseCenterXY.Y - 100.0) / 100.0) * 100.0;
+	float MaxGroundZ = -1000000.0f;
+	for (int32 Ix = 0; Ix <= 2; ++Ix)
+	{
+		for (int32 Iy = 0; Iy <= 1; ++Iy)
+		{
+			MaxGroundZ = FMath::Max(MaxGroundZ, Chunks->GetTerrainHeightCm(static_cast<float>(OriginX) + Ix * 400.0f, static_cast<float>(OriginY) + Iy * 200.0f));
+		}
+	}
+	const double OriginZ = FMath::CeilToDouble(static_cast<double>(MaxGroundZ) / 100.0) * 100.0;
+	const FVector Contact(OriginX, OriginY, OriginZ);
+
+	// ---- 3) Stand 2.4 m to the side of the base so every block stays inside the 600 cm op range (MoveItem/queue/toggle).
+	const double StandX = OriginX + 400.0;
+	const double StandY = OriginY - 290.0;
+	const FVector BuildStand(StandX, StandY, static_cast<double>(Chunks->GetTerrainHeightCm(static_cast<float>(StandX), static_cast<float>(StandY))) + 140.0);
+	const FVector LookAt(OriginX + 400.0, OriginY + 100.0, OriginZ + 60.0);
+	FRotator StandFace = (LookAt - BuildStand).Rotation();
+	StandFace.Pitch = FMath::Clamp(StandFace.Pitch, -35.0f, 10.0f);
+	StandFace.Roll = 0.0f;
+	TeleportLocalPawnTo(BuildStand, &StandFace);
+
+	// ---- 4) Create the structure with the first block (World alignment => axes = world X/Y/Z, origin snapped to the 1 m grid).
+	TSet<int32> IdsBefore;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Sub->GetStructures())
+	{
+		IdsBefore.Add(Pair.Key);
+	}
+	{
+		FExoConRequest Req;
+		Req.Type = static_cast<uint8>(EExoConRequestType::PlaceBlock);
+		Req.Key = FName(TEXT("wood_wall"));
+		Req.A = 0; // Big grid (1 m)
+		Req.B = static_cast<int32>(EExoBuildAlign::World);
+		Req.C = 0; // create a new structure
+		Req.Loc = Contact;
+		Req.Rot = FRotator::ZeroRotator;
+		Sub->SendRequest(this, Req);
+	}
+	int32 StructId = 0;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Sub->GetStructures())
+	{
+		if (!IdsBefore.Contains(Pair.Key) && Pair.Value.IsValid())
+		{
+			StructId = Pair.Key;
+			break;
+		}
+	}
+	if (StructId == 0)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: FAIL - the first PlaceBlock (wood_wall at %.0f, %.0f, %.0f) did not create a structure."), Contact.X, Contact.Y, Contact.Z);
+		PrintMessage(TEXT("ExoConDemo: FAIL - first block was rejected (see log)."), true, true);
+		return;
+	}
+
+	TSharedPtr<FExoStructure> S = Sub->FindStructure(StructId);
+	if (!S.IsValid() || S->Blocks.Num() == 0)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: FAIL - structure #%d has no blocks after creation."), StructId);
+		return;
+	}
+	// Anchor = the first block's actual lattice cell (robust against basis snapping).
+	FIntVector Anchor = S->Blocks[0].Cell;
+	for (const FExoBlockInstance& B : S->Blocks)
+	{
+		if (B.DefId == FName(TEXT("wood_wall")))
+		{
+			Anchor = B.Cell;
+			break;
+		}
+	}
+
+	// Finds the block (array index) whose footprint covers Cell; INDEX_NONE when the cell is free.
+	auto FindBlockIndexAtCell = [Sub, StructId](const FIntVector& Cell) -> int32
+	{
+		const TSharedPtr<FExoStructure> Cur = Sub->FindStructure(StructId);
+		if (!Cur.IsValid())
+		{
+			return INDEX_NONE;
+		}
+		for (int32 I = 0; I < Cur->Blocks.Num(); ++I)
+		{
+			const FExoBlockInstance& B = Cur->Blocks[I];
+			const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+			const FIntVector Size = Def ? ExoBlocks::SizeCellsFor(*Def, Cur->GridKind) : FIntVector(1, 1, 1);
+			if (Cell.X >= B.Cell.X && Cell.X < B.Cell.X + Size.X
+				&& Cell.Y >= B.Cell.Y && Cell.Y < B.Cell.Y + Size.Y
+				&& Cell.Z >= B.Cell.Z && Cell.Z < B.Cell.Z + Size.Z)
+			{
+				return I;
+			}
+		}
+		return INDEX_NONE;
+	};
+
+	// ---- 5) Place the remaining frames through real PlaceBlock requests (C = structure, D/E/F = snapped cell min corner,
+	//         Loc = the same cell's world position so both server cell derivations agree).
+	// Row Y=0 (near the viewer): 3x1 wood_wall | battery_small + battery_large | 2x1 stone_floor
+	// Row Y=1 (behind):          container -> refiner -> conveyor -> assembler -> conveyor -> container
+	// Z=1:                       solar_panel (2x1) on top of the two batteries
+	struct FCellSpec { const TCHAR* Def; int32 X; int32 Y; int32 Z; };
+	const FCellSpec Specs[] = {
+		{ TEXT("wood_wall"), 0, 0, 0 }, { TEXT("wood_wall"), 1, 0, 0 }, { TEXT("wood_wall"), 2, 0, 0 },
+		{ TEXT("battery_small"), 4, 0, 0 }, { TEXT("battery_large"), 5, 0, 0 },
+		{ TEXT("stone_floor"), 6, 0, 0 }, { TEXT("stone_floor"), 7, 0, 0 },
+		{ TEXT("container"), 0, 1, 0 },
+		{ TEXT("refiner"), 1, 1, 0 },
+		{ TEXT("conveyor"), 3, 1, 0 },
+		{ TEXT("assembler"), 4, 1, 0 },
+		{ TEXT("conveyor"), 6, 1, 0 },
+		{ TEXT("container"), 7, 1, 0 },
+		{ TEXT("solar_panel"), 4, 0, 1 },
+	};
+	int32 Rejected = 0;
+	for (const FCellSpec& Spec : Specs)
+	{
+		const FIntVector Cell = Anchor + FIntVector(Spec.X, Spec.Y, Spec.Z);
+		if (FindBlockIndexAtCell(Cell) != INDEX_NONE)
+		{
+			continue; // the first block created with the structure
+		}
+		if (!ExoBlocks::Find(FName(Spec.Def)))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: block definition '%s' is not registered."), Spec.Def);
+			++Rejected;
+			continue;
+		}
+		const TSharedPtr<FExoStructure> Cur = Sub->FindStructure(StructId);
+		if (!Cur.IsValid())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: structure #%d disappeared while placing %s."), StructId, Spec.Def);
+			++Rejected;
+			continue;
+		}
+		const FVector CellWorld = ExoConCellToWorldCm(*Cur, Cell);
+		FExoConRequest Req;
+		Req.Type = static_cast<uint8>(EExoConRequestType::PlaceBlock);
+		Req.Key = FName(Spec.Def);
+		Req.A = static_cast<int32>(Cur->GridKind);
+		Req.B = static_cast<int32>(EExoBuildAlign::Structure);
+		Req.C = StructId;
+		Req.Loc = CellWorld;
+		Req.Rot = FRotator::ZeroRotator;
+		Req.D = Cell.X;
+		Req.E = Cell.Y;
+		Req.F = Cell.Z;
+		Sub->SendRequest(this, Req);
+		if (FindBlockIndexAtCell(Cell) == INDEX_NONE)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: PlaceBlock %s at cell (%d,%d,%d) was rejected."), Spec.Def, Cell.X, Cell.Y, Cell.Z);
+			++Rejected;
+		}
+	}
+
+	// ---- 6) Complete every block with 4 real mallet hits (UpgradeBlock requests spend the granted stock).
+	{
+		S = Sub->FindStructure(StructId);
+		const int32 NumBlocks = S.IsValid() ? S->Blocks.Num() : 0;
+		for (int32 BlockIdx = 0; BlockIdx < NumBlocks; ++BlockIdx)
+		{
+			for (int32 Hit = 0; Hit < 4; ++Hit)
+			{
+				TSharedPtr<FExoStructure> Cur = Sub->FindStructure(StructId);
+				if (!Cur.IsValid() || !Cur->Blocks.IsValidIndex(BlockIdx))
+				{
+					break;
+				}
+				if (Cur->Blocks[BlockIdx].Progress >= 100)
+				{
+					break;
+				}
+				const uint8 ProgressBefore = Cur->Blocks[BlockIdx].Progress;
+				const FName DefId = Cur->Blocks[BlockIdx].DefId;
+				FExoConRequest Req;
+				Req.Type = static_cast<uint8>(EExoConRequestType::UpgradeBlock);
+				Req.A = StructId;
+				Req.B = BlockIdx;
+				Sub->SendRequest(this, Req);
+				Cur = Sub->FindStructure(StructId);
+				if (!Cur.IsValid() || !Cur->Blocks.IsValidIndex(BlockIdx) || Cur->Blocks[BlockIdx].Progress <= ProgressBefore)
+				{
+					UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: UpgradeBlock #%d (%s) stalled at progress %d on hit %d."), BlockIdx, *DefId.ToString(), static_cast<int32>(ProgressBefore), Hit);
+					break;
+				}
+			}
+		}
+	}
+	int32 StalledBlocks = 0;
+	if (S.IsValid())
+	{
+		for (const FExoBlockInstance& B : S->Blocks)
+		{
+			StalledBlocks += B.IsComplete() ? 0 : 1;
+		}
+	}
+
+	// ---- 7) Seed the demo inventories + assembler queue directly on the authority, then sync clients.
+	S = Sub->FindStructure(StructId);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: FAIL - structure #%d vanished during upgrades."), StructId);
+		return;
+	}
+	auto FindAtRel = [&S, &Anchor](const TCHAR* Def, int32 X, int32 Y, int32 Z) -> int32
+	{
+		const FIntVector Cell = Anchor + FIntVector(X, Y, Z);
+		for (int32 I = 0; I < S->Blocks.Num(); ++I)
+		{
+			if (S->Blocks[I].Cell == Cell && S->Blocks[I].DefId == FName(Def))
+			{
+				return I;
+			}
+		}
+		return INDEX_NONE;
+	};
+	auto PutSlot = [](TArray<FExoItemStack>& Slots, int32 Slot, const TCHAR* Item, int32 Count)
+	{
+		if (Slots.IsValidIndex(Slot))
+		{
+			Slots[Slot].ItemId = FName(Item);
+			Slots[Slot].Count = Count;
+		}
+	};
+
+	// Input container (behind the refiner's -X input port): ores for the refiner.
+	const int32 ContainerIn = FindAtRel(TEXT("container"), 0, 1, 0);
+	if (ContainerIn != INDEX_NONE)
+	{
+		TArray<FExoItemStack>& Slots = S->Blocks[ContainerIn].InputItems;
+		PutSlot(Slots, 0, TEXT("iron_ore"), 8);
+		PutSlot(Slots, 1, TEXT("copper_ore"), 6);
+		PutSlot(Slots, 2, TEXT("gold_ore"), 4);
+	}
+	// Refiner input: iron_ore x8 so the first refinement starts immediately.
+	const int32 RefinerIdx = FindAtRel(TEXT("refiner"), 1, 1, 0);
+	if (RefinerIdx != INDEX_NONE)
+	{
+		PutSlot(S->Blocks[RefinerIdx].InputItems, 0, TEXT("iron_ore"), 8);
+	}
+	// Assembler queue: gear x2 and wire x1 (recipes resolved from the industry registry, no hard-coded ids).
+	const int32 AssemblerIdx = FindAtRel(TEXT("assembler"), 4, 1, 0);
+	if (AssemblerIdx != INDEX_NONE)
+	{
+		FExoBlockInstance& AB = S->Blocks[AssemblerIdx];
+		bool bHasGear = false;
+		bool bHasWire = false;
+		for (const FExoQueueItem& Q : AB.Queue)
+		{
+			bHasGear |= Q.RecipeId == FName(TEXT("gear"));
+			bHasWire |= Q.RecipeId == FName(TEXT("wire"));
+		}
+		if (!bHasGear)
+		{
+			const TArray<const FExoMachineRecipe*> GearRecipes = ExoIndustry::RecipesProducing(FName(TEXT("gear")));
+			if (GearRecipes.Num() > 0 && GearRecipes[0])
+			{
+				AB.Queue.Add(FExoQueueItem{ GearRecipes[0]->Id, 2 });
+			}
+		}
+		if (!bHasWire)
+		{
+			const TArray<const FExoMachineRecipe*> WireRecipes = ExoIndustry::RecipesProducing(FName(TEXT("wire")));
+			if (WireRecipes.Num() > 0 && WireRecipes[0])
+			{
+				AB.Queue.Add(FExoQueueItem{ WireRecipes[0]->Id, 1 });
+			}
+		}
+	}
+
+	// Bump the version and push a full snapshot to remote clients (authority keeps its live state).
+	++S->Version;
+	{
+		FExoConEvent SyncEv;
+		SyncEv.Type = static_cast<uint8>(EExoConEventType::StructureSync);
+		SyncEv.GridId = S->Id;
+		SyncEv.Blob = ExoConPersist::ExportStructureJson(*S);
+		Sub->EmitEvent(SyncEv);
+	}
+
+	// ---- 8) Summary.
+	int32 CompleteBlocks = 0;
+	for (const FExoBlockInstance& B : S->Blocks)
+	{
+		CompleteBlocks += B.IsComplete() ? 1 : 0;
+	}
+	const int32 IncompleteBlocks = S->Blocks.Num() - CompleteBlocks;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoConDemo: built structure #%d with %d blocks (%d complete, %d incomplete, %d placement(s) rejected, %d stalled) at origin (%.0f, %.0f, %.0f), grid=Big; ore in refiner=iron_ore x8, container=iron_ore x8 + copper_ore x6 + gold_ore x4, assembler queue gear x2 + wire x1."),
+		S->Id, S->Blocks.Num(), CompleteBlocks, IncompleteBlocks, Rejected, StalledBlocks, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
+	ExoConLogStructure(*S);
+	PrintMessage(FString::Printf(TEXT("ExoConDemo: built structure #%d with %d blocks (%d complete) | rejected %d, stalled %d"), S->Id, S->Blocks.Num(), CompleteBlocks, Rejected, StalledBlocks), true, IncompleteBlocks > 0 || Rejected > 0);
+}
+
+void AExoPlayerController::TickConDemo()
+{
+	// Command-line QA hooks (more reliable than -ExecCmds, which fires before the player controller exists):
+	//   -ExoConDemo            run ExoConDemo automatically once the world is ready
+	//   -ExoConInfoAt=<sec>    log ExoConInfo <sec> seconds after the demo finished (power / industry / item state)
+	if (!bConDemoAutoChecked)
+	{
+		bConDemoAutoChecked = true;
+		const TCHAR* CmdLine = FCommandLine::Get();
+		if (HasAuthority())
+		{
+			float InfoDelay = 0.0f;
+			const bool bHasInfoDelay = FParse::Value(CmdLine, TEXT("ExoConInfoAt="), InfoDelay) && InfoDelay > 0.0f;
+			if (FParse::Param(CmdLine, TEXT("ExoConDemo")))
+			{
+				bConDemoPending = true;
+				ConDemoRequestTime = FPlatformTime::Seconds();
+				if (bHasInfoDelay)
+				{
+					ConInfoDelaySeconds = static_cast<double>(InfoDelay);
+				}
+				UE_LOG(LogExoWorld, Log, TEXT("ExoConDemo: scheduled from the command line (-ExoConDemo)."));
+			}
+			else if (bHasInfoDelay)
+			{
+				// Without -ExoConDemo: log ExoConInfo <delay> seconds after startup (e.g. after reloading a save).
+				ConInfoAtRealTime = FPlatformTime::Seconds() + static_cast<double>(InfoDelay);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoConInfo: scheduled from the command line in %.0f s (-ExoConInfoAt)."), InfoDelay);
+			}
+		}
+	}
+	if (ConInfoAtRealTime > 0.0 && FPlatformTime::Seconds() >= ConInfoAtRealTime)
+	{
+		ConInfoAtRealTime = -1.0;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoConInfo: scheduled summary (-ExoConInfoAt)."));
+		ExoConInfo();
+	}
+	if (!bConDemoPending)
+	{
+		return;
+	}
+	if (FPlatformTime::Seconds() - ConDemoRequestTime > 60.0)
+	{
+		bConDemoPending = false;
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoConDemo: timed out waiting for the world to become ready."));
+		return;
+	}
+	const UWorld* World = GetWorld();
+	const AExoWorldManager* Manager = GetWorldManager();
+	const UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	if (!Manager || !Manager->IsWorldReady() || !Chunks || !Chunks->IsWorldInitialized() || !GetPawn() || !GetInventory())
+	{
+		return;
+	}
+	ExoConDemo();
+	if (ConInfoDelaySeconds > 0.0)
+	{
+		ConInfoAtRealTime = FPlatformTime::Seconds() + ConInfoDelaySeconds;
+		ConInfoDelaySeconds = 0.0;
+	}
+}
+
+void AExoPlayerController::ExoConInfo()
+{
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(this);
+	if (!Sub)
+	{
+		PrintMessage(TEXT("ExoConInfo: construction subsystem is not available."), true, true);
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	const TMap<int32, TSharedPtr<FExoStructure>>& Structures = Sub->GetStructures();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoConInfo: %d structure(s), authority=%d"), Structures.Num(), HasAuthority() ? 1 : 0);
+
+	int32 TotalBlocks = 0;
+	int32 TotalComplete = 0;
+	int32 TotalFunctional = 0;
+	float TotalGen = 0.0f;
+	float TotalUse = 0.0f;
+	float TotalStored = 0.0f;
+	float TotalCapacity = 0.0f;
+	float TotalBalance = 0.0f;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const TSharedPtr<FExoStructure>& S = Pair.Value;
+		if (!S.IsValid())
+		{
+			continue;
+		}
+		ExoConLogStructure(*S);
+		for (const FExoBlockInstance& B : S->Blocks)
+		{
+			TotalBlocks++;
+			TotalComplete += B.IsComplete() ? 1 : 0;
+			TotalFunctional += ExoConIsFunctional(ExoBlocks::Find(B.DefId)) ? 1 : 0;
+		}
+		TotalGen += S->TotalGenW;
+		TotalUse += S->TotalUseW;
+		TotalStored += S->StoredWh;
+		TotalCapacity += S->CapacityWh;
+		TotalBalance += S->BalanceW;
+	}
+	PrintMessage(FString::Printf(TEXT("ConInfo: %d structure(s) | %d blocks (%d complete, %d functional) | gen %.0f W, use %.0f W, battery %.0f/%.0f Wh, balance %.0f W"),
+		Structures.Num(), TotalBlocks, TotalComplete, TotalFunctional, TotalGen, TotalUse, TotalStored, TotalCapacity, TotalBalance), true, false);
+}
+
+void AExoPlayerController::ExoConPanel(int32 StructureId, int32 BlockIndex)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	UExoUISubsystem* UI = GetWorld() ? GetWorld()->GetSubsystem<UExoUISubsystem>() : nullptr;
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(this);
+	if (!UI || !Sub)
+	{
+		PrintMessage(TEXT("ExoConPanel: UI or construction subsystem is not available."), true, true);
+		return;
+	}
+	if (StructureId == 0)
+	{
+		UI->CloseControlPanel();
+		PrintMessage(TEXT("ExoConPanel: control panel closed."), true, false);
+		return;
+	}
+	if (StructureId < 0)
+	{
+		// Auto: first structure (lowest id) with at least one complete functional / storage block.
+		ExoBlocks::EnsureInit();
+		TArray<int32> Ids;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Sub->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+		StructureId = 0;
+		for (const int32 Id : Ids)
+		{
+			const TSharedPtr<FExoStructure> S = Sub->FindStructure(Id);
+			if (!S.IsValid())
+			{
+				continue;
+			}
+			for (const FExoBlockInstance& B : S->Blocks)
+			{
+				const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+				if (Def && B.IsComplete() && (Def->bFunctional || Def->bStoresItems))
+				{
+					StructureId = Id;
+					break;
+				}
+			}
+			if (StructureId != 0)
+			{
+				break;
+			}
+		}
+	}
+	if (StructureId <= 0)
+	{
+		PrintMessage(TEXT("ExoConPanel: no structure with a complete functional block found (run ExoConDemo first)."), true, true);
+		return;
+	}
+	UI->OpenControlPanel(StructureId, BlockIndex);
+	PrintMessage(FString::Printf(TEXT("ExoConPanel: open=%d structure=%d block=%d"),
+		UI->IsControlPanelOpen() ? 1 : 0, UI->GetControlPanelStructureId(), UI->GetControlPanelBlockIndex()), true, false);
+}
+
+void AExoPlayerController::ExoConBuild(const FString& BlockId)
+{
+	UExoBuildComponent* Build = GetBuildSystem();
+	if (!Build)
+	{
+		PrintMessage(TEXT("ExoConBuild: build component is not available."), true, true);
+		return;
+	}
+	if (BlockId.IsEmpty() || BlockId.Equals(TEXT("none"), ESearchCase::IgnoreCase))
+	{
+		Build->ExitBuildMode();
+		PrintMessage(TEXT("ExoConBuild: build mode off."), true, false);
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	const FName Id(*BlockId);
+	if (!ExoBlocks::Find(Id))
+	{
+		PrintMessage(FString::Printf(TEXT("ExoConBuild: unknown block id '%s'."), *BlockId), true, true);
+		return;
+	}
+	Build->EnterBuildMode(Id);
+	PrintMessage(FString::Printf(TEXT("ExoConBuild: build mode on, selected '%s' (inBuild=%d)."), *BlockId, Build->IsInBuildMode() ? 1 : 0), true, false);
+}
+
 void AExoPlayerController::ExoHelp()
 {
 	const TCHAR* Lines[] = {
@@ -2624,6 +3362,10 @@ void AExoPlayerController::ExoHelp()
 		TEXT("  ExoWaterLake       teleport to the shore of the nearest baseline lake"),
 		TEXT("  ExoWaterRiver      teleport to the nearest baseline river/stream within 200 m"),
 		TEXT("  ExoWaterWaterfall  teleport to the nearest baseline waterfall (player/spawn scan), facing the fall"),
+		TEXT("  ExoConDemo         host QA: build the Stage 5 demo base (walls, floor, solar, batteries, container, refiner, assembler, pipes)"),
+		TEXT("  ExoConInfo         log all structures: blocks, machine states, power totals and inventories"),
+		TEXT("  ExoConPanel [sid] [block]  QA: open the control panel (<0 auto = first functional block, 0 closes)"),
+		TEXT("  ExoConBuild <blockId>  QA: enter build mode with a block (empty / 'none' leaves build mode)"),
 	};
 	for (const TCHAR* Line : Lines)
 	{

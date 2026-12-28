@@ -11,6 +11,14 @@
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "Stage4/ExoProfileComponent.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoGridMath.h"
+#include "Construction/ExoPowerNetwork.h"
+#include "Construction/ExoIndustry.h"
+#include "Construction/ExoIndustryRegistry.h"
+#include "Construction/ExoItemNetwork.h"
+#include "Construction/ExoConstructionPersistence.h"
+#include "Construction/ExoConstructionSubsystem.h"
 #include "Vegetation/ExoVegetationGenerator.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
 #include "Vegetation/ExoVegetationSpecies.h"
@@ -1784,7 +1792,10 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			TEXT("soil"), TEXT("sand"), TEXT("stone"), TEXT("wood_log"), TEXT("plank"), TEXT("stick"), TEXT("plant_fiber"),
 			TEXT("iron_ore"), TEXT("copper_ore"), TEXT("gold_ore"), TEXT("silver_ore"), TEXT("uranium_ore"), TEXT("cobalt_ore"),
 			TEXT("philonite_ore"), TEXT("iron_ingot"), TEXT("copper_ingot"), TEXT("nail"), TEXT("frame"), TEXT("wood_block_item"),
-			TEXT("stone_block_item"), TEXT("tool_axe"), TEXT("tool_pickaxe"), TEXT("tool_mallet"), TEXT("water_skin")
+			TEXT("stone_block_item"), TEXT("tool_axe"), TEXT("tool_pickaxe"), TEXT("tool_mallet"), TEXT("water_skin"),
+			// Stage 5 engineering components (Agent CRAFTING)
+			TEXT("gold_ingot"), TEXT("silver_ingot"), TEXT("uranium_ingot"), TEXT("cobalt_ingot"), TEXT("philonite_ingot"),
+			TEXT("steel_plate"), TEXT("gear"), TEXT("wire"), TEXT("circuit"), TEXT("motor")
 		};
 		int32 MissingItems = 0;
 		for (const TCHAR* Id : RequiredItems)
@@ -1807,7 +1818,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++BadItemDefs;
 			}
 		}
-		Check(Items.Num() >= 24 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines >= 24 items incl. all required ids (%d items, %d missing)"), Items.Num(), MissingItems));
+		Check(Items.Num() >= 34 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines >= 34 items incl. all required ids + Stage 5 components (%d items, %d missing)"), Items.Num(), MissingItems));
 		Check(BadItemDefs == 0 && SeenItemIds.Num() == Items.Num(), FString::Printf(TEXT("Stage 4 core: item definitions valid (unique ids, localized name != id, description, icon, mass, max stack, tint; %d bad)"), BadItemDefs));
 		const FString StoneName = ExoItems::DisplayName(FName(TEXT("stone")));
 		const bool bItemLabelsOk = !StoneName.IsEmpty() && !ExoItems::Description(FName(TEXT("stone"))).IsEmpty()
@@ -1835,7 +1846,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				}
 			}
 		}
-		Check(Recipes.Num() >= 11 && BadRecipes == 0 && ExoItems::FindRecipe(FName(TEXT("no_such_recipe"))) == nullptr,
+		Check(Recipes.Num() >= 9 && BadRecipes == 0 && ExoItems::FindRecipe(FName(TEXT("no_such_recipe"))) == nullptr,
 			FString::Printf(TEXT("Stage 4 core: %d recipes resolve (results + ingredients + localized category labels), unknown recipe returns null"), Recipes.Num()));
 
 		struct FExpectedIngredient
@@ -1868,19 +1879,21 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			}
 			return true;
 		};
+		// Stage 5 crafting contract (Agent CRAFTING): plank x6, tools from wood+stone, ingots only via refiner.
 		const bool bRecipeTableOk =
-			RecipeYields(TEXT("plank"), TEXT("plank"), 2, { {TEXT("wood_log"), 1} })
+			RecipeYields(TEXT("plank"), TEXT("plank"), 6, { {TEXT("wood_log"), 1} })
 			&& RecipeYields(TEXT("stick"), TEXT("stick"), 2, { {TEXT("plank"), 1} })
 			&& RecipeYields(TEXT("frame"), TEXT("frame"), 1, { {TEXT("plank"), 2}, {TEXT("stick"), 2} })
-			&& RecipeYields(TEXT("wood_block_item"), TEXT("wood_block_item"), 1, { {TEXT("plank"), 4} })
-			&& RecipeYields(TEXT("stone_block_item"), TEXT("stone_block_item"), 1, { {TEXT("stone"), 4} })
-			&& RecipeYields(TEXT("iron_ingot"), TEXT("iron_ingot"), 1, { {TEXT("iron_ore"), 2} })
-			&& RecipeYields(TEXT("copper_ingot"), TEXT("copper_ingot"), 1, { {TEXT("copper_ore"), 2} })
+			&& RecipeYields(TEXT("wood_block_item"), TEXT("wood_block_item"), 1, { {TEXT("plank"), 6} })
+			&& RecipeYields(TEXT("stone_block_item"), TEXT("stone_block_item"), 1, { {TEXT("stone"), 12} })
 			&& RecipeYields(TEXT("nail"), TEXT("nail"), 4, { {TEXT("iron_ingot"), 1} })
-			&& RecipeYields(TEXT("tool_mallet"), TEXT("tool_mallet"), 1, { {TEXT("plank"), 2}, {TEXT("stone"), 1} })
-			&& RecipeYields(TEXT("tool_axe"), TEXT("tool_axe"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2} })
-			&& RecipeYields(TEXT("tool_pickaxe"), TEXT("tool_pickaxe"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 3} });
-		Check(bRecipeTableOk, TEXT("Stage 4 core: recipe table matches the contract (plank x2, stick x2, frame, wood/stone blocks, ingots, nail x4, mallet, axe, pickaxe)"));
+			&& RecipeYields(TEXT("tool_mallet"), TEXT("tool_mallet"), 1, { {TEXT("stick"), 2}, {TEXT("plank"), 4} })
+			&& RecipeYields(TEXT("tool_axe"), TEXT("tool_axe"), 1, { {TEXT("stick"), 2}, {TEXT("stone"), 3} })
+			&& RecipeYields(TEXT("tool_pickaxe"), TEXT("tool_pickaxe"), 1, { {TEXT("stick"), 2}, {TEXT("stone"), 4} })
+			&& Recipes.Num() == 9
+			&& ExoItems::FindRecipe(FName(TEXT("iron_ingot"))) == nullptr
+			&& ExoItems::FindRecipe(FName(TEXT("copper_ingot"))) == nullptr;
+		Check(bRecipeTableOk, TEXT("Stage 4 core / Stage 5: recipe table matches the contract (plank x6, stick x2, frame, wood x6/stone x12 block items, nail x4, mallet, axe 2 stick+3 stone, pickaxe 2 stick+4 stone; ingot smelting removed)"));
 
 		// --- building registry: 6 blocks with resolving costs, sizes and categories
 		const TArray<FExoBuildBlockDef>& Blocks = ExoBuilding::Blocks();
@@ -2004,25 +2017,26 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		const bool bCraftRejectedEmpty = !Inv5->Craft_Server(TEXT("tool_axe"), 1) && !Inv5->Craft_Server(TEXT("no_such_recipe"), 1)
 			&& !Inv5->Craft_Server(TEXT("plank"), 0) && !Inv5->Craft_Server(TEXT("plank"), 100000) && Inv5->FindFirstEmptySlot() == 0;
 		Inv5->GrantItem(FName(TEXT("wood_log")), 3);
-		const bool bPlankCraft = Inv5->Craft_Server(TEXT("plank"), 2) && Inv5->CountItem(FName(TEXT("wood_log"))) == 1 && Inv5->CountItem(FName(TEXT("plank"))) == 4;
-		const bool bStickCraft = Inv5->Craft_Server(TEXT("stick"), 1) && Inv5->CountItem(FName(TEXT("plank"))) == 3 && Inv5->CountItem(FName(TEXT("stick"))) == 2;
-		Inv5->GrantItem(FName(TEXT("iron_ingot")), 3);
+		const bool bPlankCraft = Inv5->Craft_Server(TEXT("plank"), 2) && Inv5->CountItem(FName(TEXT("wood_log"))) == 1 && Inv5->CountItem(FName(TEXT("plank"))) == 12;
+		const bool bStickCraft = Inv5->Craft_Server(TEXT("stick"), 1) && Inv5->CountItem(FName(TEXT("plank"))) == 11 && Inv5->CountItem(FName(TEXT("stick"))) == 2;
+		Inv5->GrantItem(FName(TEXT("stone")), 3);
 		const bool bAxeCraft = Inv5->Craft_Server(TEXT("tool_axe"), 1) && Inv5->CountItem(FName(TEXT("tool_axe"))) == 1
-			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("iron_ingot"))) == 1;
+			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("stone"))) == 0;
+		Inv5->GrantItem(FName(TEXT("iron_ingot")), 1);
 		const bool bNailCraft = Inv5->Craft_Server(TEXT("nail"), 1) && Inv5->CountItem(FName(TEXT("nail"))) == 4 && Inv5->CountItem(FName(TEXT("iron_ingot"))) == 0;
 		const bool bCraftRejectedShort = !Inv5->Craft_Server(TEXT("tool_pickaxe"), 1) && Inv5->CountItem(FName(TEXT("tool_pickaxe"))) == 0
-			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("plank"))) == 3 && Inv5->CountItem(FName(TEXT("nail"))) == 4;
+			&& Inv5->CountItem(FName(TEXT("stick"))) == 0 && Inv5->CountItem(FName(TEXT("plank"))) == 11 && Inv5->CountItem(FName(TEXT("nail"))) == 4;
 		const FExoCraftRecipe* FrameRecipe = ExoItems::FindRecipe(FName(TEXT("frame")));
 		const FExoCraftRecipe* StickRecipe = ExoItems::FindRecipe(FName(TEXT("stick")));
-		const bool bCanCraftFlags = FrameRecipe && StickRecipe && !Inv5->CanCraft(*FrameRecipe, 1) && Inv5->CanCraft(*StickRecipe, 1) && !Inv5->CanCraft(*StickRecipe, 4);
+		const bool bCanCraftFlags = FrameRecipe && StickRecipe && !Inv5->CanCraft(*FrameRecipe, 1) && Inv5->CanCraft(*StickRecipe, 1) && !Inv5->CanCraft(*StickRecipe, 12);
 		Check(bCraftRejectedEmpty && bPlankCraft && bStickCraft && bAxeCraft && bNailCraft && bCraftRejectedShort && bCanCraftFlags,
-			TEXT("Stage 4 core: CraftServer crafts chains atomically (3 logs -> 4 planks -> axe + nails), rejects unknown/zero/overflow counts and leaves state untouched when short"));
+			TEXT("Stage 4 core: CraftServer crafts chains atomically (3 logs -> 12 planks -> axe 2 stick+3 stone -> nails), rejects unknown/zero/overflow counts and leaves state untouched when short"));
 
 		// --- JSON export/import round-trip (slots + hotbar + selection) and corrupt input handling
 		UExoInventoryComponent* Dst = NewObject<UExoInventoryComponent>(GetTransientPackage());
 		const FString Json5 = Inv5->ExportStateJson();
 		const bool bImportCounts = Dst->ImportStateJson(Json5) && Dst->CountItem(FName(TEXT("tool_axe"))) == 1
-			&& Dst->CountItem(FName(TEXT("plank"))) == 3 && Dst->CountItem(FName(TEXT("nail"))) == 4
+			&& Dst->CountItem(FName(TEXT("plank"))) == 11 && Dst->CountItem(FName(TEXT("nail"))) == 4
 			&& Dst->CountItem(FName(TEXT("stick"))) == 0 && Dst->CountItem(FName(TEXT("wood_log"))) == 1;
 		bool bSlotsEqual = true;
 		for (int32 I = 0; I < 48; ++I)
@@ -2410,6 +2424,588 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		IFileManager::Get().Delete(*TreeTestPath, false, true, true);
 		Check(bRoundTrip && bWrongSeedRejected && bGarbageRejected && bFileLoad,
 			TEXT("Stage 4 trees: trees.exot journal round-trips (Damaged + Felled with rest pose + harvest counts, Harvested/looted record; floats within 0.01), rejects foreign seeds/garbage and saves/loads through the file API"));
+	}
+
+	// ---------------------------------------------------------------- Stage 5: engineering (Agent MP)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5: engineering construction / power / industry ---"));
+		auto RunAgentSuite = [](const TCHAR* Suite, void (*Fn)(TArray<FString>&, TArray<FString>&))
+		{
+			TArray<FString> SuitePass;
+			TArray<FString> SuiteFail;
+			Fn(SuitePass, SuiteFail);
+			for (const FString& Line : SuitePass)
+			{
+				Check(true, FString::Printf(TEXT("Stage 5 %s: %s"), Suite, *Line));
+			}
+			for (const FString& Line : SuiteFail)
+			{
+				Check(false, FString::Printf(TEXT("Stage 5 %s: %s"), Suite, *Line));
+			}
+			Check(SuitePass.Num() + SuiteFail.Num() > 0, FString::Printf(TEXT("Stage 5 %s: selftest suite reported results (%d passed, %d failed)"), Suite, SuitePass.Num(), SuiteFail.Num()));
+			UE_LOG(LogExoWorld, Display, TEXT("Stage 5 %s selftests: %d passed, %d failed"), Suite, SuitePass.Num(), SuiteFail.Num());
+		};
+		RunAgentSuite(TEXT("blocks"), &ExoBlocks::SelfTests);
+		RunAgentSuite(TEXT("grid"), &ExoGrid::SelfTests);
+		RunAgentSuite(TEXT("power"), &ExoPower::SelfTests);
+		RunAgentSuite(TEXT("industry"), &ExoIndustrySim::SelfTests);
+		RunAgentSuite(TEXT("itemnet"), &ExoItemNetwork::SelfTests);
+		RunAgentSuite(TEXT("crafting"), &ExoItems::Stage5SelfTests);
+
+		// ---- persistence: ExportStructureJson / ImportStructureJson round-trip on a synthetic 7-block structure
+		ExoBlocks::EnsureInit();
+		const FExoBlockDef* RefinerDef = ExoBlocks::Find(FName(TEXT("refiner")));
+		const FExoBlockDef* AssemblerDef = ExoBlocks::Find(FName(TEXT("assembler")));
+		const FExoBlockDef* SolarDef = ExoBlocks::Find(FName(TEXT("solar_panel")));
+		const FExoBlockDef* BatteryDef = ExoBlocks::Find(FName(TEXT("battery_large")));
+		const FExoBlockDef* ContainerDef = ExoBlocks::Find(FName(TEXT("container")));
+		const FExoBlockDef* ConveyorDef = ExoBlocks::Find(FName(TEXT("conveyor")));
+		const FExoBlockDef* WallDef = ExoBlocks::Find(FName(TEXT("wood_wall")));
+		const bool bConDefsOk = RefinerDef && AssemblerDef && SolarDef && BatteryDef && ContainerDef && ConveyorDef && WallDef;
+		Check(bConDefsOk, TEXT("Stage 5 persistence: block definitions resolve for the JSON round-trip fixture (refiner, assembler, solar_panel, battery_large, container, conveyor, wood_wall)"));
+
+		FString FixtureJson;
+		if (bConDefsOk)
+		{
+			FExoStructure Orig;
+			Orig.Id = 7;
+			Orig.OwnerPlayerId = 3;
+			Orig.AccessMode = 2;
+			Orig.OriginCm = FVector(1234.5, -987.25, 456.75);
+			Orig.Rotation = FRotator(0.0f, 37.5f, 0.0f).Quaternion();
+			Orig.GridKind = 0;
+			Orig.Version = 42;
+			Orig.TotalGenW = 420.5f;
+			Orig.TotalUseW = 85.0f;
+			Orig.TotalChargeW = 100.5f;
+			Orig.TotalDischargeW = 0.0f;
+			Orig.StoredWh = 1500.25f;
+			Orig.CapacityWh = 2250.0f;
+			Orig.BalanceW = 235.0f;
+
+			// #0 refiner (2x1x1 cells): working, iron_ore 7 + copper_ore 3 in, iron_ingot 2 out.
+			FExoBlockInstance Ref;
+			Ref.Index = 0;
+			Ref.DefId = FName(TEXT("refiner"));
+			Ref.Cell = FIntVector(0, 0, 0);
+			Ref.Progress = 100;
+			Ref.bEnabled = true;
+			Ref.ProgressSeconds = 2.5f;
+			Ref.ProgressTotal = 4.0f;
+			Ref.MachineState = EExoMachineState::Working;
+			Ref.CurrentRecipe = FName(TEXT("iron_ingot"));
+			Ref.bRequestPower = true;
+			Ref.bPowered = true;
+			Ref.InPowerW = 25.0f;
+			Ref.PowerComponent = 0;
+			Ref.InputItems.SetNum(RefinerDef->InputSlots);
+			if (Ref.InputItems.IsValidIndex(0)) { Ref.InputItems[0].ItemId = FName(TEXT("iron_ore")); Ref.InputItems[0].Count = 7; }
+			if (Ref.InputItems.IsValidIndex(2)) { Ref.InputItems[2].ItemId = FName(TEXT("copper_ore")); Ref.InputItems[2].Count = 3; }
+			Ref.OutputItems.SetNum(RefinerDef->OutputSlots);
+			if (Ref.OutputItems.IsValidIndex(0)) { Ref.OutputItems[0].ItemId = FName(TEXT("iron_ingot")); Ref.OutputItems[0].Count = 2; }
+			Orig.Blocks.Add(Ref);
+
+			// #1 assembler (2x1x1 cells): queue gear x3 + wire x1, iron_ingot 5 in slot 1.
+			FExoBlockInstance Asm;
+			Asm.Index = 1;
+			Asm.DefId = FName(TEXT("assembler"));
+			Asm.Cell = FIntVector(2, 0, 0);
+			Asm.Progress = 100;
+			Asm.bEnabled = true;
+			Asm.MachineState = EExoMachineState::Working;
+			Asm.InputItems.SetNum(AssemblerDef->InputSlots);
+			if (Asm.InputItems.IsValidIndex(1)) { Asm.InputItems[1].ItemId = FName(TEXT("iron_ingot")); Asm.InputItems[1].Count = 5; }
+			Asm.OutputItems.SetNum(AssemblerDef->OutputSlots);
+			FExoQueueItem Q1;
+			Q1.RecipeId = FName(TEXT("gear"));
+			Q1.Count = 3;
+			FExoQueueItem Q2;
+			Q2.RecipeId = FName(TEXT("wire"));
+			Q2.Count = 1;
+			Asm.Queue.Add(Q1);
+			Asm.Queue.Add(Q2);
+			Orig.Blocks.Add(Asm);
+
+			// #2 solar panel: rotated 90 deg, disabled, generating 350 W.
+			FExoBlockInstance Sol;
+			Sol.Index = 2;
+			Sol.DefId = FName(TEXT("solar_panel"));
+			Sol.Cell = FIntVector(0, 1, 0);
+			Sol.LocalRot = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+			Sol.Progress = 100;
+			Sol.bEnabled = false;
+			Sol.OutPowerW = 350.0f;
+			Sol.PowerComponent = 0;
+			Orig.Blocks.Add(Sol);
+
+			// #3 large battery: DischargeOnly, 1234.5 Wh stored.
+			FExoBlockInstance Bat;
+			Bat.Index = 3;
+			Bat.DefId = FName(TEXT("battery_large"));
+			Bat.Cell = FIntVector(2, 1, 0);
+			Bat.Progress = 100;
+			Bat.bEnabled = true;
+			Bat.BatteryMode = EExoBatteryMode::DischargeOnly;
+			Bat.ChargeWh = 1234.5f;
+			Bat.DischargeW = 40.0f;
+			Bat.InputItems.SetNum(BatteryDef->InputSlots);
+			Bat.OutputItems.SetNum(BatteryDef->OutputSlots);
+			Bat.PowerComponent = 0;
+			Orig.Blocks.Add(Bat);
+
+			// #4 container: Ores filter, gold_ore 4 in slot 5.
+			FExoBlockInstance Cont;
+			Cont.Index = 4;
+			Cont.DefId = FName(TEXT("container"));
+			Cont.Cell = FIntVector(4, 1, 0);
+			Cont.Progress = 100;
+			Cont.bEnabled = true;
+			Cont.Filter = EExoItemFilter::Ores;
+			Cont.InputItems.SetNum(ContainerDef->InputSlots);
+			if (Cont.InputItems.IsValidIndex(5)) { Cont.InputItems[5].ItemId = FName(TEXT("gold_ore")); Cont.InputItems[5].Count = 4; }
+			Cont.OutputItems.SetNum(ContainerDef->OutputSlots);
+			Orig.Blocks.Add(Cont);
+
+			// #5 conveyor frame (55 %) and #6 wood wall frame (25 %, disabled).
+			FExoBlockInstance Conv;
+			Conv.Index = 5;
+			Conv.DefId = FName(TEXT("conveyor"));
+			Conv.Cell = FIntVector(4, 0, 0);
+			Conv.Progress = 55;
+			Conv.bEnabled = true;
+			Orig.Blocks.Add(Conv);
+
+			FExoBlockInstance Wall;
+			Wall.Index = 6;
+			Wall.DefId = FName(TEXT("wood_wall"));
+			Wall.Cell = FIntVector(5, 0, 0);
+			Wall.Progress = 25;
+			Wall.bEnabled = false;
+			Orig.Blocks.Add(Wall);
+
+			FixtureJson = ExoConPersist::ExportStructureJson(Orig);
+			FExoStructure ImportedCon;
+			const bool bImportOk = ExoConPersist::ImportStructureJson(FixtureJson, ImportedCon);
+			Check(bImportOk, FString::Printf(TEXT("Stage 5 persistence: ExportStructureJson -> ImportStructureJson succeeds (%d chars)"), FixtureJson.Len()));
+			if (bImportOk)
+			{
+				const FExoStructure& LoadedCon = ImportedCon;
+				const bool bMetaOk = LoadedCon.Id == 7 && LoadedCon.OwnerPlayerId == 3 && LoadedCon.AccessMode == 2 && LoadedCon.GridKind == 0
+					&& LoadedCon.OriginCm.Equals(Orig.OriginCm, 0.01) && LoadedCon.Rotation.Equals(Orig.Rotation, 0.001)
+					&& FMath::IsNearlyEqual(LoadedCon.TotalGenW, 420.5f, 0.01f) && FMath::IsNearlyEqual(LoadedCon.TotalUseW, 85.0f, 0.01f)
+					&& FMath::IsNearlyEqual(LoadedCon.TotalChargeW, 100.5f, 0.01f) && FMath::IsNearlyEqual(LoadedCon.StoredWh, 1500.25f, 0.01f)
+					&& FMath::IsNearlyEqual(LoadedCon.CapacityWh, 2250.0f, 0.01f) && FMath::IsNearlyEqual(LoadedCon.BalanceW, 235.0f, 0.01f)
+					&& LoadedCon.Version == 42 && LoadedCon.Blocks.Num() == 7;
+				Check(bMetaOk, TEXT("Stage 5 persistence: structure metadata round-trips (id, owner, access, origin, quaternion rotation, grid kind, power snapshot, version, block count)"));
+
+				bool bBlocksOk = LoadedCon.Blocks.Num() == 7;
+				if (bBlocksOk)
+				{
+					for (int32 I = 0; I < LoadedCon.Blocks.Num(); ++I)
+					{
+						bBlocksOk &= LoadedCon.Blocks[I].Index == I && LoadedCon.Blocks[I].DefId == Orig.Blocks[I].DefId && LoadedCon.Blocks[I].Cell == Orig.Blocks[I].Cell
+							&& LoadedCon.Blocks[I].Progress == Orig.Blocks[I].Progress && LoadedCon.Blocks[I].bEnabled == Orig.Blocks[I].bEnabled;
+					}
+					const FExoBlockInstance& LRef = LoadedCon.Blocks[0];
+					const FExoBlockInstance& LAsm = LoadedCon.Blocks[1];
+					const FExoBlockInstance& LSol = LoadedCon.Blocks[2];
+					const FExoBlockInstance& LBat = LoadedCon.Blocks[3];
+					const FExoBlockInstance& LCont = LoadedCon.Blocks[4];
+					const FExoBlockInstance& LConv = LoadedCon.Blocks[5];
+					bBlocksOk &= LRef.MachineState == EExoMachineState::Working && LRef.CurrentRecipe == FName(TEXT("iron_ingot"))
+						&& FMath::IsNearlyEqual(LRef.ProgressSeconds, 2.5f, 0.001f) && FMath::IsNearlyEqual(LRef.ProgressTotal, 4.0f, 0.001f)
+						&& LRef.bRequestPower && LRef.bPowered && FMath::IsNearlyEqual(LRef.InPowerW, 25.0f, 0.001f) && LRef.PowerComponent == 0;
+					bBlocksOk &= LAsm.Queue.Num() == 2 && LAsm.Queue[0].RecipeId == FName(TEXT("gear")) && LAsm.Queue[0].Count == 3
+						&& LAsm.Queue[1].RecipeId == FName(TEXT("wire")) && LAsm.Queue[1].Count == 1;
+					bBlocksOk &= LSol.LocalRot.Equals(Orig.Blocks[2].LocalRot, 0.001f) && !LSol.bEnabled && FMath::IsNearlyEqual(LSol.OutPowerW, 350.0f, 0.001f);
+					bBlocksOk &= LBat.BatteryMode == EExoBatteryMode::DischargeOnly && FMath::IsNearlyEqual(LBat.ChargeWh, 1234.5f, 0.01f) && FMath::IsNearlyEqual(LBat.DischargeW, 40.0f, 0.001f);
+					bBlocksOk &= LCont.Filter == EExoItemFilter::Ores && LConv.Progress == 55 && LoadedCon.Blocks[6].Progress == 25 && !LoadedCon.Blocks[6].bEnabled;
+				}
+				Check(bBlocksOk, TEXT("Stage 5 persistence: block fields round-trip (def, cell, localRot, progress, enabled, battery mode/charge, machine state/recipe/progress/power, container filter, queue entries)"));
+
+				const bool bInvOk = LoadedCon.Blocks.Num() == 7
+					&& LoadedCon.Blocks[0].InputItems.Num() == FMath::Max(0, RefinerDef->InputSlots) && LoadedCon.Blocks[0].OutputItems.Num() == FMath::Max(0, RefinerDef->OutputSlots)
+					&& LoadedCon.Blocks[0].InputItems[0].ItemId == FName(TEXT("iron_ore")) && LoadedCon.Blocks[0].InputItems[0].Count == 7
+					&& LoadedCon.Blocks[0].InputItems[1].IsEmpty() && LoadedCon.Blocks[0].InputItems[2].ItemId == FName(TEXT("copper_ore")) && LoadedCon.Blocks[0].InputItems[2].Count == 3
+					&& LoadedCon.Blocks[0].OutputItems[0].ItemId == FName(TEXT("iron_ingot")) && LoadedCon.Blocks[0].OutputItems[0].Count == 2
+					&& LoadedCon.Blocks[1].InputItems.Num() == FMath::Max(0, AssemblerDef->InputSlots) && LoadedCon.Blocks[1].InputItems[1].ItemId == FName(TEXT("iron_ingot")) && LoadedCon.Blocks[1].InputItems[1].Count == 5
+					&& LoadedCon.Blocks[1].OutputItems.Num() == FMath::Max(0, AssemblerDef->OutputSlots)
+					&& LoadedCon.Blocks[3].InputItems.Num() == 0 && LoadedCon.Blocks[3].OutputItems.Num() == 0
+					&& LoadedCon.Blocks[4].InputItems.Num() == FMath::Max(0, ContainerDef->InputSlots) && LoadedCon.Blocks[4].InputItems[5].ItemId == FName(TEXT("gold_ore")) && LoadedCon.Blocks[4].InputItems[5].Count == 4
+					&& LoadedCon.Blocks[4].OutputItems.Num() == FMath::Max(0, ContainerDef->OutputSlots);
+				Check(bInvOk, TEXT("Stage 5 persistence: inventories keep slot indices and are resized to the definition slot counts (refiner 6/4, assembler 8/4, container 27/0, battery 0/0)"));
+
+				// Occupancy rebuilt from the block footprints: 2+2+2+1+1+1+1 = 10 cells.
+				const bool bCellsOk = LoadedCon.CellToBlock.Num() == 10
+					&& LoadedCon.CellToBlock.Contains(FIntVector(0, 0, 0)) && LoadedCon.CellToBlock.FindRef(FIntVector(0, 0, 0)) == 0
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(1, 0, 0)) == 0
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(3, 0, 0)) == 1
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(1, 1, 0)) == 2
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(2, 1, 0)) == 3
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(4, 1, 0)) == 4
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(4, 0, 0)) == 5
+					&& LoadedCon.CellToBlock.FindRef(FIntVector(5, 0, 0)) == 6;
+				Check(bCellsOk, TEXT("Stage 5 persistence: CellToBlock occupancy is rebuilt from block footprints (10 cells for 7 blocks incl. 2x1x1 machines)"));
+				const FString Json2 = ExoConPersist::ExportStructureJson(LoadedCon);
+			if (Json2 != FixtureJson)
+			{
+				int32 DiffAt = 0;
+				const int32 MinLen = FMath::Min(Json2.Len(), FixtureJson.Len());
+				while (DiffAt < MinLen && Json2[DiffAt] == FixtureJson[DiffAt])
+				{
+					++DiffAt;
+				}
+				UE_LOG(LogExoWorld, Warning, TEXT("ExoConPersist round-trip mismatch at %d: orig='%s' vs reexport='%s'"),
+					DiffAt, *FixtureJson.Mid(FMath::Max(0, DiffAt - 40), 100), *Json2.Mid(FMath::Max(0, DiffAt - 40), 100));
+			}
+			Check(Json2 == FixtureJson, TEXT("Stage 5 persistence: export -> import -> export produces identical JSON (stable round-trip)"));
+
+				// Unknown block definitions are skipped without failing the import.
+				const FString UnknownDefJson = FixtureJson.Replace(TEXT("\"def\":\"conveyor\""), TEXT("\"def\":\"conveyor_does_not_exist\""));
+				FExoStructure Skipped;
+				const bool bSkipUnknown = UnknownDefJson != FixtureJson && ExoConPersist::ImportStructureJson(UnknownDefJson, Skipped)
+					&& Skipped.Blocks.Num() == 6 && Skipped.CellToBlock.Num() == 9 && !Skipped.CellToBlock.Contains(FIntVector(4, 0, 0));
+				bool bSkipClean = Skipped.Blocks.Num() == 6;
+				for (const FExoBlockInstance& B : Skipped.Blocks)
+				{
+					bSkipClean &= B.DefId != FName(TEXT("conveyor_does_not_exist"));
+				}
+				Check(bSkipUnknown && bSkipClean, TEXT("Stage 5 persistence: block with an unknown def id is skipped on import (remaining 6 blocks, 9 cells, indices recompacted)"));
+
+				// Corrupt / invalid payloads are rejected without touching the output structure.
+				FExoStructure Untouched;
+				Untouched.Id = 99;
+				Untouched.Blocks.Add(Ref);
+				const bool bRejectGarbage = !ExoConPersist::ImportStructureJson(TEXT("not json at all"), Untouched) && Untouched.Id == 99 && Untouched.Blocks.Num() == 1;
+				const bool bRejectTruncated = !ExoConPersist::ImportStructureJson(FixtureJson.Left(FixtureJson.Len() / 2), Untouched);
+				const bool bRejectEmptyObj = !ExoConPersist::ImportStructureJson(TEXT("{}"), Untouched);
+				const bool bRejectNoBlocks = !ExoConPersist::ImportStructureJson(TEXT("{\"id\":5}"), Untouched);
+				const bool bRejectZeroId = !ExoConPersist::ImportStructureJson(TEXT("{\"id\":0,\"blocks\":[]}"), Untouched);
+				Check(bRejectGarbage && bRejectTruncated && bRejectEmptyObj && bRejectNoBlocks && bRejectZeroId && Untouched.Id == 99 && Untouched.Blocks.Num() == 1,
+					TEXT("Stage 5 persistence: corrupt/truncated/invalid structure JSON is rejected and leaves the output untouched"));
+			}
+		}
+
+		// ---- persistence: save file API (Save / ParseFile / Load / ExportJson) with a transient subsystem (no UWorld)
+		if (bConDefsOk && !FixtureJson.IsEmpty())
+		{
+			UExoConstructionSubsystem* TestSub = NewObject<UExoConstructionSubsystem>(GetTransientPackage());
+			Check(TestSub != nullptr, TEXT("Stage 5 persistence: transient construction subsystem allocated for the file API test (no UWorld required)"));
+			if (TestSub)
+			{
+				TestSub->AddToRoot();
+				const FString SlotSrc = TEXT("ST5ConSrc");
+				const FString SlotDst = TEXT("ST5ConDst");
+				const FString SlotMixed = TEXT("ST5ConMixed");
+				const FString SlotMissing = TEXT("ST5ConMissingSlot");
+				const FString DirSrc = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldSaves"), SlotSrc);
+				const FString DirDst = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldSaves"), SlotDst);
+				const FString DirMixed = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldSaves"), SlotMixed);
+				IFileManager::Get().MakeDirectory(*DirSrc, true);
+				IFileManager::Get().MakeDirectory(*DirMixed, true);
+
+				const FString Snapshot = FString::Printf(TEXT("{\"version\":1,\"nextId\":8,\"structures\":[%s]}"), *FixtureJson);
+				const bool bWroteSrc = FFileHelper::SaveStringToFile(Snapshot, *FPaths::Combine(DirSrc, TEXT("structures.exost")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+
+				TArray<TSharedPtr<FExoStructure>> Parsed;
+				const bool bParse = ExoConPersist::ParseFile(SlotSrc, Parsed) && Parsed.Num() == 1 && Parsed[0].IsValid() && Parsed[0]->Id == 7 && Parsed[0]->Blocks.Num() == 7;
+				const bool bLoad = ExoConPersist::Load(*TestSub, SlotSrc) && TestSub->GetStructures().Num() == 1 && TestSub->FindStructure(7).IsValid() && TestSub->FindStructure(7)->Blocks.Num() == 7;
+				const FString Exported = ExoConPersist::ExportJson(*TestSub);
+				const bool bExportShape = Exported.Contains(TEXT("\"version\":1")) && Exported.Contains(TEXT("\"nextId\":8")) && Exported.Contains(TEXT("\"structures\":["));
+				const bool bSave = ExoConPersist::Save(*TestSub, SlotDst);
+				const bool bDstExists = FPaths::FileExists(FPaths::Combine(DirDst, TEXT("structures.exost"))) && !FPaths::FileExists(FPaths::Combine(DirDst, TEXT("structures.exost.tmp")));
+				TArray<TSharedPtr<FExoStructure>> Reloaded;
+				const bool bReload = ExoConPersist::ParseFile(SlotDst, Reloaded) && Reloaded.Num() == 1 && Reloaded[0].IsValid()
+					&& ExoConPersist::ExportStructureJson(*Reloaded[0]) == FixtureJson;
+				Check(bWroteSrc && bParse && bLoad && bExportShape && bSave && bDstExists && bReload,
+					TEXT("Stage 5 persistence: structures.exost save/parse/load round-trip (ParseFile -> Load installs structure #7 -> ExportJson version/nextId -> Save atomic tmp+move -> ParseFile identical structure JSON)"));
+
+				// Missing slot -> false, empty output.
+				TArray<TSharedPtr<FExoStructure>> None;
+				const bool bMissing = !ExoConPersist::ParseFile(SlotMissing, None) && None.Num() == 0;
+				// Corrupt file -> false.
+				const FString BadPath = FPaths::Combine(DirMixed, TEXT("structures.exost"));
+				FString MixedJson = TEXT("{ this is not valid json");
+				FFileHelper::SaveStringToFile(MixedJson, *BadPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+				const bool bCorruptRejected = !ExoConPersist::ParseFile(SlotMixed, None) && None.Num() == 0;
+				// Mix of corrupt entries and one valid structure: valid one survives, garbage skipped.
+				MixedJson = FString::Printf(TEXT("{\"version\":1,\"structures\":[{\"id\":0,\"blocks\":[]}, null, 17, %s]}"), *FixtureJson);
+				const bool bWroteMixed = FFileHelper::SaveStringToFile(MixedJson, *BadPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+				TArray<TSharedPtr<FExoStructure>> MixedOut;
+				const bool bMixed = bWroteMixed && ExoConPersist::ParseFile(SlotMixed, MixedOut) && MixedOut.Num() == 1 && MixedOut[0].IsValid() && MixedOut[0]->Id == 7;
+				// Duplicate ids are rejected (second copy skipped).
+				const FString DupJson = FString::Printf(TEXT("{\"version\":1,\"structures\":[%s,%s]}"), *FixtureJson, *FixtureJson);
+				FFileHelper::SaveStringToFile(DupJson, *BadPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+				TArray<TSharedPtr<FExoStructure>> DupOut;
+				const bool bDup = ExoConPersist::ParseFile(SlotMixed, DupOut) && DupOut.Num() == 1;
+				Check(bMissing && bCorruptRejected && bMixed && bDup,
+					TEXT("Stage 5 persistence: ParseFile handles missing slots, corrupt JSON, mixed corrupt/valid entries and duplicate structure ids safely"));
+
+				IFileManager::Get().DeleteDirectory(*DirSrc, false, true);
+				IFileManager::Get().DeleteDirectory(*DirDst, false, true);
+				IFileManager::Get().DeleteDirectory(*DirMixed, false, true);
+				TestSub->RemoveFromRoot();
+			}
+		}
+
+		// ---- inventory slot helpers (Stage 5 ServerTakeFromSlot / ServerPutToSlot / ServerPutToAnySlot / NotifyInventoryChanged)
+		{
+			UExoInventoryComponent* TestInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			TestInv->AddToRoot();
+			auto MakeStack = [](const TCHAR* Id, int32 Count)
+			{
+				FExoItemStack St;
+				St.ItemId = FName(Id);
+				St.Count = Count;
+				return St;
+			};
+			const FExoItemDef* IronDef = ExoItems::Find(FName(TEXT("iron_ingot")));
+			const FExoItemDef* StoneDef = ExoItems::Find(FName(TEXT("stone")));
+			const int32 IronMax = IronDef ? FMath::Max(1, IronDef->MaxStack) : 99;
+			const int32 StoneMax = StoneDef ? FMath::Max(1, StoneDef->MaxStack) : 99;
+
+			int32 ChangeEvents = 0;
+			TestInv->OnInventoryChanged.AddLambda([&ChangeEvents]() { ++ChangeEvents; });
+			const bool bDefaultOk = TestInv->GetSlots().Num() == 48 && TestInv->CountItem(FName(TEXT("stone"))) == 0;
+
+			// Seed slot 3 = stone x40, slot 7 = iron_ingot x10.
+			TestInv->Slots[3] = MakeStack(TEXT("stone"), FMath::Min(40, StoneMax));
+			TestInv->Slots[7] = MakeStack(TEXT("iron_ingot"), 10);
+			const int32 StoneSeed = TestInv->Slots[3].Count;
+
+			FExoItemStack Taken = MakeStack(TEXT("stale"), 77);
+			const int32 EvTakeBefore = ChangeEvents;
+			const bool bTakePartial = TestInv->ServerTakeFromSlot(3, 15, Taken) && Taken.ItemId == FName(TEXT("stone")) && Taken.Count == 15
+				&& TestInv->Slots[3].Count == StoneSeed - 15 && TestInv->Slots[7].Count == 10;
+			const bool bTakeSignal = ChangeEvents == EvTakeBefore + 1;
+			const bool bTakeAll = TestInv->ServerTakeFromSlot(3, 999, Taken) && Taken.ItemId == FName(TEXT("stone")) && Taken.Count == StoneSeed - 15
+				&& TestInv->Slots[3].IsEmpty() && TestInv->Slots[7].Count == 10;
+			const int32 EvAfterTake = ChangeEvents;
+			const bool bTakeEmpty = !TestInv->ServerTakeFromSlot(3, 5, Taken) && Taken.Count == 0 && Taken.IsEmpty() && ChangeEvents == EvAfterTake;
+			const bool bTakeInvalid = !TestInv->ServerTakeFromSlot(-1, 5, Taken) && !TestInv->ServerTakeFromSlot(48, 5, Taken) && !TestInv->ServerTakeFromSlot(7, 0, Taken)
+				&& !TestInv->ServerTakeFromSlot(7, -3, Taken) && TestInv->Slots[7].Count == 10 && ChangeEvents == EvAfterTake;
+			Check(bDefaultOk && bTakePartial && bTakeSignal && bTakeAll && bTakeEmpty && bTakeInvalid,
+				TEXT("Stage 5 inventory: ServerTakeFromSlot removes up to Count from one slot atomically (partial, whole stack, empty/invalid/zero rejected, stale output cleared, change broadcast once)"));
+
+			// Put into an empty slot.
+			const int32 EvPutBefore = ChangeEvents;
+			const int32 LeftEmpty = TestInv->ServerPutToSlot(3, MakeStack(TEXT("stone"), 30));
+			const bool bPutEmpty = LeftEmpty == 0 && TestInv->Slots[3].ItemId == FName(TEXT("stone")) && TestInv->Slots[3].Count == 30 && ChangeEvents == EvPutBefore + 1;
+			// Merge into a matching stack, capped at MaxStack.
+			const int32 LeftMerge = TestInv->ServerPutToSlot(3, MakeStack(TEXT("stone"), StoneMax + 7));
+			const int32 ExpectedAdded = FMath::Min(StoneMax - 30, StoneMax + 7);
+			const bool bPutMerge = LeftMerge == (StoneMax + 7 - ExpectedAdded) && TestInv->Slots[3].Count == 30 + ExpectedAdded;
+			// Different item in an occupied slot: rejected, nothing changes.
+			const int32 EvBeforeMismatch = ChangeEvents;
+			const int32 LeftMismatch = TestInv->ServerPutToSlot(3, MakeStack(TEXT("iron_ingot"), 5));
+			const bool bPutMismatch = LeftMismatch == 5 && TestInv->Slots[3].ItemId == FName(TEXT("stone")) && TestInv->Slots[3].Count == 30 + ExpectedAdded && ChangeEvents == EvBeforeMismatch;
+			// Merge iron into slot 7 up to MaxStack, keep the leftover.
+			const int32 LeftIron = TestInv->ServerPutToSlot(7, MakeStack(TEXT("iron_ingot"), IronMax + 25));
+			const bool bPutIron = LeftIron == 10 + IronMax + 25 - IronMax && TestInv->Slots[7].Count == IronMax;
+			// Invalid slot / empty stack / zero count.
+			const int32 EvBeforeInvalid = ChangeEvents;
+			const bool bPutInvalid = TestInv->ServerPutToSlot(-1, MakeStack(TEXT("stone"), 5)) == 5
+				&& TestInv->ServerPutToSlot(48, MakeStack(TEXT("stone"), 5)) == 5
+				&& TestInv->ServerPutToSlot(10, MakeStack(TEXT("stone"), 0)) == 0
+				&& TestInv->ServerPutToSlot(10, FExoItemStack()) == 0
+				&& TestInv->Slots[10].IsEmpty() && ChangeEvents == EvBeforeInvalid;
+			Check(bPutEmpty && bPutMerge && bPutMismatch && bPutIron && bPutInvalid,
+				FString::Printf(TEXT("Stage 5 inventory: ServerPutToSlot fills empty slots, merges matching stacks up to MaxStack (stone %d, iron %d) and returns leftover; mismatched/invalid targets untouched"), StoneMax, IronMax));
+
+			// ServerPutToAnySlot: tops up the matching stack first (slot 7), then spills the remainder into the first
+			// empty slot (0); a second item goes into the next empty slot (1); full inventory -> leftover untouched.
+			FExoItemStack DrainTaken;
+			TestInv->ServerTakeFromSlot(7, 5, DrainTaken);
+			const int32 LeftAny1 = TestInv->ServerPutToAnySlot(MakeStack(TEXT("iron_ingot"), 10));
+			const int32 LeftAny2 = TestInv->ServerPutToAnySlot(MakeStack(TEXT("copper_ingot"), 12));
+			const bool bLeftAnyOk = DrainTaken.Count == 5 && LeftAny1 == 0 && TestInv->Slots[7].Count == IronMax
+				&& TestInv->Slots[0].ItemId == FName(TEXT("iron_ingot")) && TestInv->Slots[0].Count == 5
+				&& LeftAny2 == 0 && TestInv->Slots[1].ItemId == FName(TEXT("copper_ingot")) && TestInv->Slots[1].Count == 12;
+			// Fill every slot completely, then overflow must come back untouched and without a change broadcast.
+			for (int32 I = 0; I < TestInv->Slots.Num(); ++I)
+			{
+				TestInv->Slots[I] = MakeStack(TEXT("stone"), StoneMax);
+			}
+			const int32 EvFullBefore = ChangeEvents;
+			const int32 LeftFull = TestInv->ServerPutToAnySlot(MakeStack(TEXT("stone"), 5));
+			const bool bPutAny = bLeftAnyOk && LeftFull == 5 && ChangeEvents == EvFullBefore;
+			Check(bPutAny, TEXT("Stage 5 inventory: ServerPutToAnySlot tops up existing stacks, then uses the first empty slot, and returns the leftover without changes when the inventory is full"));
+
+			// NotifyInventoryChanged broadcasts + is safe on a default-constructed component (no world/BeginPlay).
+			const int32 EvNotifyBefore = ChangeEvents;
+			TestInv->NotifyInventoryChanged();
+			Check(ChangeEvents == EvNotifyBefore + 1, TEXT("Stage 5 inventory: NotifyInventoryChanged broadcasts OnInventoryChanged exactly once (safe without world/BeginPlay)"));
+			TestInv->RemoveFromRoot();
+		}
+
+		// ---- hotbar block pinning + auto-hotbar rule (tools & edible items only) (Stage 5 follow-up, Agent MP)
+		{
+			ExoBlocks::EnsureInit();
+			auto MakeHotbarStack = [](const TCHAR* Id, int32 Count)
+			{
+				FExoItemStack St;
+				St.ItemId = FName(Id);
+				St.Count = Count;
+				return St;
+			};
+			UExoInventoryComponent* PinInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			PinInv->AddToRoot();
+			int32 PinEvents = 0;
+			PinInv->OnHotbarChanged.AddLambda([&PinEvents]() { ++PinEvents; });
+
+			bool bPinDefault = PinInv->HotbarBlockIds.Num() == UExoInventoryComponent::NumHotbar;
+			for (int32 I = 0; I < UExoInventoryComponent::NumHotbar; ++I)
+			{
+				bPinDefault &= PinInv->GetHotbarBlockId(I).IsNone() && PinInv->GetHotbarSlot(I) == INDEX_NONE;
+			}
+			bPinDefault &= PinInv->GetHotbarBlockId(-1).IsNone() && PinInv->GetHotbarBlockId(8).IsNone();
+			Check(bPinDefault, TEXT("Stage 5 hotbar: default inventory has 8 empty hotbar cells and 8 unpinned block cells (GetHotbarBlockId -> None for empty/invalid cells)"));
+
+			// Pin a block; re-pinning the same block moves the pin; unknown block ids and bad cells are rejected.
+			const int32 EvPin0 = PinEvents;
+			PinInv->RequestAssignBlockHotbar(2, FName(TEXT("wood_wall")));
+			const bool bPinOk = PinInv->GetHotbarBlockId(2) == FName(TEXT("wood_wall")) && PinInv->GetHotbarSlot(2) == INDEX_NONE && PinEvents == EvPin0 + 1;
+			PinInv->RequestAssignBlockHotbar(5, FName(TEXT("wood_wall")));
+			const bool bPinMoved = PinInv->GetHotbarBlockId(2).IsNone() && PinInv->GetHotbarBlockId(5) == FName(TEXT("wood_wall"));
+			const int32 EvPin1 = PinEvents;
+			PinInv->RequestAssignBlockHotbar(3, FName(TEXT("definitely_not_a_block")));
+			PinInv->RequestAssignBlockHotbar(-1, FName(TEXT("stone_floor")));
+			PinInv->RequestAssignBlockHotbar(8, FName(TEXT("stone_floor")));
+			PinInv->RequestAssignBlockHotbar(3, NAME_None);
+			const bool bPinRejected = PinInv->GetHotbarBlockId(3).IsNone() && PinInv->GetHotbarBlockId(5) == FName(TEXT("wood_wall")) && PinEvents == EvPin1;
+			Check(bPinOk && bPinMoved && bPinRejected, TEXT("Stage 5 hotbar: RequestAssignBlockHotbar pins a valid block, moves the pin when the same block is pinned elsewhere, and rejects unknown ids / invalid cells"));
+
+			// Item binding replaces the pin; pinning replaces the item binding (the item stays in its slot).
+			PinInv->Slots[6] = MakeHotbarStack(TEXT("plank"), 5);
+			PinInv->RequestAssignHotbar(5, 6);
+			const bool bSwap1 = PinInv->GetHotbarSlot(5) == 6 && PinInv->GetHotbarBlockId(5).IsNone();
+			PinInv->RequestAssignBlockHotbar(5, FName(TEXT("stone_floor")));
+			const bool bSwap2 = PinInv->GetHotbarBlockId(5) == FName(TEXT("stone_floor")) && PinInv->GetHotbarSlot(5) == INDEX_NONE
+				&& PinInv->Slots[6].ItemId == FName(TEXT("plank")) && PinInv->Slots[6].Count == 5;
+			bool bNoOtherRef = true;
+			for (int32 I = 0; I < UExoInventoryComponent::NumHotbar; ++I)
+			{
+				bNoOtherRef &= PinInv->GetHotbarSlot(I) != 6;
+			}
+			Check(bSwap1 && bSwap2 && bNoOtherRef, TEXT("Stage 5 hotbar: a cell is either an item binding or a pinned block (item binding clears the pin; pinning clears the item binding but keeps the item in its slot)"));
+
+			// ClearHotbar clears both binding kinds; clearing an empty/invalid cell does not broadcast.
+			PinInv->RequestAssignBlockHotbar(1, FName(TEXT("wood_wall")));
+			PinInv->RequestAssignHotbar(4, 6);
+			PinInv->RequestClearHotbar(4);
+			const bool bClearItem = PinInv->GetHotbarSlot(4) == INDEX_NONE && PinInv->GetHotbarBlockId(4).IsNone() && PinInv->Slots[6].Count == 5;
+			PinInv->RequestClearHotbar(1);
+			const bool bClearBlock = PinInv->GetHotbarBlockId(1).IsNone();
+			const int32 EvClearEmpty = PinEvents;
+			PinInv->RequestClearHotbar(1);
+			PinInv->RequestClearHotbar(-1);
+			PinInv->RequestClearHotbar(8);
+			const bool bClearEmpty = PinEvents == EvClearEmpty;
+			// Server_AssignHotbar(INDEX_NONE) and Server_AssignHotbar(slot) clear pinned blocks in that cell too.
+			PinInv->RequestAssignBlockHotbar(0, FName(TEXT("wood_floor")));
+			PinInv->RequestAssignHotbar(0, INDEX_NONE);
+			const bool bAssignNoneClearsPin = PinInv->GetHotbarBlockId(0).IsNone();
+			PinInv->RequestAssignBlockHotbar(0, FName(TEXT("wood_floor")));
+			PinInv->RequestAssignHotbar(0, 6);
+			const bool bAssignSlotClearsPin = PinInv->GetHotbarBlockId(0).IsNone() && PinInv->GetHotbarSlot(0) == 6;
+			PinInv->RequestAssignHotbar(0, INDEX_NONE);
+			Check(bClearItem && bClearBlock && bClearEmpty && bAssignNoneClearsPin && bAssignSlotClearsPin,
+				TEXT("Stage 5 hotbar: RequestClearHotbar clears item bindings and pinned blocks (the item stays in its slot; empty/invalid cells are ignored) and AssignHotbar clears a pinned block in that cell"));
+
+			// SwapHotbar swaps either binding kind; pinning a block that is already pinned in another cell moves the pin.
+			PinInv->RequestAssignBlockHotbar(1, FName(TEXT("wood_wall")));
+			PinInv->RequestAssignBlockHotbar(2, FName(TEXT("stone_floor"))); // dedupe: the stone_floor pin in cell 5 is removed
+			const bool bPinDedupe = PinInv->GetHotbarBlockId(5).IsNone() && PinInv->GetHotbarBlockId(2) == FName(TEXT("stone_floor"));
+			PinInv->RequestAssignHotbar(3, 6);
+			PinInv->RequestSwapHotbar(1, 3);
+			const bool bSwapA = PinInv->GetHotbarBlockId(3) == FName(TEXT("wood_wall")) && PinInv->GetHotbarSlot(3) == INDEX_NONE
+				&& PinInv->GetHotbarSlot(1) == 6 && PinInv->GetHotbarBlockId(1).IsNone();
+			PinInv->RequestSwapHotbar(3, 2);
+			const bool bSwapB = PinInv->GetHotbarBlockId(2) == FName(TEXT("wood_wall")) && PinInv->GetHotbarBlockId(3) == FName(TEXT("stone_floor"));
+			Check(bPinDedupe && bSwapA && bSwapB, TEXT("Stage 5 hotbar: SwapHotbar swaps pinned blocks and item bindings between cells; a block pinned in another cell moves instead of duplicating"));
+
+			// Final PinInv state: Hotbar[1] = slot 6 (plank), pinned blocks: cell 2 wood_wall, cell 3 stone_floor, all other cells empty.
+			const FString PinJson = PinInv->ExportStateJson();
+			UExoInventoryComponent* RestoredInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			RestoredInv->AddToRoot();
+			const bool bRestoreOk = RestoredInv->ImportStateJson(PinJson);
+			const bool bPinJsonHasBlocks = PinJson.Contains(TEXT("\"hotbarBlocks\""));
+			const FString PinReExport = RestoredInv->ExportStateJson();
+			const bool bReExportEqual = PinReExport == PinJson;
+			const bool bCellsOk = RestoredInv->HotbarBlockIds.Num() == UExoInventoryComponent::NumHotbar
+				&& RestoredInv->GetHotbarSlot(1) == 6 && RestoredInv->GetHotbarBlockId(2) == FName(TEXT("wood_wall"))
+				&& RestoredInv->GetHotbarBlockId(3) == FName(TEXT("stone_floor"))
+				&& RestoredInv->GetHotbarBlockId(0).IsNone() && RestoredInv->GetHotbarBlockId(5).IsNone() && RestoredInv->GetHotbarBlockId(6).IsNone()
+				&& RestoredInv->GetSlot(6).ItemId == FName(TEXT("plank")) && RestoredInv->GetSlot(6).Count == 5;
+			const bool bRestoreMatch = bRestoreOk && bPinJsonHasBlocks && bReExportEqual && bCellsOk;
+			// Old saves without hotbarBlocks -> all cells None; hotbar items preserved.
+			UExoInventoryComponent* OldInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			OldInv->AddToRoot();
+			const bool bOldSaveOk = OldInv->ImportStateJson(TEXT("{\"version\":1,\"slots\":[{\"id\":\"tool_axe\",\"count\":1},{\"id\":\"berries\",\"count\":6}],\"hotbar\":[0,-1,-1,-1,-1,-1,-1,-1],\"selected\":0}"));
+			bool bOldNone = bOldSaveOk && OldInv->GetHotbarSlot(0) == 0 && OldInv->HotbarBlockIds.Num() == UExoInventoryComponent::NumHotbar;
+			for (int32 I = 0; I < UExoInventoryComponent::NumHotbar; ++I)
+			{
+				bOldNone &= OldInv->GetHotbarBlockId(I).IsNone();
+			}
+			// Corrupt/partial hotbarBlocks: item binding wins, unknown block skipped, duplicate pin dropped.
+			UExoInventoryComponent* MixedInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			MixedInv->AddToRoot();
+			const bool bMixedOk = MixedInv->ImportStateJson(TEXT("{\"version\":1,\"slots\":[{\"id\":\"plank\",\"count\":5}],\"hotbar\":[0,-1,-1,-1,-1,-1,-1,-1],\"hotbarBlocks\":[\"wood_wall\",\"wood_wall\",\"missing_block_id\",\"stone_floor\",\"\",\"\",\"\",\"\"],\"selected\":0}"));
+			const bool bMixedHotbar = bMixedOk && MixedInv->GetHotbarSlot(0) == 0 && MixedInv->GetHotbarBlockId(0).IsNone()
+				&& MixedInv->GetHotbarBlockId(1) == FName(TEXT("wood_wall")) && MixedInv->GetHotbarBlockId(2).IsNone()
+				&& MixedInv->GetHotbarBlockId(3) == FName(TEXT("stone_floor"));
+			if (!(bRestoreMatch && bOldNone && bMixedHotbar))
+			{
+				UE_LOG(LogExoWorld, Warning, TEXT("Stage 5 hotbar persist debug: restoreOk=%d hasBlocks=%d reExportEqual=%d cellsOk=%d oldOk=%d oldNone=%d mixedOk=%d mixed=%d"),
+					bRestoreOk ? 1 : 0, bPinJsonHasBlocks ? 1 : 0, bReExportEqual ? 1 : 0, bCellsOk ? 1 : 0,
+					bOldSaveOk ? 1 : 0, bOldNone ? 1 : 0, bMixedOk ? 1 : 0, bMixedHotbar ? 1 : 0);
+				UE_LOG(LogExoWorld, Warning, TEXT("  PinJson: %s"), *PinJson.Replace(TEXT("\r"), TEXT("")).Replace(TEXT("\n"), TEXT(" ")).Replace(TEXT("\t"), TEXT("")));
+			}
+			Check(bRestoreMatch && bOldNone && bMixedHotbar,
+				TEXT("Stage 5 hotbar: persistence round-trips hotbarBlocks (item bindings + pinned blocks); old saves without hotbarBlocks load with no pins; unknown/duplicate/colliding block pins are dropped safely"));
+			OldInv->RemoveFromRoot();
+			MixedInv->RemoveFromRoot();
+
+			// Auto hotbar rule: only tools and edible items auto-bind, into free cells only (pinned cells are skipped).
+			UExoInventoryComponent* AutoInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+			AutoInv->AddToRoot();
+			AutoInv->RequestAssignBlockHotbar(0, FName(TEXT("wood_wall"))); // cell 0 is pinned -> skipped by auto-bind
+			AutoInv->GrantItem(FName(TEXT("tool_axe")), 1);
+			AutoInv->GrantItem(FName(TEXT("plank")), 24);
+			AutoInv->GrantItem(FName(TEXT("stone")), 48);
+			AutoInv->GrantItem(FName(TEXT("berries")), 6);
+			AutoInv->GrantItem(FName(TEXT("mushroom")), 3);
+			AutoInv->GrantItem(FName(TEXT("iron_ore")), 8);
+			AutoInv->GrantItem(FName(TEXT("tool_pickaxe")), 1);
+			AutoInv->GrantItem(FName(TEXT("tool_mallet")), 1);
+			AutoInv->GrantItem(FName(TEXT("frame")), 8);
+			AutoInv->GrantItem(FName(TEXT("berries")), 6); // merges into the existing stack; no new cell
+			auto SlotItemAt = [AutoInv](int32 Cell) -> FName
+			{
+				const int32 SlotIdx = AutoInv->GetHotbarSlot(Cell);
+				return AutoInv->GetSlots().IsValidIndex(SlotIdx) ? AutoInv->GetSlots()[SlotIdx].ItemId : NAME_None;
+			};
+			bool bAutoCells = AutoInv->GetHotbarBlockId(0) == FName(TEXT("wood_wall")) && AutoInv->GetHotbarSlot(0) == INDEX_NONE;
+			bAutoCells &= SlotItemAt(1) == FName(TEXT("tool_axe"));
+			bAutoCells &= SlotItemAt(2) == FName(TEXT("berries"));
+			bAutoCells &= SlotItemAt(3) == FName(TEXT("mushroom"));
+			bAutoCells &= SlotItemAt(4) == FName(TEXT("tool_pickaxe"));
+			bAutoCells &= SlotItemAt(5) == FName(TEXT("tool_mallet"));
+			bAutoCells &= AutoInv->GetHotbarSlot(6) == INDEX_NONE && AutoInv->GetHotbarBlockId(6).IsNone();
+			bAutoCells &= AutoInv->GetHotbarSlot(7) == INDEX_NONE && AutoInv->GetHotbarBlockId(7).IsNone();
+			bAutoCells &= ExoItems::IsEdible(FName(TEXT("berries"))) && ExoItems::IsEdible(FName(TEXT("mushroom"))) && !ExoItems::IsEdible(FName(TEXT("plank")));
+			int32 NonAutoBound = 0;
+			for (int32 Cell = 0; Cell < UExoInventoryComponent::NumHotbar; ++Cell)
+			{
+				const FName Item = SlotItemAt(Cell);
+				NonAutoBound += (Item == FName(TEXT("plank")) || Item == FName(TEXT("stone")) || Item == FName(TEXT("iron_ore")) || Item == FName(TEXT("frame"))) ? 1 : 0;
+			}
+			bAutoCells &= NonAutoBound == 0;
+			Check(bAutoCells, TEXT("Stage 5 hotbar: auto hotbar binds only tools and edible items (tool_axe, berries, mushroom, tool_pickaxe, tool_mallet) into free cells, skips pinned cells and never auto-binds resources/ores/frames"));
+			PinInv->RemoveFromRoot();
+			RestoredInv->RemoveFromRoot();
+			AutoInv->RemoveFromRoot();
+		}
 	}
 
 	UE_LOG(LogExoWorld, Display, TEXT("=== Self-test finished: %d checks, %d failures ==="), GChecks, GFailures);

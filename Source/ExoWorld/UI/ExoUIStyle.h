@@ -38,6 +38,16 @@ namespace ExoUI
 	/** Scale factor for a widget of LocalSize: min(W/1920, H/1080), clamped to 0.5..4.0. */
 	float Scale(const FVector2D& LocalSize);
 
+	// ------------------------------------------------------------------ shared HUD hotbar layout
+	/** Number of hotbar cells (mirrors UExoInventoryComponent::NumHotbar). */
+	constexpr int32 HotbarNumSlots = 8;
+	/**
+	 * HUD hotbar cell rectangles for a full-viewport widget of LocalSize: 8 cells, 56·S square, 6·S gap,
+	 * bottom-centre with a 22·S bottom margin. Shared by SExoHud (paint + RMB) and SExoInventory (drag & drop onto the
+	 * hotbar while the inventory / control panel modal is open).
+	 */
+	void HotbarSlotRects(const FVector2D& LocalSize, FBox2D OutRects[HotbarNumSlots]);
+
 	// ------------------------------------------------------------------ primitives (LocalPos in widget-local pixels, already multiplied by scale)
 	/** Filled / bordered rounded rectangle. Radius in pixels. */
 	void DrawRounded(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Pos, const FVector2D& Size,
@@ -76,7 +86,12 @@ namespace ExoUI
 	 *  Items: "stone", "soil", "sand", "fiber", "log", "plank", "stick", "ingot", "ingot_copper", "nail", "frame",
 	 *         "block_wood", "block_stone", "ore", "ore_iron", "ore_copper", "ore_gold", "ore_silver", "ore_uranium",
 	 *         "ore_cobalt", "ore_philonite", "gem", "tool_pickaxe", "tool_axe", "tool_hammer", "tool_mallet", "misc"
+	 *  Stage 5 blocks (vector glyphs): "wall_wood"/"wall_stone", "floor_*", "ceiling_*", "corner_*", "stairs_*",
+	 *         "slope_*", "frame", "pipe", "container", "battery_large", "battery_small", "solar", "refiner", "assembler"
 	 * Unknown ids fall back to a neutral rounded square with a dot.
+	 * Stage 5 item icons rendered from the procedural atlas by DrawItemIcon: "ingot_gold", "ingot_silver",
+	 *         "ingot_uranium", "ingot_cobalt", "ingot_philonite", "steel_plate", "gear", "wire", "circuit", "motor",
+	 *         plus the edible food items "berries" and "mushroom".
 	 */
 	void DrawIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Color, float Thickness = 1.6f);
 	/** Coloured "item" icon (procedural cached texture or layered primitives). Tint recolours the base colour. */

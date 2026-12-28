@@ -1,0 +1,2558 @@
+{
+ "textures": [
+  {
+   "path": "/Game/Construction/Textures/T_WoodPlanks_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodPlanks_D.png",
+   "kind": "D",
+   "sha1": "0ed395b799d06168054587e23f35efca5ee9992f",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_WoodPlanks_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodPlanks_N.png",
+   "kind": "N",
+   "sha1": "1d9ca9ff367936a8936a9e62bd5c45064478e57f",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_WoodPlanks_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodPlanks_ORM.png",
+   "kind": "ORM",
+   "sha1": "4ad85f530544ad02ed08a47520a59be77e8961a2",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_WoodFrame_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodFrame_D.png",
+   "kind": "D",
+   "sha1": "3225447bf676a07847e530743b4efbb64d562ab6",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_WoodFrame_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodFrame_N.png",
+   "kind": "N",
+   "sha1": "b64516b62dd7245961b9d3521c69be74cac0e261",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_WoodFrame_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_WoodFrame_ORM.png",
+   "kind": "ORM",
+   "sha1": "34c86a47a5222042f7b5c4dd61b53d8a3e935690",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_StoneBrick_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_StoneBrick_D.png",
+   "kind": "D",
+   "sha1": "df7bc6328aafb4e853ecbb48d53b375455f1085d",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_StoneBrick_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_StoneBrick_N.png",
+   "kind": "N",
+   "sha1": "c6418f792d3e47a4c43cb47b8e80ea2340f2a9bc",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_StoneBrick_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_StoneBrick_ORM.png",
+   "kind": "ORM",
+   "sha1": "c0450edc83309d373b95df984be0317ec720df6a",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_MetalPanel_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_MetalPanel_D.png",
+   "kind": "D",
+   "sha1": "91656ef57718d8d328f448d5620d2cc28fdfeed6",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_MetalPanel_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_MetalPanel_N.png",
+   "kind": "N",
+   "sha1": "3b89bf6595b3057209f3deaa1efb53a641b55891",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_MetalPanel_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_MetalPanel_ORM.png",
+   "kind": "ORM",
+   "sha1": "6da50b5557212bf00e3f716f543fe73da8abf812",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_DeviceMetal_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_DeviceMetal_D.png",
+   "kind": "D",
+   "sha1": "4f2727c36695d91e6090b3e4bc5bba8497d56e74",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_DeviceMetal_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_DeviceMetal_N.png",
+   "kind": "N",
+   "sha1": "97025f1cab09786d57fda5bcea7df63857d6d77c",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_DeviceMetal_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_DeviceMetal_ORM.png",
+   "kind": "ORM",
+   "sha1": "494bd85c79832b7080bbda305dd78e64f2c9167f",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_SolarCells_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_SolarCells_D.png",
+   "kind": "D",
+   "sha1": "55edab118b4bee4bc7f273680b90d6da8631dd5f",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_SolarCells_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_SolarCells_N.png",
+   "kind": "N",
+   "sha1": "ab4798bec4750ca49080ca41b537915083838820",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_SolarCells_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_SolarCells_ORM.png",
+   "kind": "ORM",
+   "sha1": "d12753e0e45447b8909c748ba9135c3f18aa9860",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Rubber_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_Rubber_D.png",
+   "kind": "D",
+   "sha1": "413daa8c14631ffefbceefa8b8aa573f05f0375e",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Rubber_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_Rubber_N.png",
+   "kind": "N",
+   "sha1": "38b31111438996a932a6acb6a720089845ce2fe7",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Rubber_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Construction\\Textures\\T_Rubber_ORM.png",
+   "kind": "ORM",
+   "sha1": "62d771c33cf8ed8b473adaf2afee191e5ba60fd5",
+   "reused": true
+  }
+ ],
+ "materials": {
+  "/Game/Construction/Materials/M_Con_Wood": {
+   "kind": "pbr_master",
+   "default_set": "WoodPlanks",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_Stone": {
+   "kind": "pbr_master",
+   "default_set": "StoneBrick",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_Metal": {
+   "kind": "pbr_master",
+   "default_set": "MetalPanel",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_Solar": {
+   "kind": "pbr_master",
+   "default_set": "SolarCells",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_Device": {
+   "kind": "pbr_master",
+   "default_set": "DeviceMetal",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_Rubber": {
+   "kind": "pbr_master",
+   "default_set": "Rubber",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 213,
+    "samplers": 4
+   }
+  },
+  "/Game/Construction/Materials/M_Con_GreyClay": {
+   "kind": "grey_clay",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "base": [
+    0.36,
+    0.37,
+    0.38
+   ],
+   "roughness": 0.85,
+   "metallic": 0.0,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 147,
+    "pixel_instructions": 189,
+    "samplers": 1
+   }
+  },
+  "/Game/Construction/Materials/M_Con_FrameGhost": {
+   "kind": "frame_ghost",
+   "blend": "TRANSLUCENT",
+   "two_sided": true,
+   "base": [
+    1.0,
+    0.43,
+    0.06
+   ],
+   "opacity": 0.38,
+   "emissive": 0.0,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 337,
+    "pixel_instructions": 350,
+    "samplers": 2
+   }
+  }
+ },
+ "instances": {
+  "/Game/Construction/Materials/MI_Con_WoodPlanks": {
+   "parent": "M_Con_Wood",
+   "tex_set": "WoodPlanks",
+   "tint": [
+    1.0,
+    0.955,
+    0.885
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_WoodFrame": {
+   "parent": "M_Con_Wood",
+   "tex_set": "WoodFrame",
+   "tint": [
+    1.0,
+    0.93,
+    0.84
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_StoneBrick": {
+   "parent": "M_Con_Stone",
+   "tex_set": "StoneBrick",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_DeviceMetal": {
+   "parent": "M_Con_Device",
+   "tex_set": "DeviceMetal",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_SolarCells": {
+   "parent": "M_Con_Solar",
+   "tex_set": "SolarCells",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_Rubber": {
+   "parent": "M_Con_Rubber",
+   "tex_set": "Rubber",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_MetalPanel": {
+   "parent": "M_Con_Metal",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.7,
+    0.77,
+    0.86
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_MetalOrange": {
+   "parent": "M_Con_Metal",
+   "tex_set": "MetalPanel",
+   "tint": [
+    1.0,
+    0.4,
+    0.075
+   ],
+   "roughness_scale": 0.95,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_MetalDark": {
+   "parent": "M_Con_Metal",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.165,
+    0.185,
+    0.215
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_MetalLight": {
+   "parent": "M_Con_Metal",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.86,
+    0.88,
+    0.92
+   ],
+   "roughness_scale": 0.72,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_Copper": {
+   "parent": "M_Con_Metal",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.93,
+    0.46,
+    0.21
+   ],
+   "roughness_scale": 0.68,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_LED_Green": {
+   "parent": "M_Con_Device",
+   "tex_set": "DeviceMetal",
+   "tint": [
+    0.04,
+    0.2,
+    0.09
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    0.3,
+    7.0,
+    1.3
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_LED_Orange": {
+   "parent": "M_Con_Device",
+   "tex_set": "DeviceMetal",
+   "tint": [
+    0.22,
+    0.08,
+    0.015
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    7.0,
+    2.5,
+    0.3
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_LED_Cyan": {
+   "parent": "M_Con_Device",
+   "tex_set": "DeviceMetal",
+   "tint": [
+    0.03,
+    0.14,
+    0.22
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    0.35,
+    3.6,
+    7.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_LED_Red": {
+   "parent": "M_Con_Device",
+   "tex_set": "DeviceMetal",
+   "tint": [
+    0.22,
+    0.03,
+    0.02
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    7.0,
+    0.45,
+    0.25
+   ]
+  }
+ },
+ "meshes": {
+  "SM_Con_wood_block": {
+   "asset": "SM_Con_wood_block",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_block.SM_Con_wood_block",
+   "family": "wood_block",
+   "desc": "Plank cube: 5 horizontal board layers, corner posts, rails, cross beams, iron straps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2752,
+   "tris_by_slot": {
+    "WoodPlanks": 440,
+    "WoodFrame": 440,
+    "MetalDark": 1872
+   },
+   "bounds_cm": {
+    "min": [
+     0.15,
+     0.15,
+     0.0
+    ],
+    "max": [
+     99.85,
+     99.85,
+     100.0
+    ],
+    "size": [
+     99.7,
+     99.7,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     99.7,
+     99.7,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "f5a0cec1d0374ae2b9ff1cf0383a9c3dba133d32",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1002,
+   "vertices_ue": 2142,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2752,
+   "reused_import": true
+  },
+  "SM_Con_stone_block": {
+   "asset": "SM_Con_stone_block",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_block.SM_Con_stone_block",
+   "family": "stone_block",
+   "desc": "Masonry cube: irregular brick shell on all 6 faces, recessed mortar, iron tie plates, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 4012,
+   "tris_by_slot": {
+    "StoneBrick": 3004,
+    "MetalDark": 1008
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.5
+    ],
+    "max": [
+     100.0,
+     100.0,
+     99.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     98.5
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     98.5
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     49.75
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "39f85b97d12505cb3602d1c350469ebb45b42a10",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 3194,
+   "vertices_ue": 6932,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 4012,
+   "reused_import": true
+  },
+  "SM_Con_wood_wall": {
+   "asset": "SM_Con_wood_wall",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_wall.SM_Con_wood_wall",
+   "family": "wood_wall",
+   "desc": "Timber wall 18 cm thick (Y 41..59): 7 vertical planks, posts, rails, diagonal braces, iron corner plates, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1852,
+   "tris_by_slot": {
+    "WoodFrame": 352,
+    "WoodPlanks": 308,
+    "MetalDark": 1192
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     18.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     18.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "6b8a2aa67a9bab55dc2bafbc70bc5ecd7ffa1050",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1852,
+   "vertices_ue": 3489,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_wall": {
+   "asset": "SM_Con_stone_wall",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_wall.SM_Con_stone_wall",
+   "family": "stone_wall",
+   "desc": "Masonry wall 18 cm thick (Y 41..59): brick skins on both faces, end bricks, cap stones, iron clamps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2540,
+   "tris_by_slot": {
+    "StoneBrick": 2124,
+    "MetalDark": 416
+   },
+   "bounds_cm": {
+    "min": [
+     0.4,
+     41.0,
+     0.4
+    ],
+    "max": [
+     99.6,
+     59.0,
+     99.6
+    ],
+    "size": [
+     99.2,
+     18.0,
+     99.2
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     99.2,
+     18.0,
+     99.2
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "b1455351afd9cbfb8b2dff5eb915fcc6d14971ad",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 2201,
+   "vertices_ue": 4803,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2540,
+   "reused_import": true
+  },
+  "SM_Con_wood_floor": {
+   "asset": "SM_Con_wood_floor",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_floor.SM_Con_wood_floor",
+   "family": "wood_floor",
+   "desc": "Timber floor slab (Z 0..16): rim joists, 6 split plank lanes, 3 joists, iron straps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1532,
+   "tris_by_slot": {
+    "WoodFrame": 308,
+    "WoodPlanks": 528,
+    "MetalDark": 696
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     8.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "5c836d1cfd39c3f607f0c165531d25f62346a6a5",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1532,
+   "vertices_ue": 3001,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_floor": {
+   "asset": "SM_Con_stone_floor",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_floor.SM_Con_stone_floor",
+   "family": "stone_floor",
+   "desc": "Stone floor slab (Z 0..16): base, 4x4 paving stones, curb stones, iron straps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1516,
+   "tris_by_slot": {
+    "StoneBrick": 892,
+    "MetalDark": 624
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     8.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "e764df03619c0bb4c172c4a89f7266c5aaf83248",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1516,
+   "vertices_ue": 2998,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_wood_ceiling": {
+   "asset": "SM_Con_wood_ceiling",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_ceiling.SM_Con_wood_ceiling",
+   "family": "wood_ceiling",
+   "desc": "Timber ceiling slab (Z 84..100): mirrored floor with hanging joists",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1532,
+   "tris_by_slot": {
+    "WoodFrame": 308,
+    "WoodPlanks": 528,
+    "MetalDark": 696
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     92.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "5aca736fb184012f4c8a932462b18fafc2727f01",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1532,
+   "vertices_ue": 3001,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_ceiling": {
+   "asset": "SM_Con_stone_ceiling",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_ceiling.SM_Con_stone_ceiling",
+   "family": "stone_ceiling",
+   "desc": "Stone ceiling slab (Z 84..100): mirrored floor with hanging paving stones",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1516,
+   "tris_by_slot": {
+    "StoneBrick": 892,
+    "MetalDark": 624
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     92.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "c331193106a1cee9e32e4fc34d058a385bd55c57",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1516,
+   "vertices_ue": 2998,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_wood_corner": {
+   "asset": "SM_Con_wood_corner",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_corner.SM_Con_wood_corner",
+   "family": "wood_corner",
+   "desc": "Corner post 25x25x100: chamfered timber post, 4 corner battens, base/top caps, 3 iron bands, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1556,
+   "tris_by_slot": {
+    "WoodFrame": 220,
+    "MetalDark": 1336
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     100.0
+    ],
+    "size": [
+     25.0,
+     25.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     25.0,
+     25.0,
+     100.0
+    ],
+    "box_center_cm": [
+     12.5,
+     12.5,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "ba922cf0246c29911ab8a476e1c727393c74fbae",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1556,
+   "vertices_ue": 3047,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_corner": {
+   "asset": "SM_Con_stone_corner",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_corner.SM_Con_stone_corner",
+   "family": "stone_corner",
+   "desc": "Stone corner pillar 25x25x100: plinth, 4 stacked drums, capital, 3 iron bands, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1512,
+   "tris_by_slot": {
+    "StoneBrick": 264,
+    "MetalDark": 1248
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     100.0
+    ],
+    "size": [
+     25.0,
+     25.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     25.0,
+     25.0,
+     100.0
+    ],
+    "box_center_cm": [
+     12.5,
+     12.5,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "c9d94e2ed6e0cb669a55f42437fb43a55d6f1b53",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1512,
+   "vertices_ue": 3005,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_wood_stairs": {
+   "asset": "SM_Con_wood_stairs",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_stairs.SM_Con_wood_stairs",
+   "family": "wood_stairs",
+   "desc": "Timber stairs: 4 steps (25 cm rise/run along +X), plank treads, risers, stepped stringers, anti-slip strips",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1584,
+   "tris_by_slot": {
+    "WoodFrame": 528,
+    "WoodPlanks": 528,
+    "MetalDark": 528
+   },
+   "bounds_cm": {
+    "min": [
+     0.3,
+     0.5,
+     0.3
+    ],
+    "max": [
+     100.0,
+     99.5,
+     99.9
+    ],
+    "size": [
+     99.7,
+     99.0,
+     99.6
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "complex",
+    "complexity": "CTF_UseComplexAsSimple",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE: 3>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "5e189e644c7b41adc2cf6b96d67f9d3b361dceed",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1584,
+   "vertices_ue": 3006,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_stairs": {
+   "asset": "SM_Con_stone_stairs",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_stairs.SM_Con_stone_stairs",
+   "family": "stone_stairs",
+   "desc": "Stone stairs: 4 steps (25 cm rise/run along +X), stone slabs, risers, stepped stone stringers",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1760,
+   "tris_by_slot": {
+    "StoneBrick": 1232,
+    "MetalDark": 528
+   },
+   "bounds_cm": {
+    "min": [
+     0.3,
+     0.5,
+     0.3
+    ],
+    "max": [
+     100.0,
+     99.5,
+     99.9
+    ],
+    "size": [
+     99.7,
+     99.0,
+     99.6
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "complex",
+    "complexity": "CTF_UseComplexAsSimple",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE: 3>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "783a4fec576adb796e945e66542300c0c32f7e08",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1760,
+   "vertices_ue": 3389,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_wood_slope": {
+   "asset": "SM_Con_wood_slope",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_slope.SM_Con_wood_slope",
+   "family": "wood_slope",
+   "desc": "Timber ramp wedge rising +X (z 2 -> 98): plank deck, triangular skirts, side curbs, anti-slip cleats, clamps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2412,
+   "tris_by_slot": {
+    "WoodPlanks": 440,
+    "WoodFrame": 692,
+    "MetalDark": 1280
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     97.4
+    ],
+    "size": [
+     100.0,
+     100.0,
+     97.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodPlanks",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "complex",
+    "complexity": "CTF_UseComplexAsSimple",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE: 3>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "e33f1a73472f6f7bbff61df5ba5df7117c7587b3",
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 862,
+   "vertices_ue": 1786,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2412,
+   "reused_import": true
+  },
+  "SM_Con_stone_slope": {
+   "asset": "SM_Con_stone_slope",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_slope.SM_Con_stone_slope",
+   "family": "stone_slope",
+   "desc": "Stone ramp wedge rising +X (z 2 -> 98): stone slab deck, skirts, cast curbs, cleats, clamps, bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2324,
+   "tris_by_slot": {
+    "StoneBrick": 648,
+    "MetalDark": 1676
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     97.4
+    ],
+    "size": [
+     100.0,
+     100.0,
+     97.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "complex",
+    "complexity": "CTF_UseComplexAsSimple",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE: 3>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "4dedfa46698749dfe69c8a66dc0978cdac57ad6b",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 894,
+   "vertices_ue": 1910,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2324,
+   "reused_import": true
+  },
+  "SM_Con_wood_frame": {
+   "asset": "SM_Con_wood_frame",
+   "path": "/Game/Construction/Meshes/SM_Con_wood_frame.SM_Con_wood_frame",
+   "family": "wood_frame",
+   "desc": "Timber scaffold frame: 12 beams 8.4 cm, 8 iron corner castings, 24 bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 1888,
+   "tris_by_slot": {
+    "WoodFrame": 528,
+    "MetalDark": 1360
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "71206623c985d4176b5f6418d2272c4f86a71f0e",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1888,
+   "vertices_ue": 3687,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_stone_frame": {
+   "asset": "SM_Con_stone_frame",
+   "path": "/Game/Construction/Meshes/SM_Con_stone_frame.SM_Con_stone_frame",
+   "family": "stone_frame",
+   "desc": "Stone-iron scaffold frame: 12 split stone beams, 8 iron corner castings, 24 bolts",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2064,
+   "tris_by_slot": {
+    "StoneBrick": 704,
+    "MetalDark": 1360
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "mi": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "90d035d14b328773e005083f23dd6b6a0393be0d",
+   "lods": 1,
+   "sections": 2,
+   "triangles_ue": 1064,
+   "vertices_ue": 2330,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2064,
+   "reused_import": true
+  },
+  "SM_Con_pipe": {
+   "asset": "SM_Con_pipe",
+   "path": "/Game/Construction/Meshes/SM_Con_pipe.SM_Con_pipe",
+   "family": "pipe",
+   "desc": "Conveyor tube: hollow 22 cm tube, orange end flanges with bolt rings, collars, saddle mount, LED strip, conduit",
+   "scale_mode": "cell",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2328,
+   "tris_by_slot": {
+    "MetalPanel": 192,
+    "MetalOrange": 384,
+    "MetalDark": 1700,
+    "LED_Green": 12,
+    "Rubber": 40
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     32.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     68.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     36.0,
+     67.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     36.0,
+     67.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     33.5
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "00655e5dc84b3dbdb35e09bc1fb548a6520a4436",
+   "lods": 1,
+   "sections": 5,
+   "triangles_ue": 838,
+   "vertices_ue": 1155,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2328,
+   "reused_import": true
+  },
+  "SM_Con_container": {
+   "asset": "SM_Con_container",
+   "path": "/Game/Construction/Meshes/SM_Con_container.SM_Con_container",
+   "family": "container",
+   "desc": "Ribbed metal cargo crate: frame rails, orange corner castings, corrugated ribs, double doors with lock bars/hinges, LED",
+   "scale_mode": "physical",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 3528,
+   "tris_by_slot": {
+    "MetalPanel": 1100,
+    "MetalDark": 2064,
+    "MetalOrange": 352,
+    "LED_Green": 12
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "4e33acce9011c9d9902503f081b6c2184e54de5e",
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 1635,
+   "vertices_ue": 3420,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3528,
+   "reused_import": true
+  },
+  "SM_Con_battery_large": {
+   "asset": "SM_Con_battery_large",
+   "path": "/Game/Construction/Meshes/SM_Con_battery_large.SM_Con_battery_large",
+   "family": "battery_large",
+   "desc": "Industrial battery: plinth, ribbed dark casing, orange armor panels, vent grille, top lid, 2 terminals + copper bus, LED charge bars",
+   "scale_mode": "physical",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "source_tris": 2936,
+   "tris_by_slot": {
+    "MetalDark": 2376,
+    "MetalOrange": 176,
+    "Rubber": 156,
+    "Copper": 180,
+    "LED_Green": 48
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     99.6
+    ],
+    "size": [
+     100.0,
+     100.0,
+     99.6
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     99.6
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     49.8
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "9690255142edbf0f036c4148f1d455cac2d97ead",
+   "lods": 1,
+   "sections": 5,
+   "triangles_ue": 1315,
+   "vertices_ue": 2574,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2936,
+   "reused_import": true
+  },
+  "SM_Con_battery_small": {
+   "asset": "SM_Con_battery_small",
+   "path": "/Game/Construction/Meshes/SM_Con_battery_small.SM_Con_battery_small",
+   "family": "battery_small",
+   "desc": "Small battery pack 25x25x50: rubber feet, orange casing with ribs, steel bands, top cap, 2 terminals, LED strip, rating plate",
+   "scale_mode": "physical",
+   "size_cm": [
+    25,
+    25,
+    50
+   ],
+   "source_tris": 2346,
+   "tris_by_slot": {
+    "Rubber": 260,
+    "MetalDark": 1752,
+    "MetalOrange": 44,
+    "Copper": 234,
+    "LED_Green": 12,
+    "DeviceMetal": 44
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     49.9
+    ],
+    "size": [
+     25.0,
+     25.0,
+     49.9
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     25.0,
+     25.0,
+     49.9
+    ],
+    "box_center_cm": [
+     12.5,
+     12.5,
+     24.95
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "46d1d8878194350caaf194ed2f71859c8035edd6",
+   "lods": 1,
+   "sections": 6,
+   "triangles_ue": 1724,
+   "vertices_ue": 3165,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2346,
+   "reused_import": true
+  },
+  "SM_Con_solar_panel": {
+   "asset": "SM_Con_solar_panel",
+   "path": "/Game/Construction/Meshes/SM_Con_solar_panel.SM_Con_solar_panel",
+   "family": "solar_panel",
+   "desc": "Solar panel 200x100x25: aluminum frame, 8x4 polycrystalline cell grid, cross rails, 4 feet, junction box, conduit, corner caps",
+   "scale_mode": "physical",
+   "size_cm": [
+    200,
+    100,
+    25
+   ],
+   "source_tris": 3128,
+   "tris_by_slot": {
+    "DeviceMetal": 88,
+    "SolarCells": 1408,
+    "MetalLight": 176,
+    "MetalDark": 1416,
+    "Rubber": 40
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     100.0,
+     25.0
+    ],
+    "size": [
+     200.0,
+     100.0,
+     25.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "SolarCells",
+     "mi": "/Game/Construction/Materials/MI_Con_SolarCells"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     200.0,
+     100.0,
+     25.0
+    ],
+    "box_center_cm": [
+     100.0,
+     50.0,
+     12.5
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "d7d1d7c95c800f142c86dc118cbdcb3e900e3671",
+   "lods": 1,
+   "sections": 5,
+   "triangles_ue": 1131,
+   "vertices_ue": 2285,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3128,
+   "reused_import": true
+  },
+  "SM_Con_refiner": {
+   "asset": "SM_Con_refiner",
+   "path": "/Game/Construction/Meshes/SM_Con_refiner.SM_Con_refiner",
+   "family": "refiner",
+   "desc": "Refiner 200x100x100: skid body, ribbed sides, orange panels, top hopper, tank + exhaust stack, copper pipes, control panel, ports +-X, LED strips",
+   "scale_mode": "physical",
+   "size_cm": [
+    200,
+    100,
+    100
+   ],
+   "source_tris": 5438,
+   "tris_by_slot": {
+    "MetalDark": 3316,
+    "MetalPanel": 44,
+    "MetalOrange": 272,
+    "Copper": 986,
+    "LED_Green": 24,
+    "LED_Orange": 24,
+    "LED_Cyan": 36,
+    "LED_Red": 12,
+    "DeviceMetal": 104,
+    "Rubber": 44,
+    "MetalLight": 576
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.6,
+     100.0
+    ],
+    "size": [
+     200.0,
+     99.6,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    },
+    {
+     "slot": "LED_Orange",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Orange"
+    },
+    {
+     "slot": "LED_Cyan",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Cyan"
+    },
+    {
+     "slot": "LED_Red",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Red"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 11,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     200.0,
+     99.6,
+     100.0
+    ],
+    "box_center_cm": [
+     100.0,
+     49.8,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "b7ca5fe28b5328a1cb1b44903a249f0dada69834",
+   "lods": 1,
+   "sections": 11,
+   "triangles_ue": 1949,
+   "vertices_ue": 3283,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 5438,
+   "reused_import": true
+  },
+  "SM_Con_assembler": {
+   "asset": "SM_Con_assembler",
+   "path": "/Game/Construction/Meshes/SM_Con_assembler.SM_Con_assembler",
+   "family": "assembler",
+   "desc": "Assembler 200x100x100: body, rear cabinet with vents, robotic arm (pedestal, joints, gripper, pistons, cables), gantry portal, console, ports +-X",
+   "scale_mode": "physical",
+   "size_cm": [
+    200,
+    100,
+    100
+   ],
+   "source_tris": 5802,
+   "tris_by_slot": {
+    "MetalDark": 4346,
+    "MetalPanel": 44,
+    "MetalOrange": 528,
+    "LED_Green": 36,
+    "LED_Cyan": 24,
+    "LED_Orange": 24,
+    "LED_Red": 12,
+    "Copper": 108,
+    "DeviceMetal": 108,
+    "Rubber": 88,
+    "MetalLight": 484
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.6,
+     100.0
+    ],
+    "size": [
+     200.0,
+     99.6,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green"
+    },
+    {
+     "slot": "LED_Cyan",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Cyan"
+    },
+    {
+     "slot": "LED_Orange",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Orange"
+    },
+    {
+     "slot": "LED_Red",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Red"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 11,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     200.0,
+     99.6,
+     100.0
+    ],
+    "box_center_cm": [
+     100.0,
+     49.8,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "d53be4c46b321f263fcf7ad177a5619cb046451a",
+   "lods": 1,
+   "sections": 11,
+   "triangles_ue": 1794,
+   "vertices_ue": 3424,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 5802,
+   "reused_import": true
+  },
+  "SM_Tool_Mallet": {
+   "asset": "SM_Tool_Mallet",
+   "path": "/Game/Construction/Meshes/SM_Tool_Mallet.SM_Tool_Mallet",
+   "family": "tool_mallet",
+   "desc": "Wooden mallet ~45 cm: octagonal handle, rubber grip wraps, chamfered head, steel bands + striking caps (pivot at grip base)",
+   "scale_mode": "tool",
+   "size_cm": [
+    16,
+    24,
+    47
+   ],
+   "source_tris": 596,
+   "tris_by_slot": {
+    "WoodFrame": 68,
+    "MetalDark": 208,
+    "Rubber": 192,
+    "MetalLight": 128
+   },
+   "bounds_cm": {
+    "min": [
+     -5.7,
+     -9.0,
+     0.0
+    ],
+    "max": [
+     5.7,
+     9.5,
+     47.2
+    ],
+    "size": [
+     11.4,
+     18.5,
+     47.2
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "f26037b7b7aa2434e682e51b80223ac0c49391b1",
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 596,
+   "vertices_ue": 997,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Tool_Pickaxe": {
+   "asset": "SM_Tool_Pickaxe",
+   "path": "/Game/Construction/Meshes/SM_Tool_Pickaxe.SM_Tool_Pickaxe",
+   "family": "tool_pickaxe",
+   "desc": "Steel pickaxe ~70 cm: octagonal handle, grip wrap, iron collar, curved twin pick arms (pivot at grip base)",
+   "scale_mode": "tool",
+   "size_cm": [
+    6,
+    66,
+    68
+   ],
+   "source_tris": 880,
+   "tris_by_slot": {
+    "WoodFrame": 24,
+    "MetalDark": 264,
+    "Rubber": 336,
+    "MetalLight": 256
+   },
+   "bounds_cm": {
+    "min": [
+     -3.2,
+     -33.27,
+     0.0
+    ],
+    "max": [
+     3.2,
+     33.27,
+     68.4
+    ],
+    "size": [
+     6.4,
+     66.53,
+     68.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "mi": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "48e4edcaf892d9b37d16c5038cbdc9c92f017091",
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 880,
+   "vertices_ue": 1451,
+   "nanite_enabled": false,
+   "reused_import": true
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 6.1,
+ "summary": {
+  "textures": 21,
+  "masters": 8,
+  "instances": 15,
+  "meshes": 25,
+  "nanite_on": 13,
+  "errors": 0,
+  "warnings": 0
+ }
+}

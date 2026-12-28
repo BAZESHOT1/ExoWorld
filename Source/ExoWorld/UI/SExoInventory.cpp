@@ -11,10 +11,12 @@
 #include "UI/ExoLocalization.h"
 
 #include "Character/ExoPlayerController.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Core/ExoLog.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
-#include "Stage4/ExoBuildingRegistry.h"
 #include "Stage4/ExoBuildComponent.h"
+#include "Stage4/ExoProfileComponent.h"
 
 #include "Widgets/SLeafWidget.h"
 #include "Framework/Application/SlateApplication.h"
@@ -91,14 +93,24 @@ namespace
 		return L;
 	}
 
-	FString BlockCategoryLabelDisp(EExoBuildCategory Cat)
+	FString BlockCategoryLabelDisp(EExoBlockCategory Cat)
 	{
-		FString L = ExoBuilding::CategoryLabel(Cat);
+		FString L = ExoBlocks::CategoryLabel(Cat);
+		if (L.IsEmpty())
+		{
+			switch (Cat)
+			{
+			case EExoBlockCategory::Wood:       L = EXOLOC("Деревянные", "Wooden"); break;
+			case EExoBlockCategory::Stone:      L = EXOLOC("Каменные", "Stone"); break;
+			case EExoBlockCategory::Functional: L = EXOLOC("Функциональные", "Functional"); break;
+			default:                            L = EXOLOC("Прочее", "Other"); break;
+			}
+		}
 		if (ExoLoc::GetLanguage() == EExoLanguage::English)
 		{
-			if (L == TEXT("Деревянные")) { return TEXT("Wood"); }
+			if (L == TEXT("Деревянные")) { return TEXT("Wooden"); }
 			if (L == TEXT("Каменные")) { return TEXT("Stone"); }
-			if (L == TEXT("Каркасные")) { return TEXT("Frame"); }
+			if (L == TEXT("Функциональные")) { return TEXT("Functional"); }
 		}
 		return L;
 	}
@@ -143,6 +155,31 @@ namespace
 		const FString M = FormatMeters(SizeCm);
 		const FString Unit = EXOLOC("м", "m");
 		return FString::Printf(TEXT("%s × %s × %s %s"), *M, *M, *M, *Unit);
+	}
+
+	/** Physical footprint for a structure grid kind: cells × 1 m (Big) or cells × 0.25 m (Small). E.g. "2×1×1 м". */
+	FString FormatBlockDims(const FIntVector& Cells, int32 GridKind)
+	{
+		const float CellM = GridKind == 0 ? 1.0f : 0.25f;
+		const FString X = FormatMeters((float)Cells.X * CellM * 100.f);
+		const FString Y = FormatMeters((float)Cells.Y * CellM * 100.f);
+		const FString Z = FormatMeters((float)Cells.Z * CellM * 100.f);
+		return FString::Printf(TEXT("%s×%s×%s %s"), *X, *Y, *Z, *EXOLOC("м", "m"));
+	}
+
+	/** "4× Планка, 6× Железный слиток, ..." compact cost summary. */
+	FString CompactCostText(const TArray<FExoCraftIngredient>& Cost)
+	{
+		FString Out;
+		for (int32 i = 0; i < Cost.Num(); ++i)
+		{
+			if (i > 0)
+			{
+				Out += TEXT(", ");
+			}
+			Out += FString::Printf(TEXT("%d× %s"), FMath::Max(1, Cost[i].Count), *ExoItems::DisplayName(Cost[i].ItemId));
+		}
+		return Out;
 	}
 
 	// Vertically centred single-line text. X is the left edge / centre / right edge depending on AlignX.
@@ -250,6 +287,11 @@ namespace
 
 	const TArray<FExoItemStack> GEmptySlots;
 
+	// QA-only overrides used by the deferred inventory script (Exo.UI.QAInvScript: "bfilter <n>", "bselect <blockId>"):
+	// -1 / empty = off. Never touched by gameplay code.
+	int32 GQABuildFilterOverride = -1;
+	FString GQABuildSelectOverride;
+
 	int32 FindFreeHotbarCell(const UExoInventoryComponent* Inv)
 	{
 		if (!Inv)
@@ -299,9 +341,9 @@ namespace
 		float MaxScroll = 0.f;
 		bool bScrollbar = false;
 		FRect ScrollTrack, ScrollThumb;
-		// context menu
+		// context menu (up to 11 entries: optional "Eat" + Drop + Split + Assign 1..8)
 		FRect ContextMenu;
-		FRect ContextItems[10];
+		FRect ContextItems[12];
 		float ContextSeparatorY = 0.f;
 		int32 ContextCount = 0;
 		// footer
@@ -520,20 +562,52 @@ namespace
 			// ---- context menu ----------------------------------------------------------------------------------
 			PaintContextMenu(OutDrawElements, L0 + 20, AllottedGeometry, S);
 
-			// ---- drag ghost ------------------------------------------------------------------------------------
-			if (bDragging && DragSlot != INDEX_NONE && Tab == EExoInventoryTab::Inventory)
+			// ---- hotbar drop target highlight + drag ghosts ------------------------------------------------------
 			{
-				const FExoItemStack Stack = GetSlotSafe(Inv, DragSlot);
-				if (!Stack.IsEmpty())
+				const bool bItemDrag = bDragging && DragSlot != INDEX_NONE && Tab == EExoInventoryTab::Inventory;
+				const bool bBlockDrag = bBlockDragCandidate && bBlockDragging && !BlockDragId.IsNone();
+				const FVector2D GhostPos = bBlockDrag ? BlockDragPos : DragPos;
+				const int32 HotSlot = (bItemDrag || bBlockDrag) ? HotbarSlotAt(GhostPos) : INDEX_NONE;
+				if (HotSlot != INDEX_NONE)
 				{
-					if (const FExoItemDef* Def = ExoItems::Find(Stack.ItemId))
+					// Valid drop target on the HUD hotbar: orange highlight + hint label above the cell.
+					const FBox2D& HR = HotbarRects[HotSlot];
+					const FVector2D HPos(HR.Min.X, HR.Min.Y);
+					const FVector2D HSize(HR.Max.X - HR.Min.X, HR.Max.Y - HR.Min.Y);
+					ExoUI::DrawShadow(OutDrawElements, L0 + 21, AllottedGeometry, HPos, HSize, 9.f * S, 9.f * S, 0.40f);
+					ExoUI::DrawRounded(OutDrawElements, L0 + 22, AllottedGeometry, HPos - FVector2D(2.f * S, 2.f * S), HSize + FVector2D(4.f * S, 4.f * S), 10.f * S,
+						FLinearColor(1.f, 0.43f, 0.06f, 0.22f), ExoUI::ColAccent, 2.4f * S);
+					const FString Txt = bBlockDrag ? EXOLOC("Закрепить на панели", "Pin to hotbar") : EXOLOC("Назначить на панели", "Assign to hotbar");
+					const float BW = (float)ExoUI::MeasureText(Txt, 10.5f * S, true).X + 16.f * S;
+					const float BX = FMath::Clamp((float)HPos.X + (float)HSize.X * 0.5f - BW * 0.5f, 6.f * S, (float)LocalSize.X - BW - 6.f * S);
+					const float BY = (float)HPos.Y - 26.f * S;
+					ExoUI::DrawRounded(OutDrawElements, L0 + 23, AllottedGeometry, FVector2D(BX, BY), FVector2D(BW, 20.f * S), 6.f * S, FLinearColor(1.f, 0.43f, 0.06f, 0.92f));
+					DrawTextC(OutDrawElements, L0 + 24, AllottedGeometry, BX + BW * 0.5f, BY + 10.f * S, Txt, 10.5f * S, FLinearColor(0.07f, 0.07f, 0.08f, 1.f), true, 0.5f);
+				}
+				if (bItemDrag)
+				{
+					const FExoItemStack Stack = GetSlotSafe(Inv, DragSlot);
+					if (!Stack.IsEmpty())
 					{
-						ExoUI::DrawCircle(OutDrawElements, L0 + 26, AllottedGeometry, DragPos, 25.f * S, FLinearColor(0.f, 0.f, 0.f, 0.38f));
-						ExoUI::DrawItemIcon(OutDrawElements, L0 + 27, AllottedGeometry, DragPos, 44.f * S, Def->IconId, Def->Tint, 0.9f);
-						if (Stack.Count > 1)
+						if (const FExoItemDef* Def = ExoItems::Find(Stack.ItemId))
 						{
-							ExoUI::DrawText(OutDrawElements, L0 + 28, AllottedGeometry, FVector2D(DragPos.X + 21.f * S, DragPos.Y + 11.f * S), FString::Printf(TEXT("%d"), Stack.Count), 12.f * S, ExoUI::ColText, true, 1.0f, true);
+							ExoUI::DrawCircle(OutDrawElements, L0 + 26, AllottedGeometry, DragPos, 25.f * S, FLinearColor(0.f, 0.f, 0.f, 0.38f));
+							ExoUI::DrawItemIcon(OutDrawElements, L0 + 27, AllottedGeometry, DragPos, 44.f * S, Def->IconId, Def->Tint, 0.9f);
+							if (Stack.Count > 1)
+							{
+								ExoUI::DrawText(OutDrawElements, L0 + 28, AllottedGeometry, FVector2D(DragPos.X + 21.f * S, DragPos.Y + 11.f * S), FString::Printf(TEXT("%d"), Stack.Count), 12.f * S, ExoUI::ColText, true, 1.0f, true);
+							}
 						}
+					}
+				}
+				else if (bBlockDrag)
+				{
+					// Block drag ghost: the block's icon tile at the cursor (block glyph + tint from the registry).
+					if (const FExoBlockDef* BDef = ExoBlocks::Find(BlockDragId))
+					{
+						ExoUI::DrawCircle(OutDrawElements, L0 + 26, AllottedGeometry, GhostPos, 25.f * S, FLinearColor(0.f, 0.f, 0.f, 0.40f));
+						ExoUI::DrawItemIcon(OutDrawElements, L0 + 27, AllottedGeometry, GhostPos, 44.f * S, BDef->IconId, BDef->Tint, 1.f);
+						ExoUI::DrawText(OutDrawElements, L0 + 28, AllottedGeometry, FVector2D(GhostPos.X + 20.f * S, GhostPos.Y + 12.f * S), EXOLOC("Блок", "Block"), 8.5f * S, ExoUI::ColAccentHi, true, 1.0f, true);
 					}
 				}
 			}
@@ -703,6 +777,18 @@ namespace
 				// Build tab
 				{
 					const int32 RowIdx = HitBlockRow(P);
+					if (RowIdx != INDEX_NONE && BuildVisible.IsValidIndex(RowIdx))
+					{
+						// Select the row immediately; moving beyond 6 px turns the press into a "drag block to hotbar" gesture
+						// (a plain click without movement only selects, as before).
+						SelectedBlockId = BuildVisible[RowIdx]->Id;
+						BlockDragId = BuildVisible[RowIdx]->Id;
+						BlockDragStart = P;
+						BlockDragPos = P;
+						bBlockDragCandidate = true;
+						bBlockDragging = false;
+						return FocusReply().CaptureMouse(SharedThis(this));
+					}
 					if (RowIdx != INDEX_NONE)
 					{
 						SelectedBlockId = BuildVisible[RowIdx]->Id;
@@ -723,6 +809,14 @@ namespace
 
 			if (Button == EKeys::RightMouseButton)
 			{
+				// Double right-click on a HUD hotbar cell clears it (the hotbar stays visible below the panel).
+				const int32 HotSlot = HotbarSlotAt(P);
+				if (HotSlot != INDEX_NONE)
+				{
+					bContextOpen = false;
+					U->HandleHotbarRightClick(HotSlot);
+					return FocusReply();
+				}
 				if (bContextOpen)
 				{
 					const int32 Hit = HitContext(P);
@@ -756,6 +850,17 @@ namespace
 			return FocusReply();
 		}
 
+		virtual FReply OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
+		{
+			// Slate delivers the second click of a rapid right double-click here (not to OnMouseButtonDown): route it
+			// through the normal handler so the double-right-click hotbar clear and the context menu stay consistent.
+			if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
+			{
+				return OnMouseButtonDown(MyGeometry, MouseEvent);
+			}
+			return FReply::Unhandled();
+		}
+
 		virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
 		{
 			const FVector2D P = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
@@ -778,6 +883,26 @@ namespace
 				PreviewAutoResumeTime = FPlatformTime::Seconds() + 1.2;
 				return FReply::Handled().ReleaseMouseCapture();
 			}
+			if (bBlockDragCandidate)
+			{
+				// Build tab: a block row press dragged onto the HUD hotbar pins the block to that cell.
+				UExoInventoryComponent* Inv = GetInv();
+				const FName BlockId = BlockDragId;
+				const bool bWasDragging = bBlockDragging;
+				bBlockDragCandidate = false;
+				bBlockDragging = false;
+				BlockDragId = NAME_None;
+				if (bWasDragging && !BlockId.IsNone() && Inv)
+				{
+					const int32 HotSlot = HotbarSlotAt(P);
+					if (HotSlot != INDEX_NONE)
+					{
+						Inv->RequestAssignBlockHotbar(HotSlot, BlockId);
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI: hotbar slot %d pinned to block '%s'."), HotSlot + 1, *BlockId.ToString());
+					}
+				}
+				return FReply::Handled().ReleaseMouseCapture();
+			}
 			if (bDragCandidate)
 			{
 				UExoInventoryComponent* Inv = GetInv();
@@ -795,6 +920,16 @@ namespace
 						// Keep the selection on the stack the player dropped onto (source may become empty on merge).
 						SelectedSlot = To;
 						Inv->RequestMoveSlot(From, To);
+					}
+					else
+					{
+						// Dropped outside the inventory grid: a HUD hotbar cell binds this inventory stack to that cell.
+						const int32 HotSlot = HotbarSlotAt(P);
+						if (HotSlot != INDEX_NONE)
+						{
+							Inv->RequestAssignHotbar(HotSlot, From);
+							UE_LOG(LogExoWorld, Log, TEXT("ExoUI: hotbar slot %d assigned to inventory slot %d."), HotSlot + 1, From);
+						}
 					}
 				}
 				return FReply::Handled().ReleaseMouseCapture();
@@ -829,6 +964,18 @@ namespace
 				PreviewYawDeg = FMath::Fmod(PreviewYawDeg + (float)D.X * 0.55f + 360.f, 360.f);
 				PreviewPitchDeg = FMath::Clamp(PreviewPitchDeg + (float)D.Y * 0.45f, -75.f, 75.f);
 				bPreviewDirty = true;
+				return FReply::Handled();
+			}
+			if (bBlockDragCandidate)
+			{
+				if (!bBlockDragging && FVector2D::DistSquared(P, BlockDragStart) > FMath::Square(6.f * Layout.S))
+				{
+					bBlockDragging = true;
+				}
+				if (bBlockDragging)
+				{
+					BlockDragPos = P;
+				}
 				return FReply::Handled();
 			}
 			if (bDragCandidate)
@@ -899,8 +1046,9 @@ namespace
 				U->OnEscape();
 				return FReply::Handled();
 			}
-			if (Key == EKeys::I)
+			if (Key == EKeys::I || Key == EKeys::E)
 			{
+				// E toggles the inventory exactly like I (the controller binds both keys to HandleUIToggleInventory).
 				U->OnGameKey_Inventory();
 				return FReply::Handled();
 			}
@@ -999,6 +1147,31 @@ namespace
 			return true;
 		}
 
+		/**
+		 * Stage 5 frame placement rule (mirrors UExoBuildComponent's validity check): placing a frame consumes 1 unit of the
+		 * first ingredient, and the build component accepts the placement when the player owns at least 1 unit of ANY
+		 * ingredient of CostBig or CostSmall. The Build tab enables "Select" under the same rule.
+		 */
+		bool CanPlaceFrame(const UExoInventoryComponent* Inv, const FExoBlockDef& B) const
+		{
+			if (!Inv)
+			{
+				return false;
+			}
+			auto CanAny = [Inv](const TArray<FExoCraftIngredient>& Cost) -> bool
+			{
+				for (const FExoCraftIngredient& C : Cost)
+				{
+					if (C.Count > 0 && Inv->CountItem(C.ItemId) >= 1)
+					{
+						return true;
+					}
+				}
+				return false;
+			};
+			return CanAny(ExoBlocks::CostFor(B, 0)) || CanAny(ExoBlocks::CostFor(B, 1));
+		}
+
 		FReply FocusReply()
 		{
 			return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse, true);
@@ -1050,9 +1223,9 @@ namespace
 			return CraftVisible.Num() > 0 ? CraftVisible[0] : nullptr;
 		}
 
-		const FExoBuildBlockDef* SelectedBlock() const
+		const FExoBlockDef* SelectedBlock() const
 		{
-			for (const FExoBuildBlockDef* B : BuildVisible)
+			for (const FExoBlockDef* B : BuildVisible)
 			{
 				if (B->Id == SelectedBlockId)
 				{
@@ -1077,8 +1250,8 @@ namespace
 		void TrySelectBuildBlock(UExoUISubsystem* U)
 		{
 			UExoInventoryComponent* Inv = GetInv();
-			const FExoBuildBlockDef* B = SelectedBlock();
-			if (!U || !Inv || !B || !CanAffordCost(Inv, B->Cost))
+			const FExoBlockDef* B = SelectedBlock();
+			if (!U || !Inv || !B || !CanPlaceFrame(Inv, *B))
 			{
 				return;
 			}
@@ -1102,7 +1275,7 @@ namespace
 		void ComputeLayout(const FVector2D& Size) const
 		{
 			ExoItems::EnsureInit();
-			ExoBuilding::EnsureInit();
+			ExoBlocks::EnsureInit();
 
 			FInvLayout& L = Layout;
 			L = FInvLayout();
@@ -1110,6 +1283,8 @@ namespace
 			const float S = ExoUI::Scale(Size);
 			L.S = S;
 			LayoutSize = Size;
+			// HUD hotbar rectangles (shared layout with SExoHud) for drag & drop / right-click while a modal is open.
+			ExoUI::HotbarSlotRects(Size, HotbarRects);
 
 			const float Margin = 24.f * S;
 			const float PW = FMath::Min(740.f * S, FMath::Max(240.f * S, (float)Size.X - Margin * 2.f));
@@ -1159,8 +1334,9 @@ namespace
 
 			if (L.InnerW >= 620.f * S)
 			{
-				L.LeftW = 424.f * S;
-				L.Details = FRect(LX + 448.f * S, ColsTop, FMath::Max(60.f * S, RX - (LX + 448.f * S)), L.ColsH);
+				// Stage 5 Build tab: slightly narrower list, wider details pane (both grid costs + 3D preview).
+				L.LeftW = 404.f * S;
+				L.Details = FRect(LX + 420.f * S, ColsTop, FMath::Max(60.f * S, RX - (LX + 420.f * S)), L.ColsH);
 			}
 			else
 			{
@@ -1205,7 +1381,7 @@ namespace
 			{
 				for (int32 i = 0; i < 3; ++i)
 				{
-					L.ChipLabels.Add(BlockCategoryLabelDisp((EExoBuildCategory)i));
+					L.ChipLabels.Add(BlockCategoryLabelDisp((EExoBlockCategory)i));
 					L.ChipKeys.Add(FString());
 				}
 			}
@@ -1337,8 +1513,17 @@ namespace
 			}
 			else
 			{
+				// Stage 5: all placeable blocks from the unified ExoBlocks registry (wood / stone / functional).
 				BuildFilter = FMath::Clamp(BuildFilter, 0, 3);
-				for (const FExoBuildBlockDef& B : ExoBuilding::Blocks())
+				if (GQABuildFilterOverride >= 0)
+				{
+					BuildFilter = FMath::Clamp(GQABuildFilterOverride, 0, 3);
+				}
+				if (!GQABuildSelectOverride.IsEmpty())
+				{
+					SelectedBlockId = FName(*GQABuildSelectOverride);
+				}
+				for (const FExoBlockDef& B : ExoBlocks::All())
 				{
 					if (BuildFilter == 0 || (int32)B.Category == BuildFilter - 1)
 					{
@@ -1346,7 +1531,7 @@ namespace
 					}
 				}
 				bool bFound = false;
-				for (const FExoBuildBlockDef* B : BuildVisible)
+				for (const FExoBlockDef* B : BuildVisible)
 				{
 					if (B->Id == SelectedBlockId)
 					{
@@ -1369,24 +1554,28 @@ namespace
 				SetupScrollbar(BuildScrollDisp);
 				L.bHasAction = true;
 				L.ActionBtn = FRect(L.Details.X + 12.f * S, L.Details.B() - 48.f * S, L.Details.W - 24.f * S, 36.f * S);
-				const float PS = FMath::Max(40.f * S, FMath::Min(164.f * S, L.Details.W - 24.f * S));
-				L.PreviewCard = FRect(L.Details.X + (L.Details.W - PS) * 0.5f, L.Details.Y + 10.f * S, PS, PS);
+				// Stage 5: compact preview thumbnail (top-left) next to the name / footprint lines so both grid costs fit.
+				const float PS = FMath::Min(96.f * S, FMath::Max(40.f * S, L.Details.W - 24.f * S));
+				L.PreviewCard = FRect(L.Details.X + 12.f * S, L.Details.Y + 10.f * S, PS, PS);
 			}
 
 			// ---- context menu rects ---------------------------------------------------------------------------
 			L.ContextCount = 0;
 			if (bContextOpen)
 			{
+				// Optional leading "Eat" entry for edible items (berries / mushrooms) shifts the other entries by one.
+				const bool bEdible = ExoItems::IsEdible(GetSlotSafe(GetInv(), ContextSlot).ItemId);
+				const int32 NumTop = bEdible ? 3 : 2; // [Eat] + Drop + Split
 				const float ItemH = 26.f * S;
 				const float Pad = 6.f * S;
 				const float SepH = 7.f * S;
 				const float CW = 192.f * S;
-				const float TotalH = Pad * 2.f + ItemH * 10.f + SepH;
+				const float TotalH = Pad * 2.f + ItemH * (float)(NumTop + 8) + SepH;
 				const float CX = FMath::Clamp((float)ContextPos.X, 6.f, FMath::Max(6.f, (float)Size.X - CW - 6.f));
 				const float CY = FMath::Clamp((float)ContextPos.Y, 6.f, FMath::Max(6.f, (float)Size.Y - TotalH - 6.f));
 				L.ContextMenu = FRect(CX, CY, CW, TotalH);
 				float IY = CY + Pad;
-				for (int32 i = 0; i < 2; ++i)
+				for (int32 i = 0; i < NumTop; ++i)
 				{
 					L.ContextItems[i] = FRect(CX + 4.f * S, IY, CW - 8.f * S, ItemH);
 					IY += ItemH;
@@ -1395,10 +1584,10 @@ namespace
 				IY += SepH;
 				for (int32 i = 0; i < 8; ++i)
 				{
-					L.ContextItems[2 + i] = FRect(CX + 4.f * S, IY, CW - 8.f * S, ItemH);
+					L.ContextItems[NumTop + i] = FRect(CX + 4.f * S, IY, CW - 8.f * S, ItemH);
 					IY += ItemH;
 				}
-				L.ContextCount = 10;
+				L.ContextCount = NumTop + 8;
 			}
 		}
 
@@ -1484,6 +1673,19 @@ namespace
 			return HitListRow(Layout.LeftView, Layout.RowH, Layout.RowStride, BuildScrollDisp, BuildVisible.Num(), P);
 		}
 
+		/** HUD hotbar cell under P (shared layout with SExoHud), INDEX_NONE when outside every cell. */
+		int32 HotbarSlotAt(const FVector2D& P) const
+		{
+			for (int32 i = 0; i < ExoUI::HotbarNumSlots; ++i)
+			{
+				if (P.X >= HotbarRects[i].Min.X && P.X < HotbarRects[i].Max.X && P.Y >= HotbarRects[i].Min.Y && P.Y < HotbarRects[i].Max.Y)
+				{
+					return i;
+				}
+			}
+			return INDEX_NONE;
+		}
+
 		/** -1 = outside the popup, >= 0 = entry index. */
 		int32 HitContext(const FVector2D& P) const
 		{
@@ -1515,21 +1717,36 @@ namespace
 			{
 				return;
 			}
-			if (Hit == 0)
+			// Edible items (berries, mushrooms): entry 0 = "Eat" (server consumes 1 item and restores stats).
+			const bool bEdible = ExoItems::IsEdible(Stack.ItemId);
+			if (bEdible && Hit == 0)
+			{
+				SelectedSlot = Slot;
+				if (AExoPlayerController* PC = GetPC())
+				{
+					if (UExoProfileComponent* Profile = PC->GetProfile())
+					{
+						Profile->RequestEat(Stack.ItemId);
+					}
+				}
+				return;
+			}
+			const int32 H = Hit - (bEdible ? 1 : 0);
+			if (H == 0)
 			{
 				SelectedSlot = Slot;
 				Inv->RequestDropSlot(Slot, -1);
 			}
-			else if (Hit == 1)
+			else if (H == 1)
 			{
 				if (Stack.Count > 1)
 				{
 					Inv->RequestSplitSlot(Slot, -1);
 				}
 			}
-			else if (Hit >= 2 && Hit <= 9)
+			else if (H >= 2 && H <= 9)
 			{
-				const int32 Cell = Hit - 2;
+				const int32 Cell = H - 2;
 				if (Cell >= 0 && Cell < UExoInventoryComponent::NumHotbar)
 				{
 					Inv->RequestAssignHotbar(Cell, Slot);
@@ -2224,7 +2441,7 @@ namespace
 		}
 
 		/** Keeps the 3D preview texture in sync with the selected block / rotation (~30 Hz while on the Build tab). */
-		void UpdatePreview(const FExoBuildBlockDef* Block) const
+		void UpdatePreview(const FExoBlockDef* Block) const
 		{
 			const FLinearColor Tint = Block ? Block->Tint : FLinearColor(0.55f, 0.38f, 0.22f);
 			const FName BlockId = Block ? Block->Id : NAME_None;
@@ -2272,7 +2489,7 @@ namespace
 			UExoInventoryComponent* Inv = GetInv();
 			PaintChips(Out, Base, Geo, S, Alpha, GetActiveChipIndex());
 
-			// ---- block list ----
+			// ---- block list (Stage 5: unified ExoBlocks registry: wood / stone / functional) ----
 			if (BuildVisible.Num() == 0)
 			{
 				const FRect& V = L.LeftView;
@@ -2282,7 +2499,7 @@ namespace
 			const bool bListHover = bMouseInside && L.LeftView.Contains(LastMousePos);
 			for (int32 i = 0; i < BuildVisible.Num(); ++i)
 			{
-				const FExoBuildBlockDef* B = BuildVisible[i];
+				const FExoBlockDef* B = BuildVisible[i];
 				const float RY = L.LeftView.Y + i * L.RowStride - BuildScrollDisp;
 				if (RY + L.RowH < L.LeftView.Y - 1.f || RY > L.LeftView.B() + 1.f)
 				{
@@ -2291,6 +2508,7 @@ namespace
 				const FRect Row(L.LeftView.X, RY, L.LeftView.W, L.RowH);
 				const bool bSel = (B->Id == SelectedBlockId);
 				const bool bHover = bListHover && Row.Contains(LastMousePos);
+				const TArray<FExoCraftIngredient>& CostBig = ExoBlocks::CostFor(*B, 0);
 
 				const FLinearColor Fill = bSel
 					? FLinearColor(0.135f, 0.146f, 0.170f, 0.95f)
@@ -2303,28 +2521,32 @@ namespace
 				}
 
 				const float CY = Row.Y + Row.H * 0.5f;
-				ExoUI::DrawItemIcon(Out, Base + 3, Geo, FVector2D(Row.X + 28.f * S, CY), 34.f * S, B->IconId, B->Tint, Alpha);
+				// block icon: atlas item icon or vector glyph drawn on the rounded tile by DrawItemIcon
+				ExoUI::DrawItemIcon(Out, Base + 3, Geo, FVector2D(Row.X + 27.f * S, CY), 34.f * S, B->IconId, B->Tint, Alpha);
 
-				const FString Name = ExoBuilding::DisplayName(B->Id);
-				const float NameMaxW = Row.W - 52.f * S - 150.f * S;
-				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(Row.X + 52.f * S, Row.Y + 6.f * S), ExoUI::Ellipsize(Name, 14.f * S, bSel, NameMaxW), 14.f * S,
+				const FString Name = ExoBlocks::DisplayName(B->Id);
+				const float NameMaxW = Row.W - 50.f * S - 146.f * S;
+				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(Row.X + 50.f * S, Row.Y + 6.f * S), ExoUI::Ellipsize(Name, 14.f * S, bSel, NameMaxW), 14.f * S,
 					WithA(bSel ? ExoUI::ColText : FLinearColor(0.90f, 0.91f, 0.93f, 1.f), Alpha), bSel);
-				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(Row.X + 52.f * S, Row.Y + 25.f * S), FormatBlockSize(B->SizeCm), 11.f * S, WithA(ExoUI::ColTextDim, Alpha), false);
+				// footprint on the 1 m grid / on the 0.25 m grid (e.g. "1×1×1 м / 0.25×0.25×0.25 м")
+				const FString SizeTxt = FString::Printf(TEXT("%s / %s"), *FormatBlockDims(ExoBlocks::SizeCellsFor(*B, 0), 0), *FormatBlockDims(ExoBlocks::SizeCellsFor(*B, 1), 1));
+				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(Row.X + 50.f * S, Row.Y + 25.f * S), ExoUI::Ellipsize(SizeTxt, 11.f * S, false, NameMaxW), 11.f * S, WithA(ExoUI::ColTextDim, Alpha), false);
 
-				const bool bAfford = Inv && CanAffordCost(Inv, B->Cost);
-				const float DotX = Row.R() - 16.f * S;
+				const bool bAfford = Inv && CanPlaceFrame(Inv, *B);
+				const float DotX = Row.R() - 15.f * S;
 				ExoUI::DrawCircle(Out, Base + 3, Geo, FVector2D(DotX, CY), 8.f * S, WithA(bAfford ? ExoUI::ColGreen : ExoUI::ColRed, Alpha * 0.18f));
 				ExoUI::DrawCircle(Out, Base + 3, Geo, FVector2D(DotX, CY), 4.f * S, WithA(bAfford ? ExoUI::ColGreen : ExoUI::ColRed, Alpha));
 
-				float RightEdge = DotX - 16.f * S;
-				for (int32 c = B->Cost.Num() - 1; c >= 0; --c)
+				// big-grid cost summary (icons + counts); small-grid costs live in the details pane
+				float RightEdge = DotX - 14.f * S;
+				for (int32 c = CostBig.Num() - 1; c >= 0; --c)
 				{
-					const FExoCraftIngredient& Ing = B->Cost[c];
+					const FExoCraftIngredient& Ing = CostBig[c];
 					const FString Cnt = FString::Printf(TEXT("×%d"), FMath::Max(1, Ing.Count));
 					const float CntW = (float)ExoUI::MeasureText(Cnt, 11.5f * S, true).X;
 					const float ItemW = 18.f * S + 3.f * S + CntW;
 					const float SX = RightEdge - ItemW;
-					if (SX < Row.X + 150.f * S)
+					if (SX < Row.X + 50.f * S + 126.f * S)
 					{
 						break;
 					}
@@ -2341,7 +2563,7 @@ namespace
 			// ---- details card + live 3D preview ----
 			PaintDetailsCard(Out, Base + 1, Geo, S, Alpha);
 			const FRect& D = L.Details;
-			const FExoBuildBlockDef* B = SelectedBlock();
+			const FExoBlockDef* B = SelectedBlock();
 			if (!B)
 			{
 				PaintPlaceholder(Out, Base + 2, Geo, S, Alpha, FName(TEXT("build")), EXOLOC("Нет блоков", "No blocks"));
@@ -2358,57 +2580,94 @@ namespace
 				FSlateDrawElement::MakeBox(Out, Base + 3, Geo.ToPaintGeometry(FVector2D(PV.W, PV.H), FSlateLayoutTransform(FVector2D(PV.X, PV.Y))), &PreviewBrush, ESlateDrawEffect::None, FLinearColor(1.f, 1.f, 1.f, Alpha));
 			}
 
-			const float Pad = 14.f * S;
+			const float Pad = 12.f * S;
 			const float IX = D.X + Pad;
 			const float IW = D.W - Pad * 2.f;
+
+			// header: preview thumbnail on the left, name + both footprint lines on the right
+			const float TX = PV.R() + 10.f * S;
+			const float TW = FMath::Max(40.f * S, IX + IW - TX);
+			{
+				TArray<FString> NameLines;
+				WrapText(ExoBlocks::DisplayName(B->Id), 13.f * S, true, TW, 2, NameLines);
+				float NY = PV.Y + 1.f * S;
+				for (const FString& NL : NameLines)
+				{
+					ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(TX, NY), NL, 13.f * S, WithA(ExoUI::ColText, Alpha), true);
+					NY += 16.f * S;
+				}
+				const FString Size1 = FString::Printf(TEXT("%s: %s"), *EXOLOC("Сетка 1 м", "1 m grid"), *FormatBlockDims(ExoBlocks::SizeCellsFor(*B, 0), 0));
+				const FString Size2 = FString::Printf(TEXT("%s: %s"), *EXOLOC("Сетка 0.25 м", "0.25 m grid"), *FormatBlockDims(ExoBlocks::SizeCellsFor(*B, 1), 1));
+				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(TX, NY), ExoUI::Ellipsize(Size1, 10.f * S, false, TW), 10.f * S, WithA(ExoUI::ColTextDim, Alpha), false);
+				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(TX, NY + 13.f * S), ExoUI::Ellipsize(Size2, 10.f * S, false, TW), 10.f * S, WithA(ExoUI::ColTextFaint, Alpha), false);
+			}
+
 			float Y = PV.B() + 8.f * S;
-
-			const FString Name = ExoBuilding::DisplayName(B->Id);
-			const FString SizeTxt = FormatBlockSize(B->SizeCm);
-			const float SizeW = (float)ExoUI::MeasureText(SizeTxt, 10.5f * S, false).X;
-			ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX, Y), ExoUI::Ellipsize(Name, 16.f * S, true, IW - SizeW - 8.f * S), 16.f * S, WithA(ExoUI::ColText, Alpha), true);
-			ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX + IW, Y + 3.f * S), SizeTxt, 10.5f * S, WithA(ExoUI::ColTextDim, Alpha), false, 1.0f);
-			Y += 22.f * S;
-
-			FString Desc = ExoBuilding::Description(B->Id);
+			FString Desc = ExoBlocks::Description(B->Id);
 			if (Desc.IsEmpty())
 			{
-				Desc = B->Description;
+				Desc = B->DescRu;
 			}
-			TArray<FString> Lines;
-			WrapText(Desc, 11.5f * S, false, IW, 3, Lines);
-			for (const FString& Line : Lines)
 			{
-				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX, Y), Line, 11.5f * S, WithA(ExoUI::ColTextDim, Alpha), false);
-				Y += 14.5f * S;
+				TArray<FString> Lines;
+				WrapText(Desc, 11.f * S, false, IW, 2, Lines);
+				for (const FString& Line : Lines)
+				{
+					ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX, Y), Line, 11.f * S, WithA(ExoUI::ColTextDim, Alpha), false);
+					Y += 13.5f * S;
+				}
 			}
-			Y += 8.f * S;
+			Y += 5.f * S;
 
-			const bool bAfford = Inv && CanAffordCost(Inv, B->Cost);
+			const TArray<FExoCraftIngredient>& CostBig = ExoBlocks::CostFor(*B, 0);
+			const TArray<FExoCraftIngredient>& CostSmall = ExoBlocks::CostFor(*B, 1);
+			const bool bAfford = Inv && CanPlaceFrame(Inv, *B);
 			const float StatusCY = L.ActionBtn.Y - 15.f * S;
-			DrawTextC(Out, Base + 3, Geo, IX, Y, EXOLOC("Стоимость:", "Cost:"), 11.f * S, WithA(ExoUI::ColTextDim, Alpha), false);
-			Y += 16.f * S;
-			for (const FExoCraftIngredient& Ing : B->Cost)
+
+			// primary cost: 1 m grid (complete block cost with have / need)
+			DrawTextC(Out, Base + 3, Geo, IX, Y + 5.f * S, FString::Printf(TEXT("%s (%s):"), *EXOLOC("Стоимость", "Cost"), *EXOLOC("сетка 1 м", "1 m grid")), 10.5f * S, WithA(ExoUI::ColTextDim, Alpha), false);
+			Y += 15.f * S;
+
+			// secondary hint: small-grid cost (compact, wrapped to two lines)
+			TArray<FString> SmallLines;
 			{
-				if (Y + 21.f * S > StatusCY - 10.f * S)
+				const FString SmallTxt = FString::Printf(TEXT("%s: %s"), *EXOLOC("Малая сетка", "Small grid"), *CompactCostText(CostSmall));
+				WrapText(SmallTxt, 9.5f * S, false, IW, 2, SmallLines);
+			}
+			const float SmallH = SmallLines.Num() > 0 ? (float)SmallLines.Num() * 11.5f * S : 0.f;
+			const float CostBottomLimit = StatusCY - 10.f * S - SmallH;
+
+			for (const FExoCraftIngredient& Ing : CostBig)
+			{
+				if (Y + 19.f * S > CostBottomLimit)
 				{
 					break;
 				}
 				const FExoItemDef* IDef = ExoItems::Find(Ing.ItemId);
 				const int32 Have = Inv ? Inv->CountItem(Ing.ItemId) : 0;
 				const int32 Need = FMath::Max(1, Ing.Count);
-				ExoUI::DrawItemIcon(Out, Base + 3, Geo, FVector2D(IX + 9.f * S, Y + 10.f * S), 18.f * S,
+				ExoUI::DrawItemIcon(Out, Base + 3, Geo, FVector2D(IX + 8.f * S, Y + 9.f * S), 17.f * S,
 					IDef ? IDef->IconId : FName(TEXT("misc")), IDef ? IDef->Tint : FLinearColor::White, Alpha);
 				const FString IName = ExoItems::DisplayName(Ing.ItemId);
 				const FString HaveNeed = FString::Printf(TEXT("%d / %d"), Have, Need);
-				const float HaveNeedW = (float)ExoUI::MeasureText(HaveNeed, 12.f * S, true).X;
-				const float NameW = FMath::Max(20.f * S, IW - 24.f * S - HaveNeedW - 8.f * S);
-				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX + 22.f * S, Y + 2.f * S), ExoUI::Ellipsize(IName, 12.f * S, false, NameW), 12.f * S, WithA(ExoUI::ColText, Alpha), false);
-				DrawTextC(Out, Base + 3, Geo, IX + IW, Y + 10.f * S, HaveNeed, 12.f * S, WithA(Have >= Need ? ExoUI::ColGreen : ExoUI::ColRed, Alpha), true, 1.0f);
-				Y += 21.f * S;
+				const float HaveNeedW = (float)ExoUI::MeasureText(HaveNeed, 11.5f * S, true).X;
+				const float NameW = FMath::Max(20.f * S, IW - 22.f * S - HaveNeedW - 8.f * S);
+				ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX + 21.f * S, Y + 2.f * S), ExoUI::Ellipsize(IName, 11.5f * S, false, NameW), 11.5f * S, WithA(ExoUI::ColText, Alpha), false);
+				DrawTextC(Out, Base + 3, Geo, IX + IW, Y + 9.f * S, HaveNeed, 11.5f * S, WithA(Have >= Need ? ExoUI::ColGreen : ExoUI::ColRed, Alpha), true, 1.0f);
+				Y += 19.f * S;
 			}
 
-			// Status line anchored above the action button
+			// small-grid cost hint (dim, under the big-grid rows)
+			{
+				float SY = CostBottomLimit + 2.f * S;
+				for (const FString& Line : SmallLines)
+				{
+					ExoUI::DrawText(Out, Base + 3, Geo, FVector2D(IX, SY), Line, 9.5f * S, WithA(ExoUI::ColTextFaint, Alpha), false);
+					SY += 11.5f * S;
+				}
+			}
+
+			// Status line anchored above the action button (frame rule: >= 1 unit of any ingredient of either grid cost)
 			ExoUI::DrawCircle(Out, Base + 3, Geo, FVector2D(IX + 4.f * S, StatusCY), 3.5f * S, WithA(bAfford ? ExoUI::ColGreen : ExoUI::ColRed, Alpha));
 			DrawTextC(Out, Base + 3, Geo, IX + 13.f * S, StatusCY, bAfford ? EXOLOC("Можно построить", "Available to build") : EXOLOC("Недостаточно ресурсов", "Not enough resources"), 11.5f * S, WithA(bAfford ? ExoUI::ColGreen : ExoUI::ColRed, Alpha), true);
 
@@ -2435,7 +2694,7 @@ namespace
 		{
 			const FInvLayout& L = Layout;
 			struct FHint { FString Key; FString Desc; };
-			TArray<FHint, TInlineAllocator<5>> Hints;
+			TArray<FHint, TInlineAllocator<6>> Hints;
 			if (Tab == EExoInventoryTab::Inventory)
 			{
 				Hints.Add({ EXOLOC("ЛКМ", "LMB"), EXOLOC("Выбрать", "Select") });
@@ -2452,6 +2711,7 @@ namespace
 			}
 			else
 			{
+				Hints.Add({ EXOLOC("ЛКМ", "LMB"), EXOLOC("Тянуть на панель", "Drag to hotbar") });
 				Hints.Add({ EXOLOC("Зажать ЛКМ", "Drag LMB"), EXOLOC("Вращать превью", "Rotate preview") });
 				Hints.Add({ EXOLOC("Колесо", "Wheel"), EXOLOC("Прокрутка", "Scroll") });
 				Hints.Add({ EXOLOC("Esc", "Esc"), EXOLOC("Закрыть", "Close") });
@@ -2504,13 +2764,20 @@ namespace
 			};
 
 			const bool bHasStack = !Stack.IsEmpty();
-			DrawItem(0, EXOLOC("Выбросить", "Drop"), bHasStack, false, true);
-			DrawItem(1, EXOLOC("Разделить", "Split"), bHasStack && Stack.Count > 1, false, false);
+			// Edible items (berries, mushrooms) get an "Eat" entry at the very top of the menu.
+			const bool bEdible = !bHasStack ? false : ExoItems::IsEdible(Stack.ItemId);
+			const int32 Base = bEdible ? 1 : 0;
+			if (bEdible)
+			{
+				DrawItem(0, EXOLOC("Съесть", "Eat"), true, false, false);
+			}
+			DrawItem(Base + 0, EXOLOC("Выбросить", "Drop"), bHasStack, false, true);
+			DrawItem(Base + 1, EXOLOC("Разделить", "Split"), bHasStack && Stack.Count > 1, false, false);
 			ExoUI::DrawRect(Out, Layer + 2, Geo, FVector2D(M.X + 8.f * S, L.ContextSeparatorY), FVector2D(M.W - 16.f * S, 1.f * S), ExoUI::ColBorder);
 			const FString Assign = EXOLOC("Назначить", "Assign");
 			for (int32 c = 0; c < UExoInventoryComponent::NumHotbar; ++c)
 			{
-				DrawItem(2 + c, FString::Printf(TEXT("%s: %d"), *Assign, c + 1), bHasStack, BoundCell == c, false);
+				DrawItem(Base + 2 + c, FString::Printf(TEXT("%s: %d"), *Assign, c + 1), bHasStack, BoundCell == c, false);
 			}
 		}
 
@@ -2581,6 +2848,14 @@ namespace
 		mutable TArray<FColor> PreviewPixels;
 		mutable TArray<float> PreviewZ;
 
+		// ---- HUD hotbar drop targets + Build-tab block drag (block row -> hotbar cell) ----
+		mutable FBox2D HotbarRects[ExoUI::HotbarNumSlots];
+		mutable FName BlockDragId;
+		mutable bool bBlockDragCandidate = false;
+		mutable bool bBlockDragging = false;
+		mutable FVector2D BlockDragStart = FVector2D::ZeroVector;
+		mutable FVector2D BlockDragPos = FVector2D::ZeroVector;
+
 		// ---- cached layout / filtered views ----
 		mutable double Now = 0.0;
 		mutable double LastPaintTime = 0.0;
@@ -2588,7 +2863,7 @@ namespace
 		mutable FVector2D LayoutSize = FVector2D(-1.0, -1.0);
 		mutable TArray<int32> InvVisibleSlots;
 		mutable TArray<const FExoCraftRecipe*> CraftVisible;
-		mutable TArray<const FExoBuildBlockDef*> BuildVisible;
+		mutable TArray<const FExoBlockDef*> BuildVisible;
 	};
 
 	// ====================================================================================================================
@@ -2769,6 +3044,24 @@ namespace
 		{
 			ExoLoc::SetLanguage(Args.StartsWith(TEXT("en"), ESearchCase::IgnoreCase) ? EExoLanguage::English : EExoLanguage::Russian);
 			Delay = 0.15;
+		}
+		else if (Cmd == TEXT("bfilter"))
+		{
+			// Build tab category chip: 0 all, 1 wooden, 2 stone, 3 functional.
+			GQABuildFilterOverride = FMath::Clamp(FCString::Atoi(*Args), 0, 3);
+			Delay = 0.25;
+		}
+		else if (Cmd == TEXT("bselect"))
+		{
+			// Select a block id in the Build tab (e.g. "bselect solar_panel").
+			GQABuildSelectOverride = Args;
+			Delay = 0.35;
+		}
+		else if (Cmd == TEXT("mark"))
+		{
+			// QA sync marker for external screenshot drivers ("ExoUI QA: MARK <name>").
+			UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: MARK %s"), *Args);
+			Delay = 0.05;
 		}
 		else if (Cmd == TEXT("give"))
 		{

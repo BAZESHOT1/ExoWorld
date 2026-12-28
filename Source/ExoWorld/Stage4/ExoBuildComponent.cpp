@@ -1,11 +1,12 @@
-﻿// ExoWorld Stage 4 — per-player building mode (ghost preview, grid snapping, placement/upgrade requests) (Agent CORE).
+// ExoWorld Stage 5 — per-player construction build mode (ghost preview, lattice snapping, placement/mallet requests) (Agent GRID).
 #include "Stage4/ExoBuildComponent.h"
-#include "Stage4/ExoBuildBlockActor.h"
-#include "Stage4/ExoBuildingRegistry.h"
-#include "Stage4/ExoBuildingSubsystem.h"
 #include "Stage4/ExoInventoryComponent.h"
-#include "Stage4/ExoItemRegistry.h"
-#include "Character/ExoPlayerCharacter.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoConVisuals.h"
+#include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoGridMath.h"
+#include "Construction/ExoGridSnap.h"
+#include "Construction/ExoStructureOps.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
 #include "UI/ExoLocalization.h"
@@ -20,27 +21,70 @@
 
 namespace
 {
-	const TCHAR* GBuildCubeMeshPath = TEXT("/Engine/BasicShapes/Cube.Cube");
-	const TCHAR* GBuildBasicShapeMaterialPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
-	constexpr float GBuildGhostScaleFactor = 0.97f;
 	constexpr float GBuildFallbackAheadCm = 400.0f;
-	constexpr float GBuildServerReachCm = 800.0f;
-	constexpr float GBuildUpgradeReachCm = 350.0f;
-	constexpr float GBuildEyeHeightCm = 60.0f;
+	constexpr float GBuildEyeFallbackCm = 68.0f;
+	constexpr float GBuildStartupGraceCm = 60.0f;
 
-	FLinearColor GhostColorValid() { return FLinearColor(0.20f, 0.86f, 0.36f, 1.0f); }
-	FLinearColor GhostColorInvalid() { return FLinearColor(0.95f, 0.22f, 0.18f, 1.0f); }
+	FIntVector SafeSize(const FIntVector& Size)
+	{
+		return FIntVector(FMath::Max(1, Size.X), FMath::Max(1, Size.Y), FMath::Max(1, Size.Z));
+	}
+
+	FBox MakeBlockWorldBox(const FVector& OriginCm, const FQuat& Rotation, const FIntVector& SizeCells, double CellCm)
+	{
+		const FVector LocalMax(SizeCells.X * CellCm, SizeCells.Y * CellCm, SizeCells.Z * CellCm);
+		FBox Box(ForceInit);
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			const FVector P(
+				(Corner & 1) ? LocalMax.X : 0.0,
+				(Corner & 2) ? LocalMax.Y : 0.0,
+				(Corner & 4) ? LocalMax.Z : 0.0);
+			Box += OriginCm + Rotation.RotateVector(P);
+		}
+		return Box;
+	}
+
+	bool ViewFromController(const AExoPlayerController* PC, FVector& OutLoc, FVector& OutDir)
+	{
+		if (!PC)
+		{
+			return false;
+		}
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		PC->GetPlayerViewPoint(ViewLoc, ViewRot);
+		if (ViewLoc.IsNearlyZero())
+		{
+			const APawn* Pawn = PC->GetPawn();
+			if (!Pawn)
+			{
+				return false;
+			}
+			ViewLoc = Pawn->GetActorLocation() + FVector(0.0, 0.0, GBuildEyeFallbackCm);
+			ViewRot = PC->GetControlRotation();
+		}
+		FVector Dir = ViewRot.Vector();
+		if (!Dir.Normalize())
+		{
+			Dir = FVector::ForwardVector;
+		}
+		OutLoc = ViewLoc;
+		OutDir = Dir;
+		return true;
+	}
 }
 
 UExoBuildComponent::UExoBuildComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = true;
-	SetIsReplicatedByDefault(true);
-	GridCm = GridLargeCm;
-	bHorizontalSnap = true;
-	PreviewYawDeg = 0.0f;
-	SelectedBlockId = NAME_None;
+	SetIsReplicatedByDefault(false);
+	GridKind = 0;
+	PreviewGridKind = 0;
+	AlignMode = EExoBuildAlign::Surface;
+	SnapMode = EExoBuildSnap::AutoFace;
+	bHorizontalSnap = false;
 }
 
 void UExoBuildComponent::BeginPlay()
@@ -64,65 +108,222 @@ void UExoBuildComponent::BroadcastStateChanged()
 	OnBuildStateChanged.Broadcast();
 }
 
+float UExoBuildComponent::GetGridCm() const
+{
+	return ExoGrid::CellCm(PreviewGridKind);
+}
+
+float UExoBuildComponent::GetPreviewYawDeg() const
+{
+	float Yaw = FRotator(PreviewRotation).Yaw;
+	if (Yaw < 0.0f)
+	{
+		Yaw += 360.0f;
+	}
+	return Yaw;
+}
+
 void UExoBuildComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	AExoPlayerController* PC = GetOwnerController();
-	if (!PC || !PC->IsLocalController() || !bBuildMode)
+	if (!PC || !PC->IsLocalController())
 	{
 		return;
+	}
+
+	// ---- hotbar pinned-block activation: selecting a cell pinned to a block enters build mode for it; selecting a
+	//      cell without a pin leaves build mode when it was entered from a hotbar pin (inventory "Choose" stays).
+	if (UExoInventoryComponent* Inventory = PC->GetInventory())
+	{
+		const int32 SelectedCell = Inventory->GetSelectedHotbar();
+		if (SelectedCell != LastHotbarIndex)
+		{
+			const bool bFirstPoll = (LastHotbarIndex == INDEX_NONE);
+			LastHotbarIndex = SelectedCell;
+			if (!bFirstPoll)
+			{
+				ExoBlocks::EnsureInit();
+				const FName PinnedBlockId = Inventory->GetHotbarBlockId(SelectedCell);
+				if (!PinnedBlockId.IsNone() && ExoBlocks::Find(PinnedBlockId))
+				{
+					if (!bBuildMode || SelectedBlockId != PinnedBlockId)
+					{
+						EnterBuildMode(PinnedBlockId);
+						bBuildFromHotbar = true;
+					}
+					else
+					{
+						bBuildFromHotbar = true;
+					}
+				}
+				else if (bBuildMode && bBuildFromHotbar)
+				{
+					ExitBuildMode();
+				}
+			}
+		}
+	}
+
+	if (!bBuildMode)
+	{
+		if (GhostMesh && GhostMesh->IsVisible())
+		{
+			GhostMesh->SetVisibility(false);
+		}
+		return;
+	}
+	// Build mode may have been entered before the world/PC finished initialising (e.g. -ExecCmds at startup):
+	// make sure the ghost component lives in the current world and carries the selected mesh.
+	if (!IsValid(GhostActor) || !GhostMesh || !GhostMesh->IsRegistered() || GhostMesh->GetWorld() != PC->GetWorld())
+	{
+		EnsureGhost();
+		LoadedGhostBlockId = NAME_None;
+		GhostStaticMesh = nullptr;
+	}
+	if (LoadedGhostBlockId != SelectedBlockId || (GhostMesh && GhostMesh->GetStaticMesh() == nullptr))
+	{
+		ApplyGhostMesh();
 	}
 	RefreshPreview();
 }
 
-// ============================================================================ ghost
+// ============================================================================ ghost preview
 
 void UExoBuildComponent::EnsureGhost()
 {
 	AExoPlayerController* PC = GetOwnerController();
-	if (!PC || !PC->GetWorld())
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	if (!PC || !World || !World->HasBegunPlay())
 	{
 		return;
 	}
-	if (GhostMesh && GhostMesh->IsRegistered())
+	if (IsValid(GhostActor) && GhostMesh && GhostMesh->IsRegistered() && GhostMesh->GetWorld() == World)
 	{
 		return;
 	}
-
-	UStaticMesh* CubeMesh = LoadObject<UStaticMesh>(nullptr, GBuildCubeMeshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
-	GhostMesh = NewObject<UStaticMeshComponent>(PC, NAME_None, RF_Transient);
-	GhostMesh->SetMobility(EComponentMobility::Movable);
-	GhostMesh->SetStaticMesh(CubeMesh);
-	GhostMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	GhostMesh->SetGenerateOverlapEvents(false);
-	GhostMesh->SetCastShadow(false);
-	GhostMesh->SetCanEverAffectNavigation(false);
-	GhostMesh->SetVisibility(false);
-	GhostMesh->RegisterComponent();
-
-	if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, GBuildBasicShapeMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet))
+	// Recreate in the active world (a preview created before the map/world was running is discarded).
+	if (IsValid(GhostActor))
 	{
-		GhostMID = UMaterialInstanceDynamic::Create(Base, GhostMesh);
-		if (GhostMID)
-		{
-			GhostMID->SetVectorParameterValue(FName(TEXT("Color")), GhostColorInvalid());
-			GhostMesh->SetMaterial(0, GhostMID);
-		}
+		GhostActor->Destroy();
 	}
+	GhostActor = nullptr;
+	GhostMesh = nullptr;
+	GhostMID = nullptr;
+	GhostInvalidMID = nullptr;
+	ActiveGhostMat = nullptr;
+
+	// The preview lives on its own transient actor with a rooted static mesh component: a component owned by the
+	// PlayerController actor is not reliably rendered in the world scene.
+	FActorSpawnParameters SpawnParams;
+	SpawnParams.Owner = PC;
+	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags |= RF_Transient;
+	AActor* Actor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform(PreviewRotation, PreviewLocation), SpawnParams);
+	if (!Actor)
+	{
+		return;
+	}
+	Actor->SetCanBeDamaged(false);
+	USceneComponent* Root = NewObject<USceneComponent>(Actor, TEXT("GhostRoot"), RF_Transient);
+	if (!Root)
+	{
+		Actor->Destroy();
+		return;
+	}
+	Root->SetMobility(EComponentMobility::Movable);
+	Actor->SetRootComponent(Root);
+	Root->RegisterComponent();
+
+	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(Actor, TEXT("GhostMesh"), RF_Transient);
+	if (!Comp)
+	{
+		Actor->Destroy();
+		return;
+	}
+	Comp->SetMobility(EComponentMobility::Movable);
+	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Comp->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Comp->SetGenerateOverlapEvents(false);
+	Comp->SetCastShadow(false);
+	Comp->SetCanEverAffectNavigation(false);
+	Comp->bUseAsOccluder = false;
+	Comp->SetVisibility(false);
+	Comp->SetupAttachment(Root);
+	Actor->AddInstanceComponent(Comp);
+	Comp->RegisterComponent();
+
+	GhostActor = Actor;
+	GhostMesh = Comp;
 }
 
 void UExoBuildComponent::DestroyGhost()
 {
-	if (GhostMesh)
+	if (IsValid(GhostActor))
 	{
-		if (GhostMesh->IsRegistered())
-		{
-			GhostMesh->DestroyComponent();
-		}
-		GhostMesh = nullptr;
+		GhostActor->Destroy();
 	}
+	GhostActor = nullptr;
+	GhostMesh = nullptr;
 	GhostMID = nullptr;
+	GhostInvalidMID = nullptr;
+	ActiveGhostMat = nullptr;
+	GhostStaticMesh = nullptr;
+	LoadedGhostBlockId = NAME_None;
+	bGhostUsingFallback = false;
+}
+
+void UExoBuildComponent::ApplyGhostMesh()
+{
+	if (!GhostMesh)
+	{
+		return;
+	}
+	const FExoBlockDef* Def = ExoBlocks::Find(SelectedBlockId);
+	if (!Def)
+	{
+		return;
+	}
+	if (LoadedGhostBlockId == SelectedBlockId && GhostStaticMesh && GhostMesh->GetStaticMesh() == GhostStaticMesh.Get())
+	{
+		return;
+	}
+	LoadedGhostBlockId = SelectedBlockId;
+
+	// ---- mesh: the block's complete mesh, or the engine cube when the asset is not available
+	UStaticMesh* Mesh = ExoConVisuals::LoadMeshAsset(Def->MeshCompletePath);
+	bGhostUsingFallback = (Mesh == nullptr);
+	if (!Mesh)
+	{
+		Mesh = ExoConVisuals::GetFallbackCubeMesh();
+	}
+	GhostStaticMesh = Mesh;
+	GhostMesh->SetStaticMesh(Mesh);
+
+	// ---- valid material: translucent orange M_Con_FrameGhost (no colour parameters: used as-is) or BasicShapeMaterial fallback (orange Color)
+	// ---- invalid material: BasicShapeMaterial MID tinted red, because M_Con_FrameGhost is a constant-colour material.
+	FString MatPath = Def->FrameMaterialPath.IsEmpty() ? FString(ExoConVisuals::FrameMaterialAssetPath) : Def->FrameMaterialPath;
+	UMaterialInterface* FrameBase = ExoConVisuals::LoadMaterialAsset(MatPath);
+	UMaterialInterface* Fallback = ExoConVisuals::GetFallbackMaterial();
+	UMaterialInterface* ValidParent = FrameBase ? FrameBase : Fallback;
+
+	GhostMID = nullptr;
+	GhostInvalidMID = nullptr;
+	ActiveGhostMat = nullptr;
+	if (ValidParent)
+	{
+		GhostMID = UMaterialInstanceDynamic::Create(ValidParent, GhostMesh);
+	}
+	if (Fallback && Fallback != ValidParent)
+	{
+		GhostInvalidMID = UMaterialInstanceDynamic::Create(Fallback, GhostMesh);
+	}
+	else if (GhostMID)
+	{
+		// No BasicShapeMaterial available at all: keep the single MID so the ghost still renders.
+		GhostInvalidMID = nullptr;
+	}
 }
 
 void UExoBuildComponent::UpdateGhostTransform()
@@ -131,14 +332,51 @@ void UExoBuildComponent::UpdateGhostTransform()
 	{
 		return;
 	}
-	const FExoBuildBlockDef* Def = ExoBuilding::Find(SelectedBlockId);
-	const float Size = Def ? Def->SizeCm : 100.0f;
-	GhostMesh->SetWorldLocationAndRotation(PreviewLocation, FRotator(0.0f, PreviewYawDeg, 0.0f));
-	const float Scale = (Size / 100.0f) * GBuildGhostScaleFactor;
-	GhostMesh->SetWorldScale3D(FVector(Scale));
-	if (GhostMID)
+	const FExoBlockDef* Def = ExoBlocks::Find(SelectedBlockId);
+	if (!bBuildMode || !bHasPreview || !Def)
 	{
-		GhostMID->SetVectorParameterValue(FName(TEXT("Color")), bPreviewValid ? GhostColorValid() : GhostColorInvalid());
+		if (GhostMesh->IsVisible())
+		{
+			GhostMesh->SetVisibility(false);
+		}
+		return;
+	}
+
+	if (bGhostUsingFallback)
+	{
+		const FIntVector Size = SafeSize(ExoBlocks::SizeCellsFor(*Def, PreviewGridKind));
+		const double Cell = ExoGrid::CellCm(PreviewGridKind);
+		const FVector Center = PreviewLocation + PreviewRotation.RotateVector(FVector(Size.X, Size.Y, Size.Z) * (Cell * 0.5));
+		GhostMesh->SetWorldLocationAndRotation(Center, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		GhostMesh->SetWorldScale3D(FVector(Size.X, Size.Y, Size.Z) * (Cell / 100.0));
+	}
+	else
+	{
+		const float Scale = ExoConVisuals::MeshScaleForDef(*Def, PreviewGridKind);
+		GhostMesh->SetWorldLocationAndRotation(PreviewLocation, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		GhostMesh->SetWorldScale3D(FVector(Scale));
+	}
+
+	// ---- valid: orange translucent ghost; invalid: opaque red tint MID
+	UMaterialInstanceDynamic* ActiveMID = (bPreviewValid || !GhostInvalidMID) ? GhostMID.Get() : GhostInvalidMID.Get();
+	if (ActiveMID)
+	{
+		if (ActiveGhostMat.Get() != ActiveMID)
+		{
+			ActiveGhostMat = ActiveMID;
+			const int32 NumSlots = FMath::Max(1, GhostStaticMesh ? GhostStaticMesh->GetStaticMaterials().Num() : 1);
+			for (int32 Slot = 0; Slot < NumSlots; ++Slot)
+			{
+				GhostMesh->SetMaterial(Slot, ActiveMID);
+			}
+		}
+		const FLinearColor Color = bPreviewValid ? FLinearColor(1.0f, 0.45f, 0.10f, 1.0f) : FLinearColor(0.92f, 0.06f, 0.04f, 1.0f);
+		// BasicShapeMaterial reads the vector parameter "Color"; the other names are harmless aliases for fallback materials.
+		ActiveMID->SetVectorParameterValue(FName(TEXT("Color")), Color);
+		ActiveMID->SetVectorParameterValue(FName(TEXT("Tint")), Color);
+		ActiveMID->SetVectorParameterValue(FName(TEXT("BaseColor")), Color);
+		ActiveMID->SetVectorParameterValue(FName(TEXT("EmissiveColor")), bPreviewValid ? FLinearColor(0.25f, 0.10f, 0.02f) : FLinearColor(0.35f, 0.02f, 0.01f));
+		ActiveMID->SetScalarParameterValue(FName(TEXT("Opacity")), bPreviewValid ? 0.45f : 0.75f);
 	}
 	if (!GhostMesh->IsVisible())
 	{
@@ -150,7 +388,8 @@ void UExoBuildComponent::UpdateGhostTransform()
 
 void UExoBuildComponent::EnterBuildMode(FName BlockId)
 {
-	if (!ExoBuilding::Find(BlockId))
+	ExoBlocks::EnsureInit();
+	if (!ExoBlocks::Find(BlockId))
 	{
 		return;
 	}
@@ -161,10 +400,18 @@ void UExoBuildComponent::EnterBuildMode(FName BlockId)
 	}
 	SelectedBlockId = BlockId;
 	bBuildMode = true;
+	bBuildFromHotbar = false;
 	bPreviewValid = false;
+	bHasPreview = false;
 	InvalidReason.Reset();
-	PreviewYawDeg = 0.0f;
+	UserRot = FQuat::Identity;
+	TargetStructureId = 0;
+	PreviewCell = FIntVector::ZeroValue;
+	PreviewGridKind = GridKind;
+	LoadedGhostBlockId = NAME_None;
+	GhostStaticMesh = nullptr;
 	EnsureGhost();
+	ApplyGhostMesh();
 	RefreshPreview();
 	BroadcastStateChanged();
 }
@@ -176,34 +423,90 @@ void UExoBuildComponent::ExitBuildMode()
 		return;
 	}
 	bBuildMode = false;
+	bBuildFromHotbar = false;
 	bPreviewValid = false;
+	bHasPreview = false;
 	InvalidReason.Reset();
-	DestroyGhost();
+	TargetStructureId = 0;
+	if (GhostMesh)
+	{
+		GhostMesh->SetVisibility(false);
+	}
 	BroadcastStateChanged();
 }
 
-void UExoBuildComponent::ToggleGridSize()
+void UExoBuildComponent::SetAlignMode(EExoBuildAlign NewMode)
 {
-	SetGridSize(GridCm <= GridSmallCm + 1.0f ? GridLargeCm : GridSmallCm);
-}
-
-void UExoBuildComponent::SetGridSize(float InGridCm)
-{
-	if (!FMath::IsFinite(InGridCm) || InGridCm <= 0.0f)
+	if (AlignMode == NewMode)
 	{
 		return;
 	}
-	const float NewGrid = FMath::Abs(InGridCm - GridSmallCm) < FMath::Abs(InGridCm - GridLargeCm) ? GridSmallCm : GridLargeCm;
-	if (FMath::IsNearlyEqual(GridCm, NewGrid))
-	{
-		return;
-	}
-	GridCm = NewGrid;
+	AlignMode = NewMode;
 	if (bBuildMode)
 	{
 		RefreshPreview();
 	}
 	BroadcastStateChanged();
+}
+
+void UExoBuildComponent::CycleAlignMode(int32 Dir)
+{
+	const int32 NumTones = 4;
+	int32 Index = (static_cast<int32>(AlignMode) + Dir) % NumTones;
+	if (Index < 0)
+	{
+		Index += NumTones;
+	}
+	SetAlignMode(static_cast<EExoBuildAlign>(Index));
+}
+
+void UExoBuildComponent::SetGridKind(int32 NewGridKind)
+{
+	const int32 Clamped = (NewGridKind == 1) ? 1 : 0;
+	if (GridKind == Clamped)
+	{
+		return;
+	}
+	GridKind = Clamped;
+	if (bBuildMode)
+	{
+		RefreshPreview();
+	}
+	else
+	{
+		PreviewGridKind = GridKind;
+	}
+	BroadcastStateChanged();
+}
+
+void UExoBuildComponent::ToggleGridKind()
+{
+	SetGridKind(GridKind == 0 ? 1 : 0);
+}
+
+void UExoBuildComponent::SetSnapMode(EExoBuildSnap NewMode)
+{
+	if (SnapMode == NewMode)
+	{
+		return;
+	}
+	SnapMode = NewMode;
+	if (bBuildMode)
+	{
+		RefreshPreview();
+	}
+	BroadcastStateChanged();
+}
+
+void UExoBuildComponent::CycleSnapMode(int32 Dir)
+{
+	const int32 NumModes = 6;
+	int32 Index = (static_cast<int32>(SnapMode) + Dir) % NumModes;
+	if (Index < 0)
+	{
+		Index += NumModes;
+	}
+	SetSnapMode(static_cast<EExoBuildSnap>(Index));
 }
 
 void UExoBuildComponent::ToggleHorizontalSnap()
@@ -216,20 +519,55 @@ void UExoBuildComponent::ToggleHorizontalSnap()
 	BroadcastStateChanged();
 }
 
-void UExoBuildComponent::RotateBlock(int32 Steps)
+void UExoBuildComponent::ApplyRotationDelta(float Yaw, float Pitch, float Roll)
 {
-	float NewYaw = FMath::Fmod(PreviewYawDeg + 90.0f * static_cast<float>(Steps), 360.0f);
-	if (NewYaw < 0.0f)
-	{
-		NewYaw += 360.0f;
-	}
-	PreviewYawDeg = NewYaw;
+	UserRot = ExoGrid::AddLocalRotation(UserRot, Yaw, Pitch, Roll);
 	if (bBuildMode)
 	{
-		UpdateGhostTransform();
+		RefreshPreview();
 	}
 	BroadcastStateChanged();
 }
+
+void UExoBuildComponent::RotateYaw(int32 Steps)
+{
+	ApplyRotationDelta(90.0f * static_cast<float>(Steps), 0.0f, 0.0f);
+}
+
+void UExoBuildComponent::RotatePitch(int32 Steps)
+{
+	ApplyRotationDelta(0.0f, 90.0f * static_cast<float>(Steps), 0.0f);
+}
+
+void UExoBuildComponent::RotateRoll(int32 Steps)
+{
+	ApplyRotationDelta(0.0f, 0.0f, 90.0f * static_cast<float>(Steps));
+}
+
+void UExoBuildComponent::NudgeYaw(float Degrees)
+{
+	ApplyRotationDelta(Degrees, 0.0f, 0.0f);
+}
+
+void UExoBuildComponent::ResetPreviewRotation()
+{
+	UserRot = FQuat::Identity;
+	if (bBuildMode)
+	{
+		RefreshPreview();
+	}
+	BroadcastStateChanged();
+}
+
+void UExoBuildComponent::SetInvalidReasonIfEmpty(const FString& Reason)
+{
+	if (InvalidReason.IsEmpty())
+	{
+		InvalidReason = Reason;
+	}
+}
+
+// ============================================================================ preview computation
 
 void UExoBuildComponent::RefreshPreview()
 {
@@ -238,118 +576,251 @@ void UExoBuildComponent::RefreshPreview()
 	{
 		return;
 	}
-	const FExoBuildBlockDef* Def = ExoBuilding::Find(SelectedBlockId);
-	APawn* Pawn = PC->GetPawn();
-	UWorld* World = PC->GetWorld();
-	if (!Def || !Pawn || !World)
+
+	const bool bWasValid = bPreviewValid;
+	const FString PrevReason = InvalidReason;
+	const int32 PrevTarget = TargetStructureId;
+	const FIntVector PrevCell = PreviewCell;
+	const FVector PrevLoc = PreviewLocation;
+	const FQuat PrevRot = PreviewRotation;
+	const int32 PrevSnap = PreviewSnapKind;
+	const int32 PrevGrid = PreviewGridKind;
+
+	bPreviewValid = false;
+	bHasPreview = false;
+	InvalidReason.Reset();
+	TargetStructureId = 0;
+	PreviewGridKind = GridKind;
+	PreviewCell = FIntVector::ZeroValue;
+
+	auto Finish = [this, bWasValid, &PrevReason, PrevTarget, &PrevCell, &PrevLoc, &PrevRot, PrevSnap, PrevGrid]()
 	{
-		bPreviewValid = false;
-		InvalidReason = EXOLOC("Нет игрока", "No player");
 		UpdateGhostTransform();
+		const bool bChanged = (bWasValid != bPreviewValid) || (PrevReason != InvalidReason) || (PrevTarget != TargetStructureId)
+			|| (PrevCell != PreviewCell) || (PrevGrid != PreviewGridKind) || (PrevSnap != PreviewSnapKind)
+			|| !PrevLoc.Equals(PreviewLocation, 0.05) || !PrevRot.Equals(PreviewRotation, 1e-4);
+		if (bChanged)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: preview block='%s' target=%d cell=(%d,%d,%d) snap=%d grid=%d valid=%d reason='%s' loc=(%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f)."),
+				*SelectedBlockId.ToString(), TargetStructureId, PreviewCell.X, PreviewCell.Y, PreviewCell.Z, PreviewSnapKind, PreviewGridKind,
+				bPreviewValid ? 1 : 0, *InvalidReason, PreviewLocation.X, PreviewLocation.Y, PreviewLocation.Z,
+				FRotator(PreviewRotation).Pitch, FRotator(PreviewRotation).Yaw, FRotator(PreviewRotation).Roll);
+			BroadcastStateChanged();
+		}
+	};
+
+	ExoBlocks::EnsureInit();
+	const FExoBlockDef* Def = ExoBlocks::Find(SelectedBlockId);
+	if (!Def)
+	{
+		InvalidReason = EXOLOC("Неизвестный блок", "Unknown block");
+		Finish();
 		return;
 	}
 
-	// ---- camera view
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(PC);
+	UWorld* World = PC->GetWorld();
+	APawn* Pawn = PC->GetPawn();
 	FVector ViewLoc = FVector::ZeroVector;
-	FRotator ViewRot = FRotator::ZeroRotator;
-	PC->GetPlayerViewPoint(ViewLoc, ViewRot);
-	if (ViewLoc.IsNearlyZero())
+	FVector Dir = FVector::ForwardVector;
+	if (!Sub || !World || !Pawn || !ViewFromController(PC, ViewLoc, Dir))
 	{
-		const AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(Pawn);
-		ViewLoc = Char ? Char->GetCameraLocation() : Pawn->GetActorLocation() + FVector(0.0, 0.0, GBuildEyeHeightCm);
-		ViewRot = PC->GetControlRotation();
+		InvalidReason = EXOLOC("Нет игрока", "No player");
+		Finish();
+		return;
 	}
-	const FVector Dir = ViewRot.Vector();
+	const FQuat ViewQ = PC->GetControlRotation().Quaternion();
 
-	// ---- aim trace 700 cm vs world static (terrain + placed blocks)
+	// ---- 1) terrain / world-static trace within 700 cm
 	FHitResult Hit;
-	FCollisionQueryParams Params(FName(TEXT("ExoBuildAim")), false, Pawn);
-	const bool bHit = World->LineTraceSingleByObjectType(
-		Hit, ViewLoc, ViewLoc + Dir * MaxPlaceDistanceCm, FCollisionObjectQueryParams(ECC_WorldStatic), Params);
-
-	FVector HitLoc = FVector::ZeroVector;
-	FVector HitNormal = FVector::UpVector;
-	if (bHit && Hit.bBlockingHit)
+	FCollisionQueryParams QueryParams(FName(TEXT("ExoBuildAim")), false, Pawn);
+	const bool bWorldHit = World->LineTraceSingleByObjectType(Hit, ViewLoc, ViewLoc + Dir * MaxPlaceDistanceCm,
+		FCollisionObjectQueryParams(ECC_WorldStatic), QueryParams);
+	FVector TerrainLoc = FVector::ZeroVector;
+	FVector TerrainNormal = FVector::UpVector;
+	double TerrainDist = TNumericLimits<double>::Max();
+	if (bWorldHit && Hit.bBlockingHit)
 	{
-		HitLoc = Hit.ImpactPoint;
-		HitNormal = Hit.ImpactNormal;
-		if (!HitNormal.Normalize())
+		TerrainLoc = Hit.ImpactPoint;
+		TerrainNormal = Hit.ImpactNormal;
+		if (!TerrainNormal.Normalize())
 		{
-			HitNormal = FVector::UpVector;
+			TerrainNormal = FVector::UpVector;
+		}
+		TerrainDist = Hit.Distance;
+	}
+
+	// ---- 2) block ray (subsystem lattice trace, any stage) within 700 cm
+	int32 HitSid = 0;
+	int32 HitBid = INDEX_NONE;
+	FVector BlockHit = FVector::ZeroVector;
+	const bool bBlockRayHit = Sub->TraceBlock(ViewLoc, Dir, MaxPlaceDistanceCm, HitSid, HitBid, BlockHit);
+	const double BlockDist = bBlockRayHit ? FVector::Dist(ViewLoc, BlockHit) : TNumericLimits<double>::Max();
+
+	const FExoBlockInstance* TargetBlock = nullptr;
+	const FExoBlockDef* TargetDef = nullptr;
+	TSharedPtr<FExoStructure> TargetStructure;
+	if (bBlockRayHit && HitBid != INDEX_NONE)
+	{
+		const bool bNearerThanTerrain = !bWorldHit || BlockDist <= TerrainDist + 2.0;
+		if (bNearerThanTerrain && Sub->GetBlock(HitSid, HitBid, TargetBlock, TargetDef) && TargetBlock)
+		{
+			TargetStructure = Sub->FindStructure(HitSid);
+		}
+	}
+
+	const double ReachLimit = static_cast<double>(MaxPlaceDistanceCm) + 0.5 * FVector(Def->SizeCellsBig).Size() * ExoGrid::CellCm(GridKind) + GBuildStartupGraceCm;
+
+	if (TargetStructure.IsValid() && TargetBlock)
+	{
+		// ================================================================ snap to target structure
+		const int32 TSid = TargetStructure->Id;
+		const FIntVector SizeCells = SafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind));
+		const double CellCm = ExoGrid::CellCm(TargetStructure->GridKind);
+		const FVector AimNormal = ExoGrid::EstimateBlockFaceNormalWorld(*TargetStructure, *TargetBlock, BlockHit, TargetDef);
+
+		FIntVector SnapCell = FIntVector::ZeroValue;
+		int32 SnapKind = 0;
+		ExoGrid::SnapPreviewToStructureMode(*TargetStructure, BlockHit, AimNormal, SizeCells, UserRot, bHorizontalSnap,
+			static_cast<int32>(SnapMode), SnapCell, SnapKind);
+
+		TargetStructureId = TSid;
+		PreviewGridKind = TargetStructure->GridKind;
+		PreviewCell = SnapCell;
+		PreviewSnapKind = SnapKind;
+		PreviewLocation = TargetStructure->CellToWorldCm(SnapCell);
+		PreviewRotation = (TargetStructure->Rotation * UserRot).GetNormalized();
+		bHasPreview = true;
+
+		const FVector LocalCenter = FVector(SnapCell.X + SizeCells.X * 0.5, SnapCell.Y + SizeCells.Y * 0.5, SnapCell.Z + SizeCells.Z * 0.5) * CellCm;
+		const FVector WorldCenter = TargetStructure->OriginCm + TargetStructure->Rotation.RotateVector(LocalCenter);
+		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+
+		// Server enforces access; the local preview only warns when the PlayerState is already known.
+		if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
+		{
+			SetInvalidReasonIfEmpty(EXOLOC("Нет доступа", "Access denied"));
+		}
+		if (CenterDist > ReachLimit || BlockDist > MaxPlaceDistanceCm + 1.0)
+		{
+			SetInvalidReasonIfEmpty(EXOLOC("Слишком далеко", "Too far"));
+		}
+		if (!TargetStructure->IsCellFree(SnapCell, SizeCells))
+		{
+			SetInvalidReasonIfEmpty(EXOLOC("Занято", "Occupied"));
 		}
 	}
 	else
 	{
-		// Fallback: terrain height 400 cm ahead horizontally.
-		FVector Flat(Dir.X, Dir.Y, 0.0);
-		if (!Flat.Normalize())
+		// ================================================================ new structure candidate on terrain
+		FVector Contact = FVector::ZeroVector;
+		FVector Normal = FVector::UpVector;
+		if (bWorldHit && Hit.bBlockingHit)
 		{
-			Flat = FVector::ForwardVector;
+			Contact = TerrainLoc;
+			Normal = TerrainNormal;
 		}
-		const float AheadX = static_cast<float>(ViewLoc.X + Flat.X * GBuildFallbackAheadCm);
-		const float AheadY = static_cast<float>(ViewLoc.Y + Flat.Y * GBuildFallbackAheadCm);
-		UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
-		float GroundZ = static_cast<float>(ViewLoc.Z) - 150.0f;
-		if (Chunks && Chunks->IsWorldInitialized())
+		else
 		{
-			GroundZ = Chunks->GetTerrainHeightCm(AheadX, AheadY);
-		}
-		HitLoc = FVector(AheadX, AheadY, GroundZ);
-		HitNormal = FVector::UpVector;
-	}
-
-	// ---- candidate placement: rest the cube on the surface, then snap X/Y to the grid (min corner on the lattice).
-	const float Size = Def->SizeCm;
-	FVector Candidate = HitLoc + HitNormal * (Size * 0.5 + 0.5);
-	if (bHorizontalSnap)
-	{
-		const double Grid = FMath::Max(1.0f, GridCm);
-		const double HalfSize = Size * 0.5;
-		Candidate.X = FMath::RoundToDouble((Candidate.X - HalfSize) / Grid) * Grid + HalfSize;
-		Candidate.Y = FMath::RoundToDouble((Candidate.Y - HalfSize) / Grid) * Grid + HalfSize;
-	}
-	PreviewLocation = Candidate;
-
-	// ---- validity: reach, overlap, cost
-	InvalidReason.Reset();
-	if (FVector::Dist(ViewLoc, PreviewLocation) > MaxPlaceDistanceCm)
-	{
-		InvalidReason = EXOLOC("Далеко", "Too far");
-	}
-	else
-	{
-		const FVector Half(Size * 0.5);
-		const FBox Bounds(PreviewLocation - Half, PreviewLocation + Half);
-		if (UExoBuildingSubsystem* Building = UExoBuildingSubsystem::Get(PC))
-		{
-			if (Building->OverlapsExisting(Bounds))
+			// No physics hit within 700 cm (aiming above the horizon / far terrain): march the view ray against the
+			// terrain height field so the first-block ghost lands under the crosshair; otherwise 400 cm ahead.
+			bool bTerrainMarchHit = false;
+			if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
 			{
-				InvalidReason = EXOLOC("Занято", "Blocked");
-			}
-		}
-		if (InvalidReason.IsEmpty())
-		{
-			const UExoInventoryComponent* Inventory = PC->GetInventory();
-			if (!Inventory)
-			{
-				InvalidReason = EXOLOC("Недостаточно ресурсов", "Not enough resources");
-			}
-			else
-			{
-				for (const FExoCraftIngredient& Cost : Def->Cost)
+				if (Chunks->IsWorldInitialized())
 				{
-					if (!ExoItems::Find(Cost.ItemId) || Inventory->CountItem(Cost.ItemId) < Cost.Count)
+					for (double T = 80.0; T <= static_cast<double>(MaxPlaceDistanceCm); T += 25.0)
 					{
-						InvalidReason = EXOLOC("Недостаточно ресурсов", "Not enough resources");
-						break;
+						const FVector P = ViewLoc + Dir * T;
+						const double GroundZ = static_cast<double>(Chunks->GetTerrainHeightCm(static_cast<float>(P.X), static_cast<float>(P.Y)));
+						if (P.Z <= GroundZ + 2.0)
+						{
+							Contact = FVector(P.X, P.Y, GroundZ);
+							bTerrainMarchHit = true;
+							break;
+						}
 					}
 				}
 			}
+			if (!bTerrainMarchHit)
+			{
+				FVector Flat(Dir.X, Dir.Y, 0.0);
+				if (!Flat.Normalize())
+				{
+					Flat = FVector::ForwardVector;
+				}
+				const double AheadX = ViewLoc.X + Flat.X * GBuildFallbackAheadCm;
+				const double AheadY = ViewLoc.Y + Flat.Y * GBuildFallbackAheadCm;
+				double GroundZ = ViewLoc.Z - 150.0;
+				if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
+				{
+					if (Chunks->IsWorldInitialized())
+					{
+						GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(AheadX), static_cast<float>(AheadY));
+					}
+				}
+				Contact = FVector(AheadX, AheadY, GroundZ);
+			}
+			Normal = FVector::UpVector;
+		}
+
+		// Effective alignment for a new structure: "Structure" needs a target -> World. Horizontal snap ON keeps the
+		// lattice world-horizontal even in Surface mode.
+		EExoBuildAlign EffectiveAlign = AlignMode;
+		if (EffectiveAlign == EExoBuildAlign::Structure)
+		{
+			EffectiveAlign = EExoBuildAlign::World;
+		}
+		if (EffectiveAlign == EExoBuildAlign::Surface && bHorizontalSnap)
+		{
+			EffectiveAlign = EExoBuildAlign::World;
+		}
+
+		const ExoGrid::FBasis Basis = ExoGrid::ComputeFirstBasis(Contact, Normal, ViewQ, EffectiveAlign, GridKind);
+		TargetStructureId = 0;
+		PreviewGridKind = GridKind;
+		PreviewCell = FIntVector::ZeroValue;
+		PreviewSnapKind = 0;
+		PreviewLocation = Basis.OriginCm;
+		PreviewRotation = (Basis.Rotation * UserRot).GetNormalized();
+		bHasPreview = true;
+
+		const FIntVector SizeCells = SafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind));
+		const double CellCm = ExoGrid::CellCm(GridKind);
+		const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
+		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+		const FBox BlockBox = MakeBlockWorldBox(PreviewLocation, PreviewRotation, SizeCells, CellCm);
+
+		if (CenterDist > ReachLimit)
+		{
+			SetInvalidReasonIfEmpty(EXOLOC("Слишком далеко", "Too far"));
+		}
+		if (!ExoStructureOps::IsWorldBoxFreeOfStructures(Sub->GetStructures(), BlockBox, 0, 1.0f))
+		{
+			SetInvalidReasonIfEmpty(EXOLOC("Занято", "Occupied"));
 		}
 	}
+
+	// ---- frame placement rule: the player needs at least 1 unit of the frame ingredient (first cost entry)
+	if (InvalidReason.IsEmpty())
+	{
+		const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, PreviewGridKind);
+		const int32 FrameIdx = ExoStructureOps::FrameIngredientIndex(Cost);
+		if (FrameIdx != INDEX_NONE)
+		{
+			const UExoInventoryComponent* Inventory = PC->GetInventory();
+			if (!Inventory || Inventory->CountItem(Cost[FrameIdx].ItemId) < 1)
+			{
+				SetInvalidReasonIfEmpty(EXOLOC("Нет материалов", "Not enough materials"));
+			}
+		}
+	}
+
 	bPreviewValid = InvalidReason.IsEmpty();
-	UpdateGhostTransform();
+	Finish();
 }
+
+// ============================================================================ actions
 
 void UExoBuildComponent::ConfirmPlacement()
 {
@@ -363,153 +834,87 @@ void UExoBuildComponent::ConfirmPlacement()
 		return;
 	}
 	RefreshPreview();
-	if (!bPreviewValid)
+	if (!bPreviewValid || !bHasPreview)
 	{
 		return;
 	}
-	if (PC->HasAuthority())
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(PC);
+	if (!Sub)
 	{
-		ServerPlaceBlockInternal(SelectedBlockId, PreviewLocation, PreviewYawDeg);
+		return;
+	}
+
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::PlaceBlock);
+	Req.Key = SelectedBlockId;
+	Req.Loc = PreviewLocation;
+	Req.Rot = PreviewRotation.Rotator();
+	Req.A = PreviewGridKind;
+	Req.B = static_cast<int32>(AlignMode);
+	if (TargetStructureId != 0)
+	{
+		Req.C = TargetStructureId;
+		Req.D = PreviewCell.X;
+		Req.E = PreviewCell.Y;
+		Req.F = PreviewCell.Z;
 	}
 	else
 	{
-		Server_RequestPlaceBlock(SelectedBlockId, FVector_NetQuantize(PreviewLocation), PreviewYawDeg, GridCm);
+		Req.C = 0;
 	}
+	Sub->SendRequest(PC, Req);
+	UE_LOG(LogExoWorld, Verbose, TEXT("Con: client PlaceBlock '%s' target=%d cell=(%d,%d,%d) grid=%d loc=(%.1f,%.1f,%.1f)."),
+		*SelectedBlockId.ToString(), TargetStructureId, PreviewCell.X, PreviewCell.Y, PreviewCell.Z, PreviewGridKind,
+		PreviewLocation.X, PreviewLocation.Y, PreviewLocation.Z);
+
+	// Stay in build mode: on the authority the new block is already registered, on clients the sync follows.
 	RefreshPreview();
 	BroadcastStateChanged();
 }
 
-void UExoBuildComponent::RequestUpgradeBlock(AExoBuildBlockActor* Block)
+bool UExoBuildComponent::TryMalletHit(AExoPlayerController* PC)
 {
-	if (!IsValid(Block))
-	{
-		return;
-	}
-	AExoPlayerController* PC = GetOwnerController();
 	if (!PC)
 	{
-		return;
+		return false;
 	}
-	if (PC->HasAuthority())
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(PC);
+	if (!Sub)
 	{
-		ServerUpgradeBlockInternal(Block);
+		return false;
 	}
-	else
+	FVector ViewLoc = FVector::ZeroVector;
+	FVector Dir = FVector::ForwardVector;
+	if (!ViewFromController(PC, ViewLoc, Dir))
 	{
-		Server_RequestUpgradeBlock(Block);
+		return false;
 	}
-}
-
-// ============================================================================ server RPCs + validation
-
-void UExoBuildComponent::Server_RequestPlaceBlock_Implementation(FName BlockId, FVector_NetQuantize Location, float YawDeg, float InGridCm)
-{
-	ServerPlaceBlockInternal(BlockId, FVector(Location), YawDeg);
-}
-
-void UExoBuildComponent::ServerPlaceBlockInternal(FName BlockId, const FVector& Location, float YawDeg)
-{
-	AExoPlayerController* PC = GetOwnerController();
-	if (!PC || !PC->HasAuthority())
+	int32 Sid = 0;
+	int32 Bid = INDEX_NONE;
+	FVector HitCm = FVector::ZeroVector;
+	if (!Sub->TraceBlock(ViewLoc, Dir, MalletReachCm, Sid, Bid, HitCm))
 	{
-		return;
+		return false;
 	}
-	const FExoBuildBlockDef* Def = ExoBuilding::Find(BlockId);
-	if (!Def)
+	const FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!Sub->GetBlock(Sid, Bid, Block, Def) || !Block || !Def)
 	{
-		return;
+		return false;
 	}
-	const APawn* Pawn = PC->GetPawn();
-	if (!Pawn)
+	if (Block->Progress >= 100)
 	{
-		return;
+		return false;
 	}
-	UExoBuildingSubsystem* Building = UExoBuildingSubsystem::Get(PC);
-	UExoInventoryComponent* Inventory = PC->GetInventory();
-	if (!Building || !Inventory)
+	const UExoInventoryComponent* Inventory = PC->GetInventory();
+	if (!Inventory || Inventory->CountItem(FName(TEXT("tool_mallet"))) <= 0)
 	{
-		return;
+		return false;
 	}
-	if (Location.ContainsNaN() || !FMath::IsFinite(YawDeg))
-	{
-		return;
-	}
-
-	const float Size = Def->SizeCm;
-	const FVector Eye = Pawn->GetActorLocation() + FVector(0.0, 0.0, GBuildEyeHeightCm);
-	if (FVector::Dist(Eye, Location) > GBuildServerReachCm + Size * 0.5f)
-	{
-		UE_LOG(LogExoWorld, Verbose, TEXT("Build: rejected out-of-reach placement of '%s' at (%.0f, %.0f, %.0f)."), *BlockId.ToString(), Location.X, Location.Y, Location.Z);
-		return;
-	}
-
-	// Snap yaw to the nearest 90 degrees; the block size always comes from the registry.
-	const float Yaw = FRotator::NormalizeAxis(FMath::RoundToFloat(YawDeg / 90.0f) * 90.0f);
-	const FVector Half(Size * 0.5);
-	const FBox Bounds(Location - Half, Location + Half);
-	if (Building->OverlapsExisting(Bounds))
-	{
-		return;
-	}
-
-	// Cost validation (all-or-nothing check before any consumption).
-	for (const FExoCraftIngredient& Cost : Def->Cost)
-	{
-		if (Cost.Count <= 0 || !ExoItems::Find(Cost.ItemId) || Inventory->CountItem(Cost.ItemId) < Cost.Count)
-		{
-			return;
-		}
-	}
-	for (const FExoCraftIngredient& Cost : Def->Cost)
-	{
-		if (Cost.Count > 0 && !Inventory->ConsumeItem(Cost.ItemId, Cost.Count))
-		{
-			UE_LOG(LogExoWorld, Warning, TEXT("Build: cost consumption failed mid-placement for '%s'."), *BlockId.ToString());
-			return;
-		}
-	}
-
-	if (Building->SpawnBlockServer(BlockId, Location, Yaw, Size, 0))
-	{
-		Building->MarkDirty();
-		UE_LOG(LogExoWorld, Verbose, TEXT("Build: placed '%s' at (%.0f, %.0f, %.0f) yaw %.0f."), *BlockId.ToString(), Location.X, Location.Y, Location.Z, Yaw);
-	}
-}
-
-void UExoBuildComponent::Server_RequestUpgradeBlock_Implementation(AExoBuildBlockActor* Block)
-{
-	ServerUpgradeBlockInternal(Block);
-}
-
-void UExoBuildComponent::ServerUpgradeBlockInternal(AExoBuildBlockActor* Block)
-{
-	AExoPlayerController* PC = GetOwnerController();
-	if (!PC || !PC->HasAuthority() || !IsValid(Block) || Block->IsActorBeingDestroyed())
-	{
-		return;
-	}
-	if (Block->Stage >= 2)
-	{
-		return;
-	}
-	const APawn* Pawn = PC->GetPawn();
-	if (!Pawn)
-	{
-		return;
-	}
-	const FVector Eye = Pawn->GetActorLocation() + FVector(0.0, 0.0, GBuildEyeHeightCm);
-	if (FVector::Dist(Eye, Block->GetBlockCenter()) > GBuildUpgradeReachCm + Block->SizeCm * 0.5f)
-	{
-		return;
-	}
-	UExoBuildingSubsystem* Building = UExoBuildingSubsystem::Get(PC);
-	if (!Building)
-	{
-		return;
-	}
-	if (Block->UpgradeStageServer())
-	{
-		Building->MarkDirty();
-		UE_LOG(LogExoWorld, Verbose, TEXT("Build: upgraded block '%s' to stage %d."), *Block->BlockId.ToString(), Block->Stage);
-	}
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::UpgradeBlock);
+	Req.A = Sid;
+	Req.B = Bid;
+	Sub->SendRequest(PC, Req);
+	return true;
 }

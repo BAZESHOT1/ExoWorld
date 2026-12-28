@@ -2,6 +2,8 @@
 #include "Stage4/ExoProfileComponent.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
+#include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemRegistry.h"
 #include "Core/ExoLog.h"
 #include "UI/ExoLocalization.h"
 #include "Water/ExoWaterSimulation.h"
@@ -413,6 +415,56 @@ void UExoProfileComponent::Server_RequestDrink_Implementation()
 		return;
 	}
 	Server_Drink();
+}
+
+bool UExoProfileComponent::Server_Eat(FName ItemId)
+{
+	if (!IsAuthority() || ItemId.IsNone() || !ExoItems::IsEdible(ItemId))
+	{
+		return false;
+	}
+	AExoPlayerController* PC = GetOwnerController();
+	UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+	if (!Inv || Inv->CountItem(ItemId) <= 0)
+	{
+		return false;
+	}
+	if (!Inv->ConsumeItem(ItemId, 1))
+	{
+		return false;
+	}
+	float NewHealth = Health;
+	float NewWater = Water;
+	float NewEnergy = Energy;
+	ExoItems::ApplyFoodEffect(ItemId, NewHealth, NewWater, NewEnergy);
+	Health = FMath::Clamp(NewHealth, 0.0f, StatMax);
+	Water = FMath::Clamp(NewWater, 0.0f, StatMax);
+	Energy = FMath::Clamp(NewEnergy, 0.0f, StatMax);
+	bDirty = true;
+	BroadcastChanged();
+	UE_LOG(LogExoWorld, Verbose, TEXT("Profile: ate %s -> health %.1f, water %.1f, energy %.1f."), *ItemId.ToString(), Health, Water, Energy);
+	return true;
+}
+
+void UExoProfileComponent::Server_RequestEat_Implementation(FName ItemId)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	Server_Eat(ItemId);
+}
+
+void UExoProfileComponent::RequestEat(FName ItemId)
+{
+	if (IsAuthority())
+	{
+		Server_Eat(ItemId);
+	}
+	else
+	{
+		Server_RequestEat(ItemId);
+	}
 }
 
 void UExoProfileComponent::Server_TakeDamage(float Amount, const TCHAR* Cause)

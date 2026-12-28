@@ -1,0 +1,1980 @@
+// ExoWorld Stage 5 — construction world subsystem (Agent GRID).
+// Server-authoritative structures: placement / mallet upgrade / removal+split / merge, power+industry+item sim at 10 Hz,
+// 2 Hz functional structure sync, persistence load/save, client sync requests + event application, ISM actor management.
+#include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoConstructionPersistence.h"
+#include "Construction/ExoGridMath.h"
+#include "Construction/ExoIndustry.h"
+#include "Construction/ExoIndustryRegistry.h"
+#include "Construction/ExoItemNetwork.h"
+#include "Construction/ExoPowerNetwork.h"
+#include "Construction/ExoStructureActor.h"
+#include "Construction/ExoStructureOps.h"
+#include "Character/ExoPlayerController.h"
+#include "Core/ExoLog.h"
+#include "Rendering/ExoWorldEnvironment.h"
+#include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemRegistry.h"
+#include "World/ExoWorldManager.h"
+
+#include "Components/DirectionalLightComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Stats/Stats.h"
+
+namespace
+{
+	constexpr float GConBlockOpReachCm = 900.0f;
+	constexpr float GConControlReachCm = 600.0f;
+	constexpr float GConReachSlackCm = 100.0f;
+	constexpr int32 GConMaxQueueEntries = 20;
+	constexpr int32 GConMaxQueueItemCount = 99;
+	constexpr double GConSimStepSeconds = 0.1;
+	constexpr double GConPowerSyncInterval = 0.5;
+	constexpr double GConSaveInterval = 2.0;
+	constexpr double GConPruneInterval = 2.0;
+	constexpr double GConClientSyncRetrySeconds = 2.0;
+	constexpr double GConClientSyncTimeoutSeconds = 8.0;
+
+	int32 PlayerIdOf(const AExoPlayerController* PC)
+	{
+		return (PC && PC->PlayerState) ? PC->PlayerState->GetPlayerId() : 0;
+	}
+
+	bool IsNoPlayerStateHost(const AExoPlayerController* PC)
+	{
+		return PC && PC->PlayerState == nullptr;
+	}
+
+	FVector PlayerEyePos(const AExoPlayerController* PC)
+	{
+		if (!PC)
+		{
+			return FVector::ZeroVector;
+		}
+		// Server-side reach validation uses the authoritative pawn position (camera view can lag behind teleports).
+		if (const APawn* Pawn = PC->GetPawn())
+		{
+			return Pawn->GetActorLocation() + FVector(0.0, 0.0, 68.0);
+		}
+		FVector Loc = FVector::ZeroVector;
+		FRotator Rot = FRotator::ZeroRotator;
+		PC->GetPlayerViewPoint(Loc, Rot);
+		return Loc;
+	}
+
+	FVector BlockCenterWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def)
+	{
+		const FIntVector Size = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
+		const double CellCm = ExoGrid::CellCm(S.GridKind);
+		const FVector Local = S.CellToLocalCm(Block.Cell) + FVector(Size.X, Size.Y, Size.Z) * (CellCm * 0.5);
+		return S.OriginCm + S.Rotation.RotateVector(Local);
+	}
+
+	/** World AABB of an axis-aligned block box given its min-corner origin and rotation. */
+	FBox MakeWorldBlockBox(const FVector& OriginCm, const FQuat& Rotation, const FIntVector& SizeCells, double CellCm)
+	{
+		const FVector LocalMax(SizeCells.X * CellCm, SizeCells.Y * CellCm, SizeCells.Z * CellCm);
+		FBox Box(ForceInit);
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			const FVector P(
+				(Corner & 1) ? LocalMax.X : 0.0,
+				(Corner & 2) ? LocalMax.Y : 0.0,
+				(Corner & 4) ? LocalMax.Z : 0.0);
+			Box += OriginCm + Rotation.RotateVector(P);
+		}
+		return Box;
+	}
+
+	FExoBlockInstance MakeBlockInstance(FName DefId, const FExoBlockDef& Def, const FIntVector& Cell, const FQuat& LocalRot, uint8 Progress, int32 Index)
+	{
+		FExoBlockInstance B;
+		B.Index = Index;
+		B.DefId = DefId;
+		B.Cell = Cell;
+		B.LocalRot = LocalRot.GetNormalized();
+		B.Progress = static_cast<uint8>(FMath::Clamp<int32>(Progress, 0, 100));
+		B.bEnabled = true;
+		B.Filter = Def.DefaultFilter;
+		B.InputItems.SetNum(FMath::Max(0, Def.InputSlots));
+		B.OutputItems.SetNum(FMath::Max(0, Def.OutputSlots));
+		return B;
+	}
+
+	/** Sums required counts per item id and checks the inventory holds all of them. */
+	bool CanAfford(UExoInventoryComponent* Inv, const TArray<FExoCraftIngredient>& Cost)
+	{
+		if (!Inv)
+		{
+			return Cost.Num() == 0;
+		}
+		TMap<FName, int32> Need;
+		for (const FExoCraftIngredient& C : Cost)
+		{
+			if (C.Count > 0 && !C.ItemId.IsNone())
+			{
+				Need.FindOrAdd(C.ItemId) += C.Count;
+			}
+		}
+		for (const TPair<FName, int32>& Pair : Need)
+		{
+			if (Inv->CountItem(Pair.Key) < Pair.Value)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/** Consumes aggregated per-item counts (call after CanAfford). Returns false if something went missing mid-way. */
+	bool ConsumeAffordable(UExoInventoryComponent* Inv, const TArray<FExoCraftIngredient>& Cost)
+	{
+		if (!Inv)
+		{
+			return Cost.Num() == 0;
+		}
+		TMap<FName, int32> Need;
+		for (const FExoCraftIngredient& C : Cost)
+		{
+			if (C.Count > 0 && !C.ItemId.IsNone())
+			{
+				Need.FindOrAdd(C.ItemId) += C.Count;
+			}
+		}
+		for (const TPair<FName, int32>& Pair : Need)
+		{
+			if (!Inv->ConsumeItem(Pair.Key, Pair.Value))
+			{
+				return false;
+			}
+		}
+		Inv->NotifyInventoryChanged();
+		return true;
+	}
+
+	/** Appends a stack into a block inventory array: same-item merge first, then the first empty slot. Returns leftover count. */
+	int32 AddStackToArray(TArray<FExoItemStack>& Slots, const FExoItemStack& Stack)
+	{
+		if (Stack.IsEmpty())
+		{
+			return 0;
+		}
+		const FExoItemDef* ItemDef = ExoItems::Find(Stack.ItemId);
+		const int32 MaxStack = FMath::Max(1, ItemDef ? ItemDef->MaxStack : 99);
+		int32 Remaining = Stack.Count;
+		for (FExoItemStack& S : Slots)
+		{
+			if (Remaining <= 0)
+			{
+				break;
+			}
+			if (S.ItemId == Stack.ItemId && S.Count > 0 && S.Count < MaxStack)
+			{
+				const int32 Move = FMath::Min(MaxStack - S.Count, Remaining);
+				S.Count += Move;
+				Remaining -= Move;
+			}
+		}
+		for (FExoItemStack& S : Slots)
+		{
+			if (Remaining <= 0)
+			{
+				break;
+			}
+			if (S.IsEmpty())
+			{
+				S.ItemId = Stack.ItemId;
+				S.Count = Remaining;
+				Remaining = 0;
+			}
+		}
+		return Remaining;
+	}
+
+	/** Validates structure / block / access / distance for block-level operations. Keeps inventory arrays sized. */
+	bool ValidateBlockOp(UExoConstructionSubsystem& Sub, AExoPlayerController* PC, int32 StructureId, int32 BlockIndex, bool bForBuild,
+		float ReachCm, const TCHAR* OpName, TSharedPtr<FExoStructure>& OutS, FExoBlockInstance*& OutBlock, const FExoBlockDef*& OutDef)
+	{
+		OutS.Reset();
+		OutBlock = nullptr;
+		OutDef = nullptr;
+		if (!PC)
+		{
+			return false;
+		}
+		OutS = Sub.FindStructure(StructureId);
+		if (!OutS.IsValid())
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: %s rejected: structure %d not found."), OpName, StructureId);
+			return false;
+		}
+		if (!Sub.IsStructureAccessAllowed(*OutS, PC, bForBuild))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: %s rejected: access denied (structure %d, player %d, owner %d, access %d)."),
+				OpName, StructureId, PlayerIdOf(PC), OutS->OwnerPlayerId, static_cast<int32>(OutS->AccessMode));
+			return false;
+		}
+		const FExoBlockInstance* Block = nullptr;
+		const FExoBlockDef* Def = nullptr;
+		if (!Sub.GetBlock(StructureId, BlockIndex, Block, Def) || !Block || !Def)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: %s rejected: bad block index %d on structure %d."), OpName, BlockIndex, StructureId);
+			return false;
+		}
+		const double Dist = FVector::Dist(PlayerEyePos(PC), BlockCenterWorld(*OutS, *Block, Def));
+		if (Dist > static_cast<double>(ReachCm) + GConReachSlackCm)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: %s rejected: too far (%.0f cm > %.0f cm) block %d of structure %d."),
+				OpName, Dist, static_cast<double>(ReachCm), BlockIndex, StructureId);
+			return false;
+		}
+		OutBlock = &OutS->Blocks[BlockIndex];
+		OutDef = Def;
+		// Defensive: make sure inventory arrays match the def (e.g. after loading an older snapshot).
+		if (OutBlock->InputItems.Num() < Def->InputSlots)
+		{
+			OutBlock->InputItems.SetNum(Def->InputSlots);
+		}
+		if (OutBlock->OutputItems.Num() < Def->OutputSlots)
+		{
+			OutBlock->OutputItems.SetNum(Def->OutputSlots);
+		}
+		return true;
+	}
+
+	/** Sun direction (towards the sun) + daylight factor from the environment sun light, with a deterministic fallback. */
+	ExoPower::FExoPowerEnv BuildPowerEnv(UWorld* World)
+	{
+		ExoPower::FExoPowerEnv Env;
+		FRotator SunRot(-32.0f, 35.0f, 0.0f);
+		bool bFound = false;
+		if (World)
+		{
+			if (AExoWorldEnvironment* ExoEnv = AExoWorldEnvironment::EnsureForWorld(World))
+			{
+				if (ExoEnv->GetSunLight())
+				{
+					SunRot = ExoEnv->GetSunLight()->GetActorRotation();
+					bFound = true;
+				}
+				else if (ExoEnv->IsBuilt())
+				{
+					SunRot = FRotator(ExoEnv->GetSunPitch(), ExoEnv->GetSunYaw(), 0.0f);
+					bFound = true;
+				}
+			}
+			if (!bFound)
+			{
+				for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+				{
+					if (IsValid(*It))
+					{
+						SunRot = It->GetActorRotation();
+						bFound = true;
+						break;
+					}
+				}
+			}
+		}
+		// A directional light shines along its forward vector: the sun sits in the opposite direction.
+		FVector SunDir = -SunRot.Vector();
+		if (!SunDir.Normalize())
+		{
+			SunDir = FVector(0.3, 0.2, 0.9).GetSafeNormal();
+		}
+		Env.SunDirWorld = SunDir;
+		// Daylight ramps with sun elevation (sin elevation = SunDir.Z) with a small night floor.
+		const float Elevation = static_cast<float>(SunDir.Z);
+		Env.Daylight01 = FMath::Clamp(FMath::Max(0.05f, Elevation * 1.6f), 0.0f, 1.0f);
+		return Env;
+	}
+
+	FExoCraftIngredient MakeIngredient(FName ItemId, int32 Count)
+	{
+		FExoCraftIngredient C;
+		C.ItemId = ItemId;
+		C.Count = Count;
+		return C;
+	}
+
+	bool IsPlayerIdOnline(const UWorld* World, int32 PlayerId)
+	{
+		if (!World)
+		{
+			return false;
+		}
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (const AExoPlayerController* C = Cast<AExoPlayerController>(It->Get()))
+			{
+				if (PlayerIdOf(C) == PlayerId)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+}
+
+// ============================================================================ subsystem lifecycle
+UExoConstructionSubsystem* UExoConstructionSubsystem::Get(const UObject* WorldContext)
+{
+	if (!WorldContext)
+	{
+		return nullptr;
+	}
+	UWorld* World = WorldContext->GetWorld();
+	return World ? World->GetSubsystem<UExoConstructionSubsystem>() : nullptr;
+}
+
+void UExoConstructionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	Structures.Reset();
+	StructureActors.Reset();
+	SyncedActorVersions.Reset();
+	NextStructureId = 1;
+	SimAccumulator = 0.0;
+	SaveAccumulator = 0.0;
+	bDirtySave = false;
+	bClientSyncRequested = false;
+	LastSyncRequestTime = -100.0;
+	bAuthorityLoaded = false;
+	bClientGotState = false;
+	ClientSyncStartTime = -1.0;
+	LastPowerSyncTime = -1000.0;
+	LastPruneTime = -1000.0;
+}
+
+void UExoConstructionSubsystem::Deinitialize()
+{
+	if (IsAuthority() && bAuthorityLoaded && bDirtySave && GetWorld())
+	{
+		SaveToDisk();
+	}
+	Structures.Reset();
+	StructureActors.Reset();
+	SyncedActorVersions.Reset();
+	Super::Deinitialize();
+}
+
+bool UExoConstructionSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+bool UExoConstructionSubsystem::IsTickable() const
+{
+	const UWorld* World = GetWorld();
+	return !IsTemplate() && World != nullptr && (World->WorldType == EWorldType::Game || World->WorldType == EWorldType::PIE);
+}
+
+TStatId UExoConstructionSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UExoConstructionSubsystem, STATGROUP_Tickables);
+}
+
+bool UExoConstructionSubsystem::IsAuthority() const
+{
+	const UWorld* World = GetWorld();
+	return World != nullptr && World->GetNetMode() != NM_Client;
+}
+
+void UExoConstructionSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	UWorld* World = GetWorld();
+	if (!World || !IsTickable())
+	{
+		return;
+	}
+	AExoWorldManager* Manager = AExoWorldManager::Find(World);
+	if (!Manager || !Manager->IsWorldReady())
+	{
+		return;
+	}
+	if (IsAuthority())
+	{
+		TickAuthority(DeltaTime, Manager);
+	}
+	else
+	{
+		TickClient(DeltaTime, Manager);
+	}
+}
+
+// ============================================================================ state access
+TSharedPtr<FExoStructure> UExoConstructionSubsystem::FindStructure(int32 StructureId) const
+{
+	const TSharedPtr<FExoStructure>* Found = Structures.Find(StructureId);
+	return Found ? *Found : TSharedPtr<FExoStructure>();
+}
+
+bool UExoConstructionSubsystem::GetBlock(int32 StructureId, int32 BlockIndex, const FExoBlockInstance*& OutBlock, const FExoBlockDef*& OutDef) const
+{
+	OutBlock = nullptr;
+	OutDef = nullptr;
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	OutBlock = &S->Blocks[BlockIndex];
+	ExoBlocks::EnsureInit();
+	OutDef = ExoBlocks::Find(OutBlock->DefId);
+	return true;
+}
+
+bool UExoConstructionSubsystem::TraceBlock(const FVector& OriginCm, const FVector& DirCm, float MaxDistCm, int32& OutStructureId, int32& OutBlockIndex, FVector& OutHitCm) const
+{
+	OutStructureId = 0;
+	OutBlockIndex = INDEX_NONE;
+	OutHitCm = FVector::ZeroVector;
+	FVector D = DirCm;
+	if (!D.Normalize() || MaxDistCm <= 0.0f)
+	{
+		return false;
+	}
+	ExoBlocks::EnsureInit();
+
+	double BestT = static_cast<double>(MaxDistCm);
+	bool bFound = false;
+
+	auto ClipSlab = [](double O, double Dir, double Min, double Max, double& TMin, double& TMax) -> bool
+	{
+		if (FMath::Abs(Dir) < 1e-9)
+		{
+			return O >= Min && O <= Max;
+		}
+		double T1 = (Min - O) / Dir;
+		double T2 = (Max - O) / Dir;
+		if (T1 > T2)
+		{
+			Swap(T1, T2);
+		}
+		TMin = FMath::Max(TMin, T1);
+		TMax = FMath::Min(TMax, T2);
+		return TMin <= TMax;
+	};
+
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const FExoStructure* S = Pair.Value.Get();
+		if (!S || S->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		const FVector LocalO = S->Rotation.UnrotateVector(OriginCm - S->OriginCm);
+		const FVector LocalD = S->Rotation.UnrotateVector(D);
+		const double Cell = static_cast<double>(ExoGrid::CellCm(S->GridKind));
+
+		for (int32 i = 0; i < S->Blocks.Num(); ++i)
+		{
+			const FExoBlockInstance& Block = S->Blocks[i];
+			const FIntVector Size = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Block.DefId), S->GridKind);
+			const FVector Min(Block.Cell.X * Cell, Block.Cell.Y * Cell, Block.Cell.Z * Cell);
+			const FVector Max(Min.X + Size.X * Cell, Min.Y + Size.Y * Cell, Min.Z + Size.Z * Cell);
+
+			double TMin = 0.0;
+			double TMax = BestT;
+			if (!ClipSlab(LocalO.X, LocalD.X, Min.X, Max.X, TMin, TMax))
+			{
+				continue;
+			}
+			if (!ClipSlab(LocalO.Y, LocalD.Y, Min.Y, Max.Y, TMin, TMax))
+			{
+				continue;
+			}
+			if (!ClipSlab(LocalO.Z, LocalD.Z, Min.Z, Max.Z, TMin, TMax))
+			{
+				continue;
+			}
+			if (TMin <= static_cast<double>(MaxDistCm) && (!bFound || TMin < BestT - 1e-3))
+			{
+				bFound = true;
+				BestT = TMin;
+				OutStructureId = Pair.Key;
+				OutBlockIndex = i;
+			}
+		}
+	}
+
+	if (bFound)
+	{
+		OutHitCm = OriginCm + D * BestT;
+	}
+	return bFound;
+}
+
+int32 UExoConstructionSubsystem::FindNearestFunctionalBlock(int32 StructureId, const FVector& WorldPos) const
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return INDEX_NONE;
+	}
+	ExoBlocks::EnsureInit();
+	int32 Best = INDEX_NONE;
+	double BestDistSq = TNumericLimits<double>::Max();
+	for (int32 i = 0; i < S->Blocks.Num(); ++i)
+	{
+		const FExoBlockInstance& Block = S->Blocks[i];
+		const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+		if (!Def || !Def->bFunctional)
+		{
+			continue;
+		}
+		const double DistSq = FVector::DistSquared(BlockCenterWorld(*S, Block, Def), WorldPos);
+		if (DistSq < BestDistSq)
+		{
+			BestDistSq = DistSq;
+			Best = i;
+		}
+	}
+	return Best;
+}
+
+bool UExoConstructionSubsystem::IsStructureAccessAllowed(const FExoStructure& S, const AExoPlayerController* PC, bool bForBuild) const
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const int32 Pid = PlayerIdOf(PC);
+	if (S.OwnerPlayerId == Pid)
+	{
+		return true;
+	}
+	if (IsNoPlayerStateHost(PC) && S.OwnerPlayerId == 0)
+	{
+		// Standalone / test controllers without a PlayerState own the default structures.
+		return true;
+	}
+	if (bForBuild)
+	{
+		return S.AccessMode >= 2;
+	}
+	return S.AccessMode >= 1;
+}
+
+bool UExoConstructionSubsystem::GetStructurePower(int32 StructureId, FExoStructure& OutCopy) const
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return false;
+	}
+	OutCopy = *S;
+	return true;
+}
+
+// ============================================================================ requests / events
+void UExoConstructionSubsystem::SendRequest(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return;
+	}
+	if (PC->HasAuthority())
+	{
+		HandleRequestServer(PC, Req);
+	}
+	else
+	{
+		PC->Server_ConRequest(Req);
+	}
+}
+
+void UExoConstructionSubsystem::HandleRequestServer(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC || !PC->HasAuthority())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	AExoWorldManager* Manager = AExoWorldManager::Find(World);
+	if (!Manager || !Manager->IsWorldReady())
+	{
+		UE_LOG(LogExoWorld, Verbose, TEXT("Con: request type=%d rejected: world not ready."), static_cast<int32>(Req.Type));
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	ExoIndustry::EnsureInit();
+
+	switch (static_cast<EExoConRequestType>(Req.Type))
+	{
+	case EExoConRequestType::PlaceBlock:      HandlePlaceBlock(PC, Req); break;
+	case EExoConRequestType::UpgradeBlock:    HandleUpgradeBlock(PC, Req); break;
+	case EExoConRequestType::RemoveBlock:     HandleRemoveBlock(PC, Req); break;
+	case EExoConRequestType::ToggleBlock:     HandleToggleBlock(PC, Req); break;
+	case EExoConRequestType::SetBatteryMode:  HandleSetBatteryMode(PC, Req); break;
+	case EExoConRequestType::SetFilter:
+	case EExoConRequestType::SetBlockFilter:  HandleSetFilter(PC, Req); break;
+	case EExoConRequestType::QueueRecipe:     HandleQueueRecipe(PC, Req); break;
+	case EExoConRequestType::CancelQueue:     HandleCancelQueue(PC, Req); break;
+	case EExoConRequestType::PrioritizeQueue: HandlePrioritizeQueue(PC, Req); break;
+	case EExoConRequestType::MoveItem:        HandleMoveItem(PC, Req); break;
+	case EExoConRequestType::SetAccess:       HandleSetAccess(PC, Req); break;
+	case EExoConRequestType::ClaimStructure:  HandleClaimStructure(PC, Req); break;
+	default:
+		UE_LOG(LogExoWorld, Warning, TEXT("Con: unknown request type %d from player %d."), static_cast<int32>(Req.Type), PlayerIdOf(PC));
+		break;
+	}
+}
+
+void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
+{
+	switch (static_cast<EExoConEventType>(Event.Type))
+	{
+	case EExoConEventType::StructureSync:
+	{
+		if (Event.Blob.IsEmpty())
+		{
+			break;
+		}
+		FExoStructure Parsed;
+		if (!ExoConPersist::ImportStructureJson(Event.Blob, Parsed))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Con: HandleEvent StructureSync: failed to parse structure JSON (%d chars)."), Event.Blob.Len());
+			break;
+		}
+		const int32 Sid = (Event.GridId != 0) ? Event.GridId : Parsed.Id;
+		Parsed.Id = Sid;
+		Parsed.GridKind = (Parsed.GridKind == 1) ? 1 : 0;
+		if (!(Parsed.Rotation.SizeSquared() > 0.5))
+		{
+			Parsed.Rotation = FQuat::Identity;
+		}
+		Parsed.Rotation = Parsed.Rotation.GetNormalized();
+		for (int32 i = 0; i < Parsed.Blocks.Num(); ++i)
+		{
+			Parsed.Blocks[i].Index = i;
+		}
+		ExoStructureOps::RebuildOccupancy(Parsed);
+		Structures.Add(Sid, MakeShared<FExoStructure>(MoveTemp(Parsed)));
+		NextStructureId = FMath::Max(NextStructureId, Sid + 1);
+		SyncStructureActor(Sid);
+		bClientGotState = true;
+		bClientSyncRequested = true;
+		break;
+	}
+	case EExoConEventType::StructureRemoved:
+	{
+		const int32 Sid = (Event.GridId != 0) ? Event.GridId : Event.IntA;
+		Structures.Remove(Sid);
+		DestroyStructureActor(Sid);
+		bClientGotState = true;
+		bClientSyncRequested = true;
+		UE_LOG(LogExoWorld, Verbose, TEXT("Con: client StructureRemoved %d."), Sid);
+		break;
+	}
+	case EExoConEventType::StructureMerged:
+	{
+		// IntA = absorbed structure, IntB = keeper (a Keeper StructureSync wins in the same frame).
+		const int32 OldId = Event.IntA;
+		if (OldId != 0 && OldId != Event.IntB)
+		{
+			Structures.Remove(OldId);
+			DestroyStructureActor(OldId);
+		}
+		bClientGotState = true;
+		bClientSyncRequested = true;
+		break;
+	}
+	case EExoConEventType::BlockChanged:
+	case EExoConEventType::BlockRemoved:
+	case EExoConEventType::PowerSync:
+	case EExoConEventType::MachineSync:
+	case EExoConEventType::ItemMoved:
+	case EExoConEventType::StructureCreated:
+	default:
+		// Full StructureSync snapshots (immediate on mutation + 2 Hz for functional structures) carry all state.
+		break;
+	}
+}
+
+void UExoConstructionSubsystem::EmitEvent(const FExoConEvent& Ev)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	if (!IsAuthority())
+	{
+		HandleEvent(Ev);
+		return;
+	}
+	// Authority: state is already applied locally (host reads live structures + synced actors); remote clients get the event.
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		// Skip only the local authority (host reads live state directly); remote and local non-authority controllers need the event.
+		if (PC && !(PC->IsLocalController() && PC->HasAuthority()))
+		{
+			PC->Client_ReceiveConEvent(Ev);
+		}
+	}
+}
+
+void UExoConstructionSubsystem::BroadcastStructureSync(int32 StructureId)
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return;
+	}
+	if (IsAuthority())
+	{
+		SyncStructureActor(StructureId);
+	}
+	FExoConEvent Ev;
+	Ev.Type = static_cast<uint8>(EExoConEventType::StructureSync);
+	Ev.GridId = StructureId;
+	Ev.Blob = ExoConPersist::ExportStructureJson(*S);
+	EmitEvent(Ev);
+}
+
+// ============================================================================ structure mutations
+TSharedPtr<FExoStructure> UExoConstructionSubsystem::CreateStructureAuthoritative(const FVector& OriginCm, const FQuat& Rotation, int32 GridKind, int32 OwnerPlayerId)
+{
+	TSharedPtr<FExoStructure> S = MakeShared<FExoStructure>();
+	S->Id = NextStructureId++;
+	S->OwnerPlayerId = OwnerPlayerId;
+	S->AccessMode = 1; // public use by default, building stays owner-only until SetAccess(2)
+	S->OriginCm = OriginCm;
+	S->Rotation = (Rotation.SizeSquared() > 0.5) ? Rotation.GetNormalized() : FQuat::Identity;
+	S->GridKind = (GridKind == 1) ? 1 : 0;
+	S->Version = 1;
+	S->bDirtyPower = true;
+	Structures.Add(S->Id, S);
+	MarkDirty();
+	return S;
+}
+
+int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName DefId, const FVector& WorldLocCm, const FQuat& LocalRot, uint8 InitialProgress)
+{
+	ExoBlocks::EnsureInit();
+	const FExoBlockDef* Def = ExoBlocks::Find(DefId);
+	if (!Def)
+	{
+		return INDEX_NONE;
+	}
+	FIntVector Cell = FIntVector::ZeroValue;
+	if (!S.WorldToCell(WorldLocCm, LocalRot, Cell))
+	{
+		return INDEX_NONE;
+	}
+	const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
+	if (!S.IsCellFree(Cell, SizeCells))
+	{
+		return INDEX_NONE;
+	}
+	FExoBlockInstance Block = MakeBlockInstance(DefId, *Def, Cell, LocalRot, InitialProgress, S.Blocks.Num());
+	S.Occupy(Block, SizeCells);
+	S.Blocks.Add(Block);
+	S.Version++;
+	ExoPower::RebuildComponents(S);
+	MarkDirty();
+	return Block.Index;
+}
+
+void UExoConstructionSubsystem::RebuildStructureGraph(int32 StructureId)
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return;
+	}
+	ExoPower::RebuildComponents(*S);
+	S->Version++;
+}
+
+bool UExoConstructionSubsystem::UpgradeBlockAuthoritative(int32 StructureId, int32 BlockIndex, AExoPlayerController* By)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, By, StructureId, BlockIndex, true, GConBlockOpReachCm, TEXT("UpgradeBlock"), S, Block, Def))
+	{
+		return false;
+	}
+	if (Block->Progress >= 100)
+	{
+		return false;
+	}
+	UExoInventoryComponent* Inv = By->GetInventory();
+	if (!Inv)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock rejected: no inventory (player %d)."), PlayerIdOf(By));
+		return false;
+	}
+
+	const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, S->GridKind);
+	const int32 HitStep = ExoStructureOps::MalletStepForProgress(Block->Progress);
+	TArray<FExoCraftIngredient> StepCost;
+	ExoStructureOps::GetMalletStepCost(Cost, HitStep, StepCost);
+	if (!CanAfford(Inv, StepCost))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock rejected: not enough materials for hit %d on structure %d block %d '%s'."),
+			HitStep, StructureId, BlockIndex, *Def->Id.ToString());
+		return false;
+	}
+	if (!ConsumeAffordable(Inv, StepCost))
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("Con: UpgradeBlock cost consumption failed mid-way on structure %d block %d."), StructureId, BlockIndex);
+		return false;
+	}
+
+	const int32 OldProgress = Block->Progress;
+	Block->Progress = static_cast<uint8>(FMath::Min(100, static_cast<int32>(Block->Progress) + 25));
+	const bool bCompleted = Block->Progress >= 100;
+	S->Version++;
+	MarkDirty();
+
+	if (bCompleted)
+	{
+		RebuildStructureGraph(StructureId);
+		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock complete structure=%d block=%d '%s' progress %d->100 (player %d)."),
+			StructureId, BlockIndex, *Def->Id.ToString(), OldProgress, PlayerIdOf(By));
+	}
+	else
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock structure=%d block=%d '%s' progress %d->%d (player %d)."),
+			StructureId, BlockIndex, *Def->Id.ToString(), OldProgress, static_cast<int32>(Block->Progress), PlayerIdOf(By));
+	}
+	BroadcastStructureSync(StructureId);
+	return true;
+}
+
+bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int32 BlockIndex, AExoPlayerController* By)
+{
+	TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	if (By)
+	{
+		if (!IsStructureAccessAllowed(*S, By, true))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock rejected: access denied (structure %d, player %d)."), StructureId, PlayerIdOf(By));
+			return false;
+		}
+		ExoBlocks::EnsureInit();
+		const FExoBlockInstance& BlockRef = S->Blocks[BlockIndex];
+		const FExoBlockDef* DefRef = ExoBlocks::Find(BlockRef.DefId);
+		const double Dist = FVector::Dist(PlayerEyePos(By), BlockCenterWorld(*S, BlockRef, DefRef));
+		if (Dist > static_cast<double>(GConBlockOpReachCm) + GConReachSlackCm)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock rejected: too far (%.0f cm) structure %d block %d."), Dist, StructureId, BlockIndex);
+			return false;
+		}
+	}
+
+	ExoBlocks::EnsureInit();
+	const FExoBlockInstance Removed = S->Blocks[BlockIndex];
+	const FExoBlockDef* RemovedDef = ExoBlocks::Find(Removed.DefId);
+	const FIntVector RemovedSize = ExoStructureOps::BlockSizeCells(RemovedDef, S->GridKind);
+
+	S->Vacate(Removed, RemovedSize);
+	S->Blocks.RemoveAt(BlockIndex);
+	ExoStructureOps::FillOccupancyFromBlocks(*S);
+	MarkDirty();
+
+	// ---- last block: the structure disappears
+	if (S->Blocks.Num() == 0)
+	{
+		const int32 Sid = S->Id;
+		Structures.Remove(Sid);
+		DestroyStructureActor(Sid);
+		SyncedActorVersions.Remove(Sid);
+		FExoConEvent Ev;
+		Ev.Type = static_cast<uint8>(EExoConEventType::StructureRemoved);
+		Ev.GridId = Sid;
+		EmitEvent(Ev);
+		UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock structure=%d block=%d '%s' -> last block removed, structure destroyed."),
+			Sid, BlockIndex, *Removed.DefId.ToString());
+		return true;
+	}
+
+	// ---- split into face-connected components (any stage connects)
+	const TArray<TArray<int32>> Comps = ExoStructureOps::SplitDisconnected(*S);
+	if (Comps.Num() <= 1)
+	{
+		S->Version++;
+		ExoPower::RebuildComponents(*S);
+		UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock structure=%d block=%d '%s' cell=(%d,%d,%d) removed, %d blocks remain."),
+			StructureId, BlockIndex, *Removed.DefId.ToString(), Removed.Cell.X, Removed.Cell.Y, Removed.Cell.Z, S->Blocks.Num());
+		BroadcastStructureSync(StructureId);
+		return true;
+	}
+
+	// ---- multiple components: first component (contains the lowest block index) keeps the structure id
+	const TArray<FExoBlockInstance> AllBlocks = S->Blocks;
+	S->Blocks.Reset();
+	for (const int32 SrcIdx : Comps[0])
+	{
+		if (AllBlocks.IsValidIndex(SrcIdx))
+		{
+			S->Blocks.Add(AllBlocks[SrcIdx]);
+			S->Blocks.Last().Index = S->Blocks.Num() - 1;
+		}
+	}
+	ExoStructureOps::FillOccupancyFromBlocks(*S);
+	S->Version++;
+	ExoPower::RebuildComponents(*S);
+
+	UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock SPLIT structure=%d after removing block=%d '%s' (%d blocks) -> %d components."),
+		StructureId, BlockIndex, *Removed.DefId.ToString(), AllBlocks.Num(), Comps.Num());
+
+	TArray<int32> NewIds;
+	for (int32 c = 1; c < Comps.Num(); ++c)
+	{
+		TSharedPtr<FExoStructure> NewS = MakeShared<FExoStructure>();
+		NewS->Id = NextStructureId++;
+		NewS->OwnerPlayerId = S->OwnerPlayerId;
+		NewS->AccessMode = S->AccessMode;
+		NewS->OriginCm = S->OriginCm;
+		NewS->Rotation = S->Rotation;
+		NewS->GridKind = S->GridKind;
+		NewS->Version = 1;
+		NewS->bDirtyPower = true;
+		for (const int32 SrcIdx : Comps[c])
+		{
+			if (AllBlocks.IsValidIndex(SrcIdx))
+			{
+				NewS->Blocks.Add(AllBlocks[SrcIdx]);
+				NewS->Blocks.Last().Index = NewS->Blocks.Num() - 1;
+			}
+		}
+		ExoStructureOps::FillOccupancyFromBlocks(*NewS);
+		ExoPower::RebuildComponents(*NewS);
+		const int32 NewId = NewS->Id;
+		Structures.Add(NewId, NewS);
+		SyncedActorVersions.Remove(NewId);
+		NewIds.Add(NewId);
+		BroadcastStructureSync(NewId);
+	}
+	BroadcastStructureSync(StructureId);
+	UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock split kept structure=%d (%d blocks), new structures=%s."),
+		StructureId, S->Blocks.Num(), *FString::JoinBy(NewIds, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }));
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const FExoBlockDef* Def = ExoBlocks::Find(Req.Key);
+	if (!Def)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: unknown block '%s'."), *Req.Key.ToString());
+		return false;
+	}
+	UExoInventoryComponent* Inv = PC->GetInventory();
+	if (!Inv)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: no inventory."));
+		return false;
+	}
+	const FVector Eye = PlayerEyePos(PC);
+	const FVector Loc = Req.Loc;
+	const FQuat RotQ = Req.Rot.Quaternion().GetNormalized();
+	if (Loc.ContainsNaN() || !FMath::IsFinite(Req.Rot.Pitch) || !FMath::IsFinite(Req.Rot.Yaw) || !FMath::IsFinite(Req.Rot.Roll)
+		|| RotQ.ContainsNaN() || FMath::Abs(RotQ.SizeSquared() - 1.0) > 1e-2)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: non-finite transform."));
+		return false;
+	}
+
+	// ================================================================ create a new structure
+	if (Req.C == 0)
+	{
+		const int32 GridKind = (Req.A == 1) ? 1 : 0;
+		const int32 Align = FMath::Clamp(Req.B, 0, 3);
+		const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, GridKind);
+		const double Cell = static_cast<double>(ExoGrid::CellCm(GridKind));
+		FVector Origin = Loc;
+		if (Align == static_cast<int32>(EExoBuildAlign::World))
+		{
+			// World alignment is the one mode fully derivable server-side without the surface normal: re-snap the origin.
+			const ExoGrid::FBasis Basis = ExoGrid::ComputeFirstBasis(Loc, FVector::UpVector, FQuat::Identity, EExoBuildAlign::World, GridKind);
+			Origin = Basis.OriginCm;
+		}
+		const double CenterDist = FVector::Dist(Eye, Origin + RotQ.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (Cell * 0.5)));
+		if (CenterDist > static_cast<double>(GConBlockOpReachCm) + SizeCells.Size() * Cell * 0.5 + GConReachSlackCm)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: new structure too far (%.0f cm)."), CenterDist);
+			return false;
+		}
+		const FBox BlockBox = MakeWorldBlockBox(Origin, RotQ, SizeCells, Cell);
+		if (!ExoStructureOps::IsWorldBoxFreeOfStructures(Structures, BlockBox, 0, 1.0f))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: new structure overlaps an existing structure at (%.0f,%.0f,%.0f)."), Origin.X, Origin.Y, Origin.Z);
+			return false;
+		}
+		const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, GridKind);
+		const int32 FrameIdx = ExoStructureOps::FrameIngredientIndex(Cost);
+		TArray<FExoCraftIngredient> FrameCost;
+		if (FrameIdx != INDEX_NONE)
+		{
+			FrameCost.Add(MakeIngredient(Cost[FrameIdx].ItemId, 1));
+			if (!CanAfford(Inv, FrameCost))
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: not enough frame material (%s) for '%s'."), *Cost[FrameIdx].ItemId.ToString(), *Def->Id.ToString());
+				return false;
+			}
+		}
+		if (!ConsumeAffordable(Inv, FrameCost))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Con: PlaceBlock frame cost consumption failed for '%s'."), *Def->Id.ToString());
+			return false;
+		}
+		const TSharedPtr<FExoStructure> S = CreateStructureAuthoritative(Origin, RotQ, GridKind, PlayerIdOf(PC));
+		if (!S.IsValid())
+		{
+			return false;
+		}
+		FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, FIntVector::ZeroValue, FQuat::Identity, 0, 0);
+		S->Occupy(Block, SizeCells);
+		S->Blocks.Add(Block);
+		S->Version++;
+		ExoPower::RebuildComponents(*S);
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock created structure=%d '%s' grid=%d align=%d owner=%d at (%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f) frameCost=%d."),
+			S->Id, *Def->Id.ToString(), GridKind, Align, S->OwnerPlayerId, Origin.X, Origin.Y, Origin.Z, Req.Rot.Pitch, Req.Rot.Yaw, Req.Rot.Roll, FrameCost.Num());
+		MarkDirty();
+		MergeAdjacentStructures(S->Id);
+		return true;
+	}
+
+	// ================================================================ add a block to an existing structure
+	TSharedPtr<FExoStructure> S = FindStructure(Req.C);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: structure %d not found."), Req.C);
+		return false;
+	}
+	if (!IsStructureAccessAllowed(*S, PC, true))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: access denied (structure %d, player %d)."), Req.C, PlayerIdOf(PC));
+		return false;
+	}
+	const int32 GridKind = S->GridKind;
+	const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, GridKind);
+	const FIntVector Cell(Req.D, Req.E, Req.F);
+	if (!S->IsCellFree(Cell, SizeCells))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: cell (%d,%d,%d) occupied on structure %d."), Cell.X, Cell.Y, Cell.Z, S->Id);
+		return false;
+	}
+	const double CellCm = static_cast<double>(ExoGrid::CellCm(GridKind));
+	const FVector Center = S->OriginCm + S->Rotation.RotateVector(S->CellToLocalCm(Cell) + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
+	const double CenterDist = FVector::Dist(Eye, Center);
+	if (CenterDist > static_cast<double>(GConBlockOpReachCm) + SizeCells.Size() * CellCm * 0.5 + GConReachSlackCm)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: too far (%.0f cm) for cell (%d,%d,%d) on structure %d."), CenterDist, Cell.X, Cell.Y, Cell.Z, S->Id);
+		return false;
+	}
+	const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, GridKind);
+	const int32 FrameIdx = ExoStructureOps::FrameIngredientIndex(Cost);
+	TArray<FExoCraftIngredient> FrameCost;
+	if (FrameIdx != INDEX_NONE)
+	{
+		FrameCost.Add(MakeIngredient(Cost[FrameIdx].ItemId, 1));
+		if (!CanAfford(Inv, FrameCost))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: not enough frame material (%s) for '%s'."), *Cost[FrameIdx].ItemId.ToString(), *Def->Id.ToString());
+			return false;
+		}
+	}
+	if (!ConsumeAffordable(Inv, FrameCost))
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("Con: PlaceBlock frame cost consumption failed for '%s'."), *Def->Id.ToString());
+		return false;
+	}
+	const FQuat LocalRot = (S->Rotation.Inverse() * RotQ).GetNormalized();
+	FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, Cell, LocalRot, 0, S->Blocks.Num());
+	S->Occupy(Block, SizeCells);
+	S->Blocks.Add(Block);
+	S->Version++;
+	UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock structure=%d + '%s' block=%d cell=(%d,%d,%d) blocks=%d (player %d)."),
+		S->Id, *Def->Id.ToString(), Block.Index, Cell.X, Cell.Y, Cell.Z, S->Blocks.Num(), PlayerIdOf(PC));
+	MarkDirty();
+	MergeAdjacentStructures(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleUpgradeBlock(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	return UpgradeBlockAuthoritative(Req.A, Req.B, PC);
+}
+
+bool UExoConstructionSubsystem::HandleRemoveBlock(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	return RemoveBlockAuthoritative(Req.A, Req.B, PC);
+}
+
+bool UExoConstructionSubsystem::HandleToggleBlock(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("ToggleBlock"), S, Block, Def))
+	{
+		return false;
+	}
+	Block->bEnabled = !Block->bEnabled;
+	if (!Block->bEnabled)
+	{
+		Block->bRequestPower = false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: ToggleBlock structure=%d block=%d '%s' enabled=%d (player %d)."),
+		S->Id, Req.B, *Def->Id.ToString(), Block->bEnabled ? 1 : 0, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleSetBatteryMode(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("SetBatteryMode"), S, Block, Def))
+	{
+		return false;
+	}
+	if (!Def->bStoresPower)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetBatteryMode rejected: block %d '%s' is not a battery."), Req.B, *Def->Id.ToString());
+		return false;
+	}
+	const int32 Mode = FMath::Clamp(Req.C, 0, 2);
+	Block->BatteryMode = static_cast<EExoBatteryMode>(Mode);
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SetBatteryMode structure=%d block=%d mode=%d (player %d)."), S->Id, Req.B, Mode, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleSetFilter(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("SetFilter"), S, Block, Def))
+	{
+		return false;
+	}
+	if (!Def->bStoresItems)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetFilter rejected: block %d '%s' has no storage filter."), Req.B, *Def->Id.ToString());
+		return false;
+	}
+	// EExoItemFilter: All=0, Ores=1, Ingots=2, Components=3, Tools=4, Misc=5.
+	const int32 Filter = FMath::Clamp(Req.C, 0, static_cast<int32>(EExoItemFilter::Misc));
+	Block->Filter = static_cast<EExoItemFilter>(Filter);
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SetFilter structure=%d block=%d filter=%d (player %d)."), S->Id, Req.B, Filter, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleQueueRecipe(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("QueueRecipe"), S, Block, Def))
+	{
+		return false;
+	}
+	if (Def->Family != EExoBlockFamily::Assembler)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: block %d '%s' is not an assembler."), Req.B, *Def->Id.ToString());
+		return false;
+	}
+	const FExoMachineRecipe* Recipe = ExoIndustry::FindRecipe(Req.Key);
+	if (!Recipe || Recipe->Machine != FName(TEXT("assembler")))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: unknown assembler recipe '%s'."), *Req.Key.ToString());
+		return false;
+	}
+	const int32 Count = FMath::Clamp(Req.C <= 0 ? 1 : Req.C, 1, GConMaxQueueItemCount);
+	FExoQueueItem* Existing = Block->Queue.FindByPredicate([&Req](const FExoQueueItem& Q) { return Q.RecipeId == Req.Key; });
+	if (Existing)
+	{
+		Existing->Count = FMath::Clamp(Existing->Count + Count, 1, GConMaxQueueItemCount);
+	}
+	else
+	{
+		if (Block->Queue.Num() >= GConMaxQueueEntries)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: queue full (%d entries) on structure %d block %d."), Block->Queue.Num(), S->Id, Req.B);
+			return false;
+		}
+		FExoQueueItem& NewItem = Block->Queue.AddDefaulted_GetRef();
+		NewItem.RecipeId = Req.Key;
+		NewItem.Count = Count;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe structure=%d block=%d recipe='%s' +%d queueEntries=%d (player %d)."),
+		S->Id, Req.B, *Req.Key.ToString(), Count, Block->Queue.Num(), PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleCancelQueue(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("CancelQueue"), S, Block, Def))
+	{
+		return false;
+	}
+	if (Req.C < 0)
+	{
+		Block->Queue.Reset();
+	}
+	else if (Block->Queue.IsValidIndex(Req.C))
+	{
+		Block->Queue.RemoveAt(Req.C);
+	}
+	else
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: CancelQueue rejected: bad queue index %d."), Req.C);
+		return false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: CancelQueue structure=%d block=%d index=%d queueEntries=%d (player %d)."), S->Id, Req.B, Req.C, Block->Queue.Num(), PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandlePrioritizeQueue(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("PrioritizeQueue"), S, Block, Def))
+	{
+		return false;
+	}
+	if (!Block->Queue.IsValidIndex(Req.C))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PrioritizeQueue rejected: bad queue index %d."), Req.C);
+		return false;
+	}
+	const int32 NewIndex = FMath::Clamp(Req.C + (Req.D > 0 ? 1 : -1), 0, Block->Queue.Num() - 1);
+	if (NewIndex != Req.C)
+	{
+		Block->Queue.Swap(Req.C, NewIndex);
+		MarkDirty();
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Con: PrioritizeQueue structure=%d block=%d index=%d->%d (player %d)."), S->Id, Req.B, Req.C, NewIndex, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleMoveItem(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	TSharedPtr<FExoStructure> S;
+	FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!ValidateBlockOp(*this, PC, Req.A, Req.B, false, GConControlReachCm, TEXT("MoveItem"), S, Block, Def))
+	{
+		return false;
+	}
+	UExoInventoryComponent* Inv = PC->GetInventory();
+	if (!Inv)
+	{
+		return false;
+	}
+	// C=fromInv (0 block input/container, 1 block output, 2 player), D=fromSlot, E=toInv, F=toSlot, G=count (<=0 whole stack)
+	const int32 FromInv = Req.C;
+	const int32 FromSlot = Req.D;
+	const int32 ToInv = Req.E;
+	const int32 ToSlot = Req.F;
+	if (FromInv < 0 || FromInv > 2 || ToInv < 0 || ToInv > 2 || FromInv == ToInv)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItem rejected: invalid inventory pair %d -> %d."), FromInv, ToInv);
+		return false;
+	}
+	if ((FromInv == 2 && ToInv == 2))
+	{
+		return false;
+	}
+	auto ResolveArray = [Block](int32 InvKind) -> TArray<FExoItemStack>*
+	{
+		if (InvKind == 0)
+		{
+			return &Block->InputItems;
+		}
+		if (InvKind == 1)
+		{
+			return &Block->OutputItems;
+		}
+		return nullptr;
+	};
+	TArray<FExoItemStack>* FromArr = ResolveArray(FromInv);
+	TArray<FExoItemStack>* ToArr = ResolveArray(ToInv);
+	if ((FromInv != 2 && (!FromArr || !FromArr->IsValidIndex(FromSlot)))
+		|| (ToInv != 2 && (!ToArr || !ToArr->IsValidIndex(ToSlot)))
+		|| (FromInv == 2 && !Inv->GetSlots().IsValidIndex(FromSlot))
+		|| (ToInv == 2 && !Inv->GetSlots().IsValidIndex(ToSlot)))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItem rejected: bad slot (from %d:%d, to %d:%d)."), FromInv, FromSlot, ToInv, ToSlot);
+		return false;
+	}
+	if (FromArr == ToArr && FromArr != nullptr)
+	{
+		return false;
+	}
+
+	// ---- atomic remove from source
+	FExoItemStack Taken;
+	if (FromInv == 2)
+	{
+		const FExoItemStack SrcPreview = Inv->GetSlot(FromSlot);
+		if (SrcPreview.IsEmpty())
+		{
+			return false;
+		}
+		const int32 Want = Req.G <= 0 ? SrcPreview.Count : FMath::Min(Req.G, SrcPreview.Count);
+		if (Want <= 0 || !Inv->ServerTakeFromSlot(FromSlot, Want, Taken) || Taken.IsEmpty())
+		{
+			return false;
+		}
+	}
+	else
+	{
+		FExoItemStack& Src = (*FromArr)[FromSlot];
+		if (Src.IsEmpty())
+		{
+			return false;
+		}
+		const int32 Want = Req.G <= 0 ? Src.Count : FMath::Min(Req.G, Src.Count);
+		if (Want <= 0)
+		{
+			return false;
+		}
+		Taken.ItemId = Src.ItemId;
+		Taken.Count = Want;
+		Src.Count -= Want;
+		if (Src.Count <= 0)
+		{
+			Src.Clear();
+		}
+	}
+
+	// ---- add to destination; leftover goes back to the source (atomic, never duplicates)
+	const int32 MovedTotal = Taken.Count;
+	int32 Leftover = 0;
+	if (ToInv == 2)
+	{
+		Leftover = Inv->ServerPutToSlot(ToSlot, Taken);
+	}
+	else
+	{
+		FExoItemStack& Dst = (*ToArr)[ToSlot];
+		if (Dst.IsEmpty())
+		{
+			Dst = Taken;
+			Leftover = 0;
+		}
+		else if (Dst.ItemId == Taken.ItemId)
+		{
+			const FExoItemDef* ItemDef = ExoItems::Find(Taken.ItemId);
+			const int32 MaxStack = FMath::Max(1, ItemDef ? ItemDef->MaxStack : 99);
+			const int32 Move = FMath::Clamp(MaxStack - Dst.Count, 0, Taken.Count);
+			Dst.Count += Move;
+			Leftover = Taken.Count - Move;
+		}
+		else
+		{
+			Leftover = Taken.Count;
+		}
+	}
+	if (Leftover > 0)
+	{
+		FExoItemStack Back;
+		Back.ItemId = Taken.ItemId;
+		Back.Count = Leftover;
+		if (FromInv == 2)
+		{
+			int32 Rest = Inv->ServerPutToSlot(FromSlot, Back);
+			if (Rest > 0)
+			{
+				Back.Count = Rest;
+				Inv->ServerPutToAnySlot(Back);
+			}
+		}
+		else
+		{
+			FExoItemStack& Src = (*FromArr)[FromSlot];
+			if (Src.IsEmpty())
+			{
+				Src = Back;
+			}
+			else if (Src.ItemId == Back.ItemId)
+			{
+				Src.Count += Back.Count;
+			}
+			else
+			{
+				AddStackToArray(*FromArr, Back);
+			}
+		}
+	}
+	if (FromInv == 2 || ToInv == 2)
+	{
+		Inv->NotifyInventoryChanged();
+	}
+	const int32 Moved = MovedTotal - Leftover;
+	if (Moved > 0)
+	{
+		MarkDirty();
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItem structure=%d block=%d %d:%d -> %d:%d '%s' moved=%d leftover=%d (player %d)."),
+		S->Id, Req.B, FromInv, FromSlot, ToInv, ToSlot, *Taken.ItemId.ToString(), Moved, Leftover, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return Moved > 0;
+}
+
+bool UExoConstructionSubsystem::HandleSetAccess(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		return false;
+	}
+	const int32 Pid = PlayerIdOf(PC);
+	const bool bOwner = (S->OwnerPlayerId == Pid) || (IsNoPlayerStateHost(PC) && S->OwnerPlayerId == 0);
+	if (!bOwner)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetAccess rejected: player %d is not the owner of structure %d (owner %d)."), Pid, S->Id, S->OwnerPlayerId);
+		return false;
+	}
+	const uint8 Mode = static_cast<uint8>(FMath::Clamp(Req.C, 0, 2));
+	if (S->AccessMode != Mode)
+	{
+		S->AccessMode = Mode;
+		MarkDirty();
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SetAccess structure=%d access=%d (player %d)."), S->Id, static_cast<int32>(Mode), Pid);
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleClaimStructure(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		return false;
+	}
+	const int32 Pid = PlayerIdOf(PC);
+	const bool bOwner = (S->OwnerPlayerId == Pid);
+	const bool bUnowned = (S->OwnerPlayerId == 0);
+	const bool bOwnerOffline = !bOwner && !bUnowned && !IsPlayerIdOnline(GetWorld(), S->OwnerPlayerId);
+	if (!bOwner && !bUnowned && !bOwnerOffline)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: ClaimStructure rejected: structure %d is owned by online player %d (requester %d)."), S->Id, S->OwnerPlayerId, Pid);
+		return false;
+	}
+	if (!bOwner)
+	{
+		const int32 OldOwner = S->OwnerPlayerId;
+		S->OwnerPlayerId = Pid;
+		MarkDirty();
+		UE_LOG(LogExoWorld, Log, TEXT("Con: ClaimStructure structure=%d owner %d -> %d."), S->Id, OldOwner, Pid);
+	}
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+// ============================================================================ merge / split helpers
+int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
+{
+	TSharedPtr<FExoStructure> Start = FindStructure(StructureId);
+	if (!Start.IsValid())
+	{
+		return StructureId;
+	}
+
+	// BFS over structures: two structures join when their lattices coincide and any blocks face-touch.
+	TSet<int32> Group;
+	TArray<int32> Queue;
+	Group.Add(StructureId);
+	Queue.Add(StructureId);
+	for (int32 qi = 0; qi < Queue.Num(); ++qi)
+	{
+		const TSharedPtr<FExoStructure> Cur = FindStructure(Queue[qi]);
+		if (!Cur.IsValid())
+		{
+			continue;
+		}
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+		{
+			if (Group.Contains(Pair.Key) || !Pair.Value.IsValid())
+			{
+				continue;
+			}
+			FIntVector Offset;
+			if (!ExoStructureOps::CanMergeStructures(*Cur, *Pair.Value, Offset))
+			{
+				continue;
+			}
+			if (ExoStructureOps::AreStructuresTouching(*Cur, *Pair.Value, Offset))
+			{
+				Group.Add(Pair.Key);
+				Queue.Add(Pair.Key);
+			}
+		}
+	}
+
+	if (Group.Num() <= 1)
+	{
+		BroadcastStructureSync(StructureId);
+		return StructureId;
+	}
+
+	TArray<int32> Ids = Group.Array();
+	Ids.Sort();
+	const int32 KeeperId = Ids[0];
+	TSharedPtr<FExoStructure> Keeper = FindStructure(KeeperId);
+	if (!Keeper.IsValid())
+	{
+		return StructureId;
+	}
+
+	TArray<int32> Absorbed;
+	for (int32 i = 1; i < Ids.Num(); ++i)
+	{
+		const TSharedPtr<FExoStructure> Other = FindStructure(Ids[i]);
+		if (!Other.IsValid())
+		{
+			continue;
+		}
+		FIntVector Offset = FIntVector::ZeroValue;
+		if (!ExoStructureOps::CanMergeStructures(*Keeper, *Other, Offset))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Con: Merge skipped structure %d: incompatible lattice with keeper %d."), Ids[i], KeeperId);
+			continue;
+		}
+		ExoStructureOps::MergeBlocksInto(*Keeper, *Other, Offset);
+		Absorbed.Add(Ids[i]);
+	}
+	Keeper->Version++;
+	ExoPower::RebuildComponents(*Keeper);
+	MarkDirty();
+
+	for (const int32 Id : Absorbed)
+	{
+		Structures.Remove(Id);
+		DestroyStructureActor(Id);
+		SyncedActorVersions.Remove(Id);
+		FExoConEvent RemovedEv;
+		RemovedEv.Type = static_cast<uint8>(EExoConEventType::StructureRemoved);
+		RemovedEv.GridId = Id;
+		EmitEvent(RemovedEv);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Con: Merge structures [%s] -> keeper=%d blocks=%d."),
+		*FString::JoinBy(Absorbed, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }), KeeperId, Keeper->Blocks.Num());
+	BroadcastStructureSync(KeeperId);
+	return KeeperId;
+}
+
+// ============================================================================ simulation / tick
+void UExoConstructionSubsystem::SimTick(float Dt)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const ExoPower::FExoPowerEnv Env = BuildPowerEnv(World);
+	for (TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const TSharedPtr<FExoStructure> Ptr = Pair.Value;
+		if (!Ptr.IsValid() || Ptr->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		FExoStructure& S = *Ptr;
+		ExoPower::TickStructure(S, Env, Dt);
+		ExoIndustrySim::TickStructure(S, Dt);
+		ExoItemNetwork::TickStructure(S, Dt);
+	}
+}
+
+void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager* Manager)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Manager)
+	{
+		return;
+	}
+	const uint32 WorldKey = HashCombine(Manager->GetWorldSeed(), GetTypeHash(Manager->GetSaveSlot()));
+	if (!bAuthorityLoaded)
+	{
+		bAuthorityLoaded = true;
+		CachedWorldKey = WorldKey;
+		ExoBlocks::EnsureInit();
+		ExoIndustry::EnsureInit();
+		LoadFromDisk();
+	}
+	else if (WorldKey != CachedWorldKey)
+	{
+		// World regenerated (ExoSeed / ExoResetWorld): drop the previous world's structures and load the new save slot.
+		CachedWorldKey = WorldKey;
+		bDirtySave = false;
+		SaveAccumulator = 0.0;
+		SimAccumulator = 0.0;
+		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
+		LoadFromDisk();
+	}
+
+	// ---- power / industry / item simulation at 10 Hz
+	SimAccumulator += static_cast<double>(DeltaTime);
+	int32 Steps = 0;
+	while (SimAccumulator >= GConSimStepSeconds && Steps < 5)
+	{
+		SimAccumulator -= GConSimStepSeconds;
+		++Steps;
+		SimTick(static_cast<float>(GConSimStepSeconds));
+	}
+	if (Steps >= 5)
+	{
+		SimAccumulator = 0.0; // drop backlog instead of spiralling
+	}
+
+	// ---- 2 Hz state sync for structures with functional blocks (power / machine / inventory snapshots)
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastPowerSyncTime >= GConPowerSyncInterval)
+	{
+		LastPowerSyncTime = Now;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+		{
+			const TSharedPtr<FExoStructure>& S = Pair.Value;
+			if (!S.IsValid())
+			{
+				continue;
+			}
+			bool bHasFunctional = false;
+			for (const FExoBlockInstance& Block : S->Blocks)
+			{
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				if (Def && Def->bFunctional)
+				{
+					bHasFunctional = true;
+					break;
+				}
+			}
+			if (bHasFunctional)
+			{
+				BroadcastStructureSync(Pair.Key);
+			}
+		}
+	}
+
+	// ---- visual actors follow the structure block/stage version
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const TSharedPtr<FExoStructure>& S = Pair.Value;
+		if (!S.IsValid())
+		{
+			continue;
+		}
+		const uint32 SyncedVersion = SyncedActorVersions.FindRef(Pair.Key);
+		const AExoStructureActor* Actor = StructureActors.FindRef(Pair.Key).Get();
+		if (!IsValid(Actor) || SyncedVersion != S->Version)
+		{
+			SyncStructureActor(Pair.Key);
+		}
+	}
+	if (Now - LastPruneTime >= GConPruneInterval)
+	{
+		LastPruneTime = Now;
+		PruneStaleActors();
+	}
+
+	// ---- throttled persistence
+	SaveAccumulator += static_cast<double>(DeltaTime);
+	if (bDirtySave && SaveAccumulator >= GConSaveInterval)
+	{
+		SaveAccumulator = 0.0;
+		SaveToDisk();
+	}
+}
+
+void UExoConstructionSubsystem::TickClient(float DeltaTime, AExoWorldManager* Manager)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	// World changed under us (ExoSeed / ExoResetWorld): forget client state and request the new world's structures.
+	const uint32 WorldKey = HashCombine(Manager ? Manager->GetWorldSeed() : 0u, GetTypeHash(Manager ? Manager->GetSaveSlot() : FString()));
+	if (CachedWorldKey != WorldKey)
+	{
+		const bool bFirst = (CachedWorldKey == 0);
+		CachedWorldKey = WorldKey;
+		if (!bFirst)
+		{
+			for (const TPair<int32, TWeakObjectPtr<AExoStructureActor>>& Pair : StructureActors)
+			{
+				if (AExoStructureActor* Actor = Pair.Value.Get())
+				{
+					if (IsValid(Actor))
+					{
+						Actor->Destroy();
+					}
+				}
+			}
+			StructureActors.Reset();
+			SyncedActorVersions.Reset();
+			Structures.Reset();
+			NextStructureId = 1;
+			bClientGotState = false;
+			bClientSyncRequested = false;
+			ClientSyncStartTime = -1.0;
+			LastSyncRequestTime = -100.0;
+		}
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (ClientSyncStartTime < 0.0)
+	{
+		ClientSyncStartTime = Now;
+	}
+	if (!bClientGotState && Now - ClientSyncStartTime > GConClientSyncTimeoutSeconds)
+	{
+		// Nothing arrived in time (e.g. server has no structures): stop retrying.
+		bClientGotState = true;
+		bClientSyncRequested = true;
+		UE_LOG(LogExoWorld, Log, TEXT("Con: client sync timed out after %.0f s."), GConClientSyncTimeoutSeconds);
+	}
+	if (bClientGotState)
+	{
+		return;
+	}
+	if (Now - LastSyncRequestTime < GConClientSyncRetrySeconds)
+	{
+		return;
+	}
+	// Local player controller asks the server for one StructureSync per structure (retry every 2 s until first event / 8 s).
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (PC && PC->IsLocalController())
+		{
+			LastSyncRequestTime = Now;
+			bClientSyncRequested = true;
+			PC->Server_ConSyncRequest();
+			break;
+		}
+	}
+}
+
+// ============================================================================ actors
+void UExoConstructionSubsystem::SyncStructureActor(int32 StructureId)
+{
+	UWorld* World = GetWorld();
+	if (!World || World->IsNetMode(NM_DedicatedServer))
+	{
+		// Dedicated servers have no visuals: skip actor/mesh creation entirely.
+		SyncedActorVersions.Add(StructureId, FindStructure(StructureId).IsValid() ? FindStructure(StructureId)->Version : 0);
+		return;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return;
+	}
+	AExoStructureActor* Actor = StructureActors.FindRef(StructureId).Get();
+	if (!IsValid(Actor))
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Params.ObjectFlags |= RF_Transient;
+		Actor = World->SpawnActor<AExoStructureActor>(AExoStructureActor::StaticClass(), FTransform(S->Rotation, S->OriginCm), Params);
+		if (!Actor)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Con: failed to spawn structure actor for structure %d."), StructureId);
+			return;
+		}
+		StructureActors.Add(StructureId, Actor);
+	}
+	Actor->SyncFromStructure(*S);
+	SyncedActorVersions.Add(StructureId, S->Version);
+}
+
+void UExoConstructionSubsystem::DestroyStructureActor(int32 StructureId)
+{
+	if (const TWeakObjectPtr<AExoStructureActor>* Found = StructureActors.Find(StructureId))
+	{
+		if (AExoStructureActor* Actor = Found->Get())
+		{
+			if (IsValid(Actor))
+			{
+				Actor->Destroy();
+			}
+		}
+		StructureActors.Remove(StructureId);
+	}
+	SyncedActorVersions.Remove(StructureId);
+}
+
+void UExoConstructionSubsystem::SyncAllActors()
+{
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		SyncStructureActor(Pair.Key);
+	}
+	PruneStaleActors();
+}
+
+void UExoConstructionSubsystem::PruneStaleActors()
+{
+	TArray<int32> Stale;
+	for (const TPair<int32, TWeakObjectPtr<AExoStructureActor>>& Pair : StructureActors)
+	{
+		if (!Structures.Contains(Pair.Key) || !Pair.Value.IsValid())
+		{
+			Stale.Add(Pair.Key);
+		}
+	}
+	for (const int32 Id : Stale)
+	{
+		DestroyStructureActor(Id);
+	}
+}
+
+// ============================================================================ persistence
+bool UExoConstructionSubsystem::SaveToDisk()
+{
+	if (!IsAuthority())
+	{
+		return false;
+	}
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = World ? AExoWorldManager::Find(World) : nullptr;
+	if (!Manager)
+	{
+		return false;
+	}
+	const FString Slot = Manager->GetSaveSlot();
+	const bool bOk = ExoConPersist::Save(*this, Slot);
+	if (bOk)
+	{
+		bDirtySave = false;
+		SaveAccumulator = 0.0;
+		UE_LOG(LogExoWorld, Verbose, TEXT("Con: SaveToDisk slot='%s' structures=%d."), *Slot, Structures.Num());
+	}
+	else
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("Con: SaveToDisk FAILED slot='%s' structures=%d."), *Slot, Structures.Num());
+	}
+	return bOk;
+}
+
+bool UExoConstructionSubsystem::LoadFromDisk()
+{
+	if (!IsAuthority())
+	{
+		return false;
+	}
+	UWorld* World = GetWorld();
+	AExoWorldManager* Manager = World ? AExoWorldManager::Find(World) : nullptr;
+	if (!Manager)
+	{
+		return false;
+	}
+	const FString Slot = Manager->GetSaveSlot();
+
+	TArray<TSharedPtr<FExoStructure>> Loaded;
+	ExoConPersist::ParseFile(Slot, Loaded);
+
+	// ---- replace current state
+	for (TPair<int32, TWeakObjectPtr<AExoStructureActor>>& Pair : StructureActors)
+	{
+		if (AExoStructureActor* Actor = Pair.Value.Get())
+		{
+			if (IsValid(Actor))
+			{
+				Actor->Destroy();
+			}
+		}
+	}
+	StructureActors.Reset();
+	SyncedActorVersions.Reset();
+	Structures.Reset();
+
+	int32 MaxId = 0;
+	for (const TSharedPtr<FExoStructure>& Ptr : Loaded)
+	{
+		if (Ptr.IsValid() && Ptr->Id > MaxId)
+		{
+			MaxId = Ptr->Id;
+		}
+	}
+	NextStructureId = FMath::Max(1, MaxId + 1);
+
+	ExoBlocks::EnsureInit();
+	int32 Installed = 0;
+	for (const TSharedPtr<FExoStructure>& Ptr : Loaded)
+	{
+		if (!Ptr.IsValid())
+		{
+			continue;
+		}
+		int32 Id = Ptr->Id;
+		if (Id <= 0 || Structures.Contains(Id))
+		{
+			Id = NextStructureId++;
+			Ptr->Id = Id;
+		}
+		Ptr->GridKind = (Ptr->GridKind == 1) ? 1 : 0;
+		if (!(Ptr->Rotation.SizeSquared() > 0.5))
+		{
+			Ptr->Rotation = FQuat::Identity;
+		}
+		Ptr->Rotation = Ptr->Rotation.GetNormalized();
+		ExoStructureOps::RebuildOccupancy(*Ptr);
+		ExoPower::RebuildComponents(*Ptr);
+		Ptr->Version = FMath::Max(1u, Ptr->Version + 1);
+		Structures.Add(Id, Ptr);
+		++Installed;
+		UE_LOG(LogExoWorld, Log, TEXT("Con: LoadFromDisk structure=%d grid=%d blocks=%d owner=%d origin=(%.0f,%.0f,%.0f)."),
+			Id, static_cast<int32>(Ptr->GridKind), Ptr->Blocks.Num(), Ptr->OwnerPlayerId, Ptr->OriginCm.X, Ptr->OriginCm.Y, Ptr->OriginCm.Z);
+	}
+	NextStructureId = FMath::Max(NextStructureId, MaxId + 1);
+	SyncAllActors();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: LoadFromDisk slot='%s' loaded=%d installed=%d nextId=%d."), *Slot, Loaded.Num(), Installed, NextStructureId);
+	return true;
+}

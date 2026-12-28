@@ -1,18 +1,20 @@
-﻿// ExoWorld Stage 4 — interaction prompt query + F-key execution (Agent CORE).
+﻿// ExoWorld Stage 4/5 — interaction prompt query + F-key execution (Agent CORE / Stage 5 CRAFTING).
+// Stage 5: placed construction blocks (UExoConstructionSubsystem) replace the legacy ExoBuildBlockActor flow:
+//   - completed functional block within 330 cm -> UseBlock [F] "Управление" (opens the structure control panel)
+//   - incomplete block (Progress < 100) within 330 cm while owning tool_mallet -> UpgradeBlock hint [ЛКМ] "Построить"
 #include "Stage4/ExoInteraction.h"
-#include "Stage4/ExoBuildBlockActor.h"
-#include "Stage4/ExoBuildComponent.h"
-#include "Stage4/ExoBuildingRegistry.h"
-#include "Stage4/ExoBuildingSubsystem.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoConstructionSubsystem.h"
 #include "Trees/ExoStickPileActor.h"
 #include "Trees/ExoTreeSubsystem.h"
 #include "UI/ExoLocalization.h"
+#include "UI/ExoUISubsystem.h"
 #include "Water/ExoWaterSimulation.h"
 
 #include "Engine/World.h"
@@ -24,9 +26,59 @@ namespace
 	constexpr float GPickupReachCm = 320.0f;
 	constexpr float GPickupConeDegrees = 8.0f;
 	constexpr float GDrinkReachCm = 280.0f;
-	constexpr float GUpgradeReachCm = 320.0f;
+	constexpr float GBlockReachCm = 330.0f;
 	constexpr float GEyeFallbackHeightCm = 68.0f;
 	constexpr float GFeetOffsetCm = 80.0f;
+
+	/** Resolved placed block under the crosshair (Stage 5 construction lattice). */
+	struct FTargetBlock
+	{
+		bool bValid = false;
+		int32 StructureId = 0;
+		int32 BlockIndex = -1;
+		bool bFunctional = false;
+		uint8 Progress = 0;
+		FString Name;
+		FVector CenterCm = FVector::ZeroVector;
+	};
+
+	FTargetBlock TraceTargetBlock(AExoPlayerController* PC, const FVector& ViewLoc, const FVector& Dir)
+	{
+		FTargetBlock Out;
+		UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(PC);
+		if (!Con)
+		{
+			return Out;
+		}
+		int32 StructureId = 0;
+		int32 BlockIndex = INDEX_NONE;
+		FVector HitCm = FVector::ZeroVector;
+		if (!Con->TraceBlock(ViewLoc, Dir, GBlockReachCm, StructureId, BlockIndex, HitCm))
+		{
+			return Out;
+		}
+		const FExoBlockInstance* Block = nullptr;
+		const FExoBlockDef* Def = nullptr;
+		if (!Con->GetBlock(StructureId, BlockIndex, Block, Def) || !Block || !Def)
+		{
+			return Out;
+		}
+		Out.bValid = true;
+		Out.StructureId = StructureId;
+		Out.BlockIndex = BlockIndex;
+		Out.bFunctional = Def->bFunctional;
+		Out.Progress = Block->Progress;
+		Out.Name = ExoBlocks::DisplayName(Def->Id);
+		Out.CenterCm = HitCm;
+		if (const TSharedPtr<FExoStructure> S = Con->FindStructure(StructureId))
+		{
+			const FIntVector Size = ExoBlocks::SizeCellsFor(*Def, S->GridKind);
+			const FVector LocalMinCm = S->CellToLocalCm(Block->Cell);
+			const FVector LocalMaxCm = S->CellToLocalCm(Block->Cell + Size);
+			Out.CenterCm = S->OriginCm + S->Rotation.RotateVector((LocalMinCm + LocalMaxCm) * 0.5);
+		}
+		return Out;
+	}
 }
 
 FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
@@ -57,7 +109,26 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		Dir = FVector::ForwardVector;
 	}
 
-	// ---------------------------------------------------------------- 1) item pickup: nearest within 320 cm & ~8° cone
+	// ---------------------------------------------------------------- 0) placed construction block under the crosshair
+	const FTargetBlock TargetBlock = TraceTargetBlock(PC, ViewLoc, Dir);
+	const UExoInventoryComponent* Inventory = PC->GetInventory();
+	const bool bHasMallet = Inventory && Inventory->CountItem(FName(TEXT("tool_mallet"))) > 0;
+
+	// ---------------------------------------------------------------- 1) UseBlock: completed functional block -> control panel
+	if (TargetBlock.bValid && TargetBlock.bFunctional && TargetBlock.Progress >= 100)
+	{
+		Info.bValid = true;
+		Info.Kind = EExoInteractKind::UseBlock;
+		Info.KeyLabel = TEXT("F");
+		Info.Action = EXOLOC("Управление", "Controls");
+		Info.Target = TargetBlock.Name;
+		Info.WorldLocation = TargetBlock.CenterCm;
+		Info.StructureId = TargetBlock.StructureId;
+		Info.BlockIndex = TargetBlock.BlockIndex;
+		return Info;
+	}
+
+	// ---------------------------------------------------------------- 2) item pickup: nearest within 320 cm & ~8° cone
 	{
 		AExoItemPickupActor* BestPickup = nullptr;
 		double BestDistSq = static_cast<double>(GPickupReachCm) * GPickupReachCm;
@@ -100,7 +171,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 1b) stick pile left by a fully harvested Black Alder (F pickup)
+	// ---------------------------------------------------------------- 2b) stick pile left by a fully harvested Black Alder (F pickup)
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 	{
 		AExoStickPileActor* BestPile = nullptr;
@@ -142,7 +213,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 1c) felled Black Alder log: [F] harvest one log
+	// ---------------------------------------------------------------- 2c) felled Black Alder log: [F] harvest one log
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 	{
 		FExoTreeInfo TreeInfo;
@@ -161,7 +232,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 2) drink: water under the crosshair within 280 cm or standing in water
+	// ---------------------------------------------------------------- 3) drink: water under the crosshair within 280 cm or standing in water
 	if (UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(PC))
 	{
 		if (Water->IsWorldInitialized())
@@ -201,23 +272,21 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 3) upgrade a placed block (stage < 2) within 320 cm
-	if (UExoBuildingSubsystem* Building = UExoBuildingSubsystem::Get(PC))
+	// ---------------------------------------------------------------- 4) mallet hint: incomplete placed block within 330 cm
+	// The hit itself is LMB (handled by AExoPlayerCharacter -> UExoBuildComponent::TryMalletHit); the F key ignores it.
+	if (TargetBlock.bValid && TargetBlock.Progress < 100 && bHasMallet)
 	{
-		FVector HitCm = FVector::ZeroVector;
-		AExoBuildBlockActor* Block = Building->FindBlockInReach(ViewLoc, Dir, GUpgradeReachCm, &HitCm, true);
-		if (Block)
-		{
-			Info.bValid = true;
-			Info.Kind = EExoInteractKind::UpgradeBlock;
-			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Построить", "Build");
-			Info.Target = ExoBuilding::DisplayName(Block->BlockId);
-			Info.SubTarget = (Block->Stage <= 0) ? EXOLOC("Каркас", "Frame") : EXOLOC("Почти готово", "Almost done");
-			Info.WorldLocation = Block->GetBlockCenter();
-			Info.Actor = Block;
-			return Info;
-		}
+		Info.bValid = true;
+		Info.Kind = EExoInteractKind::UpgradeBlock;
+		Info.KeyLabel = EXOLOC("ЛКМ", "LMB");
+		Info.Action = EXOLOC("Построить", "Build");
+		Info.Target = TargetBlock.Name;
+		Info.SubTarget = FString::Printf(TEXT("%s · %d%%"), *EXOLOC("Киянка", "Mallet"), static_cast<int32>(TargetBlock.Progress));
+		Info.WorldLocation = TargetBlock.CenterCm;
+		Info.Actor = nullptr;
+		Info.StructureId = TargetBlock.StructureId;
+		Info.BlockIndex = TargetBlock.BlockIndex;
+		return Info;
 	}
 
 	return Info;
@@ -237,6 +306,16 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 
 	switch (Info.Kind)
 	{
+	case EExoInteractKind::UseBlock:
+	{
+		UExoUISubsystem* UI = UExoUISubsystem::Get(PC);
+		if (!UI || UI->IsControlPanelOpen() || Info.StructureId <= 0 || Info.BlockIndex < 0)
+		{
+			return false;
+		}
+		UI->OpenControlPanel(Info.StructureId, Info.BlockIndex);
+		return true;
+	}
 	case EExoInteractKind::Pickup:
 	{
 		// Stick pile left by a fully harvested Black Alder (Agent ALDER).
@@ -282,16 +361,8 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 		return true;
 	}
 	case EExoInteractKind::UpgradeBlock:
-	{
-		AExoBuildBlockActor* Block = Cast<AExoBuildBlockActor>(Info.Actor.Get());
-		UExoBuildComponent* BuildSystem = PC->GetBuildSystem();
-		if (!Block || !BuildSystem)
-		{
-			return false;
-		}
-		BuildSystem->RequestUpgradeBlock(Block);
-		return true;
-	}
+		// Mallet hits are left-mouse-button actions handled by the character (TryMalletHit); F never consumes this.
+		return false;
 	default:
 		return false;
 	}

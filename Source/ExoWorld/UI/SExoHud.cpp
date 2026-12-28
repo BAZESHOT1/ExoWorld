@@ -32,9 +32,10 @@
 
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoConstructionTypes.h"
 #include "Geology/ExoMaterialRegistry.h"
 #include "Stage4/ExoBuildComponent.h"
-#include "Stage4/ExoBuildingRegistry.h"
 #include "Stage4/ExoChatComponent.h"
 #include "Stage4/ExoInteraction.h"
 #include "Stage4/ExoInventoryComponent.h"
@@ -332,6 +333,7 @@ public:
 	virtual FReply OnKeyChar(const FGeometry& MyGeometry, const FCharacterEvent& InCharacterEvent) override;
 	virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual FReply OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -607,14 +609,25 @@ void SExoHud::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime
 	// ---- interaction prompt (compute + fade)
 	UpdatePromptState(PC, InDeltaTime);
 
-	// ---- build mode hotkeys (polled only while gameplay input is live and HUD is visible)
+	// ---- build mode hotkeys (polls only while gameplay input is live and the HUD is visible).
+	// Stage 5: G grid, Tab alignment, H snap, V horizontal snap, R/Shift+R yaw ±90°, T/Shift+T pitch ±90°,
+	// Y/Shift+Y roll ±90°, Z/Shift+Z yaw ±5°, X reset rotation, LMB place (never over UI), RMB exit.
 	if (UExoBuildComponent* Build = PC->GetBuildSystem())
 	{
 		if (Build->IsInBuildMode() && bHudVisible && !bHiddenByUser && !U->IsGameplayInputBlocked() && PC->IsLocalController())
 		{
+			const bool bShift = PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
 			if (PC->WasInputKeyJustPressed(EKeys::G))
 			{
-				Build->ToggleGridSize();
+				Build->ToggleGridKind();
+			}
+			if (PC->WasInputKeyJustPressed(EKeys::Tab))
+			{
+				Build->CycleAlignMode(bShift ? -1 : 1);
+			}
+			if (PC->WasInputKeyJustPressed(EKeys::H))
+			{
+				Build->CycleSnapMode(bShift ? -1 : 1);
 			}
 			if (PC->WasInputKeyJustPressed(EKeys::V))
 			{
@@ -622,9 +635,26 @@ void SExoHud::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime
 			}
 			if (PC->WasInputKeyJustPressed(EKeys::R))
 			{
-				Build->RotateBlock(1);
+				Build->RotateYaw(bShift ? -1 : 1);
 			}
-			if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton))
+			if (PC->WasInputKeyJustPressed(EKeys::T))
+			{
+				Build->RotatePitch(bShift ? -1 : 1);
+			}
+			if (PC->WasInputKeyJustPressed(EKeys::Y))
+			{
+				Build->RotateRoll(bShift ? -1 : 1);
+			}
+			if (PC->WasInputKeyJustPressed(EKeys::Z))
+			{
+				Build->NudgeYaw(bShift ? -5.0f : 5.0f);
+			}
+			if (PC->WasInputKeyJustPressed(EKeys::X))
+			{
+				Build->ResetPreviewRotation();
+			}
+			// LMB place: only when no UI surface owns the mouse (IsGameplayInputBlocked is false here).
+			if (PC->WasInputKeyJustPressed(EKeys::LeftMouseButton) && !U->IsGameplayInputBlocked() && !U->IsControlPanelOpen() && !U->IsInventoryOpen())
 			{
 				Build->ConfirmPlacement();
 			}
@@ -656,7 +686,9 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 		{
 		case EExoInteractKind::Pickup:       Action = EXOLOC("Подобрать", "Pick up"); break;
 		case EExoInteractKind::Drink:        Action = EXOLOC("Выпить", "Drink"); break;
-		case EExoInteractKind::UpgradeBlock: Action = EXOLOC("Построить", "Build"); break;
+		// Stage 5: Info.Action is already localized by ExoInteraction (mallet hint / control panel prompt).
+		case EExoInteractKind::UpgradeBlock: Action = Info.Action.IsEmpty() ? EXOLOC("Построить", "Build") : Info.Action; break;
+		case EExoInteractKind::UseBlock:     Action = Info.Action.IsEmpty() ? EXOLOC("Управление", "Controls") : Info.Action; break;
 		case EExoInteractKind::HarvestLog:   Action = EXOLOC("Добыть брёвна", "Get logs"); break;
 		case EExoInteractKind::ChopTree:     Action = EXOLOC("Срубить", "Chop"); break;
 		case EExoInteractKind::MineTerrain:  Action = EXOLOC("Добыть", "Mine"); break;
@@ -1218,32 +1250,66 @@ void SExoHud::PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId
 void SExoHud::PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const
 {
 	const UExoInventoryComponent* Inv = PC->GetInventory();
-	const int32 NumCells = UExoInventoryComponent::NumHotbar; // 8
+	const int32 NumCells = ExoUI::HotbarNumSlots; // 8
 	const float Cell = 56.0f * S;
-	const float Gap = 6.0f * S;
-	const float TotalW = NumCells * Cell + (NumCells - 1) * Gap;
-	const float X0 = (W - TotalW) * 0.5f;
-	const float Y0 = H - 22.0f * S - Cell;
+	// Shared geometry with SExoInventory (drag & drop onto the hotbar) and the double-RMB hit test.
+	FBox2D SlotRects[ExoUI::HotbarNumSlots];
+	ExoUI::HotbarSlotRects(FVector2D(W, H), SlotRects);
 	const int32 Selected = Inv ? Inv->GetSelectedHotbar() : 0;
 
 	for (int32 i = 0; i < NumCells; ++i)
 	{
-		const FVector2D Pos(X0 + i * (Cell + Gap), Y0);
+		const FVector2D Pos(SlotRects[i].Min.X, SlotRects[i].Min.Y);
 		const bool bSelected = (i == Selected);
+		// Stage 5: a cell can pin a construction block (build-mode shortcut) instead of an inventory item stack.
+		const FName BlockId = Inv ? Inv->GetHotbarBlockId(i) : NAME_None;
+		const bool bBlock = !BlockId.IsNone();
 
 		if (bSelected)
 		{
 			ExoUI::DrawShadow(Out, LayerId, Geo, Pos, FVector2D(Cell, Cell), 8.0f * S, 7.0f * S, 0.38f);
 		}
-		const FLinearColor Fill = bSelected ? FLinearColor(0.17f, 0.115f, 0.075f, 0.90f) : FLinearColor(0.090f, 0.098f, 0.114f, 0.78f);
-		const FLinearColor Border = bSelected ? ExoUI::ColAccent : ExoUI::ColBorder;
+		FLinearColor Fill;
+		FLinearColor Border;
+		if (bBlock)
+		{
+			// Pinned construction block: slightly orange-tinted glass cell (stronger when selected in build mode).
+			Fill = bSelected ? FLinearColor(0.21f, 0.125f, 0.068f, 0.93f) : FLinearColor(0.135f, 0.105f, 0.078f, 0.86f);
+			Border = bSelected ? ExoUI::ColAccent : FLinearColor(1.0f, 0.62f, 0.28f, 0.36f);
+		}
+		else
+		{
+			Fill = bSelected ? FLinearColor(0.17f, 0.115f, 0.075f, 0.90f) : FLinearColor(0.090f, 0.098f, 0.114f, 0.78f);
+			Border = bSelected ? ExoUI::ColAccent : ExoUI::ColBorder;
+		}
 		ExoUI::DrawRounded(Out, LB, Geo, Pos, FVector2D(Cell, Cell), 8.0f * S, Fill, Border, (bSelected ? 2.0f : 1.0f) * S);
 
-		// Cell number top-left.
+		// Cell number top-left (always shown; for pinned blocks it acts as the build shortcut hint).
 		const FString NumStr = FString::FromInt(i + 1);
-		ExoUI::DrawText(Out, LT, Geo, Pos + FVector2D(5.5f * S, 3.0f * S), NumStr, 8.5f * S, bSelected ? ExoUI::ColAccentHi : ExoUI::ColTextFaint, bSelected, 0.0f, false);
+		ExoUI::DrawText(Out, LT, Geo, Pos + FVector2D(5.5f * S, 3.0f * S), NumStr, 8.5f * S,
+			bSelected ? ExoUI::ColAccentHi : (bBlock ? FLinearColor(1.0f, 0.72f, 0.45f, 0.85f) : ExoUI::ColTextFaint), bSelected, 0.0f, false);
 
-		if (Inv)
+		if (bBlock)
+		{
+			const FExoBlockDef* Def = ExoBlocks::Find(BlockId);
+			FLinearColor Tint = Def ? Def->Tint : FLinearColor(1.0f, 0.55f, 0.18f, 1.0f);
+			// Keep dark block tints readable on the dark glass cell.
+			const float Mx = FMath::Max3(Tint.R, Tint.G, Tint.B);
+			if (Mx > 0.001f && Mx < 0.72f)
+			{
+				const float K = 0.72f / Mx;
+				Tint = FLinearColor(FMath::Min(1.0f, Tint.R * K), FMath::Min(1.0f, Tint.G * K), FMath::Min(1.0f, Tint.B * K), 1.0f);
+			}
+			const FName IconId = Def ? Def->IconId : FName(TEXT("block_wood"));
+			// Soft orange plate + vector block glyph (no stack count for blocks).
+			ExoUI::DrawRounded(Out, LB + 1, Geo, Pos + FVector2D(7.0f * S, 10.0f * S), FVector2D(Cell - 14.0f * S, Cell - 20.0f * S), 6.0f * S,
+				FLinearColor(1.0f, 0.43f, 0.06f, bSelected ? 0.24f : 0.12f));
+			ExoUI::DrawIcon(Out, LT, Geo, Pos + FVector2D(Cell * 0.5f, Cell * 0.5f + 0.5f * S), 25.0f * S, IconId, Tint, 2.0f);
+			// Top orange stripe: "pinned construction block" marker.
+			ExoUI::DrawRounded(Out, LT + 1, Geo, Pos + FVector2D(Cell * 0.5f - 11.0f * S, 4.2f * S), FVector2D(22.0f * S, 2.6f * S), 1.3f * S,
+				bSelected ? ExoUI::ColAccent : FLinearColor(1.0f, 0.55f, 0.18f, 0.78f));
+		}
+		else if (Inv)
 		{
 			const FExoItemStack Stack = Inv->GetHotbarStack(i);
 			if (!Stack.IsEmpty())
@@ -1265,7 +1331,7 @@ void SExoHud::PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB,
 	}
 }
 
-// ---------------------------------------------------------------------------- build HUD
+// ---------------------------------------------------------------------------- build HUD (Stage 5: UExoBuildComponent API)
 void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const
 {
 	const UExoBuildComponent* Build = PC->GetBuildSystem();
@@ -1275,44 +1341,90 @@ void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32
 	}
 
 	const float Pad = 14.0f * S;
-	const float PanelW = 292.0f * S;
+	const float PanelW = 344.0f * S;
 	const float TitleH = 24.0f * S;
-	const float SubH = 16.0f * S;
-	const float RowH = 21.0f * S;
+	const float RowH = 20.0f * S;
 	const float StatusH = 18.0f * S;
 	const float DivH = 9.0f * S; // gap above + 1px line + gap below
 
 	const FName BlockId = Build->GetSelectedBlockId();
-	const FString Title = ExoBuilding::DisplayName(BlockId);
-	const FExoBuildBlockDef* BlockDef = ExoBuilding::Find(BlockId);
+	ExoBlocks::EnsureInit();
+	const FExoBlockDef* BlockDef = ExoBlocks::Find(BlockId);
+	const FString Title = BlockDef ? ExoBlocks::DisplayName(BlockId) : BlockId.ToString();
 
-	const float GridMeters = Build->GetGridCm() >= 75.0f ? 1.0f : 0.25f;
-	const FString GridText = FString::Printf(TEXT("%s: %s"), *EXOLOC("Сетка", "Grid"),
-		GridMeters > 0.5f ? *EXOLOC("1 м", "1 m") : *EXOLOC("0.25 м", "0.25 m"));
+	// ---- info rows (label left, value right-aligned) --------------------------------------------------------
+	struct FInfoRow { FString Label; FString Value; FLinearColor ValueCol; };
+	TArray<FInfoRow, TInlineAllocator<8>> InfoRows;
 
-	int32 YawInt = FMath::RoundToInt(Build->GetPreviewYawDegrees());
-	YawInt = ((YawInt % 360) + 360) % 360;
+	const int32 GridKind = Build->GetGridKind();
+	InfoRows.Add({ EXOLOC("Сетка", "Grid"), GridKind == 0 ? EXOLOC("1 м (большая)", "1 m (big)") : EXOLOC("0.25 м (малая)", "0.25 m (small)"), ExoUI::ColText });
 
+	FString AlignTxt;
+	switch (Build->GetAlignMode())
+	{
+	case EExoBuildAlign::Surface:   AlignTxt = EXOLOC("По поверхности", "Surface"); break;
+	case EExoBuildAlign::World:     AlignTxt = EXOLOC("По миру", "World"); break;
+	case EExoBuildAlign::Structure: AlignTxt = EXOLOC("По постройке", "Structure"); break;
+	case EExoBuildAlign::Free:
+	default:                        AlignTxt = EXOLOC("Свободно", "Free"); break;
+	}
+	InfoRows.Add({ EXOLOC("Выравнивание", "Alignment"), AlignTxt, ExoUI::ColText });
+
+	FString SnapTxt;
+	switch (Build->GetSnapMode())
+	{
+	case EExoBuildSnap::AutoFace: SnapTxt = EXOLOC("Авто", "Auto"); break;
+	case EExoBuildSnap::Face:     SnapTxt = EXOLOC("Грань", "Face"); break;
+	case EExoBuildSnap::Edge:     SnapTxt = EXOLOC("Ребро", "Edge"); break;
+	case EExoBuildSnap::Corner:   SnapTxt = EXOLOC("Угол", "Corner"); break;
+	case EExoBuildSnap::Center:   SnapTxt = EXOLOC("Центр", "Center"); break;
+	case EExoBuildSnap::Free:
+	default:                      SnapTxt = EXOLOC("Свободно", "Free"); break;
+	}
+	InfoRows.Add({ EXOLOC("Привязка", "Snap"), SnapTxt, ExoUI::ColText });
+
+	const bool bHoriz = Build->IsHorizontalSnapEnabled();
+	InfoRows.Add({ EXOLOC("Гориз. привязка", "Horizontal snap"), bHoriz ? EXOLOC("Вкл", "On") : EXOLOC("Выкл", "Off"), bHoriz ? ExoUI::ColGreen : ExoUI::ColTextDim });
+
+	const FRotator PR = Build->GetPreviewRotation().Rotator();
+	const int32 YawDeg = FMath::RoundToInt(FRotator::NormalizeAxis(PR.Yaw));
+	const int32 PitchDeg = FMath::RoundToInt(FRotator::NormalizeAxis(PR.Pitch));
+	const int32 RollDeg = FMath::RoundToInt(FRotator::NormalizeAxis(PR.Roll));
+	InfoRows.Add({ EXOLOC("Поворот", "Rotation"), FString::Printf(TEXT("Yaw %d° · Pitch %d° · Roll %d°"), YawDeg, PitchDeg, RollDeg), ExoUI::ColText });
+
+	const int32 TargetId = Build->GetTargetStructureId();
+	const FString TargetTxt = TargetId == 0 ? EXOLOC("Новая постройка", "New structure") : FString::Printf(TEXT("%s #%d"), *EXOLOC("Постройка", "Structure"), TargetId);
+	InfoRows.Add({ EXOLOC("Цель", "Target"), TargetTxt, TargetId == 0 ? ExoUI::ColText : ExoUI::ColAccentHi });
+
+	// ---- key hints ------------------------------------------------------------------------------------------
 	struct FKeyHint { FString Key; FString Label; };
-	TArray<FKeyHint, TInlineAllocator<5>> Hints;
+	TArray<FKeyHint, TInlineAllocator<12>> Hints;
 	Hints.Add({ TEXT("G"), EXOLOC("Сетка", "Grid") });
-	Hints.Add({ TEXT("V"), FString::Printf(TEXT("%s: %s"), *EXOLOC("Гориз. привязка", "Horizontal snap"), Build->IsHorizontalSnapEnabled() ? *EXOLOC("Вкл", "On") : *EXOLOC("Выкл", "Off")) });
-	Hints.Add({ TEXT("R"), FString::Printf(TEXT("%s: %d°"), *EXOLOC("Поворот", "Rotation"), YawInt) });
+	Hints.Add({ TEXT("Tab"), EXOLOC("Выравнивание", "Alignment") });
+	Hints.Add({ TEXT("H"), EXOLOC("Привязка", "Snap") });
+	Hints.Add({ TEXT("V"), EXOLOC("Гориз. привязка", "Horizontal snap") });
+	Hints.Add({ TEXT("R / Shift+R"), TEXT("Yaw ±90°") });
+	Hints.Add({ TEXT("T / Shift+T"), TEXT("Pitch ±90°") });
+	Hints.Add({ TEXT("Y / Shift+Y"), TEXT("Roll ±90°") });
+	Hints.Add({ TEXT("Z / Shift+Z"), TEXT("Yaw ±5°") });
+	Hints.Add({ TEXT("X"), EXOLOC("Сброс поворота", "Reset rotation") });
 	Hints.Add({ EXOLOC("ЛКМ", "LMB"), EXOLOC("Установить", "Place") });
 	Hints.Add({ EXOLOC("ПКМ", "RMB"), EXOLOC("Выход", "Exit") });
 
 	const bool bValid = Build->IsPreviewValid();
+	const FString Reason = Build->GetPreviewInvalidReason();
 	const FString StatusText = bValid ? EXOLOC("Можно установить", "Can place")
-		: (Build->GetPreviewInvalidReason().IsEmpty() ? EXOLOC("Нельзя установить", "Cannot place") : Build->GetPreviewInvalidReason());
+		: (Reason.IsEmpty() ? EXOLOC("Нельзя установить", "Cannot place") : Reason);
 	const FLinearColor StatusColor = bValid ? ExoUI::ColGreen : ExoUI::ColRed;
 
-	const int32 NumHints = Hints.Num();
-	const float PanelH = Pad + TitleH + 4.0f * S + SubH + DivH + NumHints * RowH + DivH + StatusH + Pad;
+	const float InfoH = (float)InfoRows.Num() * RowH;
+	const float HintsH = (float)Hints.Num() * RowH;
+	const float PanelH = Pad + TitleH + 2.0f * S + InfoH + DivH + HintsH + DivH + StatusH + Pad;
 	const float X = W - 24.0f * S - PanelW;
 	const float Y = H - 22.0f * S - PanelH;
 
 	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PanelW, PanelH), 12.0f * S, 12.0f * S, 0.35f);
-	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PanelW, PanelH), 12.0f * S, FLinearColor(0.045f, 0.050f, 0.062f, 0.84f), ExoUI::ColBorder, 1.0f * S);
+	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PanelW, PanelH), 12.0f * S, FLinearColor(0.045f, 0.050f, 0.062f, 0.86f), ExoUI::ColBorder, 1.0f * S);
 
 	float CY = Y + Pad;
 
@@ -1323,31 +1435,48 @@ void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32
 		ExoUI::DrawItemIcon(Out, LT, Geo, FVector2D(X + Pad + 11.0f * S, CY + TitleH * 0.5f), 23.0f * S, IconId, Tint, 1.0f);
 		const FString ShownTitle = ExoUI::Ellipsize(Title, 14.0f * S, true, PanelW - Pad * 2.0f - 30.0f * S);
 		DrawTextCenteredY(Out, LT, Geo, X + Pad + 29.0f * S, CY + TitleH * 0.5f, ShownTitle, 14.0f * S, ExoUI::ColText, true, 0.0f, false);
-		CY += TitleH + 4.0f * S;
+		CY += TitleH + 2.0f * S;
 	}
 
-	// Grid line.
-	DrawTextCenteredY(Out, LT, Geo, X + Pad, CY + SubH * 0.5f, GridText, 10.5f * S, ExoUI::ColTextDim, false, 0.0f, false);
-	CY += SubH;
+	// Info rows: grid / alignment / snap / horizontal snap / rotation / target.
+	{
+		const float LabelColW = 122.0f * S;
+		const float ValMaxW = FMath::Max(40.0f * S, PanelW - Pad * 2.0f - LabelColW);
+		for (const FInfoRow& Row : InfoRows)
+		{
+			const float RowCY = CY + RowH * 0.5f;
+			DrawTextCenteredY(Out, LT, Geo, X + Pad, RowCY, ExoUI::Ellipsize(Row.Label, 10.5f * S, false, LabelColW - 6.0f * S), 10.5f * S, ExoUI::ColTextDim, false, 0.0f, false);
+			const FString ShownVal = ExoUI::Ellipsize(Row.Value, 10.5f * S, true, ValMaxW);
+			DrawTextCenteredY(Out, LT, Geo, X + PanelW - Pad, RowCY, ShownVal, 10.5f * S, Row.ValueCol, true, 1.0f, false);
+			CY += RowH;
+		}
+	}
 
 	// Divider.
 	CY += DivH * 0.5f;
 	ExoUI::DrawRect(Out, LB, Geo, FVector2D(X + Pad, CY), FVector2D(PanelW - Pad * 2.0f, 1.0f * S), FLinearColor(1.0f, 1.0f, 1.0f, 0.08f));
 	CY += DivH * 0.5f + 1.0f * S;
 
-	// Key hint rows.
-	const float BadgeH = 19.0f * S;
-	const float BadgeFont = 9.0f * S;
-	const float LabelX = X + Pad + 44.0f * S;
-	for (const FKeyHint& Hint : Hints)
+	// Key hint rows: uniformly wide key badges + label.
 	{
-		const float RowCY = CY + RowH * 0.5f;
-		const float KeyW = FMath::Max(22.0f * S, ExoUI::MeasureText(Hint.Key, BadgeFont, true).X + 12.0f * S);
-		ExoUI::DrawRounded(Out, LT, Geo, FVector2D(X + Pad, RowCY - BadgeH * 0.5f), FVector2D(KeyW, BadgeH), 5.0f * S, FLinearColor(1.0f, 1.0f, 1.0f, 0.09f), FLinearColor(1.0f, 1.0f, 1.0f, 0.34f), 1.0f * S);
-		DrawTextCenteredY(Out, LT, Geo, X + Pad + KeyW * 0.5f, RowCY, Hint.Key, BadgeFont, ExoUI::ColText, true, 0.5f, false);
-		const FString ShownLabel = ExoUI::Ellipsize(Hint.Label, 11.0f * S, false, X + PanelW - Pad - LabelX);
-		DrawTextCenteredY(Out, LT, Geo, LabelX, RowCY, ShownLabel, 11.0f * S, ExoUI::ColText, false, 0.0f, false);
-		CY += RowH;
+		const float BadgeH = 17.0f * S;
+		const float BadgeFont = 8.5f * S;
+		float KeyColW = 24.0f * S;
+		for (const FKeyHint& Hint : Hints)
+		{
+			KeyColW = FMath::Max(KeyColW, (float)ExoUI::MeasureText(Hint.Key, BadgeFont, true).X + 12.0f * S);
+		}
+		KeyColW = FMath::Clamp(KeyColW, 24.0f * S, 96.0f * S);
+		const float LabelX = X + Pad + KeyColW + 8.0f * S;
+		for (const FKeyHint& Hint : Hints)
+		{
+			const float RowCY = CY + RowH * 0.5f;
+			ExoUI::DrawRounded(Out, LT, Geo, FVector2D(X + Pad, RowCY - BadgeH * 0.5f), FVector2D(KeyColW, BadgeH), 4.5f * S, FLinearColor(1.0f, 1.0f, 1.0f, 0.09f), FLinearColor(1.0f, 1.0f, 1.0f, 0.34f), 1.0f * S);
+			DrawTextCenteredY(Out, LT, Geo, X + Pad + KeyColW * 0.5f, RowCY, Hint.Key, BadgeFont, ExoUI::ColText, true, 0.5f, false);
+			const FString ShownLabel = ExoUI::Ellipsize(Hint.Label, 11.0f * S, false, X + PanelW - Pad - LabelX);
+			DrawTextCenteredY(Out, LT, Geo, LabelX, RowCY, ShownLabel, 11.0f * S, ExoUI::ColText, false, 0.0f, false);
+			CY += RowH;
+		}
 	}
 
 	// Divider.
@@ -2013,11 +2142,29 @@ FReply SExoHud::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEve
 FReply SExoHud::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
 	UExoUISubsystem* U = UI.Get();
-	if (!U || !U->IsChatInputOpen() || !U->IsHudVisible())
+	if (!U || !U->IsHudVisible())
 	{
 		return FReply::Unhandled();
 	}
 	const FVector2D Local = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
+	// Double right-click on a hotbar cell clears it (shared helper; works whenever the HUD receives the event, e.g. chat open).
+	if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
+	{
+		FBox2D SlotRects[ExoUI::HotbarNumSlots];
+		ExoUI::HotbarSlotRects(MyGeometry.GetLocalSize(), SlotRects);
+		for (int32 i = 0; i < ExoUI::HotbarNumSlots; ++i)
+		{
+			if (Local.X >= SlotRects[i].Min.X && Local.X <= SlotRects[i].Max.X && Local.Y >= SlotRects[i].Min.Y && Local.Y <= SlotRects[i].Max.Y)
+			{
+				U->HandleHotbarRightClick(i);
+				return FReply::Handled();
+			}
+		}
+	}
+	if (!U->IsChatInputOpen())
+	{
+		return FReply::Unhandled();
+	}
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
 	{
 		for (int32 i = 0; i < ChannelPillRects.Num() && i < NumChatChannels; ++i)
@@ -2042,6 +2189,17 @@ FReply SExoHud::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEve
 	}
 	// While the chat input is open the HUD swallows mouse buttons and keeps keyboard focus.
 	return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::Mouse);
+}
+
+FReply SExoHud::OnMouseButtonDoubleClick(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	// The second click of a rapid right double-click arrives here in Slate: route it through the normal handler
+	// (double right-click on a hotbar cell clears it).
+	if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton)
+	{
+		return OnMouseButtonDown(MyGeometry, MouseEvent);
+	}
+	return FReply::Unhandled();
 }
 
 FReply SExoHud::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)

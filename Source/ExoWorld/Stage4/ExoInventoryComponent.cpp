@@ -2,6 +2,7 @@
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "Construction/ExoBlockRegistry.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
 #include "World/ExoWorldManager.h"
@@ -27,7 +28,7 @@ namespace
 	constexpr int32 GMaxPickupCount = 9999;
 
 	/** Serializes a captured inventory snapshot into compact JSON. */
-	void SerializeInventoryJson(const TArray<FExoItemStack>& InSlots, const TArray<int32>& InHotbar, int32 InSelected, FString& OutJson)
+	void SerializeInventoryJson(const TArray<FExoItemStack>& InSlots, const TArray<int32>& InHotbar, const TArray<FName>& InHotbarBlockIds, int32 InSelected, FString& OutJson)
 	{
 		TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 		Root->SetNumberField(TEXT("version"), 1);
@@ -58,6 +59,16 @@ namespace
 			HotbarValues.Add(MakeShared<FJsonValueNumber>(static_cast<double>(SlotIndex)));
 		}
 		Root->SetArrayField(TEXT("hotbar"), HotbarValues);
+
+		// Stage 5: pinned construction blocks per hotbar cell ("" = none).
+		TArray<TSharedPtr<FJsonValue>> HotbarBlockValues;
+		HotbarBlockValues.Reserve(UExoInventoryComponent::NumHotbar);
+		for (int32 I = 0; I < UExoInventoryComponent::NumHotbar; ++I)
+		{
+			const FName BlockId = (InHotbarBlockIds.IsValidIndex(I) && !InHotbarBlockIds[I].IsNone()) ? InHotbarBlockIds[I] : NAME_None;
+			HotbarBlockValues.Add(MakeShared<FJsonValueString>(BlockId.IsNone() ? FString() : BlockId.ToString()));
+		}
+		Root->SetArrayField(TEXT("hotbarBlocks"), HotbarBlockValues);
 		Root->SetNumberField(TEXT("selected"), InSelected);
 
 		OutJson.Reset();
@@ -95,6 +106,7 @@ UExoInventoryComponent::UExoInventoryComponent()
 
 	Slots.SetNum(NumSlots);
 	Hotbar.Init(INDEX_NONE, NumHotbar);
+	HotbarBlockIds.Init(NAME_None, NumHotbar);
 	SelectedHotbar = 0;
 }
 
@@ -103,6 +115,7 @@ void UExoInventoryComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME_CONDITION(UExoInventoryComponent, Slots, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UExoInventoryComponent, Hotbar, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(UExoInventoryComponent, HotbarBlockIds, COND_OwnerOnly);
 	DOREPLIFETIME_CONDITION(UExoInventoryComponent, SelectedHotbar, COND_OwnerOnly);
 }
 
@@ -117,6 +130,7 @@ void UExoInventoryComponent::BeginPlay()
 	{
 		Hotbar.Init(INDEX_NONE, NumHotbar);
 	}
+	EnsureHotbarBlockIds();
 	SelectedHotbar = FMath::Clamp(SelectedHotbar, 0, NumHotbar - 1);
 }
 
@@ -213,6 +227,64 @@ void UExoInventoryComponent::RemapHotbarSlot(int32 FromSlot, int32 ToSlot, bool 
 	}
 }
 
+void UExoInventoryComponent::EnsureHotbarBlockIds()
+{
+	if (HotbarBlockIds.Num() != NumHotbar)
+	{
+		HotbarBlockIds.SetNum(NumHotbar); // default-constructed FName == NAME_None
+	}
+}
+
+void UExoInventoryComponent::AutoAssignHotbarForSlot(int32 SlotIndex)
+{
+	if (!IsAuthority() || !Slots.IsValidIndex(SlotIndex))
+	{
+		return;
+	}
+	const FExoItemStack& Stack = Slots[SlotIndex];
+	if (Stack.IsEmpty())
+	{
+		return;
+	}
+	const FExoItemDef* Def = ExoItems::Find(Stack.ItemId);
+	if (!Def)
+	{
+		return;
+	}
+	// Auto hotbar rule: only tools and edible items are placed into the hotbar automatically.
+	// Resources / components / ores / ingots / frames / block items are never auto-bound.
+	const bool bAuto = Def->Category == EExoItemCategory::Tool || ExoItems::IsEdible(Stack.ItemId);
+	if (!bAuto)
+	{
+		return;
+	}
+	if (Hotbar.Num() != NumHotbar)
+	{
+		Hotbar.Init(INDEX_NONE, NumHotbar);
+	}
+	EnsureHotbarBlockIds();
+
+	// Already covered: a cell points at a slot holding the same item id.
+	for (int32 Cell = 0; Cell < NumHotbar; ++Cell)
+	{
+		const int32 BoundSlot = Hotbar[Cell];
+		if (BoundSlot != INDEX_NONE && Slots.IsValidIndex(BoundSlot) && Slots[BoundSlot].ItemId == Stack.ItemId)
+		{
+			return;
+		}
+	}
+	// Bind the first free cell (no item binding and no pinned block).
+	for (int32 Cell = 0; Cell < NumHotbar; ++Cell)
+	{
+		if (Hotbar[Cell] == INDEX_NONE && HotbarBlockIds[Cell].IsNone())
+		{
+			Hotbar[Cell] = SlotIndex;
+			NotifyChanged();
+			return;
+		}
+	}
+}
+
 // ============================================================================ read API
 
 FExoItemStack UExoInventoryComponent::GetSlot(int32 SlotIndex) const
@@ -238,6 +310,15 @@ FExoItemStack UExoInventoryComponent::GetHotbarStack(int32 HotbarIndex) const
 {
 	const int32 SlotIndex = GetHotbarSlot(HotbarIndex);
 	return (SlotIndex != INDEX_NONE) ? GetSlot(SlotIndex) : FExoItemStack();
+}
+
+FName UExoInventoryComponent::GetHotbarBlockId(int32 HotbarIndex) const
+{
+	if (HotbarBlockIds.IsValidIndex(HotbarIndex) && !HotbarBlockIds[HotbarIndex].IsNone())
+	{
+		return HotbarBlockIds[HotbarIndex];
+	}
+	return NAME_None;
 }
 
 int32 UExoInventoryComponent::CountItem(FName ItemId) const
@@ -434,6 +515,12 @@ int32 UExoInventoryComponent::GrantItem(FName ItemId, int32 Count)
 	if (Remainder < Count)
 	{
 		NotifyChanged();
+		// Stage 5 auto hotbar rule: tools and edible items go to the first free hotbar cell; other items never auto-bind.
+		const int32 NewSlot = FindSlotWithItem(ItemId);
+		if (NewSlot != INDEX_NONE)
+		{
+			AutoAssignHotbarForSlot(NewSlot);
+		}
 	}
 	return Remainder;
 }
@@ -458,6 +545,123 @@ bool UExoInventoryComponent::ConsumeItem(FName ItemId, int32 Count)
 	}
 	NotifyChanged();
 	return true;
+}
+
+// ============================================================================ Stage 5 slot helpers (Agent MP)
+
+bool UExoInventoryComponent::ServerTakeFromSlot(int32 Slot, int32 Count, FExoItemStack& OutTaken)
+{
+	OutTaken.Clear();
+	if (!IsAuthority() || Count <= 0 || !Slots.IsValidIndex(Slot))
+	{
+		return false;
+	}
+	FExoItemStack& Source = Slots[Slot];
+	if (Source.IsEmpty())
+	{
+		return false;
+	}
+	const int32 Take = FMath::Min(Source.Count, Count);
+	if (Take <= 0)
+	{
+		return false;
+	}
+	OutTaken.ItemId = Source.ItemId;
+	OutTaken.Count = Take;
+	Source.Count -= Take;
+	if (Source.Count <= 0)
+	{
+		Source.Clear();
+	}
+	NotifyChanged();
+	return true;
+}
+
+int32 UExoInventoryComponent::ServerPutToSlot(int32 Slot, const FExoItemStack& Stack)
+{
+	if (Stack.IsEmpty() || Stack.Count <= 0)
+	{
+		return 0;
+	}
+	if (!IsAuthority() || !Slots.IsValidIndex(Slot))
+	{
+		return Stack.Count;
+	}
+	const FExoItemDef* Def = ExoItems::Find(Stack.ItemId);
+	const int32 MaxStack = Def ? FMath::Max(1, Def->MaxStack) : 99;
+	FExoItemStack& Dest = Slots[Slot];
+	int32 Moved = 0;
+	if (Dest.IsEmpty())
+	{
+		Moved = FMath::Min(Stack.Count, MaxStack);
+		Dest.ItemId = Stack.ItemId;
+		Dest.Count = Moved;
+	}
+	else if (Dest.ItemId == Stack.ItemId && Dest.Count < MaxStack)
+	{
+		Moved = FMath::Min(MaxStack - Dest.Count, Stack.Count);
+		Dest.Count += Moved;
+	}
+	if (Moved <= 0)
+	{
+		return Stack.Count;
+	}
+	NotifyChanged();
+	return Stack.Count - Moved;
+}
+
+int32 UExoInventoryComponent::ServerPutToAnySlot(const FExoItemStack& Stack)
+{
+	if (Stack.IsEmpty() || Stack.Count <= 0)
+	{
+		return 0;
+	}
+	if (!IsAuthority())
+	{
+		return Stack.Count;
+	}
+	if (Slots.Num() != NumSlots)
+	{
+		Slots.SetNum(NumSlots);
+	}
+	const FExoItemDef* Def = ExoItems::Find(Stack.ItemId);
+	const int32 MaxStack = Def ? FMath::Max(1, Def->MaxStack) : 99;
+	const int32 Original = Stack.Count;
+	int32 Remaining = Stack.Count;
+
+	// 1) Top up existing stacks of the same item.
+	for (int32 I = 0; I < Slots.Num() && Remaining > 0; ++I)
+	{
+		FExoItemStack& Existing = Slots[I];
+		if (!Existing.IsEmpty() && Existing.ItemId == Stack.ItemId && Existing.Count < MaxStack)
+		{
+			const int32 Add = FMath::Min(MaxStack - Existing.Count, Remaining);
+			Existing.Count += Add;
+			Remaining -= Add;
+		}
+	}
+	// 2) Fill empty slots.
+	for (int32 I = 0; I < Slots.Num() && Remaining > 0; ++I)
+	{
+		FExoItemStack& Empty = Slots[I];
+		if (Empty.IsEmpty())
+		{
+			const int32 Add = FMath::Min(MaxStack, Remaining);
+			Empty.ItemId = Stack.ItemId;
+			Empty.Count = Add;
+			Remaining -= Add;
+		}
+	}
+	if (Remaining != Original)
+	{
+		NotifyChanged();
+	}
+	return Remaining;
+}
+
+void UExoInventoryComponent::NotifyInventoryChanged()
+{
+	NotifyChanged();
 }
 
 void UExoInventoryComponent::MoveSlot_Server(int32 FromSlot, int32 ToSlot)
@@ -650,39 +854,65 @@ bool UExoInventoryComponent::Craft_Server(FName RecipeId, int32 Count)
 		DropOverflowAtFeet(Recipe->ResultItemId, Remainder);
 	}
 	NotifyChanged();
+	// Auto hotbar rule: crafted tools go to the first free hotbar cell (non-tool results are never auto-bound).
+	const int32 ResultSlot = FindSlotWithItem(Recipe->ResultItemId);
+	if (ResultSlot != INDEX_NONE)
+	{
+		AutoAssignHotbarForSlot(ResultSlot);
+	}
 	UE_LOG(LogExoWorld, Verbose, TEXT("Inventory: crafted %d x %s (recipe %s)."), Count, *Recipe->ResultItemId.ToString(), *RecipeId.ToString());
 	return true;
 }
 
 void UExoInventoryComponent::AssignHotbar_Server(int32 HotbarIndex, int32 SlotIndex)
 {
-	if (!IsAuthority() || !Hotbar.IsValidIndex(HotbarIndex))
+	if (!IsAuthority() || HotbarIndex < 0 || HotbarIndex >= NumHotbar)
 	{
 		return;
 	}
+	if (Hotbar.Num() != NumHotbar)
+	{
+		Hotbar.Init(INDEX_NONE, NumHotbar);
+	}
+	EnsureHotbarBlockIds();
 	if (SlotIndex != INDEX_NONE && !Slots.IsValidIndex(SlotIndex))
 	{
 		return;
 	}
+	const int32 OldSlot = Hotbar[HotbarIndex];
+	const FName OldBlock = HotbarBlockIds[HotbarIndex];
 	if (SlotIndex == INDEX_NONE)
 	{
-		if (Hotbar[HotbarIndex] != INDEX_NONE)
+		// Clearing the cell removes both the item binding and any pinned construction block.
+		if (OldSlot != INDEX_NONE || !OldBlock.IsNone())
 		{
 			Hotbar[HotbarIndex] = INDEX_NONE;
+			HotbarBlockIds[HotbarIndex] = NAME_None;
 			NotifyChanged();
 		}
 		return;
 	}
-	if (Hotbar[HotbarIndex] == SlotIndex)
+	if (OldSlot == SlotIndex && OldBlock.IsNone())
 	{
 		return;
 	}
+	// An item binding replaces any pinned block in this cell.
+	HotbarBlockIds[HotbarIndex] = NAME_None;
 	// If the slot is already bound to another cell, swap the two cells.
 	for (int32 I = 0; I < Hotbar.Num(); ++I)
 	{
 		if (I != HotbarIndex && Hotbar[I] == SlotIndex)
 		{
-			Hotbar[I] = Hotbar[HotbarIndex];
+			if (!OldBlock.IsNone())
+			{
+				// The old pinned block moves into the swapped cell (a cell is never both item and block).
+				Hotbar[I] = INDEX_NONE;
+				HotbarBlockIds[I] = OldBlock;
+			}
+			else
+			{
+				Hotbar[I] = OldSlot;
+			}
 			break;
 		}
 	}
@@ -690,13 +920,78 @@ void UExoInventoryComponent::AssignHotbar_Server(int32 HotbarIndex, int32 SlotIn
 	NotifyChanged();
 }
 
-void UExoInventoryComponent::SwapHotbar_Server(int32 A, int32 B)
+void UExoInventoryComponent::AssignBlockHotbar_Server(int32 HotbarIndex, FName BlockId)
 {
-	if (!IsAuthority() || !Hotbar.IsValidIndex(A) || !Hotbar.IsValidIndex(B) || A == B)
+	if (!IsAuthority() || HotbarIndex < 0 || HotbarIndex >= NumHotbar || BlockId.IsNone())
 	{
 		return;
 	}
+	// Server validation: only registered construction blocks can be pinned.
+	if (!ExoBlocks::Find(BlockId))
+	{
+		return;
+	}
+	if (Hotbar.Num() != NumHotbar)
+	{
+		Hotbar.Init(INDEX_NONE, NumHotbar);
+	}
+	EnsureHotbarBlockIds();
+
+	// The same block is never pinned twice: remove it from any other cell.
+	for (int32 I = 0; I < NumHotbar; ++I)
+	{
+		if (I != HotbarIndex && HotbarBlockIds[I] == BlockId)
+		{
+			HotbarBlockIds[I] = NAME_None;
+		}
+	}
+	// The item previously bound to this cell stays in the inventory and may stay bound in another cell;
+	// only this cell switches to the pinned block.
+	const bool bAlreadyPinned = HotbarBlockIds[HotbarIndex] == BlockId && Hotbar[HotbarIndex] == INDEX_NONE;
+	HotbarBlockIds[HotbarIndex] = BlockId;
+	Hotbar[HotbarIndex] = INDEX_NONE;
+	if (!bAlreadyPinned)
+	{
+		NotifyChanged();
+	}
+}
+
+void UExoInventoryComponent::ClearHotbar_Server(int32 HotbarIndex)
+{
+	if (!IsAuthority() || HotbarIndex < 0 || HotbarIndex >= NumHotbar)
+	{
+		return;
+	}
+	if (Hotbar.Num() != NumHotbar)
+	{
+		Hotbar.Init(INDEX_NONE, NumHotbar);
+	}
+	EnsureHotbarBlockIds();
+	const bool bHadSlot = Hotbar[HotbarIndex] != INDEX_NONE;
+	const bool bHadBlock = !HotbarBlockIds[HotbarIndex].IsNone();
+	if (!bHadSlot && !bHadBlock)
+	{
+		return;
+	}
+	// Only the hotbar binding is cleared: the inventory item stays in its slot.
+	Hotbar[HotbarIndex] = INDEX_NONE;
+	HotbarBlockIds[HotbarIndex] = NAME_None;
+	NotifyChanged();
+}
+
+void UExoInventoryComponent::SwapHotbar_Server(int32 A, int32 B)
+{
+	if (!IsAuthority() || A < 0 || B < 0 || A >= NumHotbar || B >= NumHotbar || A == B)
+	{
+		return;
+	}
+	if (Hotbar.Num() != NumHotbar)
+	{
+		Hotbar.Init(INDEX_NONE, NumHotbar);
+	}
+	EnsureHotbarBlockIds();
 	Swap(Hotbar[A], Hotbar[B]);
+	Swap(HotbarBlockIds[A], HotbarBlockIds[B]);
 	NotifyChanged();
 }
 
@@ -784,6 +1079,16 @@ void UExoInventoryComponent::Server_AssignHotbar_Implementation(int32 HotbarInde
 	AssignHotbar_Server(HotbarIndex, SlotIndex);
 }
 
+void UExoInventoryComponent::Server_AssignBlockHotbar_Implementation(int32 HotbarIndex, FName BlockId)
+{
+	AssignBlockHotbar_Server(HotbarIndex, BlockId);
+}
+
+void UExoInventoryComponent::Server_ClearHotbar_Implementation(int32 HotbarIndex)
+{
+	ClearHotbar_Server(HotbarIndex);
+}
+
 void UExoInventoryComponent::Server_SwapHotbar_Implementation(int32 A, int32 B)
 {
 	SwapHotbar_Server(A, B);
@@ -859,6 +1164,30 @@ void UExoInventoryComponent::RequestAssignHotbar(int32 HotbarIndex, int32 SlotIn
 	else
 	{
 		Server_AssignHotbar(HotbarIndex, SlotIndex);
+	}
+}
+
+void UExoInventoryComponent::RequestAssignBlockHotbar(int32 HotbarIndex, FName BlockId)
+{
+	if (IsAuthority())
+	{
+		AssignBlockHotbar_Server(HotbarIndex, BlockId);
+	}
+	else
+	{
+		Server_AssignBlockHotbar(HotbarIndex, BlockId);
+	}
+}
+
+void UExoInventoryComponent::RequestClearHotbar(int32 HotbarIndex)
+{
+	if (IsAuthority())
+	{
+		ClearHotbar_Server(HotbarIndex);
+	}
+	else
+	{
+		Server_ClearHotbar(HotbarIndex);
 	}
 }
 
@@ -994,18 +1323,53 @@ void UExoInventoryComponent::GrantStartingKit()
 		Stack.Clear();
 	}
 	Hotbar.Init(INDEX_NONE, NumHotbar);
+	HotbarBlockIds.Init(NAME_None, NumHotbar);
 	SelectedHotbar = 0;
 
-	GrantItemToSlots(Slots, FName(TEXT("tool_axe")), 1, 1);
-	GrantItemToSlots(Slots, FName(TEXT("tool_pickaxe")), 1, 1);
-	GrantItemToSlots(Slots, FName(TEXT("wood_block_item")), 6, 99);
-	GrantItemToSlots(Slots, FName(TEXT("stone_block_item")), 4, 99);
+	// Stage 5 world-ready starting kit (engineering/crafting start): tools first so the hotbar binds cleanly,
+	// then construction materials, components, ores and the small electrical kit.
+	struct FKitEntry { const TCHAR* Id; int32 Count; };
+	const FKitEntry Kit[] = {
+		{ TEXT("tool_axe"), 1 },
+		{ TEXT("tool_pickaxe"), 1 },
+		{ TEXT("tool_mallet"), 1 },
+		{ TEXT("berries"), 6 },
+		{ TEXT("mushroom"), 3 },
+		{ TEXT("wood_log"), 2 },
+		{ TEXT("plank"), 24 },
+		{ TEXT("stone"), 48 },
+		{ TEXT("frame"), 8 },
+		{ TEXT("iron_ingot"), 10 },
+		{ TEXT("copper_ingot"), 10 },
+		{ TEXT("wire"), 8 },
+		{ TEXT("gear"), 4 },
+		{ TEXT("steel_plate"), 4 },
+		{ TEXT("circuit"), 2 },
+		{ TEXT("motor"), 2 },
+		{ TEXT("iron_ore"), 8 },
+		{ TEXT("copper_ore"), 8 },
+		{ TEXT("gold_ore"), 4 },
+	};
+	for (const FKitEntry& Entry : Kit)
+	{
+		const FName ItemId(Entry.Id);
+		const FExoItemDef* Def = ExoItems::Find(ItemId);
+		const int32 MaxStack = Def ? FMath::Max(1, Def->MaxStack) : 99;
+		const int32 Remainder = GrantItemToSlots(Slots, ItemId, Entry.Count, MaxStack);
+		if (Remainder > 0)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Inventory: starting kit could not fit %d x %s."), Remainder, Entry.Id);
+		}
+	}
 
-	Hotbar[0] = FindSlotWithItem(FName(TEXT("tool_axe")));
-	Hotbar[1] = FindSlotWithItem(FName(TEXT("tool_pickaxe")));
-	Hotbar[2] = FindSlotWithItem(FName(TEXT("wood_block_item")));
-	Hotbar[3] = FindSlotWithItem(FName(TEXT("stone_block_item")));
-	UE_LOG(LogExoWorld, Log, TEXT("Inventory: granted starting kit (axe, pickaxe, wood blocks x6, stone blocks x4)."));
+	// Stage 5 auto hotbar rule: only tools and edible items are auto-bound (tool_axe, tool_pickaxe, tool_mallet,
+	// berries, mushroom -> cells 0..4). Planks, stone, ores, frames, components and block items are NOT placed
+	// into the hotbar automatically.
+	for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex)
+	{
+		AutoAssignHotbarForSlot(SlotIndex);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Inventory: granted Stage 5 starting kit (axe, pickaxe, mallet, berries x6, mushrooms x3, logs x2, planks x24, stone x48, frame x8, ingots x10, wire x8, gear x4, steel plate x4, circuit x2, motor x2, ores)."));
 }
 
 // ============================================================================ persistence
@@ -1036,7 +1400,7 @@ bool UExoInventoryComponent::ResolveSaveFilePath(FString& OutPath) const
 FString UExoInventoryComponent::ExportStateJson() const
 {
 	FString Json;
-	SerializeInventoryJson(Slots, Hotbar, SelectedHotbar, Json);
+	SerializeInventoryJson(Slots, Hotbar, HotbarBlockIds, SelectedHotbar, Json);
 	return Json;
 }
 
@@ -1104,6 +1468,37 @@ bool UExoInventoryComponent::ImportStateJson(const FString& Json)
 		}
 	}
 
+	// Stage 5: pinned construction blocks per hotbar cell (optional; old saves without it load as all None).
+	TArray<FName> NewHotbarBlocks;
+	NewHotbarBlocks.Init(NAME_None, NumHotbar);
+	const TArray<TSharedPtr<FJsonValue>>* HotbarBlockValues = nullptr;
+	if (Root->TryGetArrayField(TEXT("hotbarBlocks"), HotbarBlockValues) && HotbarBlockValues)
+	{
+		TSet<FName> SeenBlocks;
+		for (int32 I = 0; I < NumHotbar && I < HotbarBlockValues->Num(); ++I)
+		{
+			const TSharedPtr<FJsonValue>& Value = (*HotbarBlockValues)[I];
+			FString BlockString;
+			if (!Value.IsValid() || Value->IsNull() || !Value->TryGetString(BlockString) || BlockString.IsEmpty())
+			{
+				continue;
+			}
+			// A cell is either an item slot or a pinned block: the item binding wins on a corrupt file.
+			if (NewHotbar[I] != INDEX_NONE)
+			{
+				continue;
+			}
+			const FName BlockId(*BlockString);
+			// Skip unknown/removed block ids and duplicates (a block is never pinned twice).
+			if (!ExoBlocks::Find(BlockId) || SeenBlocks.Contains(BlockId))
+			{
+				continue;
+			}
+			SeenBlocks.Add(BlockId);
+			NewHotbarBlocks[I] = BlockId;
+		}
+	}
+
 	int32 NewSelected = 0;
 	double SelectedNumber = 0.0;
 	if (Root->TryGetNumberField(TEXT("selected"), SelectedNumber))
@@ -1113,6 +1508,7 @@ bool UExoInventoryComponent::ImportStateJson(const FString& Json)
 
 	Slots = MoveTemp(NewSlots);
 	Hotbar = MoveTemp(NewHotbar);
+	HotbarBlockIds = MoveTemp(NewHotbarBlocks);
 	SelectedHotbar = NewSelected;
 	if (IsAuthority())
 	{
@@ -1193,6 +1589,11 @@ void UExoInventoryComponent::LoadFromDisk()
 	bDirty = bFresh; // persist a freshly granted kit on the next save tick / EndPlay
 	if (!bFresh)
 	{
+		// Backfill the auto hotbar rule after a load (tools / edible items without a cell yet; old saves have no hotbarBlocks).
+		for (int32 SlotIndex = 0; SlotIndex < Slots.Num(); ++SlotIndex)
+		{
+			AutoAssignHotbarForSlot(SlotIndex);
+		}
 		bDirty = false;
 	}
 }

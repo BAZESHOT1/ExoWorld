@@ -1,0 +1,992 @@
+{
+ "generator": "gen_construction_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up)",
+ "meshes": [
+  {
+   "asset": "SM_Con_wood_block",
+   "file": "SM_Con_wood_block.gltf",
+   "family": "wood_block",
+   "desc": "Plank cube: 5 horizontal board layers, corner posts, rails, cross beams, iron straps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2752,
+   "triangles_by_slot": {
+    "WoodPlanks": 440,
+    "WoodFrame": 440,
+    "MetalDark": 1872
+   },
+   "slots": [
+    "WoodPlanks",
+    "WoodFrame",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.15,
+     0.15,
+     0.0
+    ],
+    "max": [
+     99.85,
+     99.85,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_block",
+   "file": "SM_Con_stone_block.gltf",
+   "family": "stone_block",
+   "desc": "Masonry cube: irregular brick shell on all 6 faces, recessed mortar, iron tie plates, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 4012,
+   "triangles_by_slot": {
+    "StoneBrick": 3004,
+    "MetalDark": 1008
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.5
+    ],
+    "max": [
+     100.0,
+     100.0,
+     99.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_wall",
+   "file": "SM_Con_wood_wall.gltf",
+   "family": "wood_wall",
+   "desc": "Timber wall 18 cm thick (Y 41..59): 7 vertical planks, posts, rails, diagonal braces, iron corner plates, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1852,
+   "triangles_by_slot": {
+    "WoodFrame": 352,
+    "WoodPlanks": 308,
+    "MetalDark": 1192
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_wall",
+   "file": "SM_Con_stone_wall.gltf",
+   "family": "stone_wall",
+   "desc": "Masonry wall 18 cm thick (Y 41..59): brick skins on both faces, end bricks, cap stones, iron clamps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2540,
+   "triangles_by_slot": {
+    "StoneBrick": 2124,
+    "MetalDark": 416
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.4,
+     41.0,
+     0.4
+    ],
+    "max": [
+     99.6,
+     59.0,
+     99.6
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_floor",
+   "file": "SM_Con_wood_floor.gltf",
+   "family": "wood_floor",
+   "desc": "Timber floor slab (Z 0..16): rim joists, 6 split plank lanes, 3 joists, iron straps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1532,
+   "triangles_by_slot": {
+    "WoodFrame": 308,
+    "WoodPlanks": 528,
+    "MetalDark": 696
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_floor",
+   "file": "SM_Con_stone_floor.gltf",
+   "family": "stone_floor",
+   "desc": "Stone floor slab (Z 0..16): base, 4x4 paving stones, curb stones, iron straps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1516,
+   "triangles_by_slot": {
+    "StoneBrick": 892,
+    "MetalDark": 624
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_ceiling",
+   "file": "SM_Con_wood_ceiling.gltf",
+   "family": "wood_ceiling",
+   "desc": "Timber ceiling slab (Z 84..100): mirrored floor with hanging joists",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1532,
+   "triangles_by_slot": {
+    "WoodFrame": 308,
+    "WoodPlanks": 528,
+    "MetalDark": 696
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_ceiling",
+   "file": "SM_Con_stone_ceiling.gltf",
+   "family": "stone_ceiling",
+   "desc": "Stone ceiling slab (Z 84..100): mirrored floor with hanging paving stones",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1516,
+   "triangles_by_slot": {
+    "StoneBrick": 892,
+    "MetalDark": 624
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_corner",
+   "file": "SM_Con_wood_corner.gltf",
+   "family": "wood_corner",
+   "desc": "Corner post 25x25x100: chamfered timber post, 4 corner battens, base/top caps, 3 iron bands, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1556,
+   "triangles_by_slot": {
+    "WoodFrame": 220,
+    "MetalDark": 1336
+   },
+   "slots": [
+    "WoodFrame",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_corner",
+   "file": "SM_Con_stone_corner.gltf",
+   "family": "stone_corner",
+   "desc": "Stone corner pillar 25x25x100: plinth, 4 stacked drums, capital, 3 iron bands, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1512,
+   "triangles_by_slot": {
+    "StoneBrick": 264,
+    "MetalDark": 1248
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_stairs",
+   "file": "SM_Con_wood_stairs.gltf",
+   "family": "wood_stairs",
+   "desc": "Timber stairs: 4 steps (25 cm rise/run along +X), plank treads, risers, stepped stringers, anti-slip strips",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "complex",
+   "nanite_requested": false,
+   "triangles": 1584,
+   "triangles_by_slot": {
+    "WoodFrame": 528,
+    "WoodPlanks": 528,
+    "MetalDark": 528
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.3,
+     0.5,
+     0.3
+    ],
+    "max": [
+     100.0,
+     99.5,
+     99.9
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_stairs",
+   "file": "SM_Con_stone_stairs.gltf",
+   "family": "stone_stairs",
+   "desc": "Stone stairs: 4 steps (25 cm rise/run along +X), stone slabs, risers, stepped stone stringers",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "complex",
+   "nanite_requested": false,
+   "triangles": 1760,
+   "triangles_by_slot": {
+    "StoneBrick": 1232,
+    "MetalDark": 528
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.3,
+     0.5,
+     0.3
+    ],
+    "max": [
+     100.0,
+     99.5,
+     99.9
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_slope",
+   "file": "SM_Con_wood_slope.gltf",
+   "family": "wood_slope",
+   "desc": "Timber ramp wedge rising +X (z 2 -> 98): plank deck, triangular skirts, side curbs, anti-slip cleats, clamps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "complex",
+   "nanite_requested": true,
+   "triangles": 2412,
+   "triangles_by_slot": {
+    "WoodPlanks": 440,
+    "WoodFrame": 692,
+    "MetalDark": 1280
+   },
+   "slots": [
+    "WoodPlanks",
+    "WoodFrame",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     97.4
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_slope",
+   "file": "SM_Con_stone_slope.gltf",
+   "family": "stone_slope",
+   "desc": "Stone ramp wedge rising +X (z 2 -> 98): stone slab deck, skirts, cast curbs, cleats, clamps, bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "complex",
+   "nanite_requested": true,
+   "triangles": 2324,
+   "triangles_by_slot": {
+    "StoneBrick": 648,
+    "MetalDark": 1676
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     97.4
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_wood_frame",
+   "file": "SM_Con_wood_frame.gltf",
+   "family": "wood_frame",
+   "desc": "Timber scaffold frame: 12 beams 8.4 cm, 8 iron corner castings, 24 bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1888,
+   "triangles_by_slot": {
+    "WoodFrame": 528,
+    "MetalDark": 1360
+   },
+   "slots": [
+    "WoodFrame",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_stone_frame",
+   "file": "SM_Con_stone_frame.gltf",
+   "family": "stone_frame",
+   "desc": "Stone-iron scaffold frame: 12 split stone beams, 8 iron corner castings, 24 bolts",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2064,
+   "triangles_by_slot": {
+    "StoneBrick": 704,
+    "MetalDark": 1360
+   },
+   "slots": [
+    "StoneBrick",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_pipe",
+   "file": "SM_Con_pipe.gltf",
+   "family": "pipe",
+   "desc": "Conveyor tube: hollow 22 cm tube, orange end flanges with bolt rings, collars, saddle mount, LED strip, conduit",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "cell",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2328,
+   "triangles_by_slot": {
+    "MetalPanel": 192,
+    "MetalOrange": 384,
+    "MetalDark": 1700,
+    "LED_Green": 12,
+    "Rubber": 40
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalDark",
+    "LED_Green",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     32.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     68.0,
+     67.0
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Con_container",
+   "file": "SM_Con_container.gltf",
+   "family": "container",
+   "desc": "Ribbed metal cargo crate: frame rails, orange corner castings, corrugated ribs, double doors with lock bars/hinges, LED",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3528,
+   "triangles_by_slot": {
+    "MetalPanel": 1100,
+    "MetalDark": 2064,
+    "MetalOrange": 352,
+    "LED_Green": 12
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "LED_Green"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Con_battery_large",
+   "file": "SM_Con_battery_large.gltf",
+   "family": "battery_large",
+   "desc": "Industrial battery: plinth, ribbed dark casing, orange armor panels, vent grille, top lid, 2 terminals + copper bus, LED charge bars",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2936,
+   "triangles_by_slot": {
+    "MetalDark": 2376,
+    "MetalOrange": 176,
+    "Rubber": 156,
+    "Copper": 180,
+    "LED_Green": 48
+   },
+   "slots": [
+    "MetalDark",
+    "MetalOrange",
+    "Rubber",
+    "Copper",
+    "LED_Green"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     99.6
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Con_battery_small",
+   "file": "SM_Con_battery_small.gltf",
+   "family": "battery_small",
+   "desc": "Small battery pack 25x25x50: rubber feet, orange casing with ribs, steel bands, top cap, 2 terminals, LED strip, rating plate",
+   "size_cm": [
+    25,
+    25,
+    50
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2346,
+   "triangles_by_slot": {
+    "Rubber": 260,
+    "MetalDark": 1752,
+    "MetalOrange": 44,
+    "Copper": 234,
+    "LED_Green": 12,
+    "DeviceMetal": 44
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark",
+    "MetalOrange",
+    "Copper",
+    "LED_Green",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     25.0,
+     25.0,
+     49.9
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Con_solar_panel",
+   "file": "SM_Con_solar_panel.gltf",
+   "family": "solar_panel",
+   "desc": "Solar panel 200x100x25: aluminum frame, 8x4 polycrystalline cell grid, cross rails, 4 feet, junction box, conduit, corner caps",
+   "size_cm": [
+    200,
+    100,
+    25
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3128,
+   "triangles_by_slot": {
+    "DeviceMetal": 88,
+    "SolarCells": 1408,
+    "MetalLight": 176,
+    "MetalDark": 1416,
+    "Rubber": 40
+   },
+   "slots": [
+    "DeviceMetal",
+    "SolarCells",
+    "MetalLight",
+    "MetalDark",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     100.0,
+     25.0
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Con_refiner",
+   "file": "SM_Con_refiner.gltf",
+   "family": "refiner",
+   "desc": "Refiner 200x100x100: skid body, ribbed sides, orange panels, top hopper, tank + exhaust stack, copper pipes, control panel, ports +-X, LED strips",
+   "size_cm": [
+    200,
+    100,
+    100
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 5438,
+   "triangles_by_slot": {
+    "MetalDark": 3316,
+    "MetalPanel": 44,
+    "MetalOrange": 272,
+    "Copper": 986,
+    "LED_Green": 24,
+    "LED_Orange": 24,
+    "LED_Cyan": 36,
+    "LED_Red": 12,
+    "DeviceMetal": 104,
+    "Rubber": 44,
+    "MetalLight": 576
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalOrange",
+    "Copper",
+    "LED_Green",
+    "LED_Orange",
+    "LED_Cyan",
+    "LED_Red",
+    "DeviceMetal",
+    "Rubber",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.6,
+     100.0
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Con_assembler",
+   "file": "SM_Con_assembler.gltf",
+   "family": "assembler",
+   "desc": "Assembler 200x100x100: body, rear cabinet with vents, robotic arm (pedestal, joints, gripper, pistons, cables), gantry portal, console, ports +-X",
+   "size_cm": [
+    200,
+    100,
+    100
+   ],
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 5802,
+   "triangles_by_slot": {
+    "MetalDark": 4346,
+    "MetalPanel": 44,
+    "MetalOrange": 528,
+    "LED_Green": 36,
+    "LED_Cyan": 24,
+    "LED_Orange": 24,
+    "LED_Red": 12,
+    "Copper": 108,
+    "DeviceMetal": 108,
+    "Rubber": 88,
+    "MetalLight": 484
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalOrange",
+    "LED_Green",
+    "LED_Cyan",
+    "LED_Orange",
+    "LED_Red",
+    "Copper",
+    "DeviceMetal",
+    "Rubber",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.6,
+     100.0
+    ]
+   },
+   "has_led": true
+  },
+  {
+   "asset": "SM_Tool_Mallet",
+   "file": "SM_Tool_Mallet.gltf",
+   "family": "tool_mallet",
+   "desc": "Wooden mallet ~45 cm: octagonal handle, rubber grip wraps, chamfered head, steel bands + striking caps (pivot at grip base)",
+   "size_cm": [
+    16,
+    24,
+    47
+   ],
+   "scale_mode": "tool",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 596,
+   "triangles_by_slot": {
+    "WoodFrame": 68,
+    "MetalDark": 208,
+    "Rubber": 192,
+    "MetalLight": 128
+   },
+   "slots": [
+    "WoodFrame",
+    "MetalDark",
+    "Rubber",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.7,
+     -9.0,
+     0.0
+    ],
+    "max": [
+     5.7,
+     9.5,
+     47.2
+    ]
+   },
+   "has_led": false
+  },
+  {
+   "asset": "SM_Tool_Pickaxe",
+   "file": "SM_Tool_Pickaxe.gltf",
+   "family": "tool_pickaxe",
+   "desc": "Steel pickaxe ~70 cm: octagonal handle, grip wrap, iron collar, curved twin pick arms (pivot at grip base)",
+   "size_cm": [
+    6,
+    66,
+    68
+   ],
+   "scale_mode": "tool",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 880,
+   "triangles_by_slot": {
+    "WoodFrame": 24,
+    "MetalDark": 264,
+    "Rubber": 336,
+    "MetalLight": 256
+   },
+   "slots": [
+    "WoodFrame",
+    "MetalDark",
+    "Rubber",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -3.2,
+     -33.27,
+     0.0
+    ],
+    "max": [
+     3.2,
+     33.27,
+     68.4
+    ]
+   },
+   "has_led": false
+  }
+ ]
+}

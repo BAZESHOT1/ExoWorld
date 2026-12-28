@@ -154,7 +154,8 @@ enum class EExoInteractKind : uint8
 	UpgradeBlock = 3, // [F] Построить — каркас/блок под киянку (стадия 0→1→2)
 	ChopTree = 4,     // [ЛКМ] Срубить — дерево (показывает HUD)
 	MineTerrain = 5,  // [ЛКМ] Добыть — руда/порода (показывает HUD)
-	HarvestLog = 6    // [F] Добыть брёвна — сваленное бревно (Black Alder, Agent ALDER)
+	HarvestLog = 6,   // [F] Добыть брёвна — сваленное бревно (Black Alder, Agent ALDER)
+	UseBlock = 7      // [F] Управление — завершённый функциональный блок (Stage 5 control panel)
 };
 
 struct FExoInteractionInfo
@@ -175,4 +176,7 @@ struct FExoInteractionInfo
 	TWeakObjectPtr<AActor> Actor;
 	/** Optional numeric payload (tree id for HarvestLog). Appended by Agent ALDER (Stage 4 trees). */
 	uint64 TargetId = 0;
+	/** Stage 5 construction block payload (UseBlock / UpgradeBlock): structure id and block index. */
+	int32 StructureId = 0;
+	int32 BlockIndex = -1;
 };

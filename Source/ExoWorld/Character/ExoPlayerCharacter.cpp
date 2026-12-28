@@ -8,6 +8,7 @@
 #include "Networking/ExoVegEvents.h"
 #include "Trees/ExoTreeSubsystem.h"
 #include "Stage4/ExoBuildComponent.h"
+#include "Stage4/ExoInventoryComponent.h"
 #include "Vegetation/ExoVegetationEffects.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Water/ExoWaterPhysics.h"
@@ -57,6 +58,12 @@ namespace
 	/** Capsule radius / half height. */
 	constexpr float GStandingHalfHeight = 90.0f;
 	constexpr float GCapsuleRadius = 36.0f;
+
+	// Stage 5 tool effects (ownership checked through the owning player's Stage 4 inventory).
+	constexpr float GAxeDamageNoTool = 20.0f;      // bare hands / no axe owned
+	constexpr float GAxeDamageWithAxe = 34.0f;     // tool_axe owned: faster felling (trees clamp to 1..60 on the server)
+	constexpr float GPickaxeSpeedMul = 1.6f;       // tool_pickaxe owned
+	constexpr float GMiningSpeedMulNoTool = 0.7f;  // no pickaxe owned
 }
 
 AExoPlayerCharacter::AExoPlayerCharacter()
@@ -492,6 +499,23 @@ void AExoPlayerCharacter::MinePressed()
 	}
 	if (bAxeMode)
 	{
+		// Stage 5 mallet: LMB while aiming at an incomplete placed block (within 320 cm, tool_mallet owned, not in
+		// build mode) sends a mallet hit through the construction subsystem instead of an axe swing. The block
+		// check runs before the tree trace, so a placed block wins even when a tree stands behind it.
+		AExoPlayerController* PC = GetExoController();
+		UExoBuildComponent* BuildSystem = PC ? PC->GetBuildSystem() : nullptr;
+		if (PC && BuildSystem && !BuildSystem->IsInBuildMode() && !bMovementFrozen && PlayerOwnsItem(FName(TEXT("tool_mallet")))
+			&& !bAxeSwinging && AxeCooldownRemaining <= 0.0f)
+		{
+			if (BuildSystem->TryMalletHit(PC))
+			{
+				// Pure swing feedback (ToolKick + swing envelope); never lands an axe hit.
+				bAxeHeld = false;
+				ToolKick = 1.0f;
+				StartMalletSwing();
+				return;
+			}
+		}
 		// Axe: LMB starts a swing now and keeps swinging while held (see UpdateAxe).
 		bAxeHeld = true;
 		StartAxeSwing();
@@ -1496,9 +1520,11 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 	}
 
 	// 5) Charge. Unmineable materials report a huge time; ignore them defensively.
+	//    Stage 5 pickaxe: owning tool_pickaxe speeds mining progress up ×1.6, otherwise ×0.7.
 	if (MiningTimeNeeded > 0.0f && MiningTimeNeeded < 1.0e8f)
 	{
-		MiningProgress += DeltaSeconds / MiningTimeNeeded;
+		const float ToolSpeedMul = PlayerOwnsItem(FName(TEXT("tool_pickaxe"))) ? GPickaxeSpeedMul : GMiningSpeedMulNoTool;
+		MiningProgress += DeltaSeconds / MiningTimeNeeded * ToolSpeedMul;
 	}
 
 	if (MiningProgress >= 1.0f)
@@ -1599,6 +1625,32 @@ bool AExoPlayerCharacter::StartAxeSwing()
 	return true;
 }
 
+bool AExoPlayerCharacter::StartMalletSwing()
+{
+	if (!bAxeMode || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen || !CanProcessInput())
+	{
+		return false;
+	}
+	bAxeSwinging = true;
+	// Mark the hit as already applied so UpdateAxe plays the swing envelope / cooldown without calling PerformAxeHit.
+	bAxeHitApplied = true;
+	AxeSwingTimer = 0.0f;
+	return true;
+}
+
+bool AExoPlayerCharacter::PlayerOwnsItem(FName ItemId) const
+{
+	const AExoPlayerController* PC = GetExoController();
+	const UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+	return Inv && Inv->CountItem(ItemId) > 0;
+}
+
+float AExoPlayerCharacter::GetEffectiveAxeDamage() const
+{
+	const float Raw = PlayerOwnsItem(FName(TEXT("tool_axe"))) ? GAxeDamageWithAxe : GAxeDamageNoTool;
+	return FMath::Clamp(Raw, 1.0f, 100.0f);
+}
+
 void AExoPlayerCharacter::PerformAxeHit()
 {
 	AExoPlayerController* PC = GetExoController();
@@ -1627,7 +1679,8 @@ void AExoPlayerCharacter::PerformAxeHit()
 	// Keep the HUD in sync immediately (the per-frame trace refreshes it again next frame).
 	AxeTarget = Target;
 
-	const float Damage = FMath::Clamp(AxeBaseDamage, 1.0f, 100.0f);
+	// Stage 5 axe effect: 34 damage with tool_axe owned, 20 without (the tree subsystem clamps 1..60 and rate-limits).
+	const float Damage = GetEffectiveAxeDamage();
 	++AxeHitCounter;
 	// Deterministic-ish cosmetic seed per hit (used server-side for chip / sound variation).
 	const uint8 Seed = static_cast<uint8>(((static_cast<uint32>(LocalSeed) * 31u + AxeHitCounter * 17u) & 0xFFu) | 1u);
