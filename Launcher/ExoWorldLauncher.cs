@@ -320,6 +320,12 @@ namespace ExoWorldLauncher
         public double Fraction; // 0..1 (or -1 for indeterminate)
     }
 
+    internal sealed class ReleaseHttpException : Exception
+    {
+        public readonly int Status;
+        public ReleaseHttpException(int status, string msg) : base(msg) { Status = status; }
+    }
+
     // ======================================================================================================== update service
     internal static class UpdateService
     {
@@ -347,7 +353,10 @@ namespace ExoWorldLauncher
                 string u = url + sep + "_=" + DateTime.UtcNow.Ticks;
                 using (HttpResponseMessage r = c.GetAsync(u, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult())
                 {
-                    r.EnsureSuccessStatusCode();
+                    if (!r.IsSuccessStatusCode)
+                    {
+                        throw new ReleaseHttpException((int)r.StatusCode, "HTTP " + (int)r.StatusCode + " " + r.ReasonPhrase);
+                    }
                     return r.Content.ReadAsStringAsync().GetAwaiter().GetResult();
                 }
             }
@@ -832,6 +841,9 @@ namespace ExoWorldLauncher
         private string _fatalError = "";
         private DateTime _lastUiUpdate = DateTime.MinValue;
         private CancellationTokenSource _cts;
+        private System.Windows.Forms.Timer _retryTimer;
+        private int _autoTries;
+        private const int MaxAutoTries = 120; // 120 x 5 s = 10 min of automatic retries while the release is not published yet
 
         private FlatBtn _btnPrimary;
         private FlatBtn _btnPlay;
@@ -868,7 +880,7 @@ namespace ExoWorldLauncher
             _btnPlay = NewBtn(T("Играть", "Play"), false, new Rectangle(330, 400, 130, 42), 13f);
             _btnPlay.Click += delegate { OnPlay(); };
             _btnCheck = NewBtn(T("Проверить обновления", "Check for updates"), false, new Rectangle(470, 400, 180, 42), 10.5f);
-            _btnCheck.Click += delegate { StartCheck(); };
+            _btnCheck.Click += delegate { _autoTries = 0; StartCheck(); };
             _btnCancel = NewBtn(T("Отмена", "Cancel"), false, new Rectangle(660, 400, 72, 42), 11f);
             _btnCancel.Click += delegate { OnCancel(); };
             _btnFolder = NewBtn(T("Выбрать папку…", "Choose folder…"), false, new Rectangle(560, 238, 154, 36), 10.5f);
@@ -902,8 +914,19 @@ namespace ExoWorldLauncher
             _linkReleases.LinkClicked += delegate { try { Process.Start("https://github.com/" + ReleaseInfo.Repo + "/releases"); } catch { } };
             Controls.Add(_linkReleases);
 
+            _retryTimer = new System.Windows.Forms.Timer();
+            _retryTimer.Interval = 5000;
+            _retryTimer.Tick += delegate
+            {
+                if (_busy || _checking) return;
+                if (_latest != null) { _retryTimer.Stop(); return; }
+                if (_autoTries >= MaxAutoTries) { _retryTimer.Stop(); UpdateStatusFromState(); UpdateButtons(); Invalidate(); return; }
+                _autoTries++;
+                StartCheck();
+            };
+
             MouseDown += OnFormMouseDown;
-            Shown += delegate { StartCheck(); };
+            Shown += delegate { _autoTries = 0; StartCheck(); };
             KeyPreview = true;
             KeyDown += delegate(object s, KeyEventArgs e) { if (e.KeyCode == Keys.Escape && _busy) OnCancel(); };
         }
@@ -969,9 +992,19 @@ namespace ExoWorldLauncher
             }
         }
 
+        private string ErrorText(string code)
+        {
+            if (code == "404") return T("релиз ещё не опубликован на GitHub (404)", "the release is not published on GitHub yet (404)");
+            if (code == "network") return T("нет соединения с github.com", "cannot reach github.com");
+            if (code == "timeout") return T("таймаут соединения с github.com", "github.com connection timed out");
+            if (code.StartsWith("http:")) return T("GitHub ответил кодом ", "GitHub returned code ") + code.Substring(5);
+            return code;
+        }
+
         private void StartCheck()
         {
             if (_busy || _checking) return;
+            _retryTimer.Stop();
             _checking = true;
             _checkError = "";
             _fatalError = "";
@@ -984,7 +1017,9 @@ namespace ExoWorldLauncher
                 ReleaseInfo rel = null;
                 string err = null;
                 try { rel = UpdateService.FetchLatest(); }
-                catch (Exception ex) { err = ex.Message; AppPaths.Log("FetchLatest failed: " + ex); }
+                catch (ReleaseHttpException rex) { err = rex.Status == 404 ? "404" : ("http:" + rex.Status); AppPaths.Log("FetchLatest failed: " + rex.Message); }
+                catch (OperationCanceledException ex) { err = "timeout"; AppPaths.Log("FetchLatest timeout: " + ex.Message); }
+                catch (Exception ex) { err = "network"; AppPaths.Log("FetchLatest failed: " + ex.Message); }
                 try
                 {
                     BeginInvoke((MethodInvoker)delegate
@@ -994,10 +1029,14 @@ namespace ExoWorldLauncher
                         {
                             _latest = rel;
                             _checkError = "";
+                            _autoTries = 0;
+                            _retryTimer.Stop();
                         }
                         else
                         {
-                            _checkError = err ?? "network error";
+                            _checkError = err ?? "network";
+                            // Auto-retry every 5 s (e.g. while a fresh release is still uploading its latest.json)
+                            if (_autoTries < MaxAutoTries) _retryTimer.Start();
                         }
                         _installedVersion = UpdateService.InstalledVersion(_installDir);
                         UpdateStatusFromState();
@@ -1032,14 +1071,16 @@ namespace ExoWorldLauncher
             }
             if (_latest == null)
             {
+                bool retrying = _autoTries > 0 && _autoTries < MaxAutoTries;
+                string tail = retrying ? T(" · повторяем проверку…", " · retrying…") : T(" · нажмите «Проверить обновления»", " · press Check for updates");
                 if (_installedVersion == null)
                 {
-                    _statusText = T("Не удалось проверить обновления: ", "Update check failed: ") + _checkError;
-                    _statusColor = Ui.Red;
+                    _statusText = T("Не удалось проверить обновления: ", "Update check failed: ") + ErrorText(_checkError) + tail;
+                    _statusColor = Ui.Yellow;
                 }
                 else
                 {
-                    _statusText = T("Установлена версия " + _installedVersion + ". Нет связи с GitHub: ", "Installed " + _installedVersion + ". GitHub unreachable: ") + _checkError;
+                    _statusText = T("Установлена версия " + _installedVersion + ". GitHub: ", "Installed " + _installedVersion + ". GitHub: ") + ErrorText(_checkError) + tail;
                     _statusColor = Ui.Yellow;
                 }
                 return;
@@ -1073,7 +1114,7 @@ namespace ExoWorldLauncher
             _btnCheck.Visible = !_busy;
             _btnCancel.Visible = _busy;
             _btnFolder.Visible = !_busy;
-            _btnPrimary.Enabled = !_busy && !_checking && _latest != null;
+            _btnPrimary.Enabled = !_busy && !_checking && (_latest != null || _checkError.Length > 0 || installed);
             _btnPlay.Enabled = !_busy && installed;
             _btnCheck.Enabled = !_busy && !_checking;
             if (_busy)
@@ -1089,7 +1130,7 @@ namespace ExoWorldLauncher
             }
             if (_latest == null)
             {
-                _btnPrimary.Text = installed ? T("Повторить проверку", "Retry check") : T("Установить игру", "Install game");
+                _btnPrimary.Text = T("Повторить проверку", "Retry check");
                 return;
             }
             if (!installed)
@@ -1111,7 +1152,8 @@ namespace ExoWorldLauncher
             if (_busy) return;
             if (_latest == null)
             {
-                if (UpdateService.IsInstalled(_installDir)) OnPlay(); else StartCheck();
+                _autoTries = 0;
+                StartCheck();
                 return;
             }
             if (UpdateService.IsInstalled(_installDir) && !UpdateAvailable)
