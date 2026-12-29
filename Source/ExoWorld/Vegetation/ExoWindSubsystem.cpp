@@ -360,6 +360,18 @@ void UExoWindSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bFrostscapeSeasonZeroed = false;
 	NextFrostscapeLookupRealTime = 0.0;
 
+	// Stage 5.7 OPT-VEG MPC push dedup state.
+	bHasLastMPCPush = false;
+	LastPushedWindDir = FLinearColor::Black;
+	LastPushedPlayerPos = FLinearColor::Black;
+	LastPushedWindStrength = -1.0f;
+	LastPushedGust = -1.0f;
+	LastPushedWindTime = -1.0f;
+	NextFrostscapePushRealTime = 0.0;
+	bHasLastFrostscapePush = false;
+	LastFrostscapeDir = -1.0f;
+	LastFrostscapeSpeed = -1.0f;
+
 	// Stage 4 Light Foliage wind bridge state.
 	FoliageMIDs.Reset();
 	WindSourceActor = nullptr;
@@ -428,6 +440,10 @@ void UExoWindSubsystem::InitializeForWorld(uint32 InSeed)
 	NextCollectionLookupRealTime = 0.0;
 	NextFrostscapeLookupRealTime = 0.0;
 	bFrostscapeSeasonZeroed = false;
+	// Stage 5.7 OPT-VEG: a new world always pushes its initial wind state to the collections.
+	bHasLastMPCPush = false;
+	bHasLastFrostscapePush = false;
+	NextFrostscapePushRealTime = 0.0;
 	TryResolveWindCollection();
 	TryResolveFrostscapeWindCollection();
 
@@ -861,16 +877,34 @@ void UExoWindSubsystem::PushToMaterialParameterCollection()
 	const float EffectiveStrength = State.EffectiveStrength;
 	const FVector PushPosition = bHasPlayerPosition ? LastPlayerPosition : FVector(0.0, 0.0, static_cast<double>(WindNoPlayerPositionZ));
 
+	// Stage 5.7 OPT-VEG: MPC push dedup. While wind is frozen ("Animations" off) the material WindTime clock is held
+	// at the last pushed value, and the 7 writes below are skipped entirely whenever nothing the materials read has
+	// changed (frozen forest + still player = zero MPC updates per frame). Live wind changes every frame (gust /
+	// strength / time) and therefore keeps pushing exactly as before.
+	const bool bWindEnabled = CVarExoWindEnable.GetValueOnGameThread() != 0;
+	const float PushTime = bWindEnabled ? static_cast<float>(ElapsedSeconds) : (bHasLastMPCPush ? LastPushedWindTime : 0.0f);
 	// Names and meanings are the Stage 2 contract in ExoVegetationAssets (ExoVegetationTypes.h) / WIND_ANIMATION.md.
 	// WindDir = unit direction * effective strength (XY, Z = 0) so materials can bend harder in gusts with WindDir * WindStrength.
+	const FLinearColor WindDirValue(static_cast<float>(Direction.X) * EffectiveStrength, static_cast<float>(Direction.Y) * EffectiveStrength, 0.0f, 1.0f);
+	const FLinearColor PlayerPosValue(static_cast<float>(PushPosition.X), static_cast<float>(PushPosition.Y), static_cast<float>(PushPosition.Z), 1.0f);
+	if (bHasLastMPCPush
+		&& WindDirValue.Equals(LastPushedWindDir, 1e-4f)
+		&& FMath::IsNearlyEqual(EffectiveStrength, LastPushedWindStrength, 1e-4f)
+		&& FMath::IsNearlyEqual(State.Gust, LastPushedGust, 1e-4f)
+		&& FMath::IsNearlyEqual(PushTime, LastPushedWindTime, 1e-3f)
+		&& PlayerPosValue.Equals(LastPushedPlayerPos, 1e-4f))
+	{
+		// Optional Frostscape Pivot Painter 2.0 bridge: own throttle / change check inside.
+		PushToFrostscapeWindCollection();
+		return;
+	}
+
 	bool bAllParametersOk = true;
-	bAllParametersOk &= SetVectorParameter(ExoVegetationAssets::ParamWindDir,
-		FLinearColor(static_cast<float>(Direction.X) * EffectiveStrength, static_cast<float>(Direction.Y) * EffectiveStrength, 0.0f, 1.0f));
+	bAllParametersOk &= SetVectorParameter(ExoVegetationAssets::ParamWindDir, WindDirValue);
 	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamWindStrength, EffectiveStrength);
 	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamGust, State.Gust);
-	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamWindTime, static_cast<float>(ElapsedSeconds));
-	bAllParametersOk &= SetVectorParameter(ExoVegetationAssets::ParamPlayerPos,
-		FLinearColor(static_cast<float>(PushPosition.X), static_cast<float>(PushPosition.Y), static_cast<float>(PushPosition.Z), 1.0f));
+	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamWindTime, PushTime);
+	bAllParametersOk &= SetVectorParameter(ExoVegetationAssets::ParamPlayerPos, PlayerPosValue);
 	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamPlayerPushRadius, WindPlayerPushRadiusCm);
 	bAllParametersOk &= SetScalarParameter(ExoVegetationAssets::ParamPlayerPushStrength, WindPlayerPushStrength);
 
@@ -881,6 +915,13 @@ void UExoWindSubsystem::PushToMaterialParameterCollection()
 	if (bAllParametersOk)
 	{
 		bParametersVerified = true;
+		// Remember what was written so an unchanged (frozen) wind state skips the next pushes.
+		bHasLastMPCPush = true;
+		LastPushedWindDir = WindDirValue;
+		LastPushedPlayerPos = PlayerPosValue;
+		LastPushedWindStrength = EffectiveStrength;
+		LastPushedGust = State.Gust;
+		LastPushedWindTime = PushTime;
 	}
 	else if (bCheckParameters)
 	{
@@ -975,10 +1016,26 @@ void UExoWindSubsystem::PushToFrostscapeWindCollection()
 	//     Frostscape-native mesh/material that might still read MPC_GlobalWind is frozen as well (calm beats
 	//     twitching; our own materials M_ExoTree*/M_ExoGrass provide the animated vegetation via MPC_ExoWind).
 	// The bridge stays in place (same params as the pack expects) and remains deterministic/continuous.
+	//
+	// Stage 5.7 OPT-VEG: with the pack wind pinned frozen (Strength 0, fixed Noise/Tiling, Speed 0.02..0.05) this
+	// optional bridge only needs a slow refresh and only when one of the two varying values actually changed: at
+	// most one push every 0.5 s instead of 5 MPC writes every rendered frame.
 	const float Strength = 0.0f;
 	const float Speed = 0.02f + 0.02f * State.EffectiveStrength;
 	const float Noise = 4.0f;
 	const float Tiling = 0.85f;
+	const double RealNow = FPlatformTime::Seconds();
+	if (RealNow < NextFrostscapePushRealTime)
+	{
+		return;
+	}
+	NextFrostscapePushRealTime = RealNow + 0.5;
+	if (bHasLastFrostscapePush
+		&& FMath::IsNearlyEqual(State.DirectionDegrees, LastFrostscapeDir, 0.05f)
+		&& FMath::IsNearlyEqual(Speed, LastFrostscapeSpeed, 0.001f))
+	{
+		return;
+	}
 
 	bool bAllOk = true;
 	bAllOk &= Instance->SetScalarParameterValue(FName(TEXT("Wind Direction")), State.DirectionDegrees);
@@ -987,6 +1044,12 @@ void UExoWindSubsystem::PushToFrostscapeWindCollection()
 	bAllOk &= Instance->SetScalarParameterValue(FName(TEXT("Wind Noise")), Noise);
 	bAllOk &= Instance->SetScalarParameterValue(FName(TEXT("Wind Tiling")), Tiling);
 
+	if (bAllOk)
+	{
+		bHasLastFrostscapePush = true;
+		LastFrostscapeDir = State.DirectionDegrees;
+		LastFrostscapeSpeed = Speed;
+	}
 	if (bAllOk && !bFrostscapeLoggedOnce)
 	{
 		bFrostscapeLoggedOnce = true;

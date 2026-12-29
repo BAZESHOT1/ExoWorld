@@ -267,6 +267,7 @@ namespace ExoControlPanelPrivate
 		case EExoBlockFamily::Assembler:         return EXOLOC("Сборщик", "Assembler");
 		case EExoBlockFamily::AssemblerAdvanced: return EXOLOC("Продвинутый сборщик", "Advanced assembler");
 		case EExoBlockFamily::WindTurbine:       return EXOLOC("Ветрогенератор", "Wind turbine");
+		case EExoBlockFamily::HydroTurbine:      return EXOLOC("Гидрогенератор", "Hydro generator");
 		case EExoBlockFamily::BasePanel:         return EXOLOC("Панель управления базой", "Base control panel");
 		default:                                 return EXOLOC("Устройство", "Device");
 		}

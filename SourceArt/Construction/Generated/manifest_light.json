@@ -1,0 +1,142 @@
+{
+ "generator": "gen_light_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); block meshes pivot at cell min corner",
+ "meshes": [
+  {
+   "asset": "SM_Con_lamp",
+   "file": "SM_Con_lamp.gltf",
+   "family": "light",
+   "desc": "1 m ceiling luminaire: steel tray, trim frame, caged warm LED diffuser (LampGlow), driver box",
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 688,
+   "triangles_by_slot": {
+    "MetalDark": 396,
+    "MetalPanel": 44,
+    "LampGlow": 44,
+    "MetalLight": 160,
+    "DeviceMetal": 44
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "LampGlow",
+    "MetalLight",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     6.0,
+     6.0,
+     67.2
+    ],
+    "max": [
+     94.0,
+     94.0,
+     98.4
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_spotlight",
+   "file": "SM_Con_spotlight.gltf",
+   "family": "light",
+   "desc": "1 m floodlight on a yoke bracket, lens (SpotGlow) facing +X (beam along block-local +X)",
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1024,
+   "triangles_by_slot": {
+    "MetalDark": 620,
+    "MetalLight": 316,
+    "DeviceMetal": 44,
+    "SpotGlow": 44
+   },
+   "slots": [
+    "MetalDark",
+    "MetalLight",
+    "DeviceMetal",
+    "SpotGlow"
+   ],
+   "bounds_cm": {
+    "min": [
+     3.0,
+     20.0,
+     0.0
+    ],
+    "max": [
+     88.0,
+     80.0,
+     78.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_light_glow",
+   "file": "SM_Con_light_glow.gltf",
+   "family": "light",
+   "desc": "unit glow ellipsoid r = 50 cm centred at the origin (pooled emissive overlay, scaled per fixture)",
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 168,
+   "triangles_by_slot": {
+    "LampGlow": 168
+   },
+   "slots": [
+    "LampGlow"
+   ],
+   "bounds_cm": {
+    "min": [
+     -50.0,
+     -50.0,
+     -50.0
+    ],
+    "max": [
+     50.0,
+     50.0,
+     50.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_flashlight",
+   "file": "SM_Con_flashlight.gltf",
+   "family": "tool",
+   "desc": "handheld flashlight viewmodel ~24 cm along +X, lens at +X (LampGlow)",
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 672,
+   "triangles_by_slot": {
+    "MetalLight": 100,
+    "Rubber": 56,
+    "MetalDark": 344,
+    "MetalPanel": 64,
+    "LampGlow": 64,
+    "MetalOrange": 44
+   },
+   "slots": [
+    "MetalLight",
+    "Rubber",
+    "MetalDark",
+    "MetalPanel",
+    "LampGlow",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.5,
+     -4.4,
+     -4.4
+    ],
+    "max": [
+     13.9,
+     4.4,
+     4.4
+    ]
+   }
+  }
+ ]
+}

@@ -73,7 +73,8 @@ namespace
 		{ TEXT("r.LensFlareQuality"), TEXT("0") },
 		{ TEXT("r.MotionBlurQuality"), TEXT("0") },
 		{ TEXT("r.DepthOfFieldQuality"), TEXT("0") },
-		{ TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("4") },
+		// Stage 5.7: r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles moved to the per-preset tables (Low 2 /
+		// Medium 2 / High 3 / Ultra 4, per STAGE_5_7_OPT_RENDER.md) so a re-arm stops capturing after fewer cycles.
 		{ TEXT("r.Shadow.Virtual.NonNanite.IncludeInCoarsePages"), TEXT("0") },
 		{ TEXT("r.Shadow.RadiusThreshold"), TEXT("0.02") },
 		{ TEXT("r.Lumen.TranslucencyReflections.FrontLayer.EnableForProject"), TEXT("0") },
@@ -83,7 +84,10 @@ namespace
 	};
 
 	// --- Low: Lumen GI OFF (sun + captured skylight + SSAO), TAA, VSM at half density, 50 % view-distance scale,
-	//     no volumetric fog, lowest water quality. For weak GPUs; shaded forest goes darker/flatter than Medium.
+	//     no volumetric fog, lowest water quality, no clouds / no mountain fog, cheap capture + SSS + translucency
+	//     lighting volume. For weak GPUs; shaded forest goes darker/flatter than Medium.
+	//     Stage 5.7: every preset table restates the full state, so new Stage 5.7 knobs carry explicit values in all
+	//     four tables (ExoGraphics::DefaultsForPreset() mirrors the overlapping keys - guarded by ExoSelfTest).
 	const FExoQualityCVarEntry GCVarsLow[] =
 	{
 		{ TEXT("r.ViewDistanceScale"), TEXT("0.5") },
@@ -97,11 +101,18 @@ namespace
 		{ TEXT("r.Shadow.Virtual.SMRT.RayCountDirectional"), TEXT("2") },
 		{ TEXT("r.Shadow.Virtual.SMRT.SamplesPerRayDirectional"), TEXT("1") },
 		{ TEXT("r.Shadow.Virtual.ProjectionMethodDirectional"), TEXT("0") },
+		{ TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("0") },
 		{ TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("0") },
 		{ TEXT("r.Lumen.FinalGatherMethod"), TEXT("0") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("50") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.GridResolution"), TEXT("32") },
 		{ TEXT("r.Lumen.Reflections.Allow"), TEXT("0") },
 		{ TEXT("r.SSR.Quality"), TEXT("2") },
 		{ TEXT("r.VolumetricFog"), TEXT("0") },
+		{ TEXT("r.TranslucencyLightingVolume.Dim"), TEXT("32") },
+		{ TEXT("r.SSS.Quality"), TEXT("0") },
+		{ TEXT("r.SSS.SampleSet"), TEXT("0") },
+		{ TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("2") },
 		{ TEXT("r.BloomQuality"), TEXT("2") },
 		{ TEXT("r.EyeAdaptationQuality"), TEXT("1") },
 		{ TEXT("r.TSR.History.UpdateQuality"), TEXT("1") },
@@ -110,12 +121,37 @@ namespace
 		{ TEXT("r.TSR.ShadingRejection.Flickering"), TEXT("1") },
 		{ TEXT("r.Nanite.MaxPixelsPerEdge"), TEXT("4.0") },
 		{ TEXT("r.AmbientOcclusionLevels"), TEXT("1") },
+		// Stage 5.7 sky/veg (same values as the auto tables in ExoSkyVisuals / ExoMountainFog / ExoVegPerf; explicit
+		// here so the tables are the single canonical preset description).
+		{ TEXT("Exo.Sky.Clouds"), TEXT("0") },
+		{ TEXT("Exo.Sky.MountainFog"), TEXT("0") },
+		{ TEXT("Exo.Sky.CaptureAngleDegrees"), TEXT("2.6") },
+		{ TEXT("Exo.Sky.CaptureIntervalSeconds"), TEXT("3.6") },
+		{ TEXT("Exo.Veg.ShrubShadows"), TEXT("0") },
+		{ TEXT("Exo.Veg.WPO.CullCm"), TEXT("1700") },
+		{ TEXT("Exo.Veg.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Tree.WPO.CullCm"), TEXT("6000") },
+		{ TEXT("Exo.Tree.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Rock.Shadows"), TEXT("0") },
 	};
 
 	// --- Medium (DEFAULT, 100 FPS @ 1080p target on RTX 2070 SUPER): Lumen GI kept ON through the cheap
 	//     Irradiance Field Gather path (FinalGatherMethod 0 — turning Lumen GI fully off makes shaded forest go dark
 	//     and flat), Lumen reflections OFF (SSR fallback), TAA instead of TSR (-2.4 ms at 1080p), VSM at half
 	//     resolution (LOD bias 2), Nanite 3 px/edge, 60 % view-distance scale, no volumetric fog, light water.
+	//     Stage 5.7 additions (verified against UE 5.9 source, see Docs/STAGE_5_7_OPT_CONFIG.md):
+	//       Lumen IFG budget 100 -> 70 probes/frame and GridResolution 64 -> 48 (engine defaults 100 / 64): fewer
+	//       world-space radiance-cache probes traced/updated per frame; lighting converges over a few more frames,
+	//       it does NOT darken (same probes, same interpolation).
+	//       r.TranslucencyLightingVolume.Dim 64 -> 48 (engine default 64; 42 % fewer voxels in the cascaded
+	//       volume injected/blurred every frame; only water, mist and translucent puffs sample it).
+	//       r.SSS.SampleSet 2 -> 1 (27 -> 19 separable samples; the SSS pass measured 1.65 ms when the player
+	//       character's Subsurface Profile skin is on screen).
+	//       FreezeAfterCycles 2 (instead of 4): a sky-light re-arm captures ~32 frames instead of 4 s duty cycle.
+	//       Clouds stay volumetric (Exo.Sky.Clouds 2) with the Medium cloud profile (shadow map + sky AO off,
+	//       14 km tracing, view 0.45, 64-ray cap), mountain fog 10 puffs (auto), tree WPO cull 85 m, shrub WPO
+	//       cull 26 m, shrubs / pebbles cast no shadows (Exo.Sky.Cloud* overrides and Exo.Sky.MountainFog.MaxPuffs
+	//       stay at -1 auto so the cloud / fog profiles own them).
 	const FExoQualityCVarEntry GCVarsMedium[] =
 	{
 		{ TEXT("r.ViewDistanceScale"), TEXT("0.6") },
@@ -129,9 +165,11 @@ namespace
 		{ TEXT("r.Shadow.Virtual.SMRT.RayCountDirectional"), TEXT("2") },
 		{ TEXT("r.Shadow.Virtual.SMRT.SamplesPerRayDirectional"), TEXT("1") },
 		{ TEXT("r.Shadow.Virtual.ProjectionMethodDirectional"), TEXT("0") },
+		{ TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("1") },
 		{ TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("1") },
 		{ TEXT("r.Lumen.FinalGatherMethod"), TEXT("0") },
-		{ TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("100") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("70") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.GridResolution"), TEXT("48") },
 		{ TEXT("r.Lumen.Reflections.Allow"), TEXT("0") },
 		{ TEXT("r.SSR.Quality"), TEXT("2") },
 		{ TEXT("r.Lumen.ScreenProbeGather.DownsampleFactor"), TEXT("64") },
@@ -146,6 +184,10 @@ namespace
 		{ TEXT("r.Lumen.Reflections.DownsampleFactor"), TEXT("2") },
 		{ TEXT("r.Lumen.Reflections.MaxRoughnessToTraceForFoliage"), TEXT("0.0") },
 		{ TEXT("r.VolumetricFog"), TEXT("0") },
+		{ TEXT("r.TranslucencyLightingVolume.Dim"), TEXT("48") },
+		{ TEXT("r.SSS.Quality"), TEXT("0") },
+		{ TEXT("r.SSS.SampleSet"), TEXT("1") },
+		{ TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("2") },
 		{ TEXT("r.BloomQuality"), TEXT("3") },
 		{ TEXT("r.EyeAdaptationQuality"), TEXT("1") },
 		{ TEXT("r.TSR.History.UpdateQuality"), TEXT("2") },
@@ -154,10 +196,24 @@ namespace
 		{ TEXT("r.TSR.ShadingRejection.Flickering"), TEXT("1") },
 		{ TEXT("r.Nanite.MaxPixelsPerEdge"), TEXT("3.0") },
 		{ TEXT("r.AmbientOcclusionLevels"), TEXT("2") },
+		{ TEXT("Exo.Sky.Clouds"), TEXT("2") },
+		{ TEXT("Exo.Sky.MountainFog"), TEXT("1") },
+		{ TEXT("Exo.Sky.CaptureAngleDegrees"), TEXT("2.2") },
+		{ TEXT("Exo.Sky.CaptureIntervalSeconds"), TEXT("3.0") },
+		{ TEXT("Exo.Veg.ShrubShadows"), TEXT("0") },
+		{ TEXT("Exo.Veg.WPO.CullCm"), TEXT("2600") },
+		{ TEXT("Exo.Veg.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Tree.WPO.CullCm"), TEXT("8500") },
+		{ TEXT("Exo.Tree.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Rock.Shadows"), TEXT("0") },
 	};
 
 	// --- High: the Stage 2.5 / Stage 3 tuned Lumen + VSM look (RENDERING_QUALITY.md values): TSR, Lumen Screen
 	//     Probe Gather GI + Lumen reflections, full-resolution VSM (bias 0), 16 px volumetric fog, water High.
+	//     Stage 5.7: High keeps the full look; only the shared engine defaults (TLV dim 64, SSS samples 2) are
+	//     restated so switching down to Medium and back up restores them, plus the High cloud profile (shadow map
+	//     512 / sky AO 1024, 24 km tracing, view 0.65 - auto from ExoSkyVisuals), 16 fog puffs (auto), capture
+	//     cadence 2.2 deg / 3.0 s, FreezeAfterCycles 3, veg WPO culls 34 m / 110 m, shrub shadows still off.
 	const FExoQualityCVarEntry GCVarsHigh[] =
 	{
 		{ TEXT("r.ViewDistanceScale"), TEXT("1.0") },
@@ -171,9 +227,11 @@ namespace
 		{ TEXT("r.Shadow.Virtual.SMRT.RayCountDirectional"), TEXT("4") },
 		{ TEXT("r.Shadow.Virtual.SMRT.SamplesPerRayDirectional"), TEXT("2") },
 		{ TEXT("r.Shadow.Virtual.ProjectionMethodDirectional"), TEXT("0") },
+		{ TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("1") },
 		{ TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("1") },
 		{ TEXT("r.Lumen.FinalGatherMethod"), TEXT("1") },
 		{ TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("400") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.GridResolution"), TEXT("64") },
 		{ TEXT("r.Lumen.Reflections.Allow"), TEXT("1") },
 		{ TEXT("r.SSR.Quality"), TEXT("3") },
 		{ TEXT("r.Lumen.ScreenProbeGather.DownsampleFactor"), TEXT("32") },
@@ -191,6 +249,10 @@ namespace
 		{ TEXT("r.VolumetricFog.GridPixelSize"), TEXT("16") },
 		{ TEXT("r.VolumetricFog.GridSizeZ"), TEXT("64") },
 		{ TEXT("r.VolumetricFog.HistoryMissSupersampleCount"), TEXT("2") },
+		{ TEXT("r.TranslucencyLightingVolume.Dim"), TEXT("64") },
+		{ TEXT("r.SSS.Quality"), TEXT("0") },
+		{ TEXT("r.SSS.SampleSet"), TEXT("2") },
+		{ TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("3") },
 		{ TEXT("r.BloomQuality"), TEXT("4") },
 		{ TEXT("r.EyeAdaptationQuality"), TEXT("2") },
 		{ TEXT("r.TSR.History.UpdateQuality"), TEXT("3") },
@@ -199,9 +261,22 @@ namespace
 		{ TEXT("r.TSR.ShadingRejection.Flickering"), TEXT("1") },
 		{ TEXT("r.Nanite.MaxPixelsPerEdge"), TEXT("1.0") },
 		{ TEXT("r.AmbientOcclusionLevels"), TEXT("-1") },
+		{ TEXT("Exo.Sky.Clouds"), TEXT("2") },
+		{ TEXT("Exo.Sky.MountainFog"), TEXT("1") },
+		{ TEXT("Exo.Sky.CaptureAngleDegrees"), TEXT("2.2") },
+		{ TEXT("Exo.Sky.CaptureIntervalSeconds"), TEXT("3.0") },
+		{ TEXT("Exo.Veg.ShrubShadows"), TEXT("0") },
+		{ TEXT("Exo.Veg.WPO.CullCm"), TEXT("3400") },
+		{ TEXT("Exo.Veg.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Tree.WPO.CullCm"), TEXT("11000") },
+		{ TEXT("Exo.Tree.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Rock.Shadows"), TEXT("0") },
 	};
 
 	// --- Ultra: High with denser Lumen / sharper VSM / volumetric 8 px fog / full-res reflections.
+	//     Stage 5.7: Ultra keeps the full cloud profile (2048 shadow map + 2048 sky AO, 45 km, view 1.0 - auto),
+	//     20 fog puffs (auto), FreezeAfterCycles 4, capture cadence 2.0 deg / 2.6 s, SSS quality 1 / sample set 2,
+	//     TLV dim 64, shrub shadows ON (Exo.Veg.ShrubShadows 1), WPO culls 42 m / 130 m, WPO velocity still off.
 	const FExoQualityCVarEntry GCVarsUltra[] =
 	{
 		{ TEXT("r.ViewDistanceScale"), TEXT("1.0") },
@@ -215,9 +290,11 @@ namespace
 		{ TEXT("r.Shadow.Virtual.SMRT.RayCountDirectional"), TEXT("8") },
 		{ TEXT("r.Shadow.Virtual.SMRT.SamplesPerRayDirectional"), TEXT("4") },
 		{ TEXT("r.Shadow.Virtual.ProjectionMethodDirectional"), TEXT("0") },
+		{ TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("1") },
 		{ TEXT("r.Lumen.DiffuseIndirect.Allow"), TEXT("1") },
 		{ TEXT("r.Lumen.FinalGatherMethod"), TEXT("1") },
 		{ TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("400") },
+		{ TEXT("r.Lumen.IrradianceFieldGather.GridResolution"), TEXT("64") },
 		{ TEXT("r.Lumen.Reflections.Allow"), TEXT("1") },
 		{ TEXT("r.SSR.Quality"), TEXT("3") },
 		{ TEXT("r.Lumen.ScreenProbeGather.DownsampleFactor"), TEXT("16") },
@@ -235,6 +312,10 @@ namespace
 		{ TEXT("r.VolumetricFog.GridPixelSize"), TEXT("8") },
 		{ TEXT("r.VolumetricFog.GridSizeZ"), TEXT("128") },
 		{ TEXT("r.VolumetricFog.HistoryMissSupersampleCount"), TEXT("4") },
+		{ TEXT("r.TranslucencyLightingVolume.Dim"), TEXT("64") },
+		{ TEXT("r.SSS.Quality"), TEXT("1") },
+		{ TEXT("r.SSS.SampleSet"), TEXT("2") },
+		{ TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("4") },
 		{ TEXT("r.BloomQuality"), TEXT("5") },
 		{ TEXT("r.EyeAdaptationQuality"), TEXT("2") },
 		{ TEXT("r.TSR.History.UpdateQuality"), TEXT("3") },
@@ -243,6 +324,16 @@ namespace
 		{ TEXT("r.TSR.ShadingRejection.Flickering"), TEXT("1") },
 		{ TEXT("r.Nanite.MaxPixelsPerEdge"), TEXT("1.0") },
 		{ TEXT("r.AmbientOcclusionLevels"), TEXT("-1") },
+		{ TEXT("Exo.Sky.Clouds"), TEXT("2") },
+		{ TEXT("Exo.Sky.MountainFog"), TEXT("1") },
+		{ TEXT("Exo.Sky.CaptureAngleDegrees"), TEXT("2.0") },
+		{ TEXT("Exo.Sky.CaptureIntervalSeconds"), TEXT("2.6") },
+		{ TEXT("Exo.Veg.ShrubShadows"), TEXT("1") },
+		{ TEXT("Exo.Veg.WPO.CullCm"), TEXT("4200") },
+		{ TEXT("Exo.Veg.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Tree.WPO.CullCm"), TEXT("13000") },
+		{ TEXT("Exo.Tree.WPO.Velocity"), TEXT("0") },
+		{ TEXT("Exo.Rock.Shadows"), TEXT("0") },
 	};
 
 	FExoWaterSettings WaterSettingsForPreset(EExoQualityPreset Preset)
@@ -378,7 +469,7 @@ namespace
 		CVarExoQuality.AsVariable()->Set(static_cast<int32>(NewPreset), ECVF_SetByConsole);
 		if (Sub)
 		{
-			Sub->ApplyPreset(NewPreset, TEXT("ExoQuality command"));
+			Sub->ApplyPreset(NewPreset, TEXT("ExoQuality command"), true);
 		}
 		else
 		{
@@ -549,6 +640,42 @@ int32 UExoQualitySubsystem::WaterQualityForPreset(EExoQualityPreset Preset)
 	return WaterSettingsForPreset(Preset).Quality;
 }
 
+int32 UExoQualitySubsystem::WaterMistForPreset(EExoQualityPreset Preset)
+{
+	return WaterSettingsForPreset(Preset).Mist;
+}
+
+bool UExoQualitySubsystem::GetPresetCVarValue(EExoQualityPreset Preset, const TCHAR* CVarName, FString& OutValue)
+{
+	if (!CVarName)
+	{
+		return false;
+	}
+	// ApplyRenderCVars() applies the preset table first and GCommonCVars last, so the common table wins.
+	int32 Count = 0;
+	const FExoQualityCVarEntry* Table = TableForPreset(Preset, Count);
+	if (Table)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			if (FCString::Stricmp(Table[i].Name, CVarName) == 0)
+			{
+				OutValue = Table[i].Value;
+				return true;
+			}
+		}
+	}
+	for (const FExoQualityCVarEntry& Entry : GCommonCVars)
+	{
+		if (FCString::Stricmp(Entry.Name, CVarName) == 0)
+		{
+			OutValue = Entry.Value;
+			return true;
+		}
+	}
+	return false;
+}
+
 EExoQualityPreset UExoQualitySubsystem::ResolveInitialPreset() const
 {
 	const int32 CVarValue = CVarExoQuality.GetValueOnGameThread();
@@ -563,7 +690,7 @@ EExoQualityPreset UExoQualitySubsystem::ResolveInitialPreset() const
 	return EExoQualityPreset::Medium;
 }
 
-void UExoQualitySubsystem::ApplyPreset(EExoQualityPreset Preset, const TCHAR* Source)
+void UExoQualitySubsystem::ApplyPreset(EExoQualityPreset Preset, const TCHAR* Source, bool bExplicitPresetChange)
 {
 	UWorld* World = GetWorld();
 	const bool bDedicated = World && World->IsNetMode(NM_DedicatedServer);
@@ -586,15 +713,24 @@ void UExoQualitySubsystem::ApplyPreset(EExoQualityPreset Preset, const TCHAR* So
 	CurrentPreset = Preset;
 	LastSeenQualityCVar = CVarExoQuality.GetValueOnGameThread();
 	bApplied = true;
+	// Stage 5.7: UExoUISubsystem::Tick polls this serial and re-seeds the stored per-key graphics keys from
+	// ExoGraphics::DefaultsForPreset() when the preset changed or the apply was an explicit preset command.
+	++PresetApplySerial;
+	bLastPresetApplyExplicit = bExplicitPresetChange;
 
-	UE_LOG(LogExoRender, Log, TEXT("ExoQuality: applied preset %s (%d) from '%s' | cvars changed=%d | Exo.Quality=%d viewDistanceScale=%s VSM=%s lodBias=%s LumenGI=%s LumenRefl=%s volFog=%s bloomQ=%s TSRupdate=%s NaniteMPE=%s waterQ=%d mist=%d radius=%d."),
-		PresetName(Preset), static_cast<int32>(Preset), Source ? Source : TEXT("?"), Changed,
+	UE_LOG(LogExoRender, Log, TEXT("ExoQuality: applied preset %s (%d) from '%s' | explicit=%d serial=%u | cvars changed=%d | Exo.Quality=%d viewDistanceScale=%s VSM=%s lodBias=%s LumenGI=%s LumenRefl=%s IFGbudget=%s IFGgrid=%s TLVdim=%s SSSset=%s freeze=%s volFog=%s bloomQ=%s TSRupdate=%s NaniteMPE=%s waterQ=%d mist=%d radius=%d."),
+		PresetName(Preset), static_cast<int32>(Preset), Source ? Source : TEXT("?"), bExplicitPresetChange ? 1 : 0, PresetApplySerial, Changed,
 		CVarExoQuality.GetValueOnGameThread(),
 		*GetCVarString(TEXT("r.ViewDistanceScale")),
 		*GetCVarString(TEXT("r.Shadow.Virtual.Enable")),
 		*GetCVarString(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional")),
 		*GetCVarString(TEXT("r.Lumen.DiffuseIndirect.Allow")),
 		*GetCVarString(TEXT("r.Lumen.Reflections.Allow")),
+		*GetCVarString(TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget")),
+		*GetCVarString(TEXT("r.Lumen.IrradianceFieldGather.GridResolution")),
+		*GetCVarString(TEXT("r.TranslucencyLightingVolume.Dim")),
+		*GetCVarString(TEXT("r.SSS.SampleSet")),
+		*GetCVarString(TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles")),
 		*GetCVarString(TEXT("r.VolumetricFog")),
 		*GetCVarString(TEXT("r.BloomQuality")),
 		*GetCVarString(TEXT("r.TSR.History.UpdateQuality")),
@@ -612,7 +748,7 @@ void UExoQualitySubsystem::PollQualityCVar()
 	}
 	if (Value != static_cast<int32>(CurrentPreset) || Value != LastSeenQualityCVar || !bApplied)
 	{
-		ApplyPreset(static_cast<EExoQualityPreset>(Value), TEXT("Exo.Quality"));
+		ApplyPreset(static_cast<EExoQualityPreset>(Value), TEXT("Exo.Quality"), true);
 	}
 }
 

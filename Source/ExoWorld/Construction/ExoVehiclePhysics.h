@@ -11,8 +11,17 @@ namespace ExoVeh
 	// ------------------------------------------------------------------ constants (see Docs/STAGE_5_6_VEHICLE_PHYSICS.md)
 	constexpr float GravityMS2 = 9.81f;
 	constexpr float GravityCmS2 = 981.0f;
-	/** Physics substeps per StepVehiclePhysics call. */
+	/** Stage 5.8: internal fixed substep (<= 1/120 s) and substep cap per StepVehiclePhysics call (legacy SubstepsPerStep kept for reference). */
 	constexpr int32 SubstepsPerStep = 3;
+	constexpr float MaxSubstepDt = 1.0f / 120.0f;
+	constexpr int32 MaxSubsteps = 48;
+	/** Stage 5.8: input smoothing slew rates (units/s) applied to Throttle/Steer/Brake before the physics step. */
+	constexpr float ThrottleSlewUp = 5.0f;
+	constexpr float ThrottleSlewDown = 8.0f;
+	constexpr float SteerSlewUp = 6.0f;
+	constexpr float SteerSlewDown = 9.0f;
+	constexpr float BrakeSlewUp = 6.0f;
+	constexpr float BrakeSlewDown = 8.0f;
 	/** Wheel suspension travel as fractions of the wheel diameter. */
 	constexpr float WheelMaxCompressionFrac = 0.35f;
 	constexpr float WheelMaxDroopFrac = 0.25f;
@@ -28,12 +37,22 @@ namespace ExoVeh
 	constexpr float DriveEta = 0.85f;
 	/** Rolling resistance coefficient. */
 	constexpr float RollingResistance = 0.035f;
-	/** Brake friction as a fraction of mu * N at full brake input. */
-	constexpr float BrakeMuFactor = 0.9f;
+	/** Brake friction as a fraction of mu * N at full brake input (Stage 5.8: 0.6 -> ~0.5 g deceleration keeps pitch load transfer below the pitch-over limit for tall rovers). */
+	constexpr float BrakeMuFactor = 0.6f;
 	/** Steering actuator slew rate (deg/s). */
 	constexpr float SteerSlewDegPerSec = 100.0f;
-	/** Track differential steering factor. */
+	/** Track differential steering factor (base; multiplied by the per-track TrackSteerStrength, default 1.0). */
 	constexpr float TrackDiffSteer = 0.85f;
+	/** Stage 5.8: tracks use a lower motor speed floor (0.5 m/s) so a tank can pivot responsively from standstill. */
+	constexpr float TrackMotorSpeedFloorMS = 0.5f;
+	/** Stage 5.8 tire model: cornering stiffness C_alpha (per radian, normalized by normal load), slip reference speed, static lateral zone. */
+	constexpr float WheelCorneringStiffness = 9.0f;
+	constexpr float TrackCorneringStiffness = 25.0f;
+	constexpr float LateralSlipRefCmS = 250.0f;
+	constexpr float VLatStaticZeroCmS = 6.0f;
+	constexpr float VLatStaticFullCmS = 18.0f;
+	/** Stage 5.8: yaw angular damping (1/s) — tire / track lateral forces provide the physical damping. */
+	constexpr float YawDampingPerSec = 0.5f;
 	/** Tilt clamp from world up (deg), speed clamp (cm/s) and angular speed clamp (deg/s). */
 	constexpr float MaxTiltDeg = 55.0f;
 	constexpr float MaxSpeedCmS = 4000.0f;

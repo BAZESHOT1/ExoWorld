@@ -11,6 +11,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Rendering/ExoQualitySubsystem.h"
 #include "Rendering/ExoTimeSubsystem.h"
 #include "Rendering/ExoWorldEnvironment.h"
 #include "Vegetation/ExoWindSubsystem.h"
@@ -29,6 +30,14 @@ static TAutoConsoleVariable<float> CVarExoMountainFogStrength(
 	TEXT("Exo.Sky.MountainFogStrength"),
 	1.0f,
 	TEXT("Multiplier on mountain fog bank density (default 1.0; 0 = none, 2 = thick)."),
+	ECVF_Default);
+
+// Stage 5.7 (OPT-RENDER): translucent overdraw budget. Every active puff is a camera-facing translucent card with
+// depth fade + noise (M_MountainFog), so overlapping puffs are pure overdraw in the translucency pass.
+static TAutoConsoleVariable<int32> CVarExoMountainFogMaxPuffs(
+	TEXT("Exo.Sky.MountainFog.MaxPuffs"),
+	-1,
+	TEXT("Max simultaneously active mountain fog puffs: -1 = auto by quality preset (Low 0, Medium 10, High 16, Ultra 20), 0..48 = explicit cap."),
 	ECVF_Default);
 
 namespace
@@ -281,6 +290,29 @@ void AExoMountainFog::ForceRefresh()
 	LastScanRealTime = -1.0e9;
 }
 
+int32 AExoMountainFog::GetPuffBudget() const
+{
+	// Hard pool size first (MaxBanks, clamped like InitFog).
+	int32 Budget = FMath::Clamp(MaxBanks, 0, FMath::Max(BankComps.Num(), 48));
+	const int32 CVarMax = CVarExoMountainFogMaxPuffs.GetValueOnGameThread();
+	if (CVarMax >= 0)
+	{
+		Budget = FMath::Min(Budget, CVarMax);
+	}
+	else
+	{
+		// Auto by quality preset (never raises the pool above MaxBanks).
+		int32 Preset = 1;
+		if (const UExoQualitySubsystem* Quality = UExoQualitySubsystem::Get(this))
+		{
+			Preset = FMath::Clamp(static_cast<int32>(Quality->GetPreset()), 0, 3);
+		}
+		static const int32 GPresetPuffs[4] = { 0, 10, 16, 20 };
+		Budget = FMath::Min(Budget, GPresetPuffs[Preset]);
+	}
+	return Budget;
+}
+
 const TCHAR* AExoMountainFog::GetLastRegionName() const
 {
 	if (SelectedCount <= 0)
@@ -314,6 +346,16 @@ void AExoMountainFog::RefreshCandidates(UExoChunkSubsystem* Chunk, const FVector
 	const float S = FMath::Max(GridSpacingCm, 500.0f);
 	if (!Chunk || !Chunk->IsWorldInitialized() || CVarExoMountainFog.GetValueOnGameThread() == 0)
 	{
+		LastScanMs = static_cast<float>((FPlatformTime::Seconds() - Start) * 1000.0);
+		return;
+	}
+	// Stage 5.7 perf: selection is capped by the puff budget (Low 0 / Medium 10 / High 16 / Ultra 20, or
+	// Exo.Sky.MountainFog.MaxPuffs). A zero budget skips the scan entirely (no candidates, no active banks).
+	const int32 PickLimit = FMath::Min(FMath::Clamp(MaxBanks, 0, 48), GetPuffBudget());
+	if (PickLimit <= 0)
+	{
+		TimeSinceLastScan = 0.0f;
+		LastScanRealTime = FPlatformTime::Seconds();
 		LastScanMs = static_cast<float>((FPlatformTime::Seconds() - Start) * 1000.0);
 		return;
 	}
@@ -414,10 +456,10 @@ void AExoMountainFog::RefreshCandidates(UExoChunkSubsystem* Chunk, const FVector
 
 	// Greedy selection: strongest first, at least 2 cells apart (Chebyshev) so banks do not pile up.
 	TArray<FRaw> Picked;
-	Picked.Reserve(MaxBanks);
+	Picked.Reserve(PickLimit);
 	for (const FRaw& R : Raw)
 	{
-		if (Picked.Num() >= FMath::Clamp(MaxBanks, 0, 48))
+		if (Picked.Num() >= PickLimit)
 		{
 			break;
 		}
@@ -483,16 +525,19 @@ void AExoMountainFog::RefreshCandidates(UExoChunkSubsystem* Chunk, const FVector
 				St.TargetLoc = Match->Anchor;
 				St.TargetRadii = Match->Radii;
 				St.TargetAlpha = Match->Score01;
+				St.MatchedScore01 = Match->Score01;
 			}
 			else
 			{
 				St.bAssigned = false;
 				St.TargetAlpha = 0.0f;
+				St.MatchedScore01 = 0.0f;
 			}
 		}
 		else
 		{
 			St.TargetAlpha = 0.0f;
+			St.MatchedScore01 = 0.0f;
 		}
 	}
 	// 2. New candidates take the least visible free banks.
@@ -505,7 +550,8 @@ void AExoMountainFog::RefreshCandidates(UExoChunkSubsystem* Chunk, const FVector
 		}
 		int32 BestSlot = -1;
 		float BestAlpha = 1.0e9f;
-		for (int32 s = 0; s < BankStates.Num(); ++s)
+		const int32 SlotLimit = FMath::Min(BankStates.Num(), PickLimit);
+		for (int32 s = 0; s < SlotLimit; ++s)
 		{
 			const FBankState& St = BankStates[s];
 			if (!St.bAssigned && St.CurAlpha < BestAlpha)
@@ -529,6 +575,7 @@ void AExoMountainFog::RefreshCandidates(UExoChunkSubsystem* Chunk, const FVector
 		St.TargetLoc = C.Anchor;
 		St.TargetRadii = C.Radii;
 		St.TargetAlpha = C.Score01;
+		St.MatchedScore01 = C.Score01;
 		St.Phase = Hash01(C.Gx, C.Gy, 4.0f) * 6.2831853f;
 		// Fresh banks pop in at their cell instead of sliding across the landscape from a previous location.
 		St.CurLoc = C.Anchor;
@@ -601,7 +648,16 @@ void AExoMountainFog::Tick(float DeltaSeconds)
 	}
 
 	// Smooth banks: fade, ease, drift, apply.
+	// Stage 5.7 perf: only the first Budget slots are allowed to render; slots above the budget are released
+	// immediately (no fade) so a preset down-switch / Exo.Sky.MountainFog.MaxPuffs drop saves GPU the same frame.
 	ActiveBanks = 0;
+	const int32 Budget = GetPuffBudget();
+	if (Budget != AppliedPuffBudget)
+	{
+		AppliedPuffBudget = Budget;
+		UE_LOG(LogExoRender, Log, TEXT("ExoMountainFog: puff budget -> %d (pool %d, Exo.Sky.MountainFog.MaxPuffs=%d, requested %d)."),
+			Budget, BankComps.Num(), CVarExoMountainFogMaxPuffs.GetValueOnGameThread(), SelectedCount);
+	}
 	const float DriftOmega = DriftSpeedCmS / FMath::Max(DriftAmplitudeCm, 1.0f);
 	const FVector DriftPerp(-WindDir2D.Y, WindDir2D.X, 0.0f);
 	const float SpatialFadeCm = static_cast<float>(FMath::Clamp(GridHalfCount, 2, 12)) * FMath::Max(GridSpacingCm, 500.0f);
@@ -614,9 +670,24 @@ void AExoMountainFog::Tick(float DeltaSeconds)
 			continue;
 		}
 		FBankState& St = BankStates[s];
-		const FCandidate* Match = St.bAssigned ? Candidates.FindByPredicate([&St](const FCandidate& C) { return C.CellKey == St.CellKey; }) : nullptr;
+		if (s >= Budget)
+		{
+			if (St.bVisible)
+			{
+				St.bVisible = false;
+				Comp->SetVisibility(false);
+			}
+			St.CurAlpha = 0.0f;
+			St.TargetAlpha = 0.0f;
+			St.MatchedScore01 = 0.0f;
+			St.bAssigned = false;
+			St.LastPushedDensity = -1.0f;
+			continue;
+		}
+		// Score comes from the last terrain scan (refreshed in RefreshCandidates) - no per-frame candidate search.
+		const float Score01 = St.bAssigned ? St.MatchedScore01 : 0.0f;
 		float WantAlpha = 0.0f;
-		if (Match && StrengthCvar > 0.001f && bHasCamera)
+		if (Score01 > 0.0f && StrengthCvar > 0.001f && bHasCamera)
 		{
 			const FVector2D Delta(St.Anchor.X - Camera.X, St.Anchor.Y - Camera.Y);
 			const float Dist = static_cast<float>(Delta.Size());
@@ -624,9 +695,7 @@ void AExoMountainFog::Tick(float DeltaSeconds)
 			const float EdgeFade = 1.0f - FMath::SmoothStep(SpatialFadeCm * 0.72f, SpatialFadeCm * 0.96f, Dist);
 			const float NearFade = FMath::SmoothStep(900.0f, 3200.0f, Dist);
 			const float TimeNoise = 0.86f + 0.14f * FMath::Sin(DriftTime * 0.09 + St.Phase * 1.3f + static_cast<float>(St.CellKey & 0xFF) * 0.37f);
-			WantAlpha = FMath::Clamp(Match->Score01 * CurTimeStrength * StrengthCvar * EdgeFade * NearFade * TimeNoise, 0.0f, 1.0f);
-			St.TargetLoc = Match->Anchor;
-			St.TargetRadii = Match->Radii;
+			WantAlpha = FMath::Clamp(Score01 * CurTimeStrength * StrengthCvar * EdgeFade * NearFade * TimeNoise, 0.0f, 1.0f);
 		}
 		St.TargetAlpha = WantAlpha;
 		St.CurAlpha = FMath::FInterpConstantTo(St.CurAlpha, St.TargetAlpha, Dt, FMath::Max(FadeAlphaPerSecond, 0.01f));
@@ -648,7 +717,12 @@ void AExoMountainFog::Tick(float DeltaSeconds)
 				FMath::Max(St.CurRadii.Y, 200.0f) / 50.0f,
 				FMath::Max(St.CurRadii.Z, 150.0f) / 50.0f));
 			const float Density = FMath::Clamp(BankDensity * St.CurAlpha * CurTimeStrength * StrengthCvar, 0.0f, 2.0f);
-			MID->SetScalarParameterValue(TEXT("Density"), Density);
+			// Skip redundant MID writes while the density is steady (fade in/out and time-of-day still update it).
+			if (FMath::Abs(Density - St.LastPushedDensity) > 0.0015f)
+			{
+				St.LastPushedDensity = Density;
+				MID->SetScalarParameterValue(TEXT("Density"), Density);
+			}
 			if (!St.bVisible)
 			{
 				St.bVisible = true;
@@ -661,6 +735,8 @@ void AExoMountainFog::Tick(float DeltaSeconds)
 			Comp->SetVisibility(false);
 			St.CurAlpha = 0.0f;
 			St.bAssigned = false;
+			St.MatchedScore01 = 0.0f;
+			St.LastPushedDensity = -1.0f;
 		}
 	}
 	// Release banks that faded out.

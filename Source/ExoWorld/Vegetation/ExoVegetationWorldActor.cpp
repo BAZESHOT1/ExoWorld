@@ -6,12 +6,14 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "UnrealEngine.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
 #include "Vegetation/ExoVegetationSpecies.h"
+#include "Vegetation/ExoVegPerf.h"
 #include "Vegetation/ExoWindSubsystem.h"
 
 /**
@@ -54,6 +56,47 @@ namespace
 		const FVector InstanceLocation = BaseTransform.GetLocation() + FVector(0.0, 0.0, static_cast<double>(GroundOffsetCm));
 		return FTransform(BaseTransform.GetRotation(), InstanceLocation, BaseTransform.GetScale3D() * static_cast<double>(EntryScale));
 	}
+
+	// ============================================================================ Stage 5.7 OPT-VEG cvars
+	// All of them accept -1 = auto (derive from the active quality preset, see Vegetation/ExoVegPerf.h) and an
+	// explicit value >= 0 that wins over the preset table.
+
+	/** Shrub dynamic shadow casting (VSM). Auto table: Low 0, Medium 0, High 0, Ultra 1. */
+	TAutoConsoleVariable<int32> CVarExoVegShrubShadows(
+		TEXT("Exo.Veg.ShrubShadows"),
+		-1,
+		TEXT("Stage 5.7 OPT-VEG: 1 = shrub instances cast dynamic shadows (VSM); 0 = no shrub shadows. ")
+		TEXT("-1 = auto from quality preset (Low 0, Medium 0, High 0, Ultra 1). Grass never casts shadows; ")
+		TEXT("grass and shrubs never feed Lumen cards / distance fields / ray tracing."),
+		ECVF_Default);
+	const int32 GShrubShadowsAuto[4] = { 0, 0, 0, 1 };
+
+	/** Camera distance (cm) beyond which grass/shrub wind WPO is not evaluated. Auto: Low 1700, Medium 2600, High 3400, Ultra 4200. */
+	TAutoConsoleVariable<float> CVarExoVegWPOCullCm(
+		TEXT("Exo.Veg.WPO.CullCm"),
+		-1.0f,
+		TEXT("Stage 5.7 OPT-VEG: camera distance in cm beyond which grass/shrub World Position Offset (wind) is disabled ")
+		TEXT("(0 = never disable WPO). Clamped to 92% of the component's own cull distance. ")
+		TEXT("-1 = auto from quality preset (Low 1700, Medium 2600, High 3400, Ultra 4200)."),
+		ECVF_Default);
+	const float GWPOCullAutoCm[4] = { 1700.0f, 2600.0f, 3400.0f, 4200.0f };
+
+	/** WPO velocity output into the separate velocity pass (RenderVelocities). Default 0 = skip. */
+	TAutoConsoleVariable<int32> CVarExoVegWPOVelocity(
+		TEXT("Exo.Veg.WPO.Velocity"),
+		0,
+		TEXT("Stage 5.7 OPT-VEG: 1 = grass/shrub wind WPO writes velocity (renders into the velocity pass, old behaviour); ")
+		TEXT("0 = WPO does not output velocity so static-position grass/shrub HISM instances skip the velocity pass (default; ")
+		TEXT("wind sway then has no motion vectors - only visibly relevant for strong wind / TSR)."),
+		ECVF_Default);
+
+	/** Multiplier on all grass/shrub HISM cull distances (1.0 = legacy per-quality distances). */
+	TAutoConsoleVariable<float> CVarExoVegCullScale(
+		TEXT("Exo.Veg.CullScale"),
+		1.0f,
+		TEXT("Stage 5.7 OPT-VEG: multiplies every grass/shrub HISM cull distance (clamped 0.25..2.0, default 1.0 = current ")
+		TEXT("per-quality distances: Low G 12/28 m S 30/80 m, Medium G 16/38 m S 36/95 m, High G 19/55 m S 42/110 m, Ultra G 24/60 m S 48/120 m)."),
+		ECVF_Default);
 }
 
 AExoVegetationWorldActor::AExoVegetationWorldActor()
@@ -68,8 +111,11 @@ AExoVegetationWorldActor::AExoVegetationWorldActor()
 
 	// Scene root only. HISM components are attached lazily in EnsureComponent(). The actor lives at the
 	// world origin, so world-space instance transforms are numerically identical to component-local ones.
+	// Stage 5.7 OPT-VEG: Static mobility (root + HISM, same pattern as AExoTreeWorldActor) — runtime instance
+	// add/remove/transform updates are per-instance data and do not need Movable; Static keeps the proxies out of
+	// the dynamic-transform / velocity relevance path. The actor is never moved.
 	USceneComponent* SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
-	SceneRoot->SetMobility(EComponentMobility::Movable);
+	SceneRoot->SetMobility(EComponentMobility::Static);
 	SceneRoot->SetRelativeLocation(FVector::ZeroVector);
 	RootComponent = SceneRoot;
 }
@@ -574,14 +620,22 @@ int32 AExoVegetationWorldActor::EnsureComponent(EVegetationSpecies Species, uint
 	const EVegetationKind Kind = FExoVegetationSpeciesRegistry::GetKind(Species);
 	const bool bGrass = Kind == EVegetationKind::Grass;
 
+	// Stage 5.7 OPT-VEG: resolve the perf cvars (shadow casting, WPO cull distance, WPO velocity, cull scale) from
+	// the console variables / quality preset before the new component is created, so the proxy bakes the final
+	// values at registration (non-Nanite proxies only read WorldPositionOffsetDisableDistance / WPO velocity then).
+	ApplyPerfSettings(false);
+
 	UHierarchicalInstancedStaticMeshComponent* Comp = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
 	if (Comp == nullptr)
 	{
 		return INDEX_NONE;
 	}
 
-	// Movable: the component is created at runtime and receives instances while playing.
-	Comp->SetMobility(EComponentMobility::Movable);
+	// Stage 5.7 OPT-VEG: Static mobility (root is Static too). Instance add/remove/growth updates only touch
+	// per-instance data, exactly like the Static Black Alder HISM components. Static + no WPO velocity output
+	// means the proxies are not considered dynamic by the renderer (no velocity-pass draw, no dynamic-transform
+	// caching cost).
+	Comp->SetMobility(EComponentMobility::Static);
 	if (RootComponent != nullptr)
 	{
 		Comp->SetupAttachment(RootComponent);
@@ -596,14 +650,21 @@ int32 AExoVegetationWorldActor::EnsureComponent(EVegetationSpecies Species, uint
 	Comp->SetReceivesDecals(false);
 	Comp->bUseAsOccluder = false;
 
-	// Grass is cheap ground cover: no shadows, no distance-field contribution, no ray-tracing geometry.
-	// Shrubs cast shadows and feed Lumen distance-field indirect lighting.
-	Comp->SetCastShadow(!bGrass);
-	Comp->bCastDynamicShadow = !bGrass;
-	Comp->bAffectDistanceFieldLighting = !bGrass;
-	Comp->bVisibleInRayTracing = !bGrass;
-	// Grass must not be captured into Lumen surface-cache cards (tens of thousands of instances).
-	Comp->bAffectDynamicIndirectLighting = !bGrass;
+	// Stage 5.7 OPT-VEG visibility flags:
+	//  - Grass is cheap ground cover: never casts shadows, never feeds Lumen cards / distance fields / ray tracing.
+	//  - Shrubs cast dynamic shadows only when Exo.Veg.ShrubShadows resolves to 1 (default: off for Low/Medium/High,
+	//    on for Ultra): thousands of tiny shadow casters cost VSM pages for shadows that are barely visible.
+	//  - Shrubs also stay out of Lumen surface-cache cards, distance fields and ray tracing (thousands of small
+	//    instances with negligible indirect contribution; the terrain / trees / sun carry the indirect lighting).
+	Comp->SetCastShadow(!bGrass && AppliedShrubShadows != 0);
+	Comp->bCastDynamicShadow = !bGrass && AppliedShrubShadows != 0;
+	Comp->bAffectDistanceFieldLighting = false;
+	Comp->bVisibleInRayTracing = false;
+	Comp->bAffectDynamicIndirectLighting = false;
+
+	// Stage 5.7 OPT-VEG: wind WPO does not write velocity by default (Exo.Veg.WPO.Velocity 0): the primitive then
+	// sets bHasWorldPositionOffsetVelocity = false, so it is not rendered into the separate velocity pass.
+	Comp->bWorldPositionOffsetWritesVelocity = AppliedWPOVelocity != 0;
 
 	// Instance thinning is decided by the subsystem (density filter); the engine must not drop instances
 	// behind our back or the handle mirror would not match PerInstanceSMData.
@@ -638,6 +699,15 @@ int32 AExoVegetationWorldActor::EnsureComponent(EVegetationSpecies Species, uint
 		// Derived MIs missing (script not run): keep the pack's own materials (quiet fallback).
 		UE_LOG(LogExoWorld, Log, TEXT("AExoVegetationWorldActor: no derived MI found for %s (%s); using pack material slots."),
 			Entry.MeshName, bLow ? TEXT("far") : TEXT("near"));
+	}
+
+	// Stage 5.7 OPT-VEG: bake the WPO disable distance before registration so the scene proxy picks it up without a
+	// post-registration rebuild (non-Nanite / ISM proxies only read it at construction).
+	{
+		const float DetailEndCm = bGrass ? Lods.GrassDetailedCm : Lods.ShrubDetailedCm;
+		const float FarEndCm = bGrass ? Lods.GrassFarCm : Lods.ShrubFarCm;
+		const int32 EndCull = FMath::Max(1, FMath::RoundToInt32((bLow ? FarEndCm : DetailEndCm) * FMath::Clamp(AppliedCullScale, 0.02f, 4.0f)));
+		Comp->WorldPositionOffsetDisableDistance = ResolveWPODisableDistanceCm(EndCull);
 	}
 
 	// Ownership + GC: owned by this actor (removed on DestroyComponent / actor destruction).
@@ -695,8 +765,9 @@ int32 AExoVegetationWorldActor::EnsureComponent(EVegetationSpecies Species, uint
 
 	const int32 NewIndex = VisualComponents.Add(MoveTemp(Record));
 	ComponentLookup.Add(LookupKey, NewIndex);
-	// New components immediately get the current LOD/cull configuration.
-	ApplyCullDistances(VisualComponents[NewIndex]);
+	// New components immediately get the current LOD/cull + perf configuration (WPO disable distance, cull scale,
+	// shadow flags; the proxy bakes the WPO distance at registration, the setters above already match the cache).
+	ApplyPerfToComponent(VisualComponents[NewIndex]);
 
 	const FName KindName = Kind == EVegetationKind::Grass ? FName(TEXT("Grass")) : FName(TEXT("Shrub"));
 	if (!LoggedMaterialKinds.Contains(KindName) || LoggedMaterialKinds.Num() < 2)
@@ -814,10 +885,87 @@ void AExoVegetationWorldActor::SetLodDistances(float TreeDetailedCm, float TreeF
 	Sanitize(ShrubDetailedCm, ShrubFarCm, Lods.ShrubDetailedCm, Lods.ShrubFarCm);
 	Sanitize(GrassDetailedCm, GrassFarCm, Lods.GrassDetailedCm, Lods.GrassFarCm);
 
+	// Re-applies the LOD distances (with the cached cull scale / WPO disable distance) to every component.
+	ApplyPerfSettings(true);
+}
+
+void AExoVegetationWorldActor::ApplyPerfSettings(bool bForce)
+{
+	// Stage 5.7 OPT-VEG: resolve cvars -> effective values (negative cvar = auto from the quality preset).
+	const int32 ShrubShadows = ExoVegPerf::ResolveAuto(CVarExoVegShrubShadows.GetValueOnGameThread(), GShrubShadowsAuto) != 0 ? 1 : 0;
+	const int32 WPOCullCm = FMath::Clamp(FMath::RoundToInt(ExoVegPerf::ResolveAuto(CVarExoVegWPOCullCm.GetValueOnGameThread(), GWPOCullAutoCm)), 0, 200000);
+	const int32 WPOVelocity = CVarExoVegWPOVelocity.GetValueOnGameThread() != 0 ? 1 : 0;
+	const float CullScale = FMath::Clamp(CVarExoVegCullScale.GetValueOnGameThread(), 0.25f, 2.0f);
+
+	const bool bHadValues = bPerfSettingsValid;
+	const bool bDiffers = !bHadValues
+		|| ShrubShadows != AppliedShrubShadows
+		|| WPOCullCm != AppliedWPOCullCm
+		|| WPOVelocity != AppliedWPOVelocity
+		|| !FMath::IsNearlyEqual(CullScale, AppliedCullScale, 0.001f);
+	if (!bForce && !bDiffers)
+	{
+		return;
+	}
+
+	AppliedShrubShadows = ShrubShadows;
+	AppliedWPOCullCm = WPOCullCm;
+	AppliedWPOVelocity = WPOVelocity;
+	AppliedCullScale = CullScale;
+	bPerfSettingsValid = true;
+
 	for (FVisualComponent& Record : VisualComponents)
 	{
-		ApplyCullDistances(Record);
+		ApplyPerfToComponent(Record);
 	}
+
+	if (bHadValues && bDiffers)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVegPerf: shrubShadows=%d wpoDisableCm=%d wpoWritesVelocity=%d cullScale=%.2f (auto resolved from %s preset) | %d HISM component(s) updated."),
+			AppliedShrubShadows, AppliedWPOCullCm, AppliedWPOVelocity, AppliedCullScale, ExoVegPerf::PresetName(ExoVegPerf::GetQualityPresetIndex()), VisualComponents.Num());
+	}
+}
+
+void AExoVegetationWorldActor::ApplyPerfToComponent(FVisualComponent& Record) const
+{
+	UHierarchicalInstancedStaticMeshComponent* Comp = Record.Component.Get();
+	if (Comp == nullptr)
+	{
+		return;
+	}
+
+	const bool bGrass = Record.Kind == EVegetationKind::Grass;
+	// Shadows: grass never, shrubs only when Exo.Veg.ShrubShadows resolves to 1.
+	const bool bWantShadow = !bGrass && AppliedShrubShadows != 0;
+	if (Comp->CastShadow != bWantShadow)
+	{
+		Comp->SetCastShadow(bWantShadow); // marks the render state dirty when it changed
+	}
+	if (Comp->bCastDynamicShadow != bWantShadow)
+	{
+		Comp->bCastDynamicShadow = bWantShadow;
+		Comp->MarkRenderStateDirty();
+	}
+
+	// WPO velocity output: read once when the primitive scene proxy is built -> proxy rebuild on change.
+	const bool bWantWPOVelocity = AppliedWPOVelocity != 0;
+	if (Comp->bWorldPositionOffsetWritesVelocity != bWantWPOVelocity)
+	{
+		Comp->bWorldPositionOffsetWritesVelocity = bWantWPOVelocity;
+		Comp->MarkRenderStateDirty();
+	}
+
+	// Shadow page / Lumen / ray-tracing flags stay off for grass and shrubs regardless of ShrubShadows (kept as a
+	// defensive invariant in case a component was created with different flags).
+	if (Comp->bAffectDistanceFieldLighting || Comp->bVisibleInRayTracing || Comp->bAffectDynamicIndirectLighting)
+	{
+		Comp->bAffectDistanceFieldLighting = false;
+		Comp->bVisibleInRayTracing = false;
+		Comp->bAffectDynamicIndirectLighting = false;
+		Comp->MarkRenderStateDirty();
+	}
+
+	ApplyCullDistances(Record);
 }
 
 void AExoVegetationWorldActor::ApplyCullDistances(FVisualComponent& Record) const
@@ -841,21 +989,47 @@ void AExoVegetationWorldActor::ApplyCullDistances(FVisualComponent& Record) cons
 		break;
 	}
 
+	// Stage 5.7 OPT-VEG: Exo.Veg.CullScale multiplies all grass/shrub cull distances (1.0 = legacy distances).
+	const float CullScale = FMath::Clamp(AppliedCullScale, 0.02f, 4.0f);
+	int32 EndCull = 1;
 	if (Record.bLow != 0)
 	{
 		// Low LOD (cheap static far-ring MI) takes over before the detailed LOD hard-culls: it starts
 		// fading in at 88% of the detailed end distance and lives up to the category far distance.
-		const int32 EndCull = FMath::Max(1, FMath::RoundToInt32(FarEnd));
-		int32 StartCull = FMath::RoundToInt32(DetailedEnd * 0.88f);
+		EndCull = FMath::Max(1, FMath::RoundToInt32(FarEnd * CullScale));
+		int32 StartCull = FMath::RoundToInt32(DetailedEnd * 0.88f * CullScale);
 		StartCull = FMath::Clamp(StartCull, 0, EndCull - 1);
 		Comp->SetCullDistances(StartCull, EndCull);
 	}
 	else
 	{
 		// Detailed LOD is visible from the camera and disappears at the detailed end distance.
-		const int32 EndCull = FMath::Max(1, FMath::RoundToInt32(DetailedEnd));
+		EndCull = FMath::Max(1, FMath::RoundToInt32(DetailedEnd * CullScale));
 		Comp->SetCullDistances(0, EndCull);
 	}
+
+	// Stage 5.7 OPT-VEG: disable wind WPO beyond AppliedWPOCullCm so distant instances skip the WPO material graph
+	// in the base pass and VSM shadow pages can be cached for them (VirtualShadowMapIsWPOAllowed).
+	const int32 WPODisableCm = ResolveWPODisableDistanceCm(EndCull);
+	if (Comp->GetWorldPositionOffsetDisableDistance() != WPODisableCm)
+	{
+		Comp->SetWorldPositionOffsetDisableDistance(WPODisableCm);
+		// Non-Nanite / ISM scene proxies only read WorldPositionOffsetDisableDistance at construction (their runtime
+		// setter is the empty base implementation), so rebuild the proxy once to bake the new value.
+		Comp->MarkRenderStateDirty();
+	}
+}
+
+int32 AExoVegetationWorldActor::ResolveWPODisableDistanceCm(int32 ComponentEndCull) const
+{
+	if (AppliedWPOCullCm <= 0)
+	{
+		return 0; // WPO never disabled (legacy)
+	}
+	// Clamped to 92% of the component's own end cull distance so the disable point always lies inside the visible
+	// ring (WPO at 0..92% of the ring, static geometry for the last 8%: subtle, the ring edge is already tiny).
+	const int32 MaxDisableCm = FMath::Max(50, FMath::RoundToInt32(static_cast<float>(FMath::Max(1, ComponentEndCull)) * 0.92f));
+	return FMath::Clamp(AppliedWPOCullCm, 50, MaxDisableCm);
 }
 
 FExoVegetationVisualStats AExoVegetationWorldActor::GetVisualStats() const
@@ -919,7 +1093,9 @@ float AExoVegetationWorldActor::ComputeSpawnStartScale(EVegetationKind Kind, flo
 	// HISM instance cull distances are scaled by r.ViewDistanceScale on the render thread (1.0 in this project, 0.6
 	// for some presets): assume at least 1.0 so the start-scale band covers the widest possible visible range.
 	const float ViewScale = FMath::Clamp(FMath::Max(1.0f, GetCachedScalabilityCVars().ViewDistanceScale), 1.0f, 4.0f);
-	const float Far = (Kind == EVegetationKind::Shrub ? Lods.ShrubFarCm : Lods.GrassFarCm) * ViewScale;
+	// Stage 5.7 OPT-VEG: the visible range also includes Exo.Veg.CullScale (clamped like ApplyCullDistances).
+	const float CullScale = FMath::Clamp(AppliedCullScale, 0.25f, 2.0f);
+	const float Far = (Kind == EVegetationKind::Shrub ? Lods.ShrubFarCm : Lods.GrassFarCm) * ViewScale * CullScale;
 	if (DistanceCm > Far + GrowthLeadCm)
 	{
 		// Far beyond the cull distance: invisible now and for the next several seconds at any walk speed.
@@ -941,6 +1117,9 @@ float AExoVegetationWorldActor::ComputeSpawnStartScale(EVegetationKind Kind, flo
 void AExoVegetationWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
 {
 	const double StartSeconds = FPlatformTime::Seconds();
+	// Stage 5.7 OPT-VEG: live cvar poll (four cvar reads + compare; no-op unless Exo.Veg.ShrubShadows /
+	// Exo.Veg.WPO.CullCm / Exo.Veg.WPO.Velocity / Exo.Veg.CullScale or the quality preset changed).
+	ApplyPerfSettings(false);
 	GrowthClock += FMath::Max(0.0f, DeltaSeconds);
 
 	// Budget: growth updates are scale-only in-place HISM updates; keep the per-frame cost bounded even when a

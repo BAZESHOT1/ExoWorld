@@ -1,0 +1,88 @@
+{
+  "textures": [
+    {
+      "path": "/Game/Exo/Cine/T_ExoHDRDay",
+      "reused": true,
+      "class": "TextureCube"
+    },
+    {
+      "path": "/Game/Exo/Cine/T_ExoHDRSunset",
+      "reused": true,
+      "class": "TextureCube"
+    }
+  ],
+  "materials": {
+    "M_ExoCineSky": {
+      "path": "/Game/Exo/Cine/M_ExoCineSky",
+      "domain": "<MaterialDomain.MD_SURFACE: 0>",
+      "blend_mode": "<BlendMode.BLEND_OPAQUE: 0>",
+      "shading_model": "<MaterialShadingModel.MSM_UNLIT: 0>",
+      "two_sided": true,
+      "blendable_location": "<BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING: 0>",
+      "textures": [
+        "/Game/Exo/Cine/T_ExoHDRDay",
+        "/Game/Exo/Cine/T_ExoHDRSunset"
+      ],
+      "parameters": [
+        "YawDeg",
+        "PitchDeg",
+        "SunsetBlend",
+        "Brightness",
+        "Saturation",
+        "Tint"
+      ],
+      "compile_errors": [],
+      "stats": {
+        "vertex_instructions": 147,
+        "pixel_instructions": 133,
+        "samplers": 2,
+        "pixel_texture_samples": 5
+      }
+    },
+    "PP_ExoCineLens": {
+      "path": "/Game/Exo/Cine/PP_ExoCineLens",
+      "domain": "<MaterialDomain.MD_POST_PROCESS: 4>",
+      "blend_mode": "<BlendMode.BLEND_OPAQUE: 0>",
+      "shading_model": "<MaterialShadingModel.MSM_UNLIT: 0>",
+      "two_sided": false,
+      "blendable_location": "<BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING: 0>",
+      "parameters": [
+        "Aspect",
+        "FisheyeK",
+        "ChromaK"
+      ],
+      "compile_errors": [],
+      "stats": {
+        "vertex_instructions": 147,
+        "pixel_instructions": 91,
+        "samplers": 1,
+        "pixel_texture_samples": 6
+      }
+    }
+  },
+  "warnings": [],
+  "verify": {
+    "/Game/Exo/Cine/T_ExoHDRDay": {
+      "loaded": true,
+      "class": "TextureCube",
+      "ok": true
+    },
+    "/Game/Exo/Cine/T_ExoHDRSunset": {
+      "loaded": true,
+      "class": "TextureCube",
+      "ok": true
+    },
+    "/Game/Exo/Cine/M_ExoCineSky": {
+      "loaded": true,
+      "class": "Material",
+      "ok": true
+    },
+    "/Game/Exo/Cine/PP_ExoCineLens": {
+      "loaded": true,
+      "class": "Material",
+      "ok": true
+    }
+  },
+  "seconds": 2.12,
+  "errors": []
+}

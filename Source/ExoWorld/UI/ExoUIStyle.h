@@ -103,6 +103,7 @@ namespace ExoUI
 	 *         "frame_iron", "pipe_corner", "pipe_t", "pipe_x", "pipe_corner_t", "block_turbine",
 	 *         "block_advanced_assembler", "block_base_panel".
 	 *  Stage 5.4 block icon: "block_pilot_seat" (pilot chair with backrest, headrest, armrest, pedestal and joystick).
+	 *  Stage 5.8: "block_hydro" (hydro generator: housing arch + generator house + runner + water waves), "block_lamp", "block_spotlight".
 	 *  Stage 5.6 vehicle part icons: "block_wheel_1x1", "block_wheel_3x3", "block_wheel_5x5" (tire + rim + spokes, growing
 	 *         size/tread detail), "block_track_1x5", "block_track_2x9", "block_track_3x16" (caterpillar belt loop with
 	 *         road wheels, growing roller count/height) and the UI tab glyph "vehicle" (wheel + motion lines).

@@ -393,6 +393,15 @@ public:
 	void SetSeatedState(bool bInSeated);
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	bool IsSeatedState() const { return bSeatedState; }
+	/**
+	 * Stage 5.8 (Agent SEAT-CTRL): while seated the body capsule must keep facing the seat forward even though the head
+	 * (control rotation) can look around freely. Enabling saves and disables bUseControllerRotationYaw so the controller's
+	 * FaceRotation(control yaw) no longer spins the actor; disabling restores the saved value (normally true) so the
+	 * walking body follows the look yaw again. Called by AExoPlayerController::BeginSeatedView / EndSeatedView.
+	 */
+	void SetSeatedViewFacing(bool bEnableSeatedFacing);
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
+	bool IsSeatedViewFacing() const { return bSeatedFacingActive; }
 	/** Camera local Z offset while crouched (cm); the pilot seat parks the pawn so the camera sits at the seat eye point. */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Camera")
 	float GetCrouchedCameraZ() const { return CrouchedCameraZ; }
@@ -516,6 +525,8 @@ protected:
 	void UpdateWaterLeap(float DeltaSeconds, const FVector& WishDir);
 
 	bool CanProcessInput() const;
+	/** Stage 5.8: seated free look is allowed while the pilot panel is closed and no modal / chat / menu captures input. */
+	bool CanLookAroundSeated() const;
 	void PerformRespawn();
 	bool ComputeMiningTarget(FHitResult& OutHit, EExoMaterial& OutMaterial) const;
 	UExoChunkSubsystem* GetChunkSubsystem() const;
@@ -663,6 +674,9 @@ protected:
 	bool bDeadState = false;
 	/** Stage 5.4: true while seated in a pilot seat (input gated, movement disabled, Tick gameplay skipped). */
 	bool bSeatedState = false;
+	/** Stage 5.8: true while the seated body-facing override is active (bUseControllerRotationYaw saved in bSeatedSavedUseControllerYaw). */
+	bool bSeatedFacingActive = false;
+	bool bSeatedSavedUseControllerYaw = true;
 
 	/** How far into the surface the material probe reaches when the hit point itself reports Air. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Mining")

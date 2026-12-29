@@ -1,0 +1,118 @@
+{
+ "meshes": {
+  "SM_Con_hydro_generator": {
+   "asset": "SM_Con_hydro_generator",
+   "path": "/Game/Construction/Meshes/SM_Con_hydro_generator.SM_Con_hydro_generator",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     500.0,
+     300.0,
+     300.0
+    ],
+    "size": [
+     500.0,
+     300.0,
+     300.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "DeviceMetal",
+     "material": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Rubber",
+     "material": "/Game/Construction/Materials/MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     500.0,
+     300.0,
+     300.0
+    ],
+    "box_center_cm": [
+     250.0,
+     150.0,
+     150.0
+    ],
+    "complexity": "CTF_UseDefault"
+   },
+   "source_tris": 5556
+  },
+  "SM_Con_hydro_generator_rotor": {
+   "asset": "SM_Con_hydro_generator_rotor",
+   "path": "/Game/Construction/Meshes/SM_Con_hydro_generator_rotor.SM_Con_hydro_generator_rotor",
+   "bounds_cm": {
+    "min": [
+     -30.0,
+     -76.0,
+     -76.0
+    ],
+    "max": [
+     30.0,
+     76.0,
+     76.0
+    ],
+    "size": [
+     60.0,
+     152.0,
+     152.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault"
+   },
+   "source_tris": 1272
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 7.8
+}

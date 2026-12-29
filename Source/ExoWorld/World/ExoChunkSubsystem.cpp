@@ -379,6 +379,9 @@ void UExoChunkSubsystem::InitializeWorld(uint32 InSeed, const FString& InSaveSlo
 
 	bCollisionSceneReady = false;
 	bWorldInitialized = true;
+	bScheduleDirty = true;
+	LastScheduleLeadChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	LastScheduleFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
 	UE_LOG(LogExoWorld, Log, TEXT("World initialized: seed=%u auth=%d slot=%s spawn=(%.0f, %.0f, %.0f)"),
 		WorldSeed, bAuthoritative ? 1 : 0, *EffectiveSaveSlot, StreamFocusCm.X, StreamFocusCm.Y, StreamFocusCm.Z);
 }
@@ -420,6 +423,8 @@ void UExoChunkSubsystem::ShutdownWorld()
 	}
 	ChunkActors.Reset();
 	Records.Reset();
+	++RecordsRevision;
+	bScheduleDirty = true;
 	DesiredChunks.Reset();
 	PendingApplies.Reset();
 	PendingRemoveKeys.Reset();
@@ -542,6 +547,15 @@ void UExoChunkSubsystem::SetStreamFocus(const FVector& FocusCm)
 		StreamFocusChunk = NewChunk;
 		bDesiredDirty = true;
 		StreamRefreshTimer = 0.0f;
+	}
+	// Stage 5.7 OPT-WORLD: collision-wanted depends on the focus chunk and the predictive lead chunk
+	// (IsCollisionWantedForCoord); re-arm ScheduleJobs() only when either actually changed.
+	const FIntVector LeadChunkNow = FloorDivChunk(StreamFocusCm + LeadOffsetCm, ChunkExtentCm);
+	if (LeadChunkNow != LastScheduleLeadChunk || StreamFocusChunk != LastScheduleFocusChunk)
+	{
+		LastScheduleLeadChunk = LeadChunkNow;
+		LastScheduleFocusChunk = StreamFocusChunk;
+		bScheduleDirty = true;
 	}
 }
 
@@ -702,6 +716,8 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 	}
 
 	bDesiredDirty = false;
+	// Stage 5.7 OPT-WORLD: the desired set was rebuilt -> let ScheduleJobs() run once more.
+	bScheduleDirty = true;
 	DesiredFocusChunk = Focus;
 	DesiredViewCenterChunk = ViewCenter;
 	RemoveUndesiredChunks();
@@ -778,6 +794,8 @@ int32 UExoChunkSubsystem::PumpPendingRemovals(int32 Budget)
 				ChunkActors.Remove(Key);
 			}
 			Records.Remove(Key);
+			++RecordsRevision;
+			bScheduleDirty = true;
 			if (ExoStreamLogEnabled())
 			{
 				const double RemoveMs = (FPlatformTime::Seconds() - RemoveStart) * 1000.0;
@@ -843,12 +861,19 @@ void UExoChunkSubsystem::ScheduleJobs()
 		return;
 	}
 
+	// Stage 5.7 OPT-WORLD: O(records + desired) scan; only run when the streaming state actually changed
+	// (job slot freed, record applied/removed, desired set rebuilt, focus/lead chunk changed).
+	if (!bScheduleDirty)
+	{
+		return;
+	}
 	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
 	const int32 MaxJobs = FMath::Clamp(Settings ? Settings->MaxChunkBuildJobs : 3, 1, 8);
 	if (Jobs.Num() >= MaxJobs)
 	{
 		return;
 	}
+	bScheduleDirty = false;
 
 	// 1) LOD remesh / collision-enable jobs for already loaded chunks, NEAREST FIRST. Stage 5.5: sorting by
 	// priority matters because a chunk at the edge of the collision radius (the column about to enter the pawn
@@ -986,6 +1011,7 @@ void UExoChunkSubsystem::PollJobs()
 		const int64 Key = FExoChunkKey::Pack(Result.Coord);
 		const int32 ExpectedOps = ActiveJobOpCount.Contains(Key) ? ActiveJobOpCount[Key] : -1;
 		Jobs.RemoveAtSwap(i);
+		bScheduleDirty = true; // Stage 5.7 OPT-WORLD: a job slot just freed up.
 
 		if (!Result.bSuccess || !bWorldInitialized)
 		{
@@ -1043,6 +1069,7 @@ void UExoChunkSubsystem::ReleasePendingJobKey(int64 Key)
 {
 	ActiveJobKeys.Remove(Key);
 	ActiveJobOpCount.Remove(Key);
+	bScheduleDirty = true; // Stage 5.7 OPT-WORLD: the chunk can be scheduled again.
 }
 
 int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget, double MaxSeconds)
@@ -1113,6 +1140,7 @@ int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget, double MaxSeconds)
 			Record->bVegLoaded = false;
 			Record->bReady = false;
 			Records.Add(Key, Record);
+			++RecordsRevision;
 		}
 		ApplyJobResult(Pending.Result);
 		ReleasePendingJobKey(Key);
@@ -1242,6 +1270,7 @@ void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
 			Record.bCollisionCooking ? 1 : 0, PendingCollisionKeys.Num());
 	}
 
+	bScheduleDirty = true; // Stage 5.7 OPT-WORLD: record LOD / collision flags changed -> re-evaluate remesh + generation work.
 	LastMeshMs = Result.MeshMs;
 	LastWetnessMs = Result.WetnessMs;
 	LastWetnessVertices = Result.WetnessVertices;
@@ -1413,6 +1442,7 @@ void UExoChunkSubsystem::PrimeArea(const FVector& FocusCm, int32 RadiusChunks)
 				Record->VegData = Result.VegData;
 				Record->bVegLoaded = false;
 				Records.Add(Key, Record);
+				++RecordsRevision;
 				ApplyJobResult(Result);
 			}
 		}

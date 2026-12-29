@@ -114,6 +114,9 @@ namespace ExoVeh
 		Out.DriveMode = 0;
 		Out.SteerMode = 0;
 		Out.MaxSteerDeg = 30.0f;
+		Out.TrackSteerStrength = 1.0f;
+		Out.TrackPivotSteer = 1;
+		Out.TrackSteerMode = 0;
 		Out.bInit = true;
 		if (Def.VehiclePart == EExoVehiclePart::Wheel)
 		{
@@ -239,6 +242,9 @@ namespace ExoVeh
 		case EExoVehicleField::DriveMode: return bRu ? TEXT("Направление") : TEXT("Drive mode");
 		case EExoVehicleField::SteerMode: return bRu ? TEXT("Рулевое управление") : TEXT("Steering");
 		case EExoVehicleField::MaxSteerDeg: return bRu ? TEXT("Макс. угол поворота") : TEXT("Max steer angle");
+		case EExoVehicleField::TrackSteerStrength: return bRu ? TEXT("Сила поворота гусениц") : TEXT("Track steering strength");
+		case EExoVehicleField::TrackPivotSteer: return bRu ? TEXT("Разворот на месте") : TEXT("Pivot turn in place");
+		case EExoVehicleField::TrackSteerMode: return bRu ? TEXT("Режим поворота гусениц") : TEXT("Track steering mode");
 		default: return FString();
 		}
 	}
@@ -277,6 +283,17 @@ namespace ExoVeh
 		}
 		case EExoVehicleField::MaxSteerDeg:
 			return FString::Printf(TEXT("%.0f°"), Settings.MaxSteerDeg);
+		case EExoVehicleField::TrackSteerStrength:
+			return FString::Printf(TEXT("%.2f"), Settings.TrackSteerStrength);
+		case EExoVehicleField::TrackPivotSteer:
+			return Settings.TrackPivotSteer ? (bRu ? TEXT("Вкл") : TEXT("On")) : (bRu ? TEXT("Выкл") : TEXT("Off"));
+		case EExoVehicleField::TrackSteerMode:
+		{
+			static const TCHAR* const Ru[4] = { TEXT("Дифференциал"), TEXT("Разворот"), TEXT("Инверсный"), TEXT("Фиксир.") };
+			static const TCHAR* const En[4] = { TEXT("Differential"), TEXT("Pivot"), TEXT("Inverted"), TEXT("Fixed") };
+			const int32 M = FMath::Clamp<int32>(Settings.TrackSteerMode, 0, 3);
+			return bRu ? FString(Ru[M]) : FString(En[M]);
+		}
 		default:
 			return FString();
 		}
@@ -296,6 +313,9 @@ namespace ExoVeh
 		case EExoVehicleField::DriveMode: OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
 		case EExoVehicleField::SteerMode: OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
 		case EExoVehicleField::MaxSteerDeg: OutMin = MinSteerDeg; OutMax = MaxSteerDeg; OutStep = 1.0f; break;
+		case EExoVehicleField::TrackSteerStrength: OutMin = MinTrackSteerStrength; OutMax = MaxTrackSteerStrength; OutStep = 0.05f; break;
+		case EExoVehicleField::TrackPivotSteer: OutMin = 0.0f; OutMax = 1.0f; OutStep = 1.0f; break;
+		case EExoVehicleField::TrackSteerMode: OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
 		default: OutMin = 0.0f; OutMax = 0.0f; OutStep = 1.0f; break;
 		}
 	}
@@ -508,6 +528,10 @@ namespace
 		float SpringRateNPerCm = 1.0f;
 		float DamperNsPerM = 1.0f;
 		bool bSteerable = false;
+		/** Stage 5.8: unit centre offsets from the CoM along seat forward / seat left (cm) and track side (+1 left, -1 right). */
+		float LongOffsetCm = 0.0f;
+		float LatOffsetCm = 0.0f;
+		float TrackSideSign = 0.0f;
 	};
 
 	struct FUnitStepOut
@@ -521,6 +545,15 @@ namespace
 		float VLong = 0.0f;
 		bool bContact = false;
 		float RollerTravel[ExoVeh::MaxTrackRollers] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	};
+
+	/** Stage 5.8 two-pass contact: normal-force results of pass 1, consumed by the tire-force pass 2 (complete FExt). */
+	struct FSubContact
+	{
+		float Nrm = 0.0f;
+		FVector P = FVector::ZeroVector;
+		FVector d = FVector(1.0, 0.0, 0.0);
+		FVector s = FVector(0.0, 1.0, 0.0);
 	};
 
 	void ClampTiltAboutCoM(FExoStructure& S, const FVector& CoMLocal)
@@ -594,15 +627,22 @@ namespace
 		{
 			return false;
 		}
-		const double Pen = static_cast<double>(MaxTerrainZ) - LowestZ;
+		// Stage 5.8: vehicle structures may sink up to VehicleHullSinkAllowanceCm below their lowest non-vehicle face before the
+		// chassis scrapes: side-mounted tracks / 1x1 wheels sit at the hull bottom level and their suspension compresses by the
+		// static travel (~10-15 cm) — without this allowance the hull scrape would hold the hull up and unload the suspension.
+		const double Pen = static_cast<double>(MaxTerrainZ) - LowestZ - 30.0;
 		if (Pen > 0.0)
 		{
+			// Stage 5.8: gentler contact response (no hard angular snap): lift the hull out, cancel downward speed,
+			// damp roll/pitch about the scrape point smoothly so bottoming out does not pop the visual.
 			S.OriginCm.Z += Pen;
 			if (V.Z < 0.0)
 			{
 				V.Z = 0.0;
 			}
-			OmegaRad *= 0.5;
+			OmegaRad.X *= 0.85;
+			OmegaRad.Y *= 0.85;
+			OmegaRad.Z *= 0.95;
 			return true;
 		}
 		return false;
@@ -672,12 +712,15 @@ namespace ExoVeh
 				const int32 LenBlocks = FMath::Max(1, G.Def->VehicleSizeBlocks);
 				G.RollerCount = (LenBlocks <= 5) ? 4 : ((LenBlocks <= 9) ? 6 : 8);
 				// Rollers spread evenly over 75% of the belt length (4 rollers -> -0.375..+0.375 of L around the cell centre).
+				// Stage 5.6 hotfix #2: the along-length axis follows the block yaw (Block.LocalRot; default = pilot seat
+				// facing), so a yawed track's roller contact points lie along its driving direction, still centred on the cell.
+				const FQuat BlockYaw = ExoGrid::VehicleYawQuat(ExoGrid::YawStepsFromQuat(B.LocalRot));
 				const float Span = L * 0.375f;
 				for (int32 k = 0; k < G.RollerCount; ++k)
 				{
 					const float T = (G.RollerCount > 1) ? (static_cast<float>(k) / static_cast<float>(G.RollerCount - 1) * 2.0f - 1.0f) : 0.0f;
 					const float X = G.CellCenterLocal.X + T * Span;
-					G.RollerLocal[k] = FVector(X, G.CellCenterLocal.Y, G.CellMinLocal.Z - RH);
+					G.RollerLocal[k] = ExoGrid::TrackRollerLocal(X, G.CellCenterLocal, G.CellMinLocal.Z, RH, BlockYaw);
 				}
 				G.MaxComp = TrackMaxRollerTravelCm;
 				G.MaxDroop = TrackMaxRollerTravelCm;
@@ -698,9 +741,13 @@ namespace ExoVeh
 				G.SpringRateNPerCm = ComputeSpringRateNPerCm(G.StaticLoadN, G.MaxComp, Set.Stiffness);
 				G.DamperNsPerM = 2.0f * DamperZeta * FMath::Sqrt(FMath::Max(1.0f, G.SpringRateNPerCm * 100.0f) * G.MassShareKg);
 			}
-			const double Proj = FVector::DotProduct(G.CellCenterLocal - CoM, FwdLocal);
+			const FVector RelCentre = G.CellCenterLocal - CoM;
+			const double Proj = FVector::DotProduct(RelCentre, FwdLocal);
 			MinProj = FMath::Min(MinProj, Proj);
 			MaxProj = FMath::Max(MaxProj, Proj);
+			G.LongOffsetCm = static_cast<float>(Proj);
+			G.LatOffsetCm = static_cast<float>(FVector::DotProduct(RelCentre, LeftLocal));
+			G.TrackSideSign = (G.LatOffsetCm >= 0.0f) ? 1.0f : -1.0f; // + = left track (driver faces +forward, left = -Y)
 		}
 		const double HalfLength = FMath::Max(1.0, (MaxProj - MinProj) * 0.5);
 
@@ -725,38 +772,94 @@ namespace ExoVeh
 		Iyy = FMath::Max(Iyy, 1.0);
 		Izz = FMath::Max(Izz, 1.0);
 
-		// ---- inputs
-		const float ThrottleIn = FMath::Clamp(S.Vehicle.Throttle, -1.0f, 1.0f);
-		const float SteerIn = FMath::Clamp(S.Vehicle.Steer, -1.0f, 1.0f);
-		const float BrakeIn = FMath::Clamp(S.Vehicle.Brake, 0.0f, 1.0f);
-
-		// ---- steering actuator (once per tick, slew limited)
-		for (int32 u = 0; u < N; ++u)
+		// ---- inputs: smooth the raw digital inputs toward the requested Throttle/Steer/Brake (Stage 5.8: no single-tick step)
+		auto SlewTo = [StepDt](float Cur, float Target, float RateUp, float RateDown) -> float
 		{
-			FUnitGeom& G = Units[u];
-			if (G.bTrack)
+			const float Rate = (Target > Cur) ? RateUp : RateDown;
+			const float MaxStep = Rate * StepDt;
+			return Cur + FMath::Clamp(Target - Cur, -MaxStep, MaxStep);
+		};
+		const float RawThrottle = FMath::Clamp(S.Vehicle.Throttle, -1.0f, 1.0f);
+		// reverse / forward crossing uses the larger down rate so the throttle always passes smoothly through zero
+		{
+			const float Cur = FMath::Clamp(S.Vehicle.AppliedThrottle, -1.0f, 1.0f);
+			const float Rate = (FMath::Abs(RawThrottle) > FMath::Abs(Cur) && RawThrottle * Cur >= 0.0f) ? ThrottleSlewUp : ThrottleSlewDown;
+			S.Vehicle.AppliedThrottle = FMath::Clamp(Cur + FMath::Clamp(RawThrottle - Cur, -Rate * StepDt, Rate * StepDt), -1.0f, 1.0f);
+		}
+		S.Vehicle.AppliedSteer = SlewTo(FMath::Clamp(S.Vehicle.AppliedSteer, -1.0f, 1.0f), FMath::Clamp(S.Vehicle.Steer, -1.0f, 1.0f), SteerSlewUp, SteerSlewDown);
+		S.Vehicle.AppliedBrake = FMath::Clamp(SlewTo(FMath::Clamp(S.Vehicle.AppliedBrake, 0.0f, 1.0f), FMath::Clamp(S.Vehicle.Brake, 0.0f, 1.0f), BrakeSlewUp, BrakeSlewDown), 0.0f, 1.0f);
+		const float ThrottleIn = S.Vehicle.AppliedThrottle;
+		const float SteerIn = S.Vehicle.AppliedSteer;
+		const float BrakeIn = S.Vehicle.AppliedBrake;
+
+		// ---- steering actuator (once per tick, slew limited; Stage 5.8: Ackermann geometry on the steered axle)
+		{
+			bool bAnySteerable = false;
+			float LatCentreSum = 0.0f;
+			int32 SteerCount = 0;
+			for (int32 u = 0; u < N; ++u)
 			{
-				continue;
+				FUnitGeom& G = Units[u];
+				if (G.bTrack)
+				{
+					G.bSteerable = false;
+					continue;
+				}
+				const FExoVehicleSettings& Set = S.Blocks[G.BlockIndex].Vehicle;
+				const float Rel = G.LongOffsetCm;
+				const int32 Mode = FMath::Clamp<int32>(Set.SteerMode, 0, 3);
+				bool bSteerable = false;
+				switch (Mode)
+				{
+				case 0: bSteerable = Rel > 0.1f * static_cast<float>(HalfLength); break; // auto: front axle by seat orientation
+				case 1: bSteerable = true; break;                                          // always steer
+				case 2: bSteerable = false; break;                                         // fixed
+				default: bSteerable = Rel > 0.1f * static_cast<float>(HalfLength); break;  // inverted (sign flips the target)
+				}
+				G.bSteerable = bSteerable;
+				if (bSteerable)
+				{
+					bAnySteerable = true;
+					LatCentreSum += G.LatOffsetCm;
+					++SteerCount;
+				}
 			}
-			FExoBlockInstance& B = S.Blocks[G.BlockIndex];
-			const FExoVehicleSettings& Set = B.Vehicle;
-			const float Rel = static_cast<float>(FVector::DotProduct(G.CellCenterLocal - CoM, FwdLocal));
-			const int32 Mode = FMath::Clamp<int32>(Set.SteerMode, 0, 3);
-			bool bSteerable = false;
-			float Sign = 0.0f;
-			switch (Mode)
+			const float AxleLatCentreCm = (SteerCount > 0) ? (LatCentreSum / static_cast<float>(SteerCount)) : 0.0f;
+			const float WheelbaseCm = FMath::Max(50.0f, static_cast<float>(HalfLength) * 2.0f);
+			for (int32 u = 0; u < N; ++u)
 			{
-			case 0: bSteerable = Rel > 0.1f * static_cast<float>(HalfLength); Sign = 1.0f; break; // auto: front axle
-			case 1: bSteerable = true; Sign = 1.0f; break;                                          // always steer
-			case 2: bSteerable = false; Sign = 0.0f; break;                                         // fixed
-			default: bSteerable = Rel > 0.1f * static_cast<float>(HalfLength); Sign = -1.0f; break; // inverted
+				FUnitGeom& G = Units[u];
+				if (G.bTrack)
+				{
+					// tracks never use a wheel steering angle: steering is differential (track speeds)
+					S.Blocks[G.BlockIndex].VehicleState.SteerDeg = 0.0f;
+					continue;
+				}
+				FExoBlockInstance& B = S.Blocks[G.BlockIndex];
+				const FExoVehicleSettings& Set = B.Vehicle;
+				const int32 Mode = FMath::Clamp<int32>(Set.SteerMode, 0, 3);
+				const float Sign = (Mode == 3) ? -1.0f : 1.0f;
+				float Target = 0.0f;
+				if (G.bSteerable)
+				{
+					const float DeltaRef = SteerIn * Set.MaxSteerDeg * Sign;
+					Target = DeltaRef;
+					// Ackermann: the inner wheel steers more than the outer one relative to the axle centre:
+					// tan(delta_i) = L * tan(delta) / (L - l_i * tan(delta)); clamped to MaxSteerDeg per wheel.
+					const float TanRef = FMath::Tan(FMath::DegreesToRadians(DeltaRef));
+					const float Denom = WheelbaseCm - (G.LatOffsetCm - AxleLatCentreCm) * TanRef;
+					if (FMath::Abs(DeltaRef) > 1.0e-3f && Denom > 0.3f * WheelbaseCm)
+					{
+						Target = FMath::RadiansToDegrees(FMath::Atan(WheelbaseCm * TanRef / Denom));
+					}
+					Target = FMath::Clamp(Target, -Set.MaxSteerDeg, Set.MaxSteerDeg);
+				}
+				float Cur = B.VehicleState.SteerDeg;
+				const float MaxDelta = SteerSlewDegPerSec * StepDt;
+				Cur += FMath::Clamp(Target - Cur, -MaxDelta, MaxDelta);
+				B.VehicleState.SteerDeg = Cur;
 			}
-			G.bSteerable = bSteerable;
-			const float Target = bSteerable ? SteerIn * Set.MaxSteerDeg * Sign : 0.0f;
-			float Cur = B.VehicleState.SteerDeg;
-			const float MaxDelta = SteerSlewDegPerSec * StepDt;
-			Cur += FMath::Clamp(Target - Cur, -MaxDelta, MaxDelta);
-			B.VehicleState.SteerDeg = Cur;
+			(void)bAnySteerable;
 		}
 
 		// ---- substep integration
@@ -768,9 +871,14 @@ namespace ExoVeh
 		const double MaxOmegaRad = FMath::DegreesToRadians(static_cast<double>(MaxAngularVelocityDegS));
 		bool bSkipIntegration = false;
 
-		for (int32 Sub = 0; Sub < SubstepsPerStep; ++Sub)
+		// Stage 5.8: fixed <= 1/120 s internal substeps (12 substeps for the 10 Hz game tick) for stable, non-jerky integration.
+		const int32 NumSubsteps = FMath::Clamp(FMath::CeilToInt(StepDt / MaxSubstepDt), 1, MaxSubsteps);
+		const float SubDt = StepDt / static_cast<float>(NumSubsteps);
+		TArray<FSubContact> Contacts;
+		Contacts.SetNum(N);
+		for (int32 Sub = 0; Sub < NumSubsteps; ++Sub)
 		{
-			const float h = StepDt / static_cast<float>(SubstepsPerStep);
+			const float h = SubDt;
 			const FQuat R = S.Rotation;
 			const FVector ComW = S.OriginCm + R.RotateVector(CoM);
 			const FVector UpV = R.RotateVector(FVector::UpVector);
@@ -784,6 +892,10 @@ namespace ExoVeh
 			const FVector RightW = -LeftW;
 
 			FVector FTotal(0.0, 0.0, -M * GravityMS2);
+			// Stage 5.8: gravity + normal (suspension) forces only. Tire / track friction forces of every contact are computed
+			// against this common external load state (Jacobi style) with the contact's static-load mass share, so static friction
+			// cancels the predicted contact velocity without order-dependent asymmetry (no roll rocking / creep on slopes).
+			FVector FExt(0.0, 0.0, -M * GravityMS2);
 			FVector Tau(0.0, 0.0, 0.0);
 			double FSupport = 0.0;
 
@@ -828,6 +940,7 @@ namespace ExoVeh
 					{
 						const FVector Fn = UpV * Nrm;
 						FTotal += Fn;
+						FExt += Fn;
 						Tau += FVector::CrossProduct(P - ComW, Fn);
 						FSupport += Nrm;
 					}
@@ -867,6 +980,7 @@ namespace ExoVeh
 						{
 							const FVector Fn = UpV * Nk;
 							FTotal += Fn;
+							FExt += Fn;
 							Tau += FVector::CrossProduct(rk, Fn);
 							Nsum += Nk;
 							Pw += Pr * Nk;
@@ -881,35 +995,79 @@ namespace ExoVeh
 					P = (Nsum > 1.0e-3f) ? (Pw / Nsum) : (S.OriginCm + R.RotateVector(G.CellCenterLocal));
 					FSupport += Nsum;
 				}
+				FSubContact& Cont = Contacts[u];
+				Cont.Nrm = Nrm;
+				Cont.P = P;
+				Cont.d = d;
+				Cont.s = s;
+				O.Travel = Travel;
+				O.Load = Nrm;
+				O.bContact = Nrm > 1.0f;
+			}
 
-				// ---- tire / track forces
+			// ---- pass 2: tire / track forces (Stage 5.8 realistic car / tank model). FExt now holds gravity + ALL normal
+			//      forces of this substep, so every contact predicts its velocity against the same external load state.
+			for (int32 u = 0; u < N; ++u)
+			{
+				FUnitGeom& G = Units[u];
+				FExoBlockInstance& Blk = S.Blocks[G.BlockIndex];
+				const FExoVehicleSettings& Set = Blk.Vehicle;
+				FUnitStepOut& O = Out[u];
+				const FSubContact& Cont = Contacts[u];
+				const float Nrm = Cont.Nrm;
+				const FVector& P = Cont.P;
+				const FVector& d = Cont.d;
+				const FVector& s = Cont.s;
 				const float MuBase = G.bTrack ? FMath::Clamp(0.9f * Set.Grip, 0.3f, 1.9f) : FMath::Clamp(0.85f * Set.TirePressure, 0.35f, 1.5f);
-				const float MuLim = MuBase * Nrm;
+				const float MuLong = MuBase;                                       // pure longitudinal grip coefficient
+				const float MuLat = (G.bTrack ? 1.6f : 1.0f) * MuBase;             // tracks: very high lateral grip (skid-steer)
+				const float MuLim = MuLong * Nrm;                                   // longitudinal friction limit (N)
+				const float MuLatLim = MuLat * Nrm;                                 // lateral friction limit (N)
 				const int32 DM = FMath::Clamp<int32>(Set.DriveMode, 0, 3);
 				const float DriveSign = (DM == 3) ? 0.0f : ((DM == 2) ? -1.0f : 1.0f);
 				float Cmd = 0.0f;
 				if (!G.bTrack)
 				{
+					// Wheels: car drive, steering only via the steering angle (never a pivot turn).
 					Cmd = ThrottleIn * DriveSign;
 				}
 				else
 				{
-					const float Side = static_cast<float>(FVector::DotProduct(G.CellCenterLocal - CoM, LeftLocal));
-					const float Factor = (Side >= 0.0f)
-						? FMath::Clamp(ThrottleIn + SteerIn * TrackDiffSteer, -1.0f, 1.0f)
-						: FMath::Clamp(ThrottleIn - SteerIn * TrackDiffSteer, -1.0f, 1.0f);
-					Cmd = Factor * DriveSign;
+					// Tracks: tank differential drive. A/D mix the left (+1) and right (-1) track commands.
+					// TrackSteerMode: 0 auto (differential + neutral pivot), 1 pivot only (counter-rotation), 2 inverted, 3 fixed.
+					const int32 TMode = FMath::Clamp<int32>(Set.TrackSteerMode, 0, 3);
+					const float K = TrackDiffSteer * FMath::Clamp(Set.TrackSteerStrength, MinTrackSteerStrength, MaxTrackSteerStrength);
+					const float Sgn = (TMode == 2) ? -1.0f : 1.0f;
+					// steer +1 = LEFT turn: the LEFT track (TrackSideSign = +1) slows down / reverses, the RIGHT track speeds up
+					// (Stage 5.8 sign fix: the pre-5.8 mapping sped the left track up, so A/D turned the tank the wrong way).
+					const float SteerSide = -SteerIn * Sgn * G.TrackSideSign;
+					if (TMode == 3)
+					{
+						Cmd = ThrottleIn * DriveSign; // fixed: tracks never steer
+					}
+					else if (TMode == 1)
+					{
+						Cmd = FMath::Clamp(SteerSide * K, -1.0f, 1.0f) * DriveSign; // pivot only: counter-rotation regardless of throttle
+					}
+					else
+					{
+						// auto / inverted: differential mix; at throttle = 0 it becomes a neutral pivot (switchable with TrackPivotSteer)
+						const bool bNeutral = FMath::Abs(ThrottleIn) < 0.02f;
+						const float Diff = (bNeutral && Set.TrackPivotSteer == 0) ? 0.0f : (SteerSide * K);
+						Cmd = FMath::Clamp(ThrottleIn + Diff, -1.0f, 1.0f) * DriveSign;
+					}
+					Cmd = FMath::Clamp(Cmd, -1.0f, 1.0f);
 				}
 
 				const FVector r = P - ComW;
 				const FVector vP = V + FVector::CrossProduct(Omega, r);
 				const float VLong = static_cast<float>(FVector::DotProduct(vP, d));
-				const float VLat = static_cast<float>(FVector::DotProduct(vP, s));
 				const float LimitCmS = Set.MaxSpeedKmh / 3.6f * 100.0f;
 				const float Pmax = FMath::Max(0.0f, Set.DrivePowerKW) * 1000.0f;
 				const float Pidle = PowerIdleBaseW + PowerIdlePerKW * Pmax;
 				const float PdriveAvail = FMath::Clamp(Blk.InPowerW - Pidle, 0.0f, Pmax);
-				const float VAbsM = FMath::Max(FMath::Abs(VLong) * 0.01f, MinMotorSpeedMS);
+				const float VFloor = G.bTrack ? TrackMotorSpeedFloorMS : MinMotorSpeedMS;
+				const float VAbsM = FMath::Max(FMath::Abs(VLong) * 0.01f, VFloor);
 				const bool bOverLimit = FMath::Abs(VLong) > LimitCmS;
 				const bool bHasGrip = Nrm > 0.5f;
 				const float AbsCmd = FMath::Abs(Cmd);
@@ -917,8 +1075,10 @@ namespace ExoVeh
 
 				// Desired force (motor capability, not limited by the power actually delivered last tick) for the power request.
 				const float FNeed = (bHasGrip && !bOverLimit) ? FMath::Min(Pmax * DriveEta / VAbsM, MuLim) * AbsCmd : 0.0f;
+				// Stage 5.8: drive force tapers smoothly over the last 15% of the speed limit (no hard cut-off jerk).
+				const float LimitTaper = bOverLimit ? 0.0f : FMath::Clamp((LimitCmS - VLong) / FMath::Max(50.0f, 0.15f * LimitCmS), 0.0f, 1.0f);
 				// Applied drive force (limited by the power delivered to this block last tick).
-				const float FWant = (bHasGrip && !bOverLimit) ? (PdriveAvail * DriveEta / VAbsM) * AbsCmd : 0.0f;
+				const float FWant = (bHasGrip && !bOverLimit) ? (PdriveAvail * DriveEta / VAbsM) * AbsCmd * LimitTaper : 0.0f;
 				const float FdriveMag = FMath::Min(FWant, MuLim);
 				const float Fdrive = (Cmd >= 0.0f) ? FdriveMag : -FdriveMag;
 				// Wheelspin: requested force above the grip limit -> surface speed exceeds ground speed.
@@ -932,47 +1092,67 @@ namespace ExoVeh
 				{
 					if (bCmd)
 					{
-						SurfaceV = VLong + FMath::Sign(Cmd) * SlipFrac * FMath::Max(FMath::Abs(VLong), 150.0f);
+						const float Vslip = FMath::Sign(Cmd) * SlipFrac * FMath::Max(FMath::Abs(VLong), 150.0f);
+						if (G.bTrack)
+						{
+							// Track belt speed (magnitude in the drive direction, symmetric for left/right): ground-contact speed plus
+							// wheelspin, with a minimum belt speed while the motor drives so sprockets visibly turn during a standstill pivot.
+							const float BeltMag = FMath::Max(FMath::Abs(VLong) + SlipFrac * FMath::Max(FMath::Abs(VLong), 150.0f), 120.0f * AbsCmd);
+							SurfaceV = FMath::Sign(Cmd) * BeltMag;
+						}
+						else
+						{
+							SurfaceV = VLong + Vslip;
+						}
 					}
 					if (BrakeIn > 0.6f && FMath::Abs(VLong) < 60.0f)
 					{
 						SurfaceV = 0.0f;
 					}
 				}
-				O.Travel = Travel;
-				O.Load = Nrm;
-				O.bContact = Nrm > 1.0f;
 				O.VLong = VLong;
 				O.FNeedMag = FNeed;
 				O.SurfaceV = SurfaceV;
-				O.Slip = bHasGrip ? FMath::Clamp((SurfaceV - VLong) / FMath::Max(100.0f, FMath::Abs(VLong)), -1.0f, 1.0f) : 0.0f;
+				O.Slip = bHasGrip ? (G.bTrack ? FMath::Clamp(FMath::Sign(Cmd) * SlipFrac, -1.0f, 1.0f)
+					: FMath::Clamp((SurfaceV - VLong) / FMath::Max(100.0f, FMath::Abs(VLong)), -1.0f, 1.0f)) : 0.0f;
 				O.WheelSpeedRadS = G.bTrack ? (SurfaceV * 0.01f / TrackSprocketRadiusM) : (SurfaceV / G.R);
 
 				if (bHasGrip)
 				{
-					const float Mi = G.MassShareKg;
-					// Body (CoM) velocity this contact would reach at the end of the substep from the forces accumulated so far
-					// (gravity + normal forces + earlier contacts): brake / rolling friction oppose THIS direction, so the friction
-					// never turns suspension pitch rocking into horizontal drift, and it holds the vehicle at rest on slopes.
-					const FVector VBody = V + FTotal * (100.0 * h / M);
-					const float VLongBody = static_cast<float>(FVector::DotProduct(VBody, d));
+					// Static friction share of this contact = its static-load mass share (sum over contacts = body mass).
+					// Stage 5.8: static holding forces are derived from the CoM-level predicted velocity (V + FExt*100h/M),
+					// NOT from the contact-point velocity including omega x r: including the rotational term makes the hold
+					// force an explicit stiff damper on the roll/pitch modes (k = sum m_i*(r x s)^2/I > 1 at h = 1/120 s) and
+					// drives a rolling/chatter limit cycle. The CoM-level hold cancels the predicted body velocity exactly
+					// (sum m_i = M), holds on slopes without creep and leaves roll/pitch to the suspension + angular damping.
+					const float HoldShareKg = FMath::Max(1.0f, G.MassShareKg);
+					const FVector VPredAll = FExt * (100.0f * h / static_cast<float>(M));
+					const FVector VCoMPred = V + VPredAll;
+					const float VLongHold = static_cast<float>(FVector::DotProduct(VCoMPred, d));
+					const float VLatHold = static_cast<float>(FVector::DotProduct(VCoMPred, s));
+					const float VLatContact = static_cast<float>(FVector::DotProduct(vP + VPredAll, s));
 					const bool bThrottleActive = AbsCmd >= 0.02f;
 					float Ffric = 0.0f;
 					if (BrakeIn > 0.02f)
 					{
-						Ffric = -FMath::Sign(VLongBody) * BrakeMuFactor * BrakeIn * MuLim;
+						Ffric = -FMath::Sign(VLongHold) * BrakeMuFactor * BrakeIn * MuLim;
 					}
 					else if (!bThrottleActive || bOverLimit)
 					{
-						Ffric = -FMath::Sign(VLongBody) * RollingResistance * Nrm;
+						Ffric = -FMath::Sign(VLongHold) * RollingResistance * Nrm;
 					}
-					// Static friction: friction alone never pushes the body past zero speed (clamped to the holding force).
-					const float HoldForce = FMath::Abs(VLongBody) * static_cast<float>(M) / (100.0f * h);
-					if (FMath::Abs(Ffric) > HoldForce)
+					// Static friction: friction alone never pushes the body past zero longitudinal speed (holding force).
+					const float HoldLong = FMath::Abs(VLongHold) * HoldShareKg / (100.0f * h);
+					if (FMath::Abs(Ffric) > HoldLong)
 					{
-						Ffric = FMath::Sign(Ffric) * HoldForce;
+						Ffric = FMath::Sign(Ffric) * HoldLong;
 					}
-					float FLong = FMath::Clamp(Fdrive + Ffric, -MuLim, MuLim);
+					if (bOverLimit && FMath::Abs(Fdrive) < 1.0f)
+					{
+						// Speed limiter: smooth holding deceleration instead of a hard force cut-off.
+						Ffric = -FMath::Sign(VLongHold) * FMath::Min(HoldLong, FMath::Max(FMath::Abs(Ffric), 0.25f * MuLim));
+					}
+					const float FLong = FMath::Clamp(Fdrive + Ffric, -MuLim, MuLim);
 					if (FLong != 0.0f)
 					{
 						const FVector Fl = d * FLong;
@@ -980,11 +1160,24 @@ namespace ExoVeh
 						Tau += FVector::CrossProduct(r, Fl);
 					}
 
-					// Lateral grip (traction circle: drive force eats into the lateral budget).
-					const float Mlat = G.bTrack ? (1.1f * MuBase) : (0.85f * MuBase);
-					const float KLat = 0.6f * Mi / FMath::Max(h, 1.0e-3f);
-					const float LatLim = FMath::Max(0.0f, Mlat * Nrm - FMath::Abs(Fdrive));
-					float Flat = FMath::Clamp(-KLat * (VLat * 0.01f), -LatLim, LatLim);
+					// Lateral tire model: slip-angle cornering force clamp(-C_alpha * alpha * N, +-muLat*N) inside a friction
+					// ellipse with the longitudinal force, blended with static lateral friction near zero lateral speed
+					// (kills lateral velocity without reversal -> no sideways creep / slide on slopes, no oscillation).
+					const float LongUse = (MuLim > 1.0e-3f) ? FMath::Clamp(FMath::Abs(FLong) / MuLim, 0.0f, 1.0f) : 0.0f;
+					const float FlatCap = MuLatLim * FMath::Sqrt(FMath::Max(0.0f, 1.0f - LongUse * LongUse));
+					const float CA = G.bTrack ? TrackCorneringStiffness : WheelCorneringStiffness;
+					const float SlipAngle = FMath::Atan2(VLatContact, FMath::Max(FMath::Abs(VLong), LateralSlipRefCmS));
+					const float FlatTire = FMath::Clamp(-CA * SlipAngle * Nrm, -FlatCap, FlatCap);
+					const float FlatStatic = FMath::Clamp(-VLatHold * HoldShareKg / (100.0f * h), -FlatCap, FlatCap);
+					const float VLatAbs = FMath::Abs(VLatHold);
+					// Static lateral hold acts at near-zero speed (parking, side slopes). At driving speed wheels rely on the slip-angle
+					// tire model so the static constraint never locks yaw / brakes cornering; tracks keep their high lateral grip always.
+					float StaticW = FMath::Clamp((VLatStaticFullCmS - VLatAbs) / (VLatStaticFullCmS - VLatStaticZeroCmS), 0.0f, 1.0f);
+					if (!G.bTrack)
+					{
+						StaticW *= FMath::Clamp((220.0f - FMath::Abs(VLong)) / 160.0f, 0.0f, 1.0f); // full below 60 cm/s, zero above 220 cm/s
+					}
+					const float Flat = StaticW * FlatStatic + (1.0f - StaticW) * FlatTire;
 					if (Flat != 0.0f)
 					{
 						const FVector Fl = s * Flat;
@@ -1018,11 +1211,13 @@ namespace ExoVeh
 			V.Y *= 1.0 / (1.0 + 0.02 * h);
 			const FVector TauLocal = R.UnrotateVector(Tau);
 			FVector OmegaLocal = R.UnrotateVector(Omega);
-			OmegaLocal += FVector(TauLocal.X / Ixx, TauLocal.Y / Iyy, TauLocal.Z / Izz) * h;
-			// stabilising angular damping: roll / pitch 3.0 /s (kills suspension rocking), yaw 1.2 /s
+			// Stage 5.8 unit fix: torque is in N*cm and inertia in kg*cm^2, so alpha = 100 * Tau / I (1 N = 100 kg*cm/s^2).
+			// The pre-5.8 code omitted the factor 100 -> angular accelerations were 100x too weak (tank pivot / car turn crawl).
+			OmegaLocal += FVector(TauLocal.X / Ixx, TauLocal.Y / Iyy, TauLocal.Z / Izz) * (100.0 * h);
+			// stabilising angular damping: roll / pitch 3.0 /s (kills suspension rocking), yaw 0.5 /s (tire / track lateral forces do the rest)
 			OmegaLocal.X *= 1.0 / (1.0 + 3.0 * h);
 			OmegaLocal.Y *= 1.0 / (1.0 + 3.0 * h);
-			OmegaLocal.Z *= 1.0 / (1.0 + 1.2 * h);
+			OmegaLocal.Z *= 1.0 / (1.0 + YawDampingPerSec * h);
 			Omega = R.RotateVector(OmegaLocal);
 			OmegaDeg = Omega * (180.0 / PI);
 
@@ -1686,18 +1881,24 @@ namespace ExoVeh
 			const float IdleReq = S.Blocks[Units[0]].RequestedPowerW;
 			const bool bIdleOk = Near(IdleReq, IdleExpected, 0.5f) && S.Vehicle.EstMaxPowerW > 0.0f;
 			S.Vehicle.Throttle = 1.0f;
-			StepVehiclePhysics(S, 0.1f, FlatTerrain); // InPowerW = 0 -> no drive force
+			StepVehiclePhysics(S, 0.1f, FlatTerrain); // Stage 5.8 input ramp tick 1: smoothed throttle 0.5, InPowerW = 0 -> no drive force
+			const float Applied0 = S.Vehicle.AppliedThrottle;
 			const float ThrottleReq0 = S.Blocks[Units[0]].RequestedPowerW;
+			StepVehiclePhysics(S, 0.1f, FlatTerrain); // ramp tick 2: smoothed throttle reaches 1.0
+			const float Applied1 = S.Vehicle.AppliedThrottle;
+			const float ThrottleReq1 = S.Blocks[Units[0]].RequestedPowerW;
 			const bool bNoDrive = FMath::Abs(S.Vehicle.SpeedKmh) < 0.05f && S.LinearVelocity.Size() < 1.0f;
-			// At rest the motor force uses the 1 m/s floor -> request = idle + (Pmax*eta/1 m/s)*max(v,0.5 m/s)/eta = idle + 0.5*Pmax.
-			const bool bReqUp = Near(ThrottleReq0, IdleExpected + 0.5f * PmaxW1, 2.0f);
+			// Input smoothing: 5/s ramp -> 0.5 after the first 0.1 s tick, 1.0 after the second.
+			const bool bSmooth = Near(Applied0, 0.5f, 1e-3f) && Near(Applied1, 1.0f, 1e-3f) && Near(ThrottleReq0, IdleExpected + 0.5f * 0.5f * PmaxW1, 2.0f);
+			// At rest the motor force uses the 1 m/s floor -> request = idle + (Pmax*eta/1 m/s)*0.5 m/s/eta = idle + 0.5*Pmax.
+			const bool bReqUp = Near(ThrottleReq1, IdleExpected + 0.5f * PmaxW1, 2.0f);
 			// At 3 m/s the request reaches idle + Pmax (clamped to the motor rating).
 			S.LinearVelocity = FVector(300.0, 0.0, 0.0);
 			StepVehiclePhysics(S, 0.1f, FlatTerrain);
 			const float ThrottleReqFast = S.Blocks[Units[0]].RequestedPowerW;
-			const bool bReqFast = Near(ThrottleReqFast, IdleExpected + PmaxW1, 2.0f) && ThrottleReqFast > ThrottleReq0 + 200.0f;
-			Check(bIdleOk && bNoDrive && bReqUp && bReqFast,
-				TEXT("Stage 5.6 vehicle: power draw - idle request 47.2 W (40 W + 0.012*0.6 kW), full throttle requests idle + 300 W at rest (0.5 m/s floor) and idle + 600 W at 3 m/s (clamped to Pmax); with 0 W supplied (InPowerW = 0) throttle produces no drive force"));
+			const bool bReqFast = Near(ThrottleReqFast, IdleExpected + PmaxW1, 2.0f) && ThrottleReqFast > ThrottleReq1 + 200.0f;
+			Check(bIdleOk && bNoDrive && bSmooth && bReqUp && bReqFast,
+				TEXT("Stage 5.6 vehicle: power draw - idle request 47.2 W (40 W + 0.012*0.6 kW), smoothed throttle ramps 0.5 -> 1.0 over two ticks, full throttle requests idle + 300 W at rest (0.5 m/s floor) and idle + 600 W at 3 m/s (clamped to Pmax); with 0 W supplied (InPowerW = 0) throttle produces no drive force"));
 		}
 		{
 			FExoStructure S;
@@ -1744,7 +1945,7 @@ namespace ExoVeh
 			}
 			const bool bOk = FMath::Abs(S.Vehicle.SpeedKmh) < 0.5f && MinSpeed > -0.5f && S.LinearVelocity.Size() < 1.0f
 				&& S.Rotation.RotateVector(FVector::UpVector).Z > 0.999;
-			Check(bOk, TEXT("Stage 5.6 vehicle: braking (Brake = 1, 0.9*mu*N) brings a 36 km/h rover to rest within 5 s, static friction holds it at 0 without reversing or jitter, stays upright"));
+			Check(bOk, TEXT("Stage 5.6/5.8 vehicle: braking (Brake = 1, 0.6*mu*N) brings a 36 km/h rover to rest within 5 s, static friction holds it at 0 without reversing or jitter, stays upright (pitch load transfer below the pitch-over limit)"));
 		}
 
 		// ============================================================ 6) steering
@@ -1759,21 +1960,27 @@ namespace ExoVeh
 			// Units order: (0,0) (0,2) rear, (2,0) (2,2) front.
 			const float Rear0 = S.Blocks[Units[0]].VehicleState.SteerDeg, Rear1 = S.Blocks[Units[1]].VehicleState.SteerDeg;
 			const float Front0 = S.Blocks[Units[2]].VehicleState.SteerDeg, Front1 = S.Blocks[Units[3]].VehicleState.SteerDeg;
-			const bool bFrontOnly = Near(Front0, 30.0f, 0.2f) && Near(Front1, 30.0f, 0.2f) && FMath::Abs(Rear0) < 0.01f && FMath::Abs(Rear1) < 0.01f;
-			// seat rotated 180 deg -> forward is -X -> the other axle steers
+			// Stage 5.8 Ackermann: for a left turn the inner (left) front wheel reaches the MaxSteerDeg clamp (30 deg), the outer
+			// (right) front wheel steers less: atan(L*tan(d) / (L + t/2*tan(d))) = 24.13 deg for wheelbase 200 cm, half track 100 cm.
+			const float Tan30 = FMath::Tan(FMath::DegreesToRadians(30.0f));
+			const float AckOuterDeg = FMath::RadiansToDegrees(FMath::Atan(200.0f * Tan30 / (200.0f + 100.0f * Tan30)));
+			const bool bFrontOnly = Near(Front0, 30.0f, 0.2f) && Near(Front1, AckOuterDeg, 0.2f) && Front1 < Front0 - 3.0f && FMath::Abs(Rear0) < 0.01f && FMath::Abs(Rear1) < 0.01f;
+			// seat rotated 180 deg -> forward is -X -> the other axle steers (inner wheel = Units[1], outer = Units[0])
 			for (FExoBlockInstance& B : S.Blocks)
 			{
 				if (B.DefId == SeatDef->Id) { B.LocalRot = FQuat(FVector::UpVector, PI); }
 			}
 			for (int32 i = 0; i < 12; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
-			const float Rear0b = S.Blocks[Units[0]].VehicleState.SteerDeg, Front0b = S.Blocks[Units[2]].VehicleState.SteerDeg;
-			const bool bFlipped = Near(Rear0b, 30.0f, 0.2f) && FMath::Abs(Front0b) < 0.01f;
+			const float Rear0b = S.Blocks[Units[0]].VehicleState.SteerDeg, Rear1b = S.Blocks[Units[1]].VehicleState.SteerDeg;
+			const float Front0b = S.Blocks[Units[2]].VehicleState.SteerDeg, Front1b = S.Blocks[Units[3]].VehicleState.SteerDeg;
+			const bool bFlipped = Near(Rear1b, 30.0f, 0.2f) && Near(Rear0b, AckOuterDeg, 0.2f) && FMath::Abs(Front0b) < 0.01f && FMath::Abs(Front1b) < 0.01f;
 			// inverted mode on the (now rear-facing) wheels: mode 3 -> negative steer on the front-by-seat axle
 			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.SteerMode = 3; }
 			for (int32 i = 0; i < 12; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
-			const float InvX0 = S.Blocks[Units[0]].VehicleState.SteerDeg, InvX2 = S.Blocks[Units[2]].VehicleState.SteerDeg;
-			const bool bInverted = Near(InvX0, -30.0f, 0.2f) && FMath::Abs(InvX2) < 0.01f;
-			Check(bFrontOnly && bFlipped && bInverted, TEXT("Stage 5.6 vehicle: steering auto steers only the front axle by seat orientation (+30 deg, 100 deg/s slew); rotating the seat 180 deg moves steering to the other axle; SteerMode inverted flips the sign (-30 deg)"));
+			const float InvX0 = S.Blocks[Units[0]].VehicleState.SteerDeg, InvX1 = S.Blocks[Units[1]].VehicleState.SteerDeg, InvX2 = S.Blocks[Units[2]].VehicleState.SteerDeg;
+			// inverted (right turn): the inner wheel is now Units[0] (clamped -30), the outer one Units[1] (-24.13)
+			const bool bInverted = Near(InvX0, -30.0f, 0.2f) && Near(InvX1, -AckOuterDeg, 0.2f) && FMath::Abs(InvX2) < 0.01f;
+			Check(bFrontOnly && bFlipped && bInverted, TEXT("Stage 5.6 vehicle: steering auto steers only the front axle by seat orientation with Ackermann geometry (inner wheel clamped at +30 deg, outer at ~24.13 deg, 100 deg/s slew); rotating the seat 180 deg moves steering to the other axle; SteerMode inverted flips the sign (-30 / -24.13 deg)"));
 		}
 
 		// ============================================================ 7) tracks
@@ -1789,6 +1996,8 @@ namespace ExoVeh
 				for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 35.0f; }
 				S.Vehicle.Throttle = Throttle;
 				S.Vehicle.Steer = Steer;
+				// Stage 5.8 input smoothing: two 0.1 s ticks ramp throttle/steer to the requested value (5 / 6 per second).
+				StepVehiclePhysics(S, 0.1f, FlatTerrain);
 				StepVehiclePhysics(S, 0.1f, FlatTerrain);
 				// Units: (0,0) at y=0 is the LEFT track (driver faces +X, left = -Y), (0,2) is the RIGHT track.
 				OutLeftRadS = S.Blocks[Units[0]].VehicleState.WheelSpeedRadS;
@@ -1801,13 +2010,14 @@ namespace ExoVeh
 			RunTrack(1.0f, 1.0f, L2, R2, C2, T2);
 			RunTrack(1.0f, -1.0f, L3, R3, C3, T3);
 			const bool bStraight = L1 > 0.0f && Near(L1, R1, FMath::Max(0.05f, 0.05f * FMath::Abs(L1)));
-			const bool bDiffPlus = L2 > R2 + 0.05f && R2 > 0.0f;
-			const bool bDiffMinus = R3 > L3 + 0.05f && L3 > 0.0f;
+			// Stage 5.8 sign fix (steer +1 = LEFT turn, matching cars and the A key): the left track slows down, the right speeds up.
+			const bool bDiffPlus = R2 > L2 + 0.05f && L2 > 0.0f;
+			const bool bDiffMinus = L3 > R3 + 0.05f && R3 > 0.0f;
 			float L4, R4, C4, T4;
 			RunTrack(0.0f, 1.0f, L4, R4, C4, T4);
-			const bool bPivot = L4 > 0.05f && R4 < -0.05f && Near(L4, -R4, FMath::Max(0.2f, 0.2f * FMath::Abs(L4)));
+			const bool bPivot = L4 < -0.05f && R4 > 0.05f && Near(L4, -R4, FMath::Max(0.2f, 0.2f * FMath::Abs(L4)));
 			Check(bStraight && bDiffPlus && bDiffMinus && bPivot && C1 == 1.0f && T2 > 5.0f && T2 < 20.0f,
-				TEXT("Stage 5.6 vehicle: track differential (k = 0.85) - throttle 1 steer 0 -> both tracks equal; steer +1 -> left track faster than right; steer -1 -> right faster; throttle 0 steer 1 -> pivot (left forward, right reverse); tracks rest on all rollers (~30% of 50 cm travel, contact)"));
+				TEXT("Stage 5.6 vehicle: track differential (k = 0.85) - throttle 1 steer 0 -> both tracks equal; steer +1 (left) -> right track faster than left; steer -1 -> left faster; throttle 0 steer 1 -> pivot (left track reverse, right track forward); tracks rest on all rollers (~30% of 50 cm travel, contact)"));
 		}
 		{
 			auto SlopeTerrain = [](float X, float Y, float& OutH) { OutH = 0.15f * X; return true; };
@@ -1944,7 +2154,467 @@ namespace ExoVeh
 			FExoStructure Legacy;
 			const FString LegacyJson = TEXT("{\"id\":78,\"owner\":1,\"access\":1,\"origin\":{\"x\":0,\"y\":0,\"z\":0},\"rotation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1},\"gridKind\":0,\"blocks\":[{\"def\":\"wood_block\",\"cell\":{\"x\":0,\"y\":0,\"z\":0},\"progress\":100}]}");
 			const bool bLegacy = ExoConPersist::ImportStructureJson(LegacyJson, Legacy) && Legacy.Blocks.Num() == 1 && !Legacy.Blocks[0].Vehicle.bInit;
-			Check(bImp && bSame && bLegacy, TEXT("Stage 5.6 vehicle: persistence - per-block vehicle settings (bInit + 10 fields) round-trip through structures JSON with stable re-export; legacy JSON without the vehicle object loads with bInit = false (defaults applied at runtime)"));
+			Check(bImp && bSame && bLegacy, TEXT("Stage 5.6/5.8 vehicle: persistence - per-block vehicle settings (bInit + 13 fields incl. 3 track steering fields) round-trip through structures JSON with stable re-export; legacy JSON without the vehicle object loads with bInit = false (defaults applied at runtime)"));
+		}
+
+		// ============================================================ Stage 5.6 hotfix #2: yaw-rotated tracks / wheels geometry
+		{
+			// Track with 90 deg yaw (default = pilot seat facing +Y): roller contact samples lie along structure Y
+			// through the cell footprint centre (x = cell centre X = 250 for a 5x1x1 track at cell (0,0,0), Y spread ~375).
+			FExoStructure S = MakeStruct(301, 0);
+			AddBlock(S, *Track15, FIntVector(0, 0, 0), 100, ExoGrid::VehicleYawQuat(1));
+			AddBlock(S, *SeatDef, FIntVector(8, 0, 2), 100, ExoGrid::VehicleYawQuat(1));
+			const int32 DefaultSteps = ExoGrid::VehicleDefaultYawSteps(S);
+			TArray<FVector2D> LocalSamples;
+			// Stage 5.8: samples are recorded only while the hull is (nearly) untilted — with real angular dynamics the unbalanced
+			// single-track + offset-seat rig starts to tip after the first substeps, which would skew the local XY projection.
+			auto RecordingTerrain = [&S, &LocalSamples](float X, float Y, float& OutH)
+			{
+				if (static_cast<float>(S.Rotation.RotateVector(FVector::UpVector).Z) > 0.99999)
+				{
+					const FVector Local = S.Rotation.UnrotateVector(FVector(X, Y, 0.0) - S.OriginCm);
+					// Keep only the track roller probes (x ~ 250); the ground-clearance probe of the seat block sits around x = 800..900.
+					if (Local.X < 500.0)
+					{
+						LocalSamples.Add(FVector2D(Local.X, Local.Y));
+					}
+				}
+				OutH = 0.0f;
+				return true;
+			};
+			for (int32 Step = 0; Step < 2; ++Step)
+			{
+				StepVehiclePhysics(S, 0.1f, RecordingTerrain);
+			}
+			double MinX = 1.0e9, MaxX = -1.0e9, MinY = 1.0e9, MaxY = -1.0e9;
+			for (const FVector2D& P : LocalSamples)
+			{
+				MinX = FMath::Min(MinX, static_cast<double>(P.X));
+				MaxX = FMath::Max(MaxX, static_cast<double>(P.X));
+				MinY = FMath::Min(MinY, static_cast<double>(P.Y));
+				MaxY = FMath::Max(MaxY, static_cast<double>(P.Y));
+			}
+			const bool bTrackOk = DefaultSteps == 1 && LocalSamples.Num() > 0
+				&& (MaxX - MinX) < 1.0 && FMath::Abs(MinX - 250.0) < 2.0
+				&& (MaxY - MinY) > 340.0 && FMath::Abs(0.5 * (MinY + MaxY) - 50.0) < 3.0;
+			Check(bTrackOk, TEXT("Stage 5.6 vehicle yaw: track at 90 deg yaw (default = seat facing +Y) samples ground contact along structure Y through the cell footprint centre (x = 250 constant, y = 50 +/- ~187 cm); default yaw steps from seat = 1"));
+		}
+		{
+			// Wheel at 90 deg yaw keeps its single contact ray at the cell footprint centre (50, 50) of cell (0,0,0).
+			FExoStructure S = MakeStruct(302, 0);
+			AddBlock(S, *Wheel1, FIntVector(0, 0, 0), 100, ExoGrid::VehicleYawQuat(1));
+			AddBlock(S, *SeatDef, FIntVector(8, 0, 2), 100, ExoGrid::VehicleYawQuat(1));
+			TArray<FVector2D> LocalSamples;
+			auto RecordingTerrain = [&S, &LocalSamples](float X, float Y, float& OutH)
+			{
+				if (static_cast<float>(S.Rotation.RotateVector(FVector::UpVector).Z) > 0.99999)
+				{
+					const FVector Local = S.Rotation.UnrotateVector(FVector(X, Y, 0.0) - S.OriginCm);
+					// Keep only the wheel contact ray (x = 50); the seat clearance probe sits around x = 800..900.
+					if (Local.X < 500.0)
+					{
+						LocalSamples.Add(FVector2D(Local.X, Local.Y));
+					}
+				}
+				OutH = 0.0f;
+				return true;
+			};
+			for (int32 Step = 0; Step < 2; ++Step)
+			{
+				StepVehiclePhysics(S, 0.1f, RecordingTerrain);
+			}
+			bool bCentre = LocalSamples.Num() > 0;
+			for (const FVector2D& P : LocalSamples)
+			{
+				bCentre = bCentre && FMath::Abs(P.X - 50.0f) < 0.5f && FMath::Abs(P.Y - 50.0f) < 0.5f;
+			}
+			Check(bCentre && ExoGrid::VehicleDefaultYawSteps(S) == 1, TEXT("Stage 5.6 vehicle yaw: 1x1 wheel block at 90 deg yaw keeps its ground contact ray at the cell centre (50, 50) - the wheel is a cube, yaw only turns the mesh; default yaw from seat = 1"));
+		}
+
+		// ============================================================ Stage 5.8: realistic car / tank physics + side-mount layouts
+		auto YawDegOf = [](const FExoStructure& St) -> float
+		{
+			const FVector Fwd = St.Rotation.RotateVector(FVector(1.0, 0.0, 0.0));
+			return FMath::RadiansToDegrees(FMath::Atan2(static_cast<float>(Fwd.Y), static_cast<float>(Fwd.X)));
+		};
+		auto WrapDeg = [](float D) -> float
+		{
+			while (D > 180.0f) { D -= 360.0f; }
+			while (D < -180.0f) { D += 360.0f; }
+			return D;
+		};
+		auto UpZOf = [](const FExoStructure& St) -> float
+		{
+			return static_cast<float>(St.Rotation.RotateVector(FVector::UpVector).Z);
+		};
+		// ---- 5.8a: car straight line - monotonic smooth acceleration, no lateral drift, straight heading
+		{
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			const double StartY = S.OriginCm.Y;
+			const float StartYaw = YawDegOf(S);
+			S.Vehicle.Throttle = 1.0f;
+			float PrevSpeed = 0.0f, PrevDelta = 0.0f, MaxJerkAll = 0.0f, MaxJerkLate = 0.0f, MaxHeadingDev = 0.0f, MaxSpeed = 0.0f, EndSpeed = 0.0f;
+			float WorstDelta = 1.0e9f; int32 WorstK = -1;
+			bool bMonotonic = true, bFinite = true, bRollOk = true;
+			for (int32 k = 0; k < 60; ++k)
+			{
+				StepVehiclePhysics(S, 0.1f, FlatTerrain);
+				const float V = S.Vehicle.SpeedKmh;
+				MaxSpeed = FMath::Max(MaxSpeed, V);
+				EndSpeed = V;
+				bFinite = bFinite && FMath::IsFinite(V) && !S.OriginCm.ContainsNaN() && !S.Rotation.ContainsNaN() && !S.LinearVelocity.ContainsNaN();
+				bRollOk = bRollOk && UpZOf(S) > 0.99f;
+				MaxHeadingDev = FMath::Max(MaxHeadingDev, FMath::Abs(WrapDeg(YawDegOf(S) - StartYaw)));
+				if (k < 45 && V < PrevSpeed - 0.01f) { bMonotonic = false; }
+				if (k >= 1)
+				{
+					const float Delta = V - PrevSpeed;
+					if (k < 45 && Delta < WorstDelta) { WorstDelta = Delta; WorstK = k; }
+					if (k >= 2)
+					{
+						const float DD = FMath::Abs(Delta - PrevDelta);
+						MaxJerkAll = FMath::Max(MaxJerkAll, DD);
+						if (k >= 10) { MaxJerkLate = FMath::Max(MaxJerkLate, DD); }
+					}
+					PrevDelta = Delta;
+				}
+				PrevSpeed = V;
+			}
+			const float LateralDriftCm = static_cast<float>(FMath::Abs(S.OriginCm.Y - StartY));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 straight: end=%.2f km/h max=%.2f driftY=%.3f cm maxHeadingDev=%.3f deg jerkAll=%.3f jerkLate=%.3f km/h upZ=%.4f worstDelta=%.4f@%d"), EndSpeed, MaxSpeed, LateralDriftCm, MaxHeadingDev, MaxJerkAll, MaxJerkLate, UpZOf(S), WorstDelta, WorstK);
+			Check(bFinite && bMonotonic && bRollOk && EndSpeed > 20.0f && MaxSpeed <= 47.0f && LateralDriftCm < 0.5f && MaxHeadingDev < 0.5f && MaxJerkAll < 0.8f && MaxJerkLate < 0.20f,
+				TEXT("Stage 5.8 vehicle: car straight line (4x8 kW, 6 s) - speed rises monotonically and settles below the 45 km/h limiter via the smooth taper, per-tick acceleration variation bounded (< 0.8 km/h overall incl. launch, < 0.20 km/h after 1 s), lateral drift < 0.5 cm, heading deviation < 0.5 deg, upright, finite"));
+		}
+		// ---- 5.8b: static lateral friction - no sideways slide on a side slope; handbrake holds on a longitudinal slope
+		{
+			auto SideSlope = [](float, float Y, float& OutH) { OutH = 0.10f * Y; return true; };
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			S.Vehicle.Brake = 1.0f;
+			bool bFinite = true;
+			for (int32 i = 0; i < 100; ++i)
+			{
+				StepVehiclePhysics(S, 0.1f, SideSlope);
+				bFinite = bFinite && !S.OriginCm.ContainsNaN();
+			}
+			// Measure the world CoM (rolling of the sprung body moves the structure origin geometrically, not the CoM).
+			auto ComWorld = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+			const FVector Com0 = ComWorld(S);
+			float MaxLatSpeed = 0.0f;
+			for (int32 i = 0; i < 30; ++i)
+			{
+				StepVehiclePhysics(S, 0.1f, SideSlope);
+				MaxLatSpeed = FMath::Max(MaxLatSpeed, FMath::Abs(static_cast<float>(S.LinearVelocity.Y)));
+				bFinite = bFinite && !S.OriginCm.ContainsNaN();
+			}
+			const FVector Com1 = ComWorld(S);
+			const float DriftCm = static_cast<float>(FVector::Dist2D(Com0, Com1));
+			// The body rolls with the 10% side slope (~5.7 deg), all 4 wheels keep contact and the handbrake holds it.
+			const float RollDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZOf(S), -1.0f, 1.0f)));
+			bool bAllContact = true;
+			TArray<int32> Units;
+			CollectVehicleUnitBlocks(S, Units);
+			for (const int32 Idx : Units) { bAllContact = bAllContact && S.Blocks[Idx].VehicleState.bContact == 1; }
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 side slope 10%%: drift=%.3f cm over 3 s maxLatSpeed=%.4f cm/s roll=%.2f deg speed=%.3f km/h"), DriftCm, MaxLatSpeed, RollDeg, S.Vehicle.SpeedKmh);
+			Check(bFinite && bAllContact && DriftCm < 0.5f && MaxLatSpeed < 0.5f && RollDeg > 3.0f && RollDeg < 8.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.05f,
+				TEXT("Stage 5.8 vehicle: car parked with handbrake on a 10% side slope - static lateral tire friction holds it (drift < 0.5 cm over 3 s, |v_lat| < 0.5 cm/s), body rolls ~5.7 deg with the slope, all 4 wheels stay in contact"));
+		}
+		{
+			auto LongSlope = [](float X, float, float& OutH) { OutH = 0.15f * X; return true; };
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			S.Vehicle.Brake = 1.0f;
+			bool bFinite = true;
+			for (int32 i = 0; i < 120; ++i)
+			{
+				StepVehiclePhysics(S, 0.1f, LongSlope);
+				bFinite = bFinite && !S.OriginCm.ContainsNaN() && FMath::IsFinite(S.Vehicle.SpeedKmh);
+			}
+			const float PitchDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZOf(S), -1.0f, 1.0f)));
+			Check(bFinite && FMath::Abs(S.Vehicle.SpeedKmh) < 0.1f && S.LinearVelocity.Size() < 2.0f && PitchDeg > 6.0f && PitchDeg < 11.0f,
+				TEXT("Stage 5.8 vehicle: car with handbrake on a 15% longitudinal slope (~8.5 deg) holds at rest without rolling back, body pitches with the slope, finite"));
+		}
+		// ---- 5.8c: car cornering (Ackermann front axle + lateral tire forces): finite yaw rate / radius, steering returns to centre
+		{
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			S.Vehicle.Throttle = 0.8f;
+			S.Vehicle.Steer = 1.0f;
+			bool bFinite = true;
+			for (int32 i = 0; i < 45; ++i)
+			{
+				StepVehiclePhysics(S, 0.1f, FlatTerrain);
+				bFinite = bFinite && !S.OriginCm.ContainsNaN() && FMath::IsFinite(S.Vehicle.SpeedKmh);
+			}
+			const float YawA = YawDegOf(S);
+			const float SpeedA = S.Vehicle.SpeedKmh;
+			for (int32 i = 0; i < 10; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float YawRateDegS = WrapDeg(YawDegOf(S) - YawA); // deg per 1.0 s
+			const float SpeedB = S.Vehicle.SpeedKmh;
+			const float SpeedMS = FMath::Max(0.1f, 0.5f * (SpeedA + SpeedB) * (1.0f / 3.6f));
+			const float OmegaRad = FMath::DegreesToRadians(FMath::Abs(YawRateDegS));
+			const float RadiusM = (OmegaRad > 1.0e-4f) ? (SpeedMS / OmegaRad) : 1.0e6f;
+			// steering returns to centre when the input is released
+			S.Vehicle.Steer = 0.0f;
+			for (int32 i = 0; i < 15; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			float MaxSteerLeft = 0.0f;
+			for (const int32 Idx : Units) { MaxSteerLeft = FMath::Max(MaxSteerLeft, FMath::Abs(S.Blocks[Idx].VehicleState.SteerDeg)); }
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 turn: speed=%.1f km/h yawRate=%.1f deg/s radius=%.1f m (left turn = negative yaw delta) steerReturnMax=%.2f deg"), SpeedB, YawRateDegS, RadiusM, MaxSteerLeft);
+			Check(bFinite && SpeedB > 8.0f && YawRateDegS < -8.0f && YawRateDegS > -120.0f && RadiusM > 2.0f && RadiusM < 80.0f && UpZOf(S) > 0.97f && MaxSteerLeft < 1.0f,
+				TEXT("Stage 5.8 vehicle: car cornering (throttle 0.8, steer +1 = left) - stable left turn (negative yaw rate 8..120 deg/s, finite turning radius 2..80 m), stays upright, all wheel steer angles return to < 1 deg after releasing the steering"));
+		}
+		// ---- 5.8d: wheels never pivot on the spot
+		{
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float Yaw0 = YawDegOf(S);
+			S.Vehicle.Throttle = 0.0f;
+			S.Vehicle.Steer = 1.0f;
+			for (int32 i = 0; i < 25; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float YawDelta = WrapDeg(YawDegOf(S) - Yaw0);
+			Check(FMath::Abs(YawDelta) < 0.5f && S.LinearVelocity.Size() < 1.5f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.1f,
+				TEXT("Stage 5.8 vehicle: car with steer = 1 and throttle = 0 does not rotate on the spot (no pivot turn: heading change < 0.5 deg, stays at rest)"));
+		}
+		// ---- 5.8e: tank steering - neutral pivot in place (default + boosted power), track steering modes, strength, pivot toggle
+		{
+			// helper: fresh tracked vehicle, settle, optional per-track power override, run (throttle, steer, ticks), returns yaw delta (deg)
+			auto RunTank = [&](float Throttle, float Steer, int32 Ticks, float PowerKW, float Strength, int32 PivotOn, int32 Mode, float& OutDistCm, float& OutLeftRadS, float& OutRightRadS, float& OutSpeedKmh, bool& bOutContact) -> float
+			{
+				FExoStructure S;
+				BuildTracked(S, *Track15);
+				for (int32 i = 0; i < 40; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+				TArray<int32> Units;
+				SetAllPower(S, Units, 30000.0f);
+				for (const int32 Idx : Units)
+				{
+					S.Blocks[Idx].Vehicle.DrivePowerKW = PowerKW;
+					S.Blocks[Idx].Vehicle.TrackSteerStrength = Strength;
+					S.Blocks[Idx].Vehicle.TrackPivotSteer = static_cast<uint8>(PivotOn);
+					S.Blocks[Idx].Vehicle.TrackSteerMode = static_cast<uint8>(Mode);
+				}
+				// "In place" = the world CoM stays put (the structure origin swings around the CoM when the hull rotates).
+				auto ComW = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+				const FVector Com0 = ComW(S);
+
+				const float Yaw0 = YawDegOf(S);
+				S.Vehicle.Throttle = Throttle;
+				S.Vehicle.Steer = Steer;
+				for (int32 i = 0; i < Ticks; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+				OutDistCm = static_cast<float>(FVector::Dist2D(ComW(S), Com0));
+				OutLeftRadS = S.Blocks[Units[0]].VehicleState.WheelSpeedRadS;  // (0,0) = left track (driver faces +X, left = -Y)
+				OutRightRadS = S.Blocks[Units[1]].VehicleState.WheelSpeedRadS; // (0,2) = right track
+				OutSpeedKmh = S.Vehicle.SpeedKmh;
+				bOutContact = S.Blocks[Units[0]].VehicleState.bContact == 1 && S.Blocks[Units[1]].VehicleState.bContact == 1;
+				return WrapDeg(YawDegOf(S) - Yaw0);
+			};
+			float D1, L1, R1, V1, D2, L2, R2, V2;
+			bool C1, C2;
+			// default 1.2 kW tracks on the heavy 5x3 rig: pivots in place, left track forward / right track reverse (steer +1 = left)
+			const float YawDef = RunTank(0.0f, 1.0f, 20, 1.2f, 1.0f, 1, 0, D1, L1, R1, V1, C1);
+			// 3 kW test-local tracks: > 30 deg in 2 s
+			const float YawBoost = RunTank(0.0f, 1.0f, 20, 3.0f, 1.0f, 1, 0, D2, L2, R2, V2, C2);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 tank pivot: default %.1f deg (2 s) dist=%.2f cm L=%.2f R=%.2f rad/s; 3kW %.1f deg dist=%.2f cm L=%.2f R=%.2f rad/s"), YawDef, D1, L1, R1, YawBoost, D2, L2, R2);
+			Check(C1 && L1 < -0.2f && R1 > 0.2f && YawDef < -10.0f && D1 < 25.0f && C2 && L2 < -0.2f && R2 > 0.2f && YawBoost < -30.0f && FMath::Abs(YawBoost) > FMath::Abs(YawDef) * 1.2f && D2 < 40.0f,
+				TEXT("Stage 5.8 vehicle: tank neutral pivot in place (throttle 0, steer +1 = left) - left track reverses / right track drives forward, hull turns left, default 1.2 kW tracks rotate > 10 deg in 2 s with < 25 cm drift, 3 kW test-local tracks rotate > 30 deg in 2 s (clearly visible tank turn), no wheel steering angle"));
+			// pivot toggle off: no neutral pivot
+			float D3, L3, R3, V3; bool C3;
+			const float YawNoPivot = RunTank(0.0f, 1.0f, 20, 3.0f, 1.0f, 0, 0, D3, L3, R3, V3, C3);
+			// fixed mode: tracks never steer
+			float D4, L4, R4, V4; bool C4;
+			const float YawFixed = RunTank(0.0f, 1.0f, 20, 3.0f, 1.0f, 1, 3, D4, L4, R4, V4, C4);
+			// pivot-only mode with throttle 1: counter-rotates and turns on the spot (ignores forward throttle)
+			float D5, L5, R5, V5; bool C5;
+			const float YawPivotOnly = RunTank(1.0f, 1.0f, 20, 3.0f, 1.0f, 1, 1, D5, L5, R5, V5, C5);
+			// inverted mode: opposite turn direction for the same steer input
+			float D6, L6, R6, V6; bool C6;
+			const float YawInverted = RunTank(0.0f, 1.0f, 20, 3.0f, 1.0f, 1, 2, D6, L6, R6, V6, C6);
+			// steering strength: 2.0 turns faster than 0.3
+			float D7, L7, R7, V7; bool C7;
+			const float YawWeak = RunTank(0.0f, 1.0f, 10, 3.0f, 0.3f, 1, 0, D7, L7, R7, V7, C7);
+			float D8, L8, R8, V8; bool C8;
+			const float YawStrong = RunTank(0.0f, 1.0f, 10, 3.0f, 2.0f, 1, 0, D8, L8, R8, V8, C8);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 tank modes: noPivot=%.2f fixed=%.2f pivotOnly=%.1f (L=%.2f R=%.2f dist=%.1f) inverted=%.1f weak(1s)=%.1f strong(1s)=%.1f"), YawNoPivot, YawFixed, YawPivotOnly, L5, R5, D5, YawInverted, YawWeak, YawStrong);
+			Check(FMath::Abs(YawNoPivot) < 0.5f && FMath::Abs(YawFixed) < 0.5f
+				&& YawPivotOnly < -12.0f && L5 < -0.2f && R5 > 0.2f && D5 < 60.0f
+				&& YawInverted > 12.0f && FMath::Abs(YawWeak) > 1.0f && YawStrong < -1.5f * YawWeak,
+				TEXT("Stage 5.8 vehicle: track steering modes - TrackPivotSteer = 0 disables the neutral pivot, TrackSteerMode fixed never steers, pivot-only counter-rotates on the spot even with throttle 1, inverted flips the turn direction, steering strength 2.0 turns > 1.5x faster than 0.3"));
+		}
+		// ---- 5.8f: tank steering while driving (curved path), braking straightens without spin
+		{
+			FExoStructure S;
+			BuildTracked(S, *Track15);
+			for (int32 i = 0; i < 40; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 30000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 3.0f; }
+			const float Yaw0 = YawDegOf(S);
+			S.Vehicle.Throttle = 1.0f;
+			S.Vehicle.Steer = 1.0f;
+			for (int32 i = 0; i < 30; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float YawDelta = WrapDeg(YawDegOf(S) - Yaw0);
+			const float SpeedCurve = S.Vehicle.SpeedKmh;
+			const float L = S.Blocks[Units[0]].VehicleState.WheelSpeedRadS;
+			const float R = S.Blocks[Units[1]].VehicleState.WheelSpeedRadS;
+			// brake from a fast straight run: stops without spinning
+			S.Vehicle.Throttle = 1.0f;
+			S.Vehicle.Steer = 0.0f;
+			for (int32 i = 0; i < 30; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float SpeedBeforeBrake = S.Vehicle.SpeedKmh;
+			const float YawBrakeStart = YawDegOf(S);
+			S.Vehicle.Throttle = 0.0f;
+			S.Vehicle.Brake = 1.0f;
+			float MinSpeed = 1.0e9f;
+			for (int32 i = 0; i < 25; ++i)
+			{
+				StepVehiclePhysics(S, 0.1f, FlatTerrain);
+				MinSpeed = FMath::Min(MinSpeed, S.Vehicle.SpeedKmh);
+			}
+			const float YawBrakeDelta = WrapDeg(YawDegOf(S) - YawBrakeStart);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 tank drive: curve yaw=%.1f deg speed=%.1f km/h L=%.2f R=%.2f rad/s; brake %.1f -> %.2f km/h min=%.2f yawDelta=%.2f deg"), YawDelta, SpeedCurve, L, R, SpeedBeforeBrake, S.Vehicle.SpeedKmh, MinSpeed, YawBrakeDelta);
+			Check(YawDelta < -5.0f && SpeedCurve > 4.0f && R > L + 0.1f && UpZOf(S) > 0.97f
+				&& SpeedBeforeBrake > 8.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.3f && MinSpeed > -0.3f && FMath::Abs(YawBrakeDelta) < 4.0f && S.LinearVelocity.Size() < 2.0f,
+				TEXT("Stage 5.8 vehicle: tank driving with steer +1 follows a curved left path (left track faster than right, heading turns > 5 deg, speed > 4 km/h); braking from > 8 km/h stops straight (|speed| < 0.3 km/h, no spin: heading change < 4 deg during braking)"));
+		}
+		// ---- 5.8g: new track steering tuning fields - defaults, clamp, ranges, labels, formats, applicability
+		{
+			FExoVehicleSettings T;
+			ApplyDefaultSettings(*Track15, T);
+			const bool bDefaults = Near(T.TrackSteerStrength, 1.0f, 1e-5f) && T.TrackPivotSteer == 1 && T.TrackSteerMode == 0;
+			T.Set(EExoVehicleField::TrackSteerStrength, 99.0f);
+			const float StrengthHi = T.TrackSteerStrength;
+			T.Set(EExoVehicleField::TrackSteerStrength, -1.0f);
+			const float StrengthLo = T.TrackSteerStrength;
+			T.Set(EExoVehicleField::TrackPivotSteer, 0.6f);
+			const uint8 PivotHi = T.TrackPivotSteer;
+			T.Set(EExoVehicleField::TrackPivotSteer, 0.4f);
+			const uint8 PivotMid = T.TrackPivotSteer;
+			T.Set(EExoVehicleField::TrackPivotSteer, -3.0f);
+			const uint8 PivotLo = T.TrackPivotSteer;
+			T.Set(EExoVehicleField::TrackSteerMode, 2.4f);
+			const uint8 ModeRound = T.TrackSteerMode;
+			T.Set(EExoVehicleField::TrackSteerMode, 9.0f);
+			const uint8 ModeHi = T.TrackSteerMode;
+			T.Set(EExoVehicleField::TrackSteerStrength, 1.5f);
+			T.Set(EExoVehicleField::TrackPivotSteer, 1.0f);
+			T.Set(EExoVehicleField::TrackSteerMode, 2.0f);
+			float Mn = 0, Mx = 0, Sp = 0;
+			FieldRange(EExoVehicleField::TrackSteerStrength, Mn, Mx, Sp);
+			const bool bRange = Near(Mn, 0.3f, 1e-5f) && Near(Mx, 2.0f, 1e-5f) && Near(Sp, 0.05f, 1e-5f);
+			const bool bApply = IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::TrackSteerStrength) && IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::TrackPivotSteer)
+				&& IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::TrackSteerMode)
+				&& !IsFieldApplicable(EExoVehiclePart::Wheel, EExoVehicleField::TrackSteerStrength) && !IsFieldApplicable(EExoVehiclePart::Wheel, EExoVehicleField::TrackPivotSteer)
+				&& !IsFieldApplicable(EExoVehiclePart::Wheel, EExoVehicleField::TrackSteerMode) && !IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::MaxSteerDeg)
+				&& !IsFieldApplicable(EExoVehiclePart::None, EExoVehicleField::TrackSteerMode);
+			const bool bFmt = FormatFieldValue(EExoVehicleField::TrackSteerStrength, T, false) == FString(TEXT("1.50"))
+				&& FormatFieldValue(EExoVehicleField::TrackPivotSteer, T, true) == FString(TEXT("Вкл"))
+				&& FormatFieldValue(EExoVehicleField::TrackPivotSteer, T, false) == FString(TEXT("On"))
+				&& FormatFieldValue(EExoVehicleField::TrackSteerMode, T, false) == FString(TEXT("Inverted"))
+				&& FormatFieldValue(EExoVehicleField::TrackSteerMode, T, true) == FString(TEXT("Инверсный"))
+				&& FieldLabel(EExoVehicleField::TrackSteerStrength, true) == FString(TEXT("Сила поворота гусениц"))
+				&& FieldLabel(EExoVehicleField::TrackPivotSteer, false) == FString(TEXT("Pivot turn in place"))
+				&& FieldLabel(EExoVehicleField::TrackSteerMode, false) == FString(TEXT("Track steering mode"));
+			T.Set(EExoVehicleField::TrackPivotSteer, 0.0f);
+			const bool bOff = FormatFieldValue(EExoVehicleField::TrackPivotSteer, T, false) == FString(TEXT("Off")) && FormatFieldValue(EExoVehicleField::TrackPivotSteer, T, true) == FString(TEXT("Выкл"));
+			Check(bDefaults && Near(StrengthHi, 2.0f, 1e-5f) && Near(StrengthLo, 0.3f, 1e-5f) && PivotHi == 1 && PivotMid == 0 && PivotLo == 0 && ModeRound == 2 && ModeHi == 3 && bRange && bApply && bFmt && bOff,
+				TEXT("Stage 5.8 vehicle: track steering tuning fields - defaults TrackSteerStrength 1.0 / TrackPivotSteer 1 / TrackSteerMode 0, strength clamps 0.3..2.0 (step 0.05), pivot rounds/clamps 0..1, mode rounds/clamps 0..3 (modes 0..3, inverted at 2), RU/EN labels + formats (1.50, Вкл/On, Выкл/Off, Инверсный/Inverted), track-only applicability"));
+		}
+		{
+			// persistence round-trip of the new fields + old-save compatibility (pre-5.8 vehicle object without them -> defaults)
+			FExoStructure S = MakeStruct(78);
+			const int32 Idx = AddBlock(S, *Track15, FIntVector(0, 0, 0), 100);
+			FExoVehicleSettings VS;
+			ApplyDefaultSettings(*Track15, VS);
+			VS.Set(EExoVehicleField::TrackSteerStrength, 1.6f);
+			VS.Set(EExoVehicleField::TrackPivotSteer, 0.0f);
+			VS.Set(EExoVehicleField::TrackSteerMode, 2.0f);
+			S.Blocks[Idx].Vehicle = VS;
+			const FString Json = ExoConPersist::ExportStructureJson(S);
+			FExoStructure Imp;
+			const bool bImp = ExoConPersist::ImportStructureJson(Json, Imp) && Imp.Blocks.Num() == 1;
+			const FExoVehicleSettings& R = Imp.Blocks[0].Vehicle;
+			const bool bNew = bImp && R.bInit && Near(R.TrackSteerStrength, 1.6f, 1e-4f) && R.TrackPivotSteer == 0 && R.TrackSteerMode == 2 && ExoConPersist::ExportStructureJson(Imp) == Json;
+			FExoStructure Old;
+			const FString OldJson = FString::Printf(TEXT("{\"id\":79,\"owner\":1,\"access\":1,\"origin\":{\"x\":0,\"y\":0,\"z\":0},\"rotation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1},\"gridKind\":0,\"blocks\":[{\"def\":\"%s\",\"cell\":{\"x\":0,\"y\":0,\"z\":0},\"progress\":100,\"vehicle\":{\"init\":true,\"stiffness\":1.0,\"nonlinearity\":0.45,\"rideHeight\":0.0,\"tirePressure\":1.0,\"grip\":1.0,\"maxSpeedKmh\":20.0,\"drivePowerKW\":1.2,\"driveMode\":0,\"steerMode\":0,\"maxSteerDeg\":30.0}}]}"), *Track15->Id.ToString());
+			const bool bOld = ExoConPersist::ImportStructureJson(OldJson, Old) && Old.Blocks.Num() == 1 && Old.Blocks[0].Vehicle.bInit
+				&& Near(Old.Blocks[0].Vehicle.TrackSteerStrength, 1.0f, 1e-5f) && Old.Blocks[0].Vehicle.TrackPivotSteer == 1 && Old.Blocks[0].Vehicle.TrackSteerMode == 0;
+			Check(bNew && bOld, TEXT("Stage 5.8 vehicle: persistence - TrackSteerStrength/TrackPivotSteer/TrackSteerMode round-trip through structures JSON with stable re-export; pre-5.8 vehicle objects without these keys load with defaults (1.0, pivot on, differential mode)"));
+		}
+		// ---- 5.8h: side-mounted layouts drive correctly (legacy under-block layout covered by all tests above)
+		{
+			FExoStructure S;
+			BuildTracked(S, *Track15);
+			TArray<int32> Units;
+			CollectVehicleUnitBlocks(S, Units);
+			// replace the legacy under-hull track cells with side-mounted cells on the -Y / +Y faces of the 5x3 floor (z = 1)
+			FIntVector LeftCell = FIntVector::ZeroValue, RightCell = FIntVector::ZeroValue;
+			const bool bCellOk = ExoGrid::VehicleSideMountCell(FIntVector(2, 0, 1), FIntVector(1, 1, 1), FIntVector(5, 1, 1), 1, -1, LeftCell)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(2, 2, 1), FIntVector(1, 1, 1), FIntVector(5, 1, 1), 1, +1, RightCell)
+				&& LeftCell == FIntVector(0, -1, 1) && RightCell == FIntVector(0, 3, 1);
+			S.Blocks[Units[0]].Cell = LeftCell;
+			S.Blocks[Units[1]].Cell = RightCell;
+			// side cells sit at the hull Z level (z = 1), flush against the hull side faces y = 0 and y = 3, top-aligned with the floor
+			for (int32 i = 0; i < 160; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			bool bContact = true;
+			for (const int32 Idx : Units) { bContact = bContact && S.Blocks[Idx].VehicleState.bContact == 1; }
+			const float OriginZRest = static_cast<float>(S.OriginCm.Z);
+			// track contact plane = track cell bottom (z = 1 -> +100 cm local): the structure sinks 1 cell + ~15 cm roller compression
+			// -> origin ~ -115 cm; the hull sits ~15 cm below the track plane (within the 30 cm chassis sink allowance).
+			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest < -100.0f && OriginZRest > -125.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 side tracks: originZ=%.1f contact=%d speed=%.2f km/h"), OriginZRest, bContact ? 1 : 0, S.Vehicle.SpeedKmh);
+			SetAllPower(S, Units, 30000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 3.0f; }
+			S.Vehicle.Throttle = 1.0f;
+			for (int32 i = 0; i < 25; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float SpeedSide = S.Vehicle.SpeedKmh;
+			Check(bCellOk && bSettle && SpeedSide > 4.0f && FMath::Abs(S.OriginCm.Y) < 1.0f && UpZOf(S) > 0.99f,
+				TEXT("Stage 5.8 vehicle: side-mounted tracks (5x1x1 tracks in cells (0,-1,1)/(0,3,1) flush on the -Y/+Y faces of the 5x3 floor at the hull Z level) settle onto the terrain (contact, upright, origin rests so the cell bottom touches ground) and drive straight without lateral drift"));
+		}
+		{
+			// 3x3 wheels mounted on the four side faces of a 3x3 floor: cells (3,0,-1)/(-3,0,-1)/(0,3,-1)/(0,-3,-1) -> 2 cells lower than the hull
+			FExoStructure S = MakeStruct(303);
+			FIntVector C;
+			const bool bCells = ExoGrid::VehicleSideMountCell(FIntVector(2, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(3, 0, -1)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(0, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, -1, C) && C == FIntVector(-3, 0, -1)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 2, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, +1, C) && C == FIntVector(0, 3, -1)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 0, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(0, -3, -1);
+			AddBlock(S, *Wheel3, FIntVector(3, 0, -1), 100);
+			AddBlock(S, *Wheel3, FIntVector(-3, 0, -1), 100);
+			AddBlock(S, *Wheel3, FIntVector(0, 3, -1), 100);
+			AddBlock(S, *Wheel3, FIntVector(0, -3, -1), 100);
+			for (int32 x = 0; x < 3; ++x)
+			{
+				for (int32 y = 0; y < 3; ++y)
+				{
+					AddBlock(S, *WoodDef, FIntVector(x, y, 1), 100);
+				}
+			}
+			AddBlock(S, *SeatDef, FIntVector(1, 1, 2), 100);
+			for (int32 i = 0; i < 120; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			CollectVehicleUnitBlocks(S, Units);
+			bool bContact = Units.Num() == 4;
+			for (const int32 Idx : Units) { bContact = bContact && S.Blocks[Idx].VehicleState.bContact == 1; }
+			// wheel contact plane = cell bottom (z = -1 -> -100 cm): the structure rises so the 3 m wheels touch the ground -> origin ~ +68 cm, hull bottom ~ 168 cm
+			const float OriginZRest = static_cast<float>(S.OriginCm.Z);
+			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest > 40.0f && OriginZRest < 90.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 4.0f; }
+			S.Vehicle.Throttle = 1.0f;
+			for (int32 i = 0; i < 30; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float SpeedBig = S.Vehicle.SpeedKmh;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh58 side 3x3 wheels: restOriginZ=%.1f speed=%.1f km/h"), OriginZRest, SpeedBig);
+			Check(bCells && bSettle && SpeedBig > 4.0f && FMath::Abs(S.OriginCm.Y) < 1.0f && UpZOf(S) > 0.99f,
+				TEXT("Stage 5.8 vehicle: four 3x3 wheels side-mounted on the -X/+X/-Y/+Y faces of a 3x3 floor (cells (3,0,-1)/(-3,0,-1)/(0,3,-1)/(0,-3,-1), 2 cells below the hull) settle on the terrain with origin lifted ~+68 cm (wheel contact at the cell bottom), all wheels in contact, then drive straight forward without lateral drift"));
 		}
 
 		// Keep test fallback defs alive for the whole run only (they are never registered in ExoBlocks, so runtime is unaffected).

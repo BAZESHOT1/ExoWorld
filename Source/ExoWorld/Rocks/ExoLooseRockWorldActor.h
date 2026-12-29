@@ -67,6 +67,12 @@ private:
 	void EnsureRoot();
 	UInstancedStaticMeshComponent* EnsureVariantComponent(int32 Variant);
 	void EnsureHighlightComponent();
+	/**
+	 * Stage 5.7 OPT-VEG: polls Exo.Rock.Shadows (0 = loose-rock pebbles cast no dynamic shadow, default;
+	 * 1 = cast shadows; -1 = auto, off for every preset) and updates all variant ISM components when it changed.
+	 * Called once per frame from AdvanceSpawnAnimation (before its idle early-out), cheap no-op when unchanged.
+	 */
+	void RefreshPerfSettings();
 	/** Assigns M_RockHighlight to EVERY material slot of the shell: the rock meshes have 1..3 slots (stone / moss / soil) and the shell copy must be uniform orange, not keep its moss/soil materials. */
 	void ApplyHighlightMaterial();
 
@@ -105,4 +111,7 @@ private:
 	int32 SpawnAnimatedTotal = 0;
 	double LastAnimMs = 0.0;
 	void PatchGrowthOnRemove(int32 Variant, int32 RemovedIndex, int32 LastIndex);
+	/** Stage 5.7 OPT-VEG cached render setting: 1 = loose rocks cast dynamic shadows, 0 = no shadows (default). */
+	int32 AppliedRockShadows = 0;
+	bool bPerfSettingsValid = false;
 };

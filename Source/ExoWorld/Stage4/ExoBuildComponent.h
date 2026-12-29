@@ -160,6 +160,8 @@ private:
 	FQuat UserRot = FQuat::Identity; // user rotation applied on top of the structure basis (local axes)
 
 	FVector PreviewLocation = FVector::ZeroVector;
+	/** Stage 5.6 hotfix #2: world visual centre of the preview block (cell box centre for vehicles, centre-pivot rotation). */
+	FVector PreviewCentreWorld = FVector::ZeroVector;
 	FQuat PreviewRotation = FQuat::Identity;
 	FIntVector PreviewCell = FIntVector::ZeroValue;
 	int32 TargetStructureId = 0;

@@ -21,7 +21,10 @@ enum class EExoBlockFamily : uint8
 	BasePanel,         // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
 	PilotSeat,         // Stage 5.4: pilot seat block (sit down with F, opens the base/pilot panel; mobile bases, rovers, robots)
 	Wheel,             // Stage 5.6: suspension + wheel (1x1 / 3x3 / 5x5 blocks; drivable, animated)
-	Track              // Stage 5.6: caterpillar unit (1x5 / 2x9 / 3x16 blocks; drivable, animated)
+	Track,             // Stage 5.6: caterpillar unit (1x5 / 2x9 / 3x16 blocks; drivable, animated)
+	Glass,             // Stage 5.8: translucent glass construction blocks (glass_block, glass_wall; own M_Con_Glass mesh material, no shadow)
+	Light,             // Stage 5.8 (Agent LIGHTS): mains-powered light blocks (lamp 60 W point light, spotlight 400 W spot light); dim proportionally to supplied power
+	HydroTurbine       // Stage 5.8 (Agent POWER-GEN): big-grid-only hydro generator (hydro_generator 5x3x3 m); output from water head between opposite faces + river current
 };
 
 /** Stage 5.3: build-menu categories by block role (replaces the old material-based Wood/Stone/Functional/Metal split). */
@@ -117,6 +120,8 @@ struct FExoBlockDef
 	 */
 	FIntVector SizeCellsBig = FIntVector(1, 1, 1);
 	FIntVector SizeCellsSmall = FIntVector(1, 1, 1);
+	/** Stage 5.8: block can only be placed on the Big (1 m) grid; Small-grid placement is rejected (hydro_generator). */
+	bool bBigGridOnly = false;
 	/** Total material cost for a 1 m-grid structure (complete block). */
 	TArray<FExoCraftIngredient> CostBig;
 	/** Total material cost for a 0.25 m-grid structure (complete block). */
@@ -273,6 +278,12 @@ struct FExoStructure
 	float NetForceN = 0.0f;              // BuoyancyForceN - GravityForceN (+N up)
 	FVector LinearVelocity = FVector::ZeroVector; // cm/s world (dynamic structures)
 	FVector AngularVelocity = FVector::ZeroVector; // deg/s world pitch/yaw/roll rates (dynamic structures)
+	// ---- Stage 5.8 rigid-body dynamics transient caches (never serialized; rebuilt by ExoDyn::RecomputeMassProperties)
+	FMatrix InertiaBodyKgM2 = FMatrix(ForceInit);        // body-space 3x3 inertia about the CoM, rows/cols = local X,Y,Z (kg*m^2)
+	FMatrix InverseInertiaBodyKgM2 = FMatrix(ForceInit); // inverse of InertiaBodyKgM2 (kg^-1*m^-2); world Iinv = R * Iinv_body * R^T
+	bool bInertiaValid = false;                           // false after load/import -> the physics step recomputes mass properties
+	float DynamicsRestTimeSec = 0.0f;                     // continuous time spent touching terrain below the rest speed thresholds (s)
+	float WaterplaneAreaCm2 = 0.0f;                       // effective waterplane area of the blocks cut by the water surface (cm^2, from ComputeBuoyancy)
 	// ---- Stage 5.6 vehicle state (wheels / tracks, authority simulation; summary replicated for UI)
 	FExoVehicleState Vehicle;
 	// Stage 5.2: respawn point + per-player permissions (owner always has full access)

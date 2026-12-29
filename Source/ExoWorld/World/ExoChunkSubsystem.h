@@ -183,6 +183,11 @@ public:
 	int32 GetLoadedChunkCount() const { return Records.Num(); }
 	int32 GetReadyChunkCount() const;
 	int32 GetPendingJobCount() const { return Jobs.Num(); }
+	/**
+	 * Stage 5.7 OPT-WORLD: bumped every time the loaded chunk record set changes (add / remove / reset).
+	 * Cheap change detector for O(records) consumers (far-terrain coverage): compare before re-collecting.
+	 */
+	uint64 GetRecordsRevision() const { return RecordsRevision; }
 	FExoWorldStats GetStats() const;
 	void SetActiveFragmentCountDebug(int32 Count, int32 PoolSize);
 
@@ -264,6 +269,17 @@ private:
 	double LastFocusMoveTime = -100.0;
 	FIntVector DesiredViewCenterChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
 	bool bLoggedPendingRemoval = false;
+	/**
+	 * Stage 5.7 OPT-WORLD: dirty flag for ScheduleJobs(). ScheduleJobs() scans every record + every desired
+	 * chunk; it used to run on every tick even when the streaming state was settled. It now only runs when
+	 * something that can create work changed (job slot freed, record applied / removed, desired set rebuilt,
+	 * focus/lead chunk changed). Always set true on any Records / ActiveJobKeys / DesiredChunks mutation.
+	 */
+	bool bScheduleDirty = true;
+	FIntVector LastScheduleLeadChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	FIntVector LastScheduleFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	/** Stage 5.7 OPT-WORLD: bumped on every Records add/remove/reset; read by far terrain instead of polling records. */
+	uint64 RecordsRevision = 1;
 
 	FExoChunkJobSpec MakeGenerationSpec(const FIntVector& Coord, int32 LOD, int32 Serial) const;
 	TArray<FExoDigOp> CollectOpsForChunk(const FIntVector& Coord) const;

@@ -506,28 +506,34 @@ namespace ExoIndustrySim
 				}
 				if (ExoItems::Find(R.OutputItem) == nullptr) bItemsValid = false;
 			}
-			T.Check(All.Num() == 23 && Refiners == 7 && RegularAsm == 10 && RareAsm == 6 && bIdsUnique,
-				TEXT("recipe registry: 23 recipes (7 refiner + 10 regular assembler + 6 rare assembler_advanced), unique ids"));
+			T.Check(All.Num() == 28 && Refiners == 9 && RegularAsm == 12 && RareAsm == 7 && bIdsUnique,
+				TEXT("recipe registry: 28 recipes (9 refiner + 12 regular assembler + 7 rare assembler_advanced), unique ids"));
 			T.Check(bItemsValid && bFindOk && bRefinerLookupOk, TEXT("recipe registry: items resolve, FindRecipe / FindRefinerRecipe consistent, Machine fields match recipe class"));
 			T.Check(ExoIndustry::FindRefinerRecipe(TEXT("iron_ore")) == ExoIndustry::FindRecipe(TEXT("refine_iron"))
 				&& ExoIndustry::FindRefinerRecipe(TEXT("philonite_ore")) == ExoIndustry::FindRecipe(TEXT("refine_philonite"))
+				&& ExoIndustry::FindRefinerRecipe(TEXT("soil")) == ExoIndustry::FindRecipe(TEXT("refine_soil"))
+				&& ExoIndustry::FindRefinerRecipe(TEXT("sand")) == ExoIndustry::FindRecipe(TEXT("refine_silicon"))
 				&& ExoIndustry::FindRefinerRecipe(TEXT("iron_ingot")) == nullptr
 				&& ExoIndustry::FindRefinerRecipe(TEXT("gear")) == nullptr
 				&& ExoIndustry::FindRefinerRecipe(TEXT("wire")) == nullptr
-				&& ExoIndustry::FindRefinerRecipe(NAME_None) == nullptr, TEXT("FindRefinerRecipe matches ores only (assembler recipes excluded)"));
+				&& ExoIndustry::FindRefinerRecipe(TEXT("silicon")) == nullptr
+				&& ExoIndustry::FindRefinerRecipe(NAME_None) == nullptr, TEXT("FindRefinerRecipe matches ores + soil/sand (assembler recipes excluded)"));
 			T.Check(ExoIndustry::FindRecipe(TEXT("refine_iron"))->InputCount == 2 && ExoIndustry::FindRecipe(TEXT("refine_iron"))->TimeSeconds == 3.0f && ExoIndustry::FindRecipe(TEXT("refine_iron"))->PowerW == 25.0f
 				&& ExoIndustry::FindRecipe(TEXT("refine_gold"))->InputCount == 2 && ExoIndustry::FindRecipe(TEXT("refine_gold"))->TimeSeconds == 4.0f && ExoIndustry::FindRecipe(TEXT("refine_gold"))->PowerW == 30.0f
 				&& ExoIndustry::FindRecipe(TEXT("refine_uranium"))->InputCount == 3 && ExoIndustry::FindRecipe(TEXT("refine_uranium"))->TimeSeconds == 5.0f && ExoIndustry::FindRecipe(TEXT("refine_uranium"))->PowerW == 35.0f
 				&& ExoIndustry::FindRecipe(TEXT("refine_philonite"))->InputCount == 3 && ExoIndustry::FindRecipe(TEXT("refine_philonite"))->TimeSeconds == 6.0f && ExoIndustry::FindRecipe(TEXT("refine_philonite"))->PowerW == 40.0f
 				&& ExoIndustry::FindRecipe(TEXT("refine_cobalt"))->InputCount == 3 && ExoIndustry::FindRecipe(TEXT("refine_cobalt"))->TimeSeconds == 5.0f && ExoIndustry::FindRecipe(TEXT("refine_cobalt"))->PowerW == 35.0f
-				&& ExoIndustry::FindRecipe(TEXT("refine_silver"))->TimeSeconds == 4.0f && ExoIndustry::FindRecipe(TEXT("refine_copper"))->TimeSeconds == 3.0f,
-				TEXT("refiner recipe table matches spec (2-3 ore -> 1 ingot, 3-6 s, 25-40 W)"));
+				&& ExoIndustry::FindRecipe(TEXT("refine_silver"))->TimeSeconds == 4.0f && ExoIndustry::FindRecipe(TEXT("refine_copper"))->TimeSeconds == 3.0f
+				&& ExoIndustry::FindRecipe(TEXT("refine_soil"))->InputCount == 2 && ExoIndustry::FindRecipe(TEXT("refine_soil"))->OutputItem == FName(TEXT("sand")) && ExoIndustry::FindRecipe(TEXT("refine_soil"))->TimeSeconds == 2.0f && ExoIndustry::FindRecipe(TEXT("refine_soil"))->PowerW == 20.0f
+				&& ExoIndustry::FindRecipe(TEXT("refine_silicon"))->InputCount == 2 && ExoIndustry::FindRecipe(TEXT("refine_silicon"))->OutputItem == FName(TEXT("silicon")) && ExoIndustry::FindRecipe(TEXT("refine_silicon"))->TimeSeconds == 3.0f && ExoIndustry::FindRecipe(TEXT("refine_silicon"))->PowerW == 25.0f,
+				TEXT("refiner recipe table matches spec (2-3 ore -> 1 ingot, 3-6 s, 25-40 W; Stage 5.8: 2 soil -> 1 sand 2 s 20 W, 2 sand -> 1 silicon 3 s 25 W)"));
 
 			TArray<FExoCraftIngredient> Ings;
 			const FExoMachineRecipe* Circuit = ExoIndustry::FindRecipe(TEXT("asm_circuit"));
 			ExoIndustry::GetRecipeIngredients(*Circuit, Ings);
-			const bool bCircuitOk = Ings.Num() == 2 && Ings[0].ItemId == FName(TEXT("gold_ingot")) && Ings[0].Count == 1
+			const bool bCircuitOk = Ings.Num() == 3 && Ings[0].ItemId == FName(TEXT("gold_ingot")) && Ings[0].Count == 1
 				&& Ings[1].ItemId == FName(TEXT("wire")) && Ings[1].Count == 2
+				&& Ings[2].ItemId == FName(TEXT("silicon")) && Ings[2].Count == 1
 				&& Circuit->OutputItem == FName(TEXT("circuit")) && Circuit->OutputCount == 1 && Circuit->TimeSeconds == 4.0f && Circuit->PowerW == 30.0f;
 			const FExoMachineRecipe* Motor = ExoIndustry::FindRecipe(TEXT("asm_motor"));
 			ExoIndustry::GetRecipeIngredients(*Motor, Ings);
@@ -549,7 +555,7 @@ namespace ExoIndustrySim
 			const FExoMachineRecipe* SteelR = ExoIndustry::FindRecipe(TEXT("asm_steel_plate"));
 			ExoIndustry::GetRecipeIngredients(*SteelR, Ings);
 			const bool bSteelOk = Ings.Num() == 1 && Ings[0].ItemId == FName(TEXT("iron_ingot")) && Ings[0].Count == 2 && SteelR->TimeSeconds == 3.0f && SteelR->PowerW == 25.0f;
-			T.Check(bCircuitOk && bMotorOk && bWireOk && bGearOk && bSteelOk, TEXT("assembler recipes: GetRecipeIngredients returns all ingredients (circuit 1 gold+2 wire, motor 1 gear+1 copper_coil+1 metal plate)"));
+			T.Check(bCircuitOk && bMotorOk && bWireOk && bGearOk && bSteelOk, TEXT("assembler recipes: GetRecipeIngredients returns all ingredients (circuit 1 gold+2 wire+1 silicon, motor 1 gear+1 copper_coil+1 metal plate)"));
 
 			// Stage 5.2: exact table for the 10 regular + 6 rare recipes.
 			auto RecipeMatches = [](const TCHAR* Id, const TCHAR* Machine, const TCHAR* Output, int32 OutCount, float Time, float Power,
@@ -585,18 +591,22 @@ namespace ExoIndustrySim
 				&& RecipeMatches(TEXT("asm_metal_pipe"), TEXT("assembler"), TEXT("metal_pipe"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 2} })
 				&& RecipeMatches(TEXT("asm_metal_grid"), TEXT("assembler"), TEXT("metal_grid"), 1, 2.0f, 20.0f, { {TEXT("steel_plate"), 1}, {TEXT("wire"), 1} })
 				&& RecipeMatches(TEXT("asm_copper_coil"), TEXT("assembler"), TEXT("copper_coil"), 1, 3.0f, 25.0f, { {TEXT("copper_ingot"), 2}, {TEXT("wire"), 1} })
-				&& RecipeMatches(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2} })
+				&& RecipeMatches(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2}, {TEXT("silicon"), 1} })
 				&& RecipeMatches(TEXT("asm_bearing"), TEXT("assembler"), TEXT("bearing"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 1}, {TEXT("gear"), 1} })
 				&& RecipeMatches(TEXT("asm_fasteners"), TEXT("assembler"), TEXT("fasteners"), 4, 2.0f, 20.0f, { {TEXT("steel_plate"), 1} })
-				&& RecipeMatches(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} });
+				&& RecipeMatches(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} })
+				// Stage 5.8 silicon chain: glass and photovoltaic cells
+				&& RecipeMatches(TEXT("asm_glass"), TEXT("assembler"), TEXT("glass"), 1, 3.0f, 25.0f, { {TEXT("silicon"), 2} })
+				&& RecipeMatches(TEXT("asm_solar_cell"), TEXT("assembler"), TEXT("solar_cell"), 2, 3.0f, 25.0f, { {TEXT("silicon"), 2}, {TEXT("wire"), 1} });
 			const bool bRareTable =
 				RecipeMatches(TEXT("asm_servo_drive"), TEXT("assembler_advanced"), TEXT("servo_drive"), 1, 8.0f, 50.0f, { {TEXT("motor"), 1}, {TEXT("gear"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 1} })
 				&& RecipeMatches(TEXT("asm_energy_cell"), TEXT("assembler_advanced"), TEXT("energy_cell"), 1, 10.0f, 55.0f, { {TEXT("uranium_ingot"), 1}, {TEXT("cobalt_ingot"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
 				&& RecipeMatches(TEXT("asm_composite_plate"), TEXT("assembler_advanced"), TEXT("composite_plate"), 1, 8.0f, 50.0f, { {TEXT("steel_plate"), 2}, {TEXT("cobalt_ingot"), 1}, {TEXT("metal_grid"), 1} })
 				&& RecipeMatches(TEXT("asm_philonite_core"), TEXT("assembler_advanced"), TEXT("philonite_core"), 1, 12.0f, 65.0f, { {TEXT("philonite_ingot"), 1}, {TEXT("energy_cell"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
 				&& RecipeMatches(TEXT("asm_gyro_stabilizer"), TEXT("assembler_advanced"), TEXT("gyro_stabilizer"), 1, 10.0f, 60.0f, { {TEXT("motor"), 1}, {TEXT("bearing"), 2}, {TEXT("servo_drive"), 1}, {TEXT("circuit"), 1} })
-				&& RecipeMatches(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} });
-			T.Check(bRegularTable && bRareTable, TEXT("Stage 5.2 recipes: 10 regular (assembler) + 6 rare (assembler_advanced) exact outputs, ingredients, times and power"));
+				&& RecipeMatches(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} })
+				&& RecipeMatches(TEXT("asm_processor"), TEXT("assembler_advanced"), TEXT("processor"), 1, 8.0f, 50.0f, { {TEXT("silicon"), 2}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} });
+			T.Check(bRegularTable && bRareTable, TEXT("Stage 5.2/5.8 recipes: 12 regular (assembler: 10 + asm_glass, asm_solar_cell) + 7 rare (assembler_advanced: 6 + asm_processor) exact outputs, ingredients, times and power"));
 
 			// Stage 5.2 API: IsAdvancedRecipe / RecipeAllowedForBlock / RecipesForBlock matrix.
 			const FExoBlockDef* RealRefiner = ExoBlocks::Find(TEXT("refiner"));
@@ -613,11 +623,11 @@ namespace ExoIndustrySim
 					&& ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *Regular) && !ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *RefR)
 					&& ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *Regular) && ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *RefR)
 					&& !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *Regular) && !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *RefR)
-					&& ExoIndustry::RecipesForBlock(*RealRefiner).Num() == 7 && ExoIndustry::RecipesForBlock(*RealAssembler).Num() == 10
-					&& ExoIndustry::RecipesForBlock(*RealAdvanced).Num() == 16 && ExoIndustry::RecipesForBlock(*RealContainer).Num() == 0
+					&& ExoIndustry::RecipesForBlock(*RealRefiner).Num() == 9 && ExoIndustry::RecipesForBlock(*RealAssembler).Num() == 12
+					&& ExoIndustry::RecipesForBlock(*RealAdvanced).Num() == 19 && ExoIndustry::RecipesForBlock(*RealContainer).Num() == 0
 					&& ExoIndustry::IsAdvancedRecipe(*Rare) && !ExoIndustry::IsAdvancedRecipe(*Regular) && !ExoIndustry::IsAdvancedRecipe(*RefR)
 					&& ExoIndustry::IsAssemblerRecipe(*Regular) && ExoIndustry::IsAssemblerRecipe(*Rare) && !ExoIndustry::IsAssemblerRecipe(*RefR);
-				T.Check(bMatrix, TEXT("Stage 5.2 API: RecipeAllowedForBlock matrix (refiner=7, assembler=10 regular only, advanced=16 regular+rare, container=0) and IsAdvancedRecipe/IsAssemblerRecipe"));
+				T.Check(bMatrix, TEXT("Stage 5.2/5.8 API: RecipeAllowedForBlock matrix (refiner=9, assembler=12 regular only, advanced=19 regular+rare, container=0) and IsAdvancedRecipe/IsAssemblerRecipe"));
 			}
 			else
 			{
@@ -629,10 +639,13 @@ namespace ExoIndustrySim
 			const TArray<const FExoMachineRecipe*> ProdMotor = ExoIndustry::RecipesProducing(TEXT("motor"));
 			const TArray<const FExoMachineRecipe*> ProdIngot = ExoIndustry::RecipesProducing(TEXT("iron_ingot"));
 			const TArray<const FExoMachineRecipe*> ProdIon = ExoIndustry::RecipesProducing(TEXT("ion_thruster"));
-			T.Check(Asm.Num() == 16 && Asm[0] == GearR && Asm[15] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster"))
+			T.Check(Asm.Num() == 19 && Asm[0] == GearR && Asm[10] == ExoIndustry::FindRecipe(TEXT("asm_glass")) && Asm[11] == ExoIndustry::FindRecipe(TEXT("asm_solar_cell"))
+				&& Asm[15] == ExoIndustry::FindRecipe(TEXT("asm_philonite_core")) && Asm[17] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster"))
+				&& Asm[18] == ExoIndustry::FindRecipe(TEXT("asm_processor"))
 				&& ProdWire.Num() == 1 && ProdWire[0] == WireRecipe && ProdMotor.Num() == 1 && ProdMotor[0] == Motor && ProdIngot.Num() == 0
-				&& ProdIon.Num() == 1 && ProdIon[0] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster")),
-				TEXT("AssemblerRecipes = 16 (regular + rare in definition order), RecipesProducing(wire/motor/iron_ingot/ion_thruster) = 1/1/0/1"));
+				&& ProdIon.Num() == 1 && ProdIon[0] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster"))
+				&& ExoIndustry::RecipesProducing(TEXT("glass")).Num() == 1 && ExoIndustry::RecipesProducing(TEXT("processor")).Num() == 1,
+				TEXT("AssemblerRecipes = 19 (regular + rare in definition order; Stage 5.8 asm_glass/asm_solar_cell regular, asm_processor rare), RecipesProducing(wire/motor/iron_ingot/ion_thruster/glass/processor) = 1/1/0/1/1/1"));
 			T.Check(ExoIndustry::IsRefinerInput(TEXT("iron_ore")) && !ExoIndustry::IsRefinerInput(TEXT("iron_ingot"))
 				&& ExoIndustry::IsAssemblerIngredient(TEXT("gold_ingot")) && ExoIndustry::IsAssemblerIngredient(TEXT("wire")) && ExoIndustry::IsAssemblerIngredient(TEXT("steel_plate"))
 				&& ExoIndustry::IsAssemblerIngredient(TEXT("servo_drive")) && ExoIndustry::IsAssemblerIngredient(TEXT("energy_cell")) && ExoIndustry::IsAssemblerIngredient(TEXT("philonite_ingot"))
@@ -797,6 +810,7 @@ namespace ExoIndustrySim
 				if (In.Num() < 4) In.SetNum(4);
 				In[0].ItemId = FName(TEXT("gold_ingot")); In[0].Count = 1;
 				In[1].ItemId = FName(TEXT("wire")); In[1].Count = 2;
+				In[2].ItemId = FName(TEXT("silicon")); In[2].Count = 1;
 				AddQueue(S2, A, TEXT("asm_circuit"), 1);
 				RunTicks(S2, 60, 0.1f, true);
 				T.Check(OutCount(S2, A, TEXT("circuit")) == 1 && S2.Blocks[A].Queue.Num() == 0,
@@ -812,14 +826,15 @@ namespace ExoIndustrySim
 			PutInput(S, A, 0, TEXT("gold_ingot"), 1);
 			PutInput(S, A, 1, TEXT("wire"), 2);
 			PutInput(S, A, 2, TEXT("iron_ingot"), 5);
+			PutInput(S, A, 3, TEXT("silicon"), 1);
 			AddQueue(S, A, TEXT("asm_circuit"), 1);
 			TickWithPower(S, 0.5f, true);
 			FExoBlockInstance& M = S.Blocks[A];
 			T.Check(M.CurrentRecipe == FName(TEXT("asm_circuit")) && M.ProgressTotal == 4.0f && M.ProgressSeconds == 0.5f
 				&& M.MachineState == EExoMachineState::Working && M.bRequestPower && M.RequestedPowerW == 30.0f
-				&& InCount(S, A, TEXT("gold_ingot")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5
+				&& InCount(S, A, TEXT("gold_ingot")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("silicon")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5
 				&& OutCount(S, A, TEXT("circuit")) == 0 && M.Queue.Num() == 1 && M.Queue[0].Count == 1,
-				TEXT("assembler asm_circuit consumes 1 gold_ingot + 2 wire at cycle start, requests 30 W"));
+				TEXT("assembler asm_circuit consumes 1 gold_ingot + 2 wire + 1 silicon at cycle start, requests 30 W"));
 			TickWithPower(S, 3.6f, true);
 			T.Check(OutCount(S, A, TEXT("circuit")) == 1 && M.Queue.Num() == 0 && M.CurrentRecipe.IsNone() && M.ProgressSeconds == 0.0f && InCount(S, A, TEXT("iron_ingot")) == 5,
 				TEXT("assembler asm_circuit outputs 1 circuit after 4 s and removes the finished queue entry"));
@@ -855,8 +870,9 @@ namespace ExoIndustrySim
 				&& InCount(S, A, TEXT("gold_ingot")) == 1 && M.Queue.Num() == 1 && M.ProgressSeconds == 0.0f && OutCount(S, A, TEXT("circuit")) == 0,
 				TEXT("assembler missing ingredient: NoInput, no power request, nothing consumed"));
 			PutInput(S, A, 1, TEXT("wire"), 2);
+			PutInput(S, A, 2, TEXT("silicon"), 1);
 			TickWithPower(S, 0.1f, true);
-			const bool bStarted = M.CurrentRecipe == FName(TEXT("asm_circuit")) && InCount(S, A, TEXT("gold_ingot")) == 0 && InCount(S, A, TEXT("wire")) == 0;
+			const bool bStarted = M.CurrentRecipe == FName(TEXT("asm_circuit")) && InCount(S, A, TEXT("gold_ingot")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("silicon")) == 0;
 			RunTicks(S, 50, 0.1f, true);
 			T.Check(bStarted && OutCount(S, A, TEXT("circuit")) == 1 && M.Queue.Num() == 0, TEXT("assembler starts once the missing ingredient arrives"));
 		}

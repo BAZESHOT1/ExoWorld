@@ -37,7 +37,8 @@ namespace ExoConVisuals
 	bool IsConstructionFamily(EExoBlockFamily Family)
 	{
 		// Block, Wall, Floor, Ceiling, Corner, Stairs, Slope, Frame, Pipe -> authored inside a 1 m cube cell.
-		return static_cast<uint8>(Family) <= static_cast<uint8>(EExoBlockFamily::Pipe);
+		// Stage 5.8: Glass (glass_block / glass_wall) is authored in the same 1 m cell (scaled by grid cell size).
+		return static_cast<uint8>(Family) <= static_cast<uint8>(EExoBlockFamily::Pipe) || Family == EExoBlockFamily::Glass;
 	}
 
 	float MeshScaleForDef(const FExoBlockDef& Def, int32 GridKind)
@@ -237,17 +238,19 @@ namespace
 	 * Dynamic wheel instance transform in structure-local cm (mesh SM_Con_wheel_*: origin = wheel centre, axle = Y, +X forward):
 	 *   - neutral centre: (cell.X + R, cell.Y + R, cell.Z + R - RideHeightBlocks * 100)   (+ ride height = wheel hangs lower)
 	 *   - vertical travel: z += clamp(TravelCm, -0.3R, +0.4R)                              (+ = wheel pushed up / compressed)
-	 *   - rotation: SteerQ(-SteerDeg about +Z) * SpinQ(WheelAngleRad about the wheel-local +Y axle) — steer outer, spin inner.
+	 *   - rotation: BlockYaw * SteerQ(-SteerDeg about +Z) * SpinQ(WheelAngleRad about the wheel-local +Y axle) — block yaw
+	 *     outer (Stage 5.6 hotfix #2: a yawed wheel block keeps its centre, axle Y turns with the block yaw), steer about
+	 *     the vertical, spin about the (yawed/steered) wheel axle.
 	 * Scale is 1: meshes are authored in cm (D = VehicleSizeBlocks * 100, R = D / 2).
 	 */
-	FTransform ComputeWheelTransform(const FVector& CellLocalCm, double DiameterCm, double RideHeightBlocks, const FExoVehicleBlockState& State)
+	FTransform ComputeWheelTransform(const FVector& CellLocalCm, double DiameterCm, double RideHeightBlocks, const FExoVehicleBlockState& State, const FQuat& BlockYaw = FQuat::Identity)
 	{
 		const double R = DiameterCm * 0.5;
 		const double Travel = FMath::Clamp(static_cast<double>(State.TravelCm), -0.3 * R, 0.4 * R);
 		const FVector Pos(CellLocalCm.X + R, CellLocalCm.Y + R, CellLocalCm.Z + R - RideHeightBlocks * 100.0 + Travel);
 		const FQuat SteerQ(FVector(0.0, 0.0, 1.0), -FMath::DegreesToRadians(static_cast<double>(State.SteerDeg)));
 		const FQuat SpinQ = VehicleSpinQuat(static_cast<double>(State.WheelAngleRad));
-		return FTransform(SteerQ * SpinQ, Pos, FVector::OneVector);
+		return FTransform((BlockYaw.GetNormalized() * SteerQ * SpinQ).GetNormalized(), Pos, FVector::OneVector);
 	}
 
 	struct FExoTrackLoopPoint
@@ -429,6 +432,33 @@ FTransform AExoStructureActor::ComputeRotorInstanceTransform(const FTransform& H
 	return FTransform(FQuat(UseAxis, AngleRad), FVector::ZeroVector, FVector::OneVector) * HubBaseXf;
 }
 
+namespace
+{
+	/**
+	 * Stage 5.8: critically damped scalar smoother (C1 continuous, no overshoot): moves Current toward Target with a
+	 * velocity state InOutVel (units/s). A target updated at 10-25 Hz yields a smooth velocity curve on the client.
+	 */
+	double VehActorSmoothDamp(double Current, double Target, double& InOutVel, double SmoothTime, double MaxSpeed, double Dt)
+	{
+		SmoothTime = FMath::Max(0.0001, SmoothTime);
+		const double Omega = 2.0 / SmoothTime;
+		const double X = Omega * Dt;
+		const double Exp = 1.0 / (1.0 + X + 0.48 * X * X + 0.235 * X * X * X);
+		const double MaxChange = MaxSpeed * SmoothTime;
+		const double Change = FMath::Clamp(Current - Target, -MaxChange, MaxChange);
+		const double WorkTarget = Current - Change;
+		const double Temp = (InOutVel + Omega * Change) * Dt;
+		InOutVel = (InOutVel - Omega * Temp) * Exp;
+		double Output = WorkTarget + (Change + Temp) * Exp;
+		if ((Target - Current > 0.0) == (Output > Target))
+		{
+			Output = Target;
+			InOutVel = (Output - Target) / FMath::Max(Dt, 1.0e-4);
+		}
+		return Output;
+	}
+}
+
 void AExoStructureActor::SetMotionTarget(const FVector& TargetOrigin, const FQuat& TargetRotation, float LinearSpeedCmS, float AngularSpeedDegS)
 {
 	MotionTargetOrigin = TargetOrigin;
@@ -458,6 +488,8 @@ void AExoStructureActor::SnapActorToTransform(const FVector& InOrigin, const FQu
 	MotionTargetRotation = InRotation.GetNormalized();
 	bHasMotionTarget = true;
 	bMotionActive = false;
+	MotionSmoothVel = FVector::ZeroVector;
+	MotionRotVel = FVector::ZeroVector;
 	if (CachedWorldBounds.IsValid)
 	{
 		CachedWorldBounds += (MotionTargetOrigin - GetActorLocation());
@@ -528,19 +560,59 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 		}
 		else
 		{
-			const float Alpha = 1.0f - FMath::Exp(-12.0f * Dt);
-			const FVector NewLoc = FMath::Lerp(CurrentLoc, MotionTargetOrigin, Alpha);
-			const FQuat NewRot = FQuat::Slerp(CurrentRot, MotionTargetRotation, Alpha).GetNormalized();
+			// Stage 5.8: critically damped smoothing (position + rotation) instead of a plain exponential lerp: the actor
+			// velocity stays continuous across target updates (10-25 Hz), which removes the per-sync jerk of moving vehicles.
+			const double SmoothTime = 0.07;
+			FVector NewLoc;
+			const double StepVec[3] = { MotionTargetOrigin.X - CurrentLoc.X, MotionTargetOrigin.Y - CurrentLoc.Y, MotionTargetOrigin.Z - CurrentLoc.Z };
+			double Vel[3] = { MotionSmoothVel.X, MotionSmoothVel.Y, MotionSmoothVel.Z };
+			double Out[3];
+			for (int32 k = 0; k < 3; ++k)
+			{
+				Out[k] = VehActorSmoothDamp(0.0, StepVec[k], Vel[k], SmoothTime, 1.0e6, static_cast<double>(Dt));
+			}
+			MotionSmoothVel = FVector(Vel[0], Vel[1], Vel[2]);
+			NewLoc = CurrentLoc + FVector(Out[0], Out[1], Out[2]);
+
+			// World-space rotation step: shortest-arc error quaternion (target * current^-1) -> rotation vector -> smooth damp.
+			FQuat QErr = (MotionTargetRotation * CurrentRot.Inverse()).GetNormalized();
+			if (QErr.W < 0.0)
+			{
+				QErr = FQuat(-QErr.X, -QErr.Y, -QErr.Z, -QErr.W);
+			}
+			FVector Err = QErr.ToRotationVector();
+			double RVel[3] = { MotionRotVel.X, MotionRotVel.Y, MotionRotVel.Z };
+			double ROut[3];
+			for (int32 k = 0; k < 3; ++k)
+			{
+				ROut[k] = VehActorSmoothDamp(0.0, Err[k], RVel[k], 0.06, 1.0e4, static_cast<double>(Dt));
+			}
+			MotionRotVel = FVector(RVel[0], RVel[1], RVel[2]);
+			const FVector StepRot(ROut[0], ROut[1], ROut[2]);
+			FQuat NewRot = CurrentRot;
+			const double StepAngle = StepRot.Size();
+			if (StepAngle > 1.0e-10)
+			{
+				NewRot = (FQuat(StepRot / StepAngle, StepAngle) * CurrentRot).GetNormalized();
+			}
+			// Safety: a huge rotation error (teleport-like reset) snaps instead of swinging through a weird axis.
+			if (Err.Size() > 2.5)
+			{
+				NewRot = MotionTargetRotation;
+				MotionRotVel = FVector::ZeroVector;
+			}
 			SetActorTransform(FTransform(NewRot, NewLoc, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
 			if (CachedWorldBounds.IsValid)
 			{
 				CachedWorldBounds += (NewLoc - CurrentLoc);
 			}
-			const bool bLocDone = NewLoc.Equals(MotionTargetOrigin, 0.15);
-			const bool bRotDone = NewRot.Equals(MotionTargetRotation, 1.5e-4f);
+			const bool bLocDone = FVector::DistSquared(NewLoc, MotionTargetOrigin) < FMath::Square(0.05) && MotionSmoothVel.SizeSquared() < 4.0;
+			const bool bRotDone = Err.Size() < 2.0e-4 && MotionRotVel.SizeSquared() < 1.0e-4;
 			if (bLocDone && bRotDone)
 			{
 				SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
+				MotionSmoothVel = FVector::ZeroVector;
+				MotionRotVel = FVector::ZeroVector;
 				bMotionActive = false;
 			}
 		}
@@ -618,9 +690,9 @@ UMaterialInterface* AExoStructureActor::GetMaterial(const FString& Path)
 	return Mat;
 }
 
-UInstancedStaticMeshComponent* AExoStructureActor::GetOrCreateIsm(const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle)
+UInstancedStaticMeshComponent* AExoStructureActor::GetOrCreateIsm(const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle, bool bNoShadow)
 {
-	const FString Key = FString::Printf(TEXT("%s|%s|%d|%d"), *MeshPath, *MaterialPath, bCollision ? 1 : 0, bFrameStyle ? 1 : 0);
+	const FString Key = FString::Printf(TEXT("%s|%s|%d|%d|%d"), *MeshPath, *MaterialPath, bCollision ? 1 : 0, bFrameStyle ? 1 : 0, bNoShadow ? 1 : 0);
 	if (UInstancedStaticMeshComponent** Found = IsmByKey.Find(Key))
 	{
 		return *Found;
@@ -644,8 +716,11 @@ UInstancedStaticMeshComponent* AExoStructureActor::GetOrCreateIsm(const FString&
 	}
 	Ism->SetMobility(EComponentMobility::Movable);
 	Ism->SetStaticMesh(Mesh);
-	Ism->SetCastShadow(!bFrameStyle);
-	Ism->bCastDynamicShadow = !bFrameStyle;
+	// Stage 5.8: complete glass ISMs do not cast shadows (light passes through glass; avoids opaque VSM shadows),
+	// while keeping solid QueryAndPhysics collision below.
+	const bool bCastShadow = !bFrameStyle && !bNoShadow;
+	Ism->SetCastShadow(bCastShadow);
+	Ism->bCastDynamicShadow = bCastShadow;
 	Ism->SetGenerateOverlapEvents(false);
 	Ism->SetCanEverAffectNavigation(false);
 	Ism->bDisableCollision = !bCollision;
@@ -741,9 +816,12 @@ void AExoStructureActor::BuildWheelInstance(int32 BlockIdx, const FExoBlockInsta
 	W.Ism = Ism;
 	W.CellLocalCm = CellLocalCm;
 	W.DiameterCm = static_cast<float>(FMath::Max(1, Def.VehicleSizeBlocks) * 100);
+	// Stage 5.6 hotfix #2: wheel blocks are yaw-rotatable (0/90/180/270). The wheel is a D x D x D cube, so its centre
+	// (cell min + (R, R, R)) is the cell footprint centre and stays fixed under yaw; only the orientation turns.
+	W.LocalYaw = ExoGrid::VehicleYawQuat(ExoGrid::YawStepsFromQuat(Block.LocalRot));
 	// Neutral pose here; ApplyVehicleRuntime at the end of SyncFromStructure applies the real telemetry / ride height.
 	const FExoVehicleBlockState Neutral;
-	W.InstanceIndex = Ism->AddInstance(ComputeWheelTransform(CellLocalCm, static_cast<double>(W.DiameterCm), 0.0, Neutral), /*bWorldSpace*/ false);
+	W.InstanceIndex = Ism->AddInstance(ComputeWheelTransform(CellLocalCm, static_cast<double>(W.DiameterCm), 0.0, Neutral, W.LocalYaw), /*bWorldSpace*/ false);
 	Ism->SetVisibility(true);
 	Wheels.Add(W);
 }
@@ -757,6 +835,14 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 	T.CellLocalCm = CellLocalCm;
 	T.LengthCm = static_cast<float>(FMath::Max(1, Def.VehicleSizeBlocks) * 100);
 	T.WidthCm = static_cast<float>(FMath::Max(1, Def.VehicleWidthBlocks) * 100);
+	// Stage 5.6 hotfix #2: the whole track rotates rigidly about its cell footprint centre by the block yaw
+	// (track height = 1 structural cell; length/width are physical cm on both grids: LengthCm x WidthCm x 100).
+	T.SizeLocalCm = FVector(T.LengthCm, T.WidthCm, 100.0);
+	T.LocalYaw = ExoGrid::VehicleYawQuat(ExoGrid::YawStepsFromQuat(Block.LocalRot));
+	auto ToTrackPart = [&T](const FTransform& Base)
+	{
+		return ExoGrid::TransformTrackPartAroundCentre(Base, T.CellLocalCm, T.SizeLocalCm, T.LocalYaw);
+	};
 	const double L = static_cast<double>(T.LengthCm);
 	const double W = static_cast<double>(T.WidthCm);
 	const double Xs = Loop.XMargin;
@@ -776,7 +862,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 			PadXfs.Reserve(NumPads);
 			for (int32 i = 0; i < NumPads; ++i)
 			{
-				PadXfs.Add(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, CellLocalCm, W, i, NumPads, 0.0));
+				PadXfs.Add(ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, CellLocalCm, W, i, NumPads, 0.0)));
 			}
 			PadIsm->AddInstances(PadXfs, false, false);
 			PadIsm->SetVisibility(true);
@@ -801,7 +887,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 			RollerXfs.Reserve(NumRollers);
 			for (int32 i = 0; i < NumRollers; ++i)
 			{
-				RollerXfs.Add(ComputeTrackRollerTransform(Loop, Xs, Xi, CellLocalCm, W, i, NumRollers, 0.0f, 0.0f));
+				RollerXfs.Add(ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, CellLocalCm, W, i, NumRollers, 0.0f, 0.0f)));
 			}
 			RollerIsm->AddInstances(RollerXfs, false, false);
 			RollerIsm->SetVisibility(true);
@@ -819,7 +905,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 		if (UInstancedStaticMeshComponent* SprocketIsm = GetOrCreateIsm(TrackSprocketMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
 		{
 			T.SprocketIsm = SprocketIsm;
-			T.SprocketIndex = SprocketIsm->AddInstance(ComputeTrackSprocketTransform(Loop, Xs, CellLocalCm, W, 0.0f), /*bWorldSpace*/ false);
+			T.SprocketIndex = SprocketIsm->AddInstance(ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, CellLocalCm, W, 0.0f)), /*bWorldSpace*/ false);
 			SprocketIsm->SetVisibility(true);
 			++VehicleDynSprockets;
 		}
@@ -835,7 +921,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 		if (UInstancedStaticMeshComponent* IdlerIsm = GetOrCreateIsm(TrackIdlerMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
 		{
 			T.IdlerIsm = IdlerIsm;
-			T.IdlerIndex = IdlerIsm->AddInstance(ComputeTrackIdlerTransform(Loop, Xi, CellLocalCm, W, 0.0f), /*bWorldSpace*/ false);
+			T.IdlerIndex = IdlerIsm->AddInstance(ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, CellLocalCm, W, 0.0f)), /*bWorldSpace*/ false);
 			IdlerIsm->SetVisibility(true);
 			++VehicleDynIdlers;
 		}
@@ -867,7 +953,7 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 		{
 			continue;
 		}
-		const FTransform Xf = ComputeWheelTransform(W.CellLocalCm, static_cast<double>(W.DiameterCm), static_cast<double>(Ride), State);
+		const FTransform Xf = ComputeWheelTransform(W.CellLocalCm, static_cast<double>(W.DiameterCm), static_cast<double>(Ride), State, W.LocalYaw);
 		Ism->UpdateInstanceTransform(W.InstanceIndex, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ true, /*bTeleport*/ false);
 		W.LastAngleRad = State.WheelAngleRad;
 		W.LastSteerDeg = State.SteerDeg;
@@ -891,6 +977,12 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 		{
 			continue;
 		}
+		// Stage 5.6 hotfix #2: every track sub-part is computed in the base (unrotated, min-corner) track frame and then
+		// mapped about the cell footprint centre by the block yaw (rigid yawed belt loop / rollers / sprocket / idler).
+		auto ToTrackPart = [&T](const FTransform& Base)
+		{
+			return ExoGrid::TransformTrackPartAroundCentre(Base, T.CellLocalCm, T.SizeLocalCm, T.LocalYaw);
+		};
 		const double L = static_cast<double>(T.LengthCm);
 		const double W = static_cast<double>(T.WidthCm);
 		const double Xs = Loop.XMargin;
@@ -911,7 +1003,7 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 				{
 					continue;
 				}
-				const FTransform Xf = ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, T.CellLocalCm, W, i, T.NumPads, Phase);
+				const FTransform Xf = ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, T.CellLocalCm, W, i, T.NumPads, Phase));
 				PadIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
 				bAnyUpdated = true;
 			}
@@ -933,7 +1025,7 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 				{
 					continue;
 				}
-				const FTransform Xf = ComputeTrackRollerTransform(Loop, Xs, Xi, T.CellLocalCm, W, i, T.NumRollers, State.RollerTravelCm[i], State.WheelAngleRad);
+				const FTransform Xf = ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, T.CellLocalCm, W, i, T.NumRollers, State.RollerTravelCm[i], State.WheelAngleRad));
 				RollerIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
 				bAnyUpdated = true;
 			}
@@ -948,14 +1040,14 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 		{
 			if (T.SprocketIndex >= 0 && T.SprocketIndex < SprocketIsm->GetInstanceCount())
 			{
-				SprocketIsm->UpdateInstanceTransform(T.SprocketIndex, ComputeTrackSprocketTransform(Loop, Xs, T.CellLocalCm, W, State.WheelAngleRad), false, true, false);
+				SprocketIsm->UpdateInstanceTransform(T.SprocketIndex, ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, T.CellLocalCm, W, State.WheelAngleRad)), false, true, false);
 			}
 		}
 		if (UInstancedStaticMeshComponent* IdlerIsm = T.IdlerIsm.Get())
 		{
 			if (T.IdlerIndex >= 0 && T.IdlerIndex < IdlerIsm->GetInstanceCount())
 			{
-				IdlerIsm->UpdateInstanceTransform(T.IdlerIndex, ComputeTrackIdlerTransform(Loop, Xi, T.CellLocalCm, W, State.WheelAngleRad), false, true, false);
+				IdlerIsm->UpdateInstanceTransform(T.IdlerIndex, ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, T.CellLocalCm, W, State.WheelAngleRad)), false, true, false);
 			}
 		}
 
@@ -988,6 +1080,8 @@ void AExoStructureActor::ClearAllInstances()
 	ResetVehicleDynamicParts();
 	bHasMotionTarget = false;
 	bMotionActive = false;
+	MotionSmoothVel = FVector::ZeroVector;
+	MotionRotVel = FVector::ZeroVector;
 	SetActorTickEnabled(false);
 }
 
@@ -1107,7 +1201,10 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 			UseMaterialPath = ExoConVisuals::DefaultMaterialAssetPath;
 		}
 
-		UInstancedStaticMeshComponent* Ism = GetOrCreateIsm(UseMeshPath, UseMaterialPath, /*bCollision*/ !bFrame, bFrame);
+		// Stage 5.8 glass: complete glass blocks keep the mesh's own translucent materials (M_Con_Glass on slot "Glass",
+		// MI_Con_MetalDark on the frame) and never cast shadows (light passes through; collision stays solid).
+		const bool bGlassComplete = bComplete && Def->Family == EExoBlockFamily::Glass;
+		UInstancedStaticMeshComponent* Ism = GetOrCreateIsm(UseMeshPath, UseMaterialPath, /*bCollision*/ !bFrame, bFrame, /*bNoShadow*/ bGlassComplete);
 		if (!Ism)
 		{
 			continue;
@@ -1125,14 +1222,27 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 		{
 			// Authored mesh: min corner at cell corner; construction pieces scaled to the grid cell, functional scale 1.
 			const float Scale = MeshScaleForBlock(*Def, S.GridKind);
-			LocalXf = FTransform(Block.LocalRot.GetNormalized(), CellLocalCm, FVector(Scale));
+			if (Def->Family == EExoBlockFamily::Wheel || Def->Family == EExoBlockFamily::Track)
+			{
+				// Stage 5.6 hotfix #2: vehicle mount / housing meshes are yawed about the cell footprint centre
+				// (matches the build ghost and the dynamic wheel / track parts below), never about the min corner.
+				const FQuat Yaw = ExoGrid::VehicleYawQuat(ExoGrid::YawStepsFromQuat(Block.LocalRot));
+				const FVector SizeLocalCm(Size.X * CellCm, Size.Y * CellCm, Size.Z * CellCm);
+				LocalXf = ExoGrid::PivotAboutCentre(CellLocalCm, SizeLocalCm, Yaw);
+				LocalXf.SetScale3D(FVector(Scale));
+			}
+			else
+			{
+				LocalXf = FTransform(Block.LocalRot.GetNormalized(), CellLocalCm, FVector(Scale));
+			}
 		}
 
 		Batches.FindOrAdd(Ism).Add(LocalXf);
 		WorldBounds += ExoStructureOps::BlockWorldBounds(S, Block, Def);
 
 		// ---- Stage 5.2: wind turbine rotor (complete blocks with a rotor mesh): one instance per spinning rotor.
-		if (bComplete && Def->Family == EExoBlockFamily::WindTurbine && !Def->RotorMeshPath.IsEmpty() && Def->RotorMaxRadPerSec > 0.0f)
+		// Stage 5.8 POWER-GEN: rotor mesh also applies to the hydro generator's runner (same data-driven Rotor* fields).
+		if (bComplete && (Def->Family == EExoBlockFamily::WindTurbine || Def->Family == EExoBlockFamily::HydroTurbine) && !Def->RotorMeshPath.IsEmpty() && Def->RotorMaxRadPerSec > 0.0f)
 		{
 			// Skip the rotor when its mesh asset is missing (never spawn a placeholder cube spinning in the hub).
 			if (GetMesh(Def->RotorMeshPath))

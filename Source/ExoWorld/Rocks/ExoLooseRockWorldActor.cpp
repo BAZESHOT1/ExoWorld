@@ -1,15 +1,33 @@
 #include "Rocks/ExoLooseRockWorldActor.h"
+#include "Core/ExoLog.h"
+#include "Vegetation/ExoVegPerf.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 
 namespace
 {
 	const TCHAR* const GRockHighlightMaterialPath = TEXT("/Game/Rocks/Materials/M_RockHighlight.M_RockHighlight");
+
+	// ============================================================================ Stage 5.7 OPT-VEG cvars
+	/**
+	 * Loose-rock dynamic shadow casting. Every loose rock is a 10-18 cm pebble (SM_LooseRock_1..5): its VSM shadow
+	 * pages are practically invisible while thousands of tiny instances across the view radius cost shadow rendering.
+	 * Default 0 = never cast; 1 = cast (old behaviour); -1 = auto from quality preset (off for every preset).
+	 */
+	TAutoConsoleVariable<int32> CVarExoRockShadows(
+		TEXT("Exo.Rock.Shadows"),
+		0,
+		TEXT("Stage 5.7 OPT-VEG: 1 = loose rock (pebble) ISM instances cast dynamic shadows (VSM); 0 = off (default). ")
+		TEXT("-1 = auto from quality preset (Low 0, Medium 0, High 0, Ultra 0). Loose rocks never feed Lumen cards / ")
+		TEXT("distance fields / ray tracing and do not receive decals."),
+		ECVF_Default);
+	const int32 GRockShadowsAuto[4] = { 0, 0, 0, 0 };
 }
 
 AExoLooseRockWorldActor::AExoLooseRockWorldActor()
@@ -18,8 +36,11 @@ AExoLooseRockWorldActor::AExoLooseRockWorldActor()
 	bReplicates = false;
 	SetCanBeDamaged(false);
 
+	// Stage 5.7 OPT-VEG: Static root + Static ISM components (same pattern as AExoTreeWorldActor). Runtime instance
+	// add/remove/scale-in only touch per-instance data; the actor is never moved. The hover highlight shell stays
+	// Movable (a Movable child under a Static root is fine).
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
-	Root->SetMobility(EComponentMobility::Movable);
+	Root->SetMobility(EComponentMobility::Static);
 	SetRootComponent(Root);
 
 	VariantComponents.SetNum(NumVariants);
@@ -33,7 +54,7 @@ void AExoLooseRockWorldActor::EnsureRoot()
 		Root = NewObject<USceneComponent>(this, TEXT("RockRoot"));
 		if (Root)
 		{
-			Root->SetMobility(EComponentMobility::Movable);
+			Root->SetMobility(EComponentMobility::Static);
 			SetRootComponent(Root);
 		}
 	}
@@ -72,27 +93,69 @@ UInstancedStaticMeshComponent* AExoLooseRockWorldActor::EnsureVariantComponent(i
 	{
 		return nullptr;
 	}
+	// Stage 5.7 OPT-VEG: refresh the cached Exo.Rock.Shadows value before the component is created.
+	RefreshPerfSettings();
+
 	UInstancedStaticMeshComponent* Comp = NewObject<UInstancedStaticMeshComponent>(this,
 		MakeUniqueObjectName(this, UInstancedStaticMeshComponent::StaticClass(), FName(*FString::Printf(TEXT("LooseRock_%d"), V + 1))));
 	if (!Comp)
 	{
 		return nullptr;
 	}
-	Comp->SetMobility(EComponentMobility::Movable);
+	Comp->SetMobility(EComponentMobility::Static);
 	Comp->SetupAttachment(Root);
 	Comp->SetStaticMesh(Mesh);
 	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Comp->SetGenerateOverlapEvents(false);
 	Comp->SetCanEverAffectNavigation(false);
-	Comp->SetCastShadow(true);
-	Comp->SetReceivesDecals(true);
+	// Stage 5.7 OPT-VEG: loose rocks are 10-18 cm pebbles: no dynamic shadows by default (Exo.Rock.Shadows),
+	// no Lumen surface-cache cards / distance field / ray tracing, no decals (keeps them out of the decal pass).
+	Comp->SetCastShadow(AppliedRockShadows != 0);
+	Comp->bCastDynamicShadow = AppliedRockShadows != 0;
+	Comp->SetReceivesDecals(false);
+	Comp->bUseAsOccluder = false;
 	Comp->bAffectDistanceFieldLighting = false;
 	Comp->bAffectDynamicIndirectLighting = false;
+	Comp->bVisibleInRayTracing = false;
 	// Rocks are small and close to the camera: never cull them by the ISM default distance.
 	Comp->SetCullDistances(0, 0);
 	Comp->RegisterComponent();
 	VariantComponents[V] = Comp;
 	return Comp;
+}
+
+void AExoLooseRockWorldActor::RefreshPerfSettings()
+{
+	const int32 Shadows = ExoVegPerf::ResolveAuto(CVarExoRockShadows.GetValueOnGameThread(), GRockShadowsAuto) != 0 ? 1 : 0;
+	if (bPerfSettingsValid && Shadows == AppliedRockShadows)
+	{
+		return;
+	}
+	const bool bHadValues = bPerfSettingsValid;
+	AppliedRockShadows = Shadows;
+	bPerfSettingsValid = true;
+	for (UInstancedStaticMeshComponent* Comp : VariantComponents)
+	{
+		if (Comp == nullptr)
+		{
+			continue;
+		}
+		const bool bCast = AppliedRockShadows != 0;
+		if (Comp->CastShadow != bCast)
+		{
+			Comp->SetCastShadow(bCast); // marks the render state dirty when it changed
+		}
+		if (Comp->bCastDynamicShadow != bCast)
+		{
+			Comp->bCastDynamicShadow = bCast;
+			Comp->MarkRenderStateDirty();
+		}
+	}
+	if (bHadValues)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoRockPerf: rockShadows=%d (auto resolved from %s preset) | loose-rock ISM components updated."),
+			AppliedRockShadows, ExoVegPerf::PresetName(ExoVegPerf::GetQualityPresetIndex()));
+	}
 }
 
 void AExoLooseRockWorldActor::EnsureHighlightComponent()
@@ -118,8 +181,10 @@ void AExoLooseRockWorldActor::EnsureHighlightComponent()
 	HighlightComponent->SetCanEverAffectNavigation(false);
 	HighlightComponent->SetCastShadow(false);
 	HighlightComponent->SetReceivesDecals(false);
+	HighlightComponent->bUseAsOccluder = false;
 	HighlightComponent->bAffectDistanceFieldLighting = false;
 	HighlightComponent->bAffectDynamicIndirectLighting = false;
+	HighlightComponent->bVisibleInRayTracing = false;
 	HighlightComponent->RegisterComponent();
 	HighlightComponent->SetAbsolute(false, false, false);
 	ApplyHighlightMaterial();
@@ -277,6 +342,8 @@ void AExoLooseRockWorldActor::ClearAllRocks()
 
 void AExoLooseRockWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
 {
+	// Stage 5.7 OPT-VEG: live cvar poll (one cvar read + compare) must run even while no rock is growing.
+	RefreshPerfSettings();
 	if (Growing.Num() == 0)
 	{
 		return;

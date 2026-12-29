@@ -107,6 +107,12 @@ AExoAlderActor::AExoAlderActor()
 	TreeMesh->SetCastShadow(true);
 	TreeMesh->bUseAsOccluder = false;
 	TreeMesh->SetReceivesDecals(false);
+	// Stage 5.7 OPT-VEG: same Lumen / ray-tracing flags as the standing-tree HISM (AExoTreeWorldActor): modified
+	// trees do not feed Lumen surface-cache cards / distance fields / ray tracing either (keeps the forest
+	// consistent: felling a tree must not suddenly add Lumen cards).
+	TreeMesh->bAffectDistanceFieldLighting = false;
+	TreeMesh->bAffectDynamicIndirectLighting = false;
+	TreeMesh->bVisibleInRayTracing = false;
 
 	NotchMesh = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("NotchMesh"));
 	NotchMesh->SetupAttachment(Root);

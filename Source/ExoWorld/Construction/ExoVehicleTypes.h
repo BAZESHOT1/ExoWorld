@@ -32,7 +32,10 @@ enum class EExoVehicleField : uint8
 	DriveMode = 7,     // 0 = auto (all units drive, by seat), 1 = forward only, 2 = reverse (inverted), 3 = off (free wheel / trailer)
 	SteerMode = 8,     // 0 = auto (steer axle in front half by seat orientation), 1 = always steer, 2 = fixed, 3 = inverted steering
 	MaxSteerDeg = 9,   // 0..45     max steering angle (deg)
-	Count = 10
+	TrackSteerStrength = 10, // tracks: 0.3..2.0 differential steering authority multiplier (default 1.0)
+	TrackPivotSteer = 11,    // tracks: 0/1 neutral pivot turn in place when throttle = 0 and steer != 0 (default 1)
+	TrackSteerMode = 12,     // tracks: 0 = auto (differential + neutral pivot), 1 = pivot only (counter-rotation), 2 = inverted, 3 = fixed
+	Count = 13
 };
 
 /** Limits + defaults of the adjustable fields (used by UI sliders, request validation and physics). */
@@ -54,13 +57,19 @@ namespace ExoVeh
 	constexpr float MaxDrivePowerKW = 20.0f; // Stage 5.6 balance: vehicle drives are sized for the base power scale (battery_large 500 W discharge, solar 500 W peak)
 	constexpr float MinSteerDeg = 0.0f;
 	constexpr float MaxSteerDeg = 45.0f;
+	constexpr float MinTrackSteerStrength = 0.3f;
+	constexpr float MaxTrackSteerStrength = 2.0f;
+	constexpr float MinTrackPivotSteer = 0.0f;
+	constexpr float MaxTrackPivotSteer = 1.0f;
+	constexpr float MinTrackSteerMode = 0.0f;
+	constexpr float MaxTrackSteerMode = 3.0f;
 
 	/** Replicated/telemetry float count per vehicle unit in FExoConEvent::Floats (VehicleSync). */
 	constexpr int32 FloatsPerUnit = 16;
 	/** Max road-wheel contact points of one track (3x16 has 8). */
 	constexpr int32 MaxTrackRollers = 8;
-	/** VehicleSync replication rate (Hz). */
-	constexpr float SyncHz = 15.0f;
+	/** VehicleSync replication rate (Hz). Stage 5.8: raised from 15 to 25 Hz (smoother client presentation with 10 Hz physics). */
+	constexpr float SyncHz = 25.0f;
 	/** Driving input timeout: no VehicleInput request for this long -> throttle/steer/brake decay to neutral. */
 	constexpr float InputTimeoutSec = 0.45f;
 
@@ -79,6 +88,9 @@ namespace ExoVeh
 		case EExoVehicleField::DriveMode: return FMath::Clamp(FMath::RoundToFloat(Value), 0.0f, 3.0f);
 		case EExoVehicleField::SteerMode: return FMath::Clamp(FMath::RoundToFloat(Value), 0.0f, 3.0f);
 		case EExoVehicleField::MaxSteerDeg: return FMath::Clamp(Value, MinSteerDeg, MaxSteerDeg);
+		case EExoVehicleField::TrackSteerStrength: return FMath::Clamp(Value, MinTrackSteerStrength, MaxTrackSteerStrength);
+		case EExoVehicleField::TrackPivotSteer: return FMath::Clamp(FMath::RoundToFloat(Value), MinTrackPivotSteer, MaxTrackPivotSteer);
+		case EExoVehicleField::TrackSteerMode: return FMath::Clamp(FMath::RoundToFloat(Value), MinTrackSteerMode, MaxTrackSteerMode);
 		default: return Value;
 		}
 	}
@@ -88,12 +100,17 @@ namespace ExoVeh
 	{
 		if (Part == EExoVehiclePart::Wheel)
 		{
-			return Field != EExoVehicleField::Count && Field != EExoVehicleField::Grip; // wheels use TirePressure; tracks use Grip
+			// Wheels steer with a steering angle (SteerMode / MaxSteerDeg) and use TirePressure instead of Grip;
+			// track-only steering fields are hidden / rejected.
+			return Field != EExoVehicleField::Count && Field != EExoVehicleField::Grip
+				&& Field != EExoVehicleField::TrackSteerStrength && Field != EExoVehicleField::TrackPivotSteer
+				&& Field != EExoVehicleField::TrackSteerMode;
 		}
 		if (Part == EExoVehiclePart::Track)
 		{
+			// Tracks steer differentially: TrackSteerStrength / TrackPivotSteer / TrackSteerMode replace the wheel steer angle fields.
 			return Field != EExoVehicleField::Count && Field != EExoVehicleField::TirePressure
-				&& Field != EExoVehicleField::SteerMode && Field != EExoVehicleField::MaxSteerDeg; // tracks steer differentially
+				&& Field != EExoVehicleField::SteerMode && Field != EExoVehicleField::MaxSteerDeg;
 		}
 		return false;
 	}
@@ -113,6 +130,9 @@ struct FExoVehicleSettings
 	uint8 DriveMode = 0; // 0 auto, 1 forward, 2 reverse, 3 off
 	uint8 SteerMode = 0; // 0 auto, 1 always steer, 2 fixed, 3 inverted
 	float MaxSteerDeg = 30.0f;
+	float TrackSteerStrength = 1.0f; // tracks: differential authority multiplier 0.3..2.0 (base differential factor 0.85)
+	uint8 TrackPivotSteer = 1;       // tracks: 1 = throttle 0 + steer != 0 pivots in place, 0 = no neutral pivot
+	uint8 TrackSteerMode = 0;        // tracks: 0 auto (diff + pivot), 1 pivot only (counter-rotation), 2 inverted, 3 fixed
 
 	/** Reads one field by id (clamped). */
 	float Get(EExoVehicleField Field) const
@@ -129,6 +149,9 @@ struct FExoVehicleSettings
 		case EExoVehicleField::DriveMode: return static_cast<float>(DriveMode);
 		case EExoVehicleField::SteerMode: return static_cast<float>(SteerMode);
 		case EExoVehicleField::MaxSteerDeg: return MaxSteerDeg;
+		case EExoVehicleField::TrackSteerStrength: return TrackSteerStrength;
+		case EExoVehicleField::TrackPivotSteer: return static_cast<float>(TrackPivotSteer);
+		case EExoVehicleField::TrackSteerMode: return static_cast<float>(TrackSteerMode);
 		default: return 0.0f;
 		}
 	}
@@ -149,6 +172,9 @@ struct FExoVehicleSettings
 		case EExoVehicleField::DriveMode: DriveMode = static_cast<uint8>(Value); break;
 		case EExoVehicleField::SteerMode: SteerMode = static_cast<uint8>(Value); break;
 		case EExoVehicleField::MaxSteerDeg: MaxSteerDeg = Value; break;
+		case EExoVehicleField::TrackSteerStrength: TrackSteerStrength = Value; break;
+		case EExoVehicleField::TrackPivotSteer: TrackPivotSteer = static_cast<uint8>(Value); break;
+		case EExoVehicleField::TrackSteerMode: TrackSteerMode = static_cast<uint8>(Value); break;
 		default: break;
 		}
 	}
@@ -228,6 +254,10 @@ struct FExoVehicleState
 	TMap<int32, float> EstMaxPowerByBlock; // block index -> estimated max draw W from settings
 	/** Last driver input receive time (server world seconds) — inputs older than ExoVeh::InputTimeoutSec decay to neutral. */
 	double LastInputTimeSec = -1.0e9;
+	/** Stage 5.8: smoothed control surfaces actually used by the physics step (server-internal, not synced; smoothed toward Throttle/Steer/Brake). */
+	float AppliedThrottle = 0.0f;
+	float AppliedSteer = 0.0f;
+	float AppliedBrake = 0.0f;
 };
 
 namespace ExoVeh

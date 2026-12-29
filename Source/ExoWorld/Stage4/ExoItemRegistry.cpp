@@ -209,6 +209,27 @@ namespace
 			TEXT("Элитный ионный двигатель для реактивного полёта."), TEXT("Elite ion thruster for jet-powered flight."),
 			EExoItemCategory::Component, 3.4f, 99, TEXT("comp_ion_thruster"), FLinearColor(0.55f, 0.70f, 0.95f), 0, *CompMeshPath(TEXT("ion_thruster")));
 
+		// ---------------------------------------------------------------- Stage 5.8 silicon / glass chain
+		// silicon: refiner product (2 sand -> 1 silicon); glass: assembler (2 silicon -> 1 glass); solar_cell: assembler
+		// (2 silicon + 1 wire -> 2 solar_cell); processor: advanced assembler (2 silicon + 1 circuit + 2 wire -> 1);
+		// circuit (Микросхема / Circuit) additionally requires 1 silicon. No SM_Comp_* world mesh (drops as a tinted cube).
+		AddItem(TEXT("silicon"), TEXT("Кремний"), TEXT("Silicon"),
+			TEXT("Кристаллический кремний, полученный восстановлением песка. Сырьё для стекла, микросхем и солнечных элементов."),
+			TEXT("Crystalline silicon reduced from sand. Raw material for glass, microchips and solar cells."),
+			EExoItemCategory::Component, 1.2f, 99, TEXT("silicon"), FLinearColor(0.56f, 0.64f, 0.76f));
+		AddItem(TEXT("glass"), TEXT("Стекло"), TEXT("Glass"),
+			TEXT("Листовое стекло, сваренное из кремния. Идёт на стеклянные блоки и стены."),
+			TEXT("Sheet glass made from silicon. Used for glass blocks and walls."),
+			EExoItemCategory::Component, 0.8f, 99, TEXT("glass"), FLinearColor(0.56f, 0.84f, 0.86f));
+		AddItem(TEXT("solar_cell"), TEXT("Кремниевый фотоэлемент"), TEXT("Photovoltaic Cell"),
+			TEXT("Кремниевый фотоэлемент для солнечных панелей и энергосистем."),
+			TEXT("Silicon photovoltaic cell for solar panels and power systems."),
+			EExoItemCategory::Component, 0.25f, 99, TEXT("solar_cell"), FLinearColor(0.16f, 0.30f, 0.62f));
+		AddItem(TEXT("processor"), TEXT("Процессор"), TEXT("Processor"),
+			TEXT("Продвинутый кремниевый процессор для автоматики, энергетики и транспорта."),
+			TEXT("Advanced silicon processor for automation, power systems and vehicles."),
+			EExoItemCategory::Component, 0.4f, 99, TEXT("processor"), FLinearColor(0.30f, 0.56f, 0.92f));
+
 		// ---------------------------------------------------------------- tools
 		AddItem(TEXT("tool_axe"), TEXT("Топор"), TEXT("Axe"),
 			TEXT("Рубит деревья и кустарник. [ЛКМ] — удар. С топором в руках урон 34, голыми руками 10, другим инструментом 8."), TEXT("Chops trees and shrubs. [LMB] to swing. Damage 34 with the axe in hand, 10 with bare hands, 8 with any other tool."),
@@ -234,6 +255,12 @@ namespace
 		AddItem(TEXT("water_skin"), TEXT("Фляга с водой"), TEXT("Waterskin"),
 			TEXT("Кожаная фляга для воды в долгих походах."), TEXT("Leather waterskin for long expeditions."),
 			EExoItemCategory::Misc, 0.6f, 1, TEXT("misc"), FLinearColor(0.30f, 0.50f, 0.70f));
+		// Stage 5.8 (Agent LIGHTS): handheld flashlight tool — a strong local spot light while held; it runs on its
+		// own cell and never draws from the base power network / batteries (no energy consumption of any kind).
+		AddItem(TEXT("flashlight"), TEXT("Фонарик"), TEXT("Flashlight"),
+			TEXT("Ручной светодиодный фонарик с дальним лучом. [T] — включить/выключить, когда он в руке. Работает от собственной батарейки и не расходует энергию базы."),
+			TEXT("Handheld LED flashlight with a long beam. [T] toggles it while held. Runs on its own battery and consumes no base energy."),
+			EExoItemCategory::Tool, 0.4f, 1, TEXT("flashlight"), FLinearColor(0.95f, 0.80f, 0.42f), 1, TEXT("/Game/Construction/Meshes/SM_Con_flashlight.SM_Con_flashlight"));
 
 		// ---------------------------------------------------------------- edible foods (Stage 5)
 		AddItem(TEXT("berries"), TEXT("Ягоды"), TEXT("Berries"),
@@ -290,6 +317,10 @@ namespace
 		AddRecipe(TEXT("tool_directional"), Tools,
 			TEXT("Собрать направленный бур из металлических пластин, шестерён, микросхем, мотора, энергоячейки, композитной пластины и сервопривода."), TEXT("Assemble a Directional Drill from metal plates, gears, circuits, a motor, an energy cell, a composite plate and a servo drive."),
 			TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} });
+		// Stage 5.8 (Agent LIGHTS): handheld flashlight (glass lens + wire + energy cell). Consumes no base energy.
+		AddRecipe(TEXT("flashlight"), Tools,
+			TEXT("Собрать фонарик из стекла, проводов и энергоячейки. Не расходует энергию базы."), TEXT("Assemble a flashlight from glass, wire and an energy cell. Consumes no base energy."),
+			TEXT("flashlight"), 1, { {TEXT("glass"), 1}, {TEXT("wire"), 2}, {TEXT("energy_cell"), 1} });
 	}
 }
 
@@ -545,8 +576,20 @@ namespace ExoItems
 				++CompCount;
 			}
 		}
-		Report(BadCompItems == 0 && CompCount == 16 && GItems.Num() == 51,
-			FString::Printf(TEXT("Stage 5.2 crafting: 16 craftable components (5 existing + 11 new) with RU/EN names, icons, mass 0.3-6 kg, SM_Comp_<id> WorldMeshPath; 51 items total (%d bad, %d comps, %d items)"), BadCompItems, CompCount, GItems.Num()));
+		// Stage 5.8: 4 silicon-chain component items (+4 -> 55 total; no SM_Comp_* world mesh, they drop as tinted cubes).
+		int32 BadSiliconItems = 0;
+		for (const TCHAR* Id : { TEXT("silicon"), TEXT("glass"), TEXT("solar_cell"), TEXT("processor") })
+		{
+			const FExoItemDef* Def = Find(FName(Id));
+			if (!Def || Def->Category != EExoItemCategory::Component || Def->IconId != FName(Id) || Def->Name.IsEmpty()
+				|| Def->Description.IsEmpty() || Def->Name == FString(Id) || !(Def->MassKg > 0.0f) || Def->MaxStack != 99
+				|| !Def->WorldMeshPath.IsEmpty())
+			{
+				++BadSiliconItems;
+			}
+		}
+		Report(BadCompItems == 0 && CompCount == 16 && BadSiliconItems == 0 && GItems.Num() == 56,
+			FString::Printf(TEXT("Stage 5.2/5.8 crafting: 16 craftable components with SM_Comp_* meshes + 4 silicon-chain components (silicon, glass, solar_cell, processor: icon == id, positive mass, stack 99); 56 items total incl. the flashlight tool (%d bad, %d silicon bad, %d comps, %d items)"), BadCompItems, BadSiliconItems, CompCount, GItems.Num()));
 
 		// ---- 2) legacy items kept (ids used by blocks / industry / starting kit)
 		const TCHAR* KeptItems[] = {
@@ -628,8 +671,8 @@ namespace ExoItems
 				}
 			}
 		}
-		Report(bExactRecipes && BadRefs == 0 && RecipeList.Num() == 13,
-			FString::Printf(TEXT("Stage 5 crafting: player recipe table exact — plank x6, stick x2, frame, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, mallet 2 stick+4 plank, wood block x6 plank, stone block x12 stone, nail x4, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive (%d recipes, %d bad)"), RecipeList.Num(), BadRefs));
+		Report(bExactRecipes && BadRefs == 0 && RecipeList.Num() == 14 && RecipeIs(TEXT("flashlight"), TEXT("flashlight"), 1, { {TEXT("glass"), 1}, {TEXT("wire"), 2}, {TEXT("energy_cell"), 1} }),
+			FString::Printf(TEXT("Stage 5 crafting: player recipe table exact — plank x6, stick x2, frame, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, mallet 2 stick+4 plank, wood block x6 plank, stone block x12 stone, nail x4, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive, flashlight glass+2 wire+energy cell (%d recipes, %d bad)"), RecipeList.Num(), BadRefs));
 
 		// ---- 4) ingots are refiner products only: no player smelting recipes
 		Report(FindRecipe(FName(TEXT("iron_ingot"))) == nullptr && FindRecipe(FName(TEXT("copper_ingot"))) == nullptr,

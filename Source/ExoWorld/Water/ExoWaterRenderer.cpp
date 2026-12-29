@@ -12,6 +12,7 @@
 #include "Water/ExoHydrology.h"
 #include "Water/ExoWaterSimulation.h"
 #include "World/ExoChunkSubsystem.h"
+#include "Vegetation/ExoVegPerf.h"
 
 namespace
 {
@@ -60,6 +61,17 @@ namespace
 		2,
 		TEXT("Water rendering quality: 0 Low (single normal layer, no refraction bend, 1 chunk/update), ")
 		TEXT("1 Medium, 2 High (default), 3 Ultra (stronger sparkle/normals, faster updates)."),
+		ECVF_Default);
+
+	/**
+	 * Stage 5.7 OPT-WORLD: max rebuild frequency of one water chunk column while its simulation cells keep
+	 * changing (flowing rivers dirty their chunks every sim step). Negative = AUTO from the quality preset
+	 * (UExoWorldSettings::Quality): Low 1.6, Medium 2.8, High 4.0, Ultra 6.5 Hz - matches the legacy per-quality
+	 * intervals (0.60 / 0.35 / 0.25 / 0.15 s). 0 = legacy fixed intervals, > 0 = explicit Hz.
+	 */
+	TAutoConsoleVariable<float> CVarWaterUpdateHz(
+		TEXT("Exo.Water.UpdateHz"), -1.0f,
+		TEXT("Max rebuild frequency (Hz) of a water chunk column (negative = AUTO per quality preset: 1.6 / 2.8 / 4.0 / 6.5; 0 = legacy intervals; >0 explicit Hz)."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<int32> CVarWaterRadius(
@@ -718,7 +730,21 @@ void AExoWaterWorldActor::UpdateFromWater(UExoWaterSubsystem& Water, float Delta
 	// recently built eligible chunk is picked first (no chunk starves under continuous dirtying) and the update
 	// stops after ~4.5 ms so a heavy rebuild never stalls the frame twice.
 	const double NowSeconds = FPlatformTime::Seconds();
-	const double MinInterval = Quality <= 0 ? 0.60 : Quality == 1 ? 0.35 : Quality == 2 ? 0.25 : 0.15;
+	double MinInterval = Quality <= 0 ? 0.60 : Quality == 1 ? 0.35 : Quality == 2 ? 0.25 : 0.15;
+	{
+		// Stage 5.7 OPT-WORLD: Exo.Water.UpdateHz (AUTO by quality preset; 0 = legacy intervals above).
+		const float UpdateHzRaw = CVarWaterUpdateHz.GetValueOnGameThread();
+		if (UpdateHzRaw > 0.0f)
+		{
+			MinInterval = 1.0 / static_cast<double>(FMath::Clamp(UpdateHzRaw, 0.25f, 60.0f));
+		}
+		else if (UpdateHzRaw < 0.0f)
+		{
+			static const float AutoHz[4] = { 1.6f, 2.8f, 4.0f, 6.5f };
+			const float Hz = ExoVegPerf::ResolveAuto(-1.0f, AutoHz);
+			MinInterval = 1.0 / static_cast<double>(FMath::Max(0.25f, Hz));
+		}
+	}
 	const int32 Budget = bForce ? FMath::Max(FMath::Max(1, MaxChunksPerUpdate), 4) : FMath::Max(1, MaxChunksPerUpdate);
 	int32 Rebuilt = 0;
 	bool bChanged = false;
@@ -848,6 +874,59 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 			Col.bFlowingBody = (Col.Body == static_cast<uint8>(EExoWaterBody::Stream) || Col.Body == static_cast<uint8>(EExoWaterBody::River) || Col.Body == static_cast<uint8>(EExoWaterBody::Waterfall));
 		}
 	}
+
+	// --- 1b. Stage 5.7 OPT-WORLD: input hash skip. Everything below (lip foam, smoothing passes, 67x67 sub-grid
+	// sampling, shore SDF clipping, triangulation) depends ONLY on these quantized columns + the section mask.
+	// Flowing water dirties its chunk every sim step; when the quantized inputs did not change the whole mesh
+	// generation is skipped (not just the GPU upload). Order independent (sum of mixed per-cell hashes).
+	FExoWaterChunkRender& Render = Chunks.FindOrAdd(ChunkCoord);
+	uint64 InputHash = 1469598103934665603ull ^ static_cast<uint64>(FMath::Clamp(CVarWaterSections.GetValueOnGameThread(), 0, 7));
+	{
+		uint64 Sum = 0;
+		int32 Count = 0;
+		auto Mix = [&Sum](uint64 V)
+		{
+			V *= 0x9E3779B97F4A7C15ull;
+			V ^= V >> 29;
+			Sum += V ^ (V >> 32);
+		};
+		for (const FExoWaterCellView& Cell : Cells)
+		{
+			if (Cell.Fill <= 0.02f || !FMath::IsFinite(Cell.SurfaceZcm))
+			{
+				continue;
+			}
+			// Same 40x40 window as the Cols fill loop above (cells outside it are ignored there).
+			const int32 GX = Cell.Cell.X - BaseCellX;
+			const int32 GY = Cell.Cell.Y - BaseCellY;
+			if (GX < 0 || GX >= GridCols || GY < 0 || GY >= GridCols)
+			{
+				continue;
+			}
+			// Quantized so sub-millimetre / sub-cm-per-second simulation jitter does not trigger a rebuild.
+			const uint64 QZ = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(Cell.SurfaceZcm * 2.0f)) + (1ll << 40));
+			const uint64 QD = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.DepthCm, 0.0f, 5000.0f))) + (1ll << 24));
+			const uint64 QVX = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.Velocity.X, -2000.0f, 2000.0f) * 0.5f)) + (1ll << 24));
+			const uint64 QVY = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.Velocity.Y, -2000.0f, 2000.0f) * 0.5f)) + (1ll << 24));
+			const uint64 Flags = static_cast<uint64>(Cell.BodyType) | (Cell.bWaterfall ? 0x100ull : 0ull);
+			Mix((static_cast<uint64>(GX) << 48) ^ (static_cast<uint64>(GY) << 40) ^ QZ);
+			Mix(QD ^ (QVX << 24) ^ (QVY << 44) ^ (Flags << 32));
+			++Count;
+		}
+		InputHash ^= static_cast<uint64>(Count) + (Sum * 0xBF58476D1CE4E5B9ull);
+		InputHash *= 1099511628211ull;
+	}
+	if (Render.bHasInputHash && Render.InputHash == InputHash)
+	{
+		// Quantized input unchanged: skip lip-foam / smoothing / sub-grid meshing entirely.
+		Render.LastRebuildSeconds = StartSeconds;
+		++Stats.Rebuilds;
+		++Stats.RebuildSkips;
+		Stats.LastRebuildMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+		return;
+	}
+	Render.InputHash = InputHash;
+	Render.bHasInputHash = true;
 
 	// --- 2. Lip foam hint: only columns with an outgoing waterfall drop face (plus their neighbours) get foam.
 	for (int32 GY = 1; GY <= GridCols - 2; ++GY)
@@ -1670,7 +1749,6 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 	}
 
 	// --- 7. Upload to the chunk's PMC (or clear it when empty).
-	FExoWaterChunkRender& Render = Chunks.FindOrAdd(ChunkCoord);
 	int32 TotalVerts = 0;
 	int32 TotalTris = 0;
 	for (int32 Sec = 0; Sec < 3; ++Sec)

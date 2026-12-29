@@ -82,8 +82,10 @@ namespace ExoGraphics
 	EXOWORLD_API int32 ShadowDistanceFieldForLevel(int32 Level);
 	/** r.ContactShadows for a level (on for Medium/High). */
 	EXOWORLD_API int32 ShadowContactForLevel(int32 Level);
-	/** VSM directional LOD bias for a level: "2.0" (Off/Low), "0.5" (Medium), "0" (High). */
+	/** VSM directional LOD bias for a level: "2.0" (Off/Low/Medium = half-resolution VSM, matches GCVarsLow/Medium), "0" (High = full resolution, matches GCVarsHigh). */
 	EXOWORLD_API const TCHAR* ShadowBiasForLevel(int32 Level);
+	/** Stage 5.7: VSM bias for a shadow level in the context of the active preset: Ultra + High shadows = "-0.5" (sharper VSM, GCVarsUltra), otherwise ShadowBiasForLevel(). */
+	EXOWORLD_API const TCHAR* ShadowBiasForPresetLevel(int32 Level, int32 PresetIndex);
 	/** r.BloomQuality used when Bloom is on (Low 2, Medium 3, High 4, Ultra 5). */
 	EXOWORLD_API int32 BloomQualityForPreset(int32 PresetIndex);
 	EXOWORLD_API float ClampViewDistance(float In);             // 0.20..1.50
@@ -94,6 +96,35 @@ namespace ExoGraphics
 	EXOWORLD_API int32 ClampClouds(int32 In);                   // 0..2
 	/** Allowed FPS caps in display order (the first entry 0 = unlimited). */
 	EXOWORLD_API const TArray<int32>& MaxFPSOptions();
+
+	// ------------------------------------------------------------------------ Stage 5.7 stored-settings / preset reconciliation
+	/**
+	 * [ExoWorld.Settings] bookkeeping keys (Stage 5.7):
+	 *   GraphicsPresetApplied  = EncodeAppliedGraphicsPreset(preset, minimum) of the preset whose defaults were last
+	 *                            written into the individual graphics keys (0..3 = Low..Ultra, +4 = «Минимум»).
+	 *                            Missing key = legacy save (pre-5.7): its keys are kept on first load.
+	 *   GraphicsTableVersion   = schema / table revision of the stored key set (diagnostics + ExoGraphicsReport).
+	 *   SettingsVersion        = 2 (Stage 5.6 layout migration marker, unchanged).
+	 */
+	EXOWORLD_API int32 EncodeAppliedGraphicsPreset(int32 PresetIndex, bool bMinimum);
+	/** Preset index 0..3 decoded from GraphicsPresetApplied, or -1 for a missing/invalid value. */
+	EXOWORLD_API int32 DecodeAppliedGraphicsPreset(int32 Encoded);
+	/** True when the encoded GraphicsPresetApplied value belongs to the «Минимум (слабый ПК)» preset. */
+	EXOWORLD_API bool IsAppliedGraphicsPresetMinimum(int32 Encoded);
+	/** Current revision of the stored graphics key set (GraphicsTableVersion). */
+	EXOWORLD_API int32 GraphicsTableVersion();
+
+	/**
+	 * Pure decision (headless-testable): should the individual graphics keys be overwritten with the active preset's
+	 * defaults (ExoGraphics::DefaultsForPreset)?
+	 *   - bExplicitPresetApply (console ExoQuality / Exo.Quality change, UI preset apply): always YES.
+	 *   - stored QualityPreset differs from the active preset (URL ?Quality=, -Quality=, Exo.Quality, ini): YES.
+	 *   - GraphicsPresetApplied (AppliedGraphicsPreset) >= 0 and differs from the active preset or from the
+	 *     «Минимум» state (StoredMinPreset): YES.
+	 *   - legacy save without GraphicsPresetApplied (INDEX_NONE) and the same preset: NO -> keep the user's keys.
+	 *   - first run / steady state: NO (defaults are / were already written).
+	 */
+	EXOWORLD_API bool ShouldReseedGraphicsKeys(bool bExplicitPresetApply, int32 StoredQualityPreset, int32 AppliedGraphicsPreset, int32 StoredMinPreset, int32 ActivePresetIndex);
 }
 
 UENUM()
@@ -343,6 +374,14 @@ public:
 	void ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowMode /*0 windowed,1 borderless fullscreen,2 exclusive*/, float ViewDistanceScale, int32 ShadowLevel /*0 off,1 low,2 med,3 high*/, float FieldOfView);
 	void SaveUserSettings();
 	void LoadUserSettings();
+	/**
+	 * Stage 5.7: reconciles [ExoWorld.Settings] with a preset applied by UExoQualitySubsystem (polled from Tick via
+	 * GetPresetApplySerial()). bExplicitPresetApply = console ExoQuality / Exo.Quality change: always overwrites the
+	 * individual graphics keys with ExoGraphics::DefaultsForPreset(NewPreset) and applies them. Otherwise only when the
+	 * stored keys belong to a different preset / «Минимум» state (ShouldReseedGraphicsKeys); a legacy save with the same
+	 * preset keeps the user's keys and just gets stamped with GraphicsPresetApplied.
+	 */
+	void OnQualityPresetChanged(EExoQualityPreset NewPreset, bool bExplicitPresetApply);
 	/** Stage 5.6: reads every expanded graphics key from [ExoWorld.Settings] (with safe defaults) into one value set. */
 	ExoGraphics::FValues GetStoredGraphicsValues() const;
 	/** Stage 5.6: applies all persisted graphics keys now (renderer cvars, sky/water/far terrain, veg density, wind, FPS cap, VSync, FOV). */
@@ -441,4 +480,6 @@ private:
 	// (UExoQualitySubsystem::OnWorldBeginPlay applies its preset cvars after our Initialize(), so this restores the
 	// user's individual overrides on top of the preset).
 	bool bGraphicsSettingsPending = true;
+	/** Stage 5.7: last UExoQualitySubsystem::GetPresetApplySerial() processed by Tick. */
+	uint32 LastSeenPresetApplySerial = 0;
 };

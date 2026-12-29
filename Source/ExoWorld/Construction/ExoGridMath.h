@@ -164,6 +164,74 @@ namespace ExoGrid
 	 */
 	EXOWORLD_API bool VehicleMountCell(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells, FIntVector& OutCell);
 
+	/**
+	 * Stage 5.8 (side mounting): target cell for a wheel/track attached to a horizontal SIDE face of the aimed structure block.
+	 * FaceAxis: 0 = +/-X face, 1 = +/-Y face; FaceSign: +1 / -1 (which side of the aimed block, in structure-local axes).
+	 * The vehicle footprint sits in the free adjacent cells beside that face:
+	 *   - flush against the face plane: along FaceAxis OutCell = AimedMin + AimedSize (positive face) or AimedMin - VehSize (negative face),
+	 *     i.e. the vehicle's inner side face coincides with the aimed block's side face;
+	 *   - centred along the other horizontal axis: OutCell = AimedMin + floor((AimedSize - VehSize) / 2) (cell alignment);
+	 *   - top-aligned with the aimed block: OutCell.Z = AimedBlockCell.Z + AimedBlockSize.Z - VehicleSizeCells.Z, so a 1-cell-high
+	 *     track sits at the aimed block's Z level and a 3x3 / 5x5 wheel hangs 2 / 4 cells below the hull bottom.
+	 * Yaw-independent (uses the unrotated base footprint, like VehicleMountCell). Returns false for non-positive sizes or bad axis/sign.
+	 */
+	EXOWORLD_API bool VehicleSideMountCell(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells, int32 FaceAxis, int32 FaceSign, FIntVector& OutCell);
+
+	/**
+	 * Stage 5.8 (side mounting): derives the horizontal side face of the aimed block from the aim trace and returns the side mount cell.
+	 *  1) mostly horizontal hit normal in structure-local space (|nx| >= 0.5 or |ny| >= 0.5): dominant axis + its sign = the face that was hit;
+	 *  2) otherwise (top/bottom hit / zero normal): horizontal aim direction in structure-local space picks the axis, and the face is the
+	 *     side facing the player (sign = -sign(dominant aim component));
+	 *  3) fully vertical aim with no horizontal normal: deterministic fallback +X face (axis 0, sign +1).
+	 */
+	EXOWORLD_API bool VehicleSideMountFromAim(const FQuat& StructureRotation, const FVector& AimDirWorld, const FVector& HitNormalWorld,
+		const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells,
+		FIntVector& OutCell, int32& OutFaceAxis, int32& OutFaceSign);
+
+	// ============================================================================================ Stage 5.6 hotfix #2 (BUILD-ROT vehicles yaw)
+	// Vehicles are yaw-rotatable (0/90/180/270 about structure up) and their visuals / track physics pivot about the
+	// cell footprint centre, not the min corner.
+
+	/** Positive modulo of a quarter-turn yaw step count into 0..3. */
+	EXOWORLD_API int32 NormalizeYawSteps(int32 Steps);
+
+	/** Quarter-turn yaw rotation about structure +Z: FQuat(Up, Normalize(Steps) * 90 deg). */
+	EXOWORLD_API FQuat VehicleYawQuat(int32 Steps);
+
+	/**
+	 * Quarter-turn yaw steps (0..3) encoded in a local rotation (e.g. the build preview UserRot): the yaw angle of
+	 * FRotator(LocalRot) rounded to the nearest 90 deg; pitch/roll are ignored. +X -> 0, +Y -> 1, -X -> 2, -Y -> 3.
+	 */
+	EXOWORLD_API int32 YawStepsFromQuat(const FQuat& LocalRot);
+
+	/**
+	 * Default yaw steps of vehicle parts in structure S: the facing of the first complete PilotSeat block (same scan
+	 * order as ExoVeh::ComputeSeatFrameLocal), projected to structure-local XY and rounded to the nearest quarter turn.
+	 * No complete seat -> 0.
+	 */
+	EXOWORLD_API int32 VehicleDefaultYawSteps(const FExoStructure& S);
+
+	/**
+	 * Centre-pivot transform for a min-corner-pivot block of size SizeLocalCm at CellMinLocalCm yawed by Yaw:
+	 * maps a mesh point p to C + Yaw * (p - C) with C = CellMinLocalCm + SizeLocalCm * 0.5 (cell footprint centre).
+	 *   Rotation = Yaw, Translation = CellMinLocalCm + (SizeLocalCm * 0.5) - Yaw * (SizeLocalCm * 0.5), Scale = 1.
+	 * Identity Yaw -> FTransform(Identity, CellMinLocalCm, 1) (the old min-corner transform). The cell centre C is a
+	 * fixed point of the transform.
+	 */
+	EXOWORLD_API FTransform PivotAboutCentre(const FVector& CellMinLocalCm, const FVector& SizeLocalCm, const FQuat& Yaw);
+
+	/** Maps a track sub-part base transform (cell min-corner frame) into the yawed, centre-pivoted frame:
+	 *  Pos' = C + Yaw * (Pos - C), Rot' = Yaw * Rot, Scale unchanged (C = CellMinLocalCm + SizeLocalCm * 0.5). */
+	EXOWORLD_API FTransform TransformTrackPartAroundCentre(const FTransform& Base, const FVector& CellMinLocalCm, const FVector& SizeLocalCm, const FQuat& Yaw);
+
+	/**
+	 * Track roller contact local position for an along-length coordinate BaseX (cell-local cm, base orientation):
+	 * rotates the along-length offset (BaseX - CellCentre.X) about the cell centre by Yaw:
+	 *   (CellCentre.X, CellCentre.Y, CellMinZ - RideHeightCm) + Yaw * (BaseX - CellCentre.X, 0, 0).
+	 * Identity Yaw -> (BaseX, CellCentre.Y, CellMinZ - RideHeightCm) (the old unrotated formula).
+	 */
+	EXOWORLD_API FVector TrackRollerLocal(double BaseX, const FVector& CellCentreLocalCm, double CellMinZ, double RideHeightCm, const FQuat& Yaw);
+
 	/** Selftest helper: fills Pass/Fail lines. */
 	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

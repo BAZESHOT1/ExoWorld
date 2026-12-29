@@ -14,6 +14,7 @@
 #include "Stage4/ExoBuildComponent.h"
 #include "Construction/ExoConstructionTypes.h"
 #include "Construction/ExoBaseSummary.h"
+#include "Character/ExoSeatControl.h"
 #include "Trees/ExoTreeTypes.h"
 #include "ExoPlayerController.generated.h"
 
@@ -268,6 +269,20 @@ public:
 	/** Server -> owner: sat down in / stood up from a pilot seat; the UI opens / closes the pilot panel. */
 	UFUNCTION(Client, Reliable)
 	void Client_OnPilotSeatChanged(bool bInSeated, int32 InStructureId, int32 InBlockIndex);
+
+	// ---------------------------------------------------------------- Stage 5.8 pilot seat free look (Agent SEAT-CTRL)
+	/**
+	 * Local, seated: mouse-look delta (degrees, mouse sensitivity already applied) added to the look offset that is
+	 * stored RELATIVE to the seat forward direction. Pitch is clamped to +/-SeatedLookPitchLimitDeg. The control
+	 * rotation is recomposed every PlayerTick from the seat's current world yaw + this offset (UpdateSeatedCamera), so
+	 * the camera rotates with the vehicle and never drifts in world space.
+	 */
+	void AddSeatedLookInput(float DeltaYawDeg, float DeltaPitchDeg);
+	/** Local: true once the seated view is snapped to a valid seat frame (between sitting down and standing up). */
+	bool IsSeatedViewActive() const { return bSeatedViewActive; }
+	/** Local: current look offset relative to the seat forward (diagnostics / QA). */
+	float GetSeatedLookYawOffsetDeg() const { return SeatedLookOffset.YawDeg; }
+	float GetSeatedLookPitchOffsetDeg() const { return SeatedLookOffset.PitchDeg; }
 
 	// ==================================================================== Loose rock RPC contract (Stage 5.1, Agent ROCKS)
 	/** Client -> Server: pick the loose rock RockId (validated by UExoLooseRockSubsystem: loaded, unpicked, distance <= 350 cm). */
@@ -806,6 +821,18 @@ protected:
 	void UpdateGamemodeFlight(float DeltaSeconds);
 	/** Stage 5.6: local driving input (WASD / arrows / Space brake) sent as VehicleInput while seated in a wheel/track structure. */
 	void UpdateVehicleDrivingInput(float DeltaSeconds);
+	// Stage 5.8 pilot seat view (Agent SEAT-CTRL, owner local):
+	/** Local: each PlayerTick while seated — control rotation = seat world yaw + relative look offset; body capsule
+	 *  faces the seat forward; pawn follows the current seat eye point (moving / rotating vehicle). */
+	void UpdateSeatedCamera(float DeltaSeconds);
+	/** World yaw of the seat forward direction of a pilot seat block: structure rotation * block LocalRot * +X. */
+	bool ComputeSeatedWorldYaw(int32 StructureId, int32 BlockIndex, float& OutYawDeg) const;
+	/** Sit: snap control rotation + body to the seat forward (pitch level), look offset = 0, body no longer follows look yaw. */
+	void BeginSeatedView(AExoPlayerCharacter* Char);
+	/** Stand: keep the horizontal look yaw as the walking control yaw, level pitch, body faces it again. */
+	void EndSeatedView(AExoPlayerCharacter* Char);
+	/** Server, remote-client proxy only: keeps the seated body facing the seat forward as the vehicle turns (replicated to others). */
+	void UpdateSeatedProxyFacing();
 	/** Local: applies collision / flight side effects after the gamemode changed (OnRep or server set). */
 	void ApplyLocalGamemodeEffects();
 	/** Server: keeps a remote client's proxy pawn in the same movement mode / collision as its gamemode. */
@@ -1005,6 +1032,16 @@ protected:
 	/** Flight QA log: last vertical input sign (0 none, +1 Space/up, -1 Ctrl/down) and last ascend/descend log time. */
 	int32 LastFlyVerticalSign = 0;
 	double LastFlyLogRealTime = -100.0;
+
+	// Stage 5.8 pilot seat view state (owner local; look offsets are relative to the seat forward frame)
+	/** True between BeginSeatedView (sit snap) and EndSeatedView (stand / death / respawn). */
+	bool bSeatedViewActive = false;
+	/** World yaw (deg) of the seat forward direction at the last UpdateSeatedCamera. */
+	float SeatedSeatYawDeg = 0.0f;
+	/** Mouse look offset relative to the seat forward (yaw around seat up, pitch, clamped to +/-SeatedLookPitchLimitDeg). */
+	ExoSeat::FLookOffset SeatedLookOffset;
+	/** Pitch limit for the seated camera (same 85 deg as the walking look clamp in AExoPlayerCharacter::LookPitchLimitDegrees). */
+	float SeatedLookPitchLimitDeg = ExoSeat::LookPitchLimitDeg;
 
 	// Stage 5.6 vehicle driving state (owner local; VehicleInput requests are neutralized on seat exit / UI block)
 	/** Structure that currently holds a non-neutral input from us (0 = none / already neutralized). */

@@ -59,6 +59,19 @@ class AExoMountainFog;
  *     throb at 2.2 Hz), slightly desaturated/darker/bluer, less bloom, more SSAO and a little darker exposure.
  *     The effect is ~0 at 1 m, subtle at 2 m and clearly visible from ~3-5 m; everything is derived from the
  *     time-of-day baseline and fully restored by RestoreUnderwaterBaseline() on surfacing.
+ *
+ * Stage 5.8 interior / cave lighting (Agent LIGHT-INTERIOR, Docs/STAGE_5_8_INTERIOR_LIGHTING.md):
+ *   - Root cause: runtime voxel PMC chunks have no mesh distance field (absent from the Lumen scene / Global SDF) and
+ *     structure blocks are runtime ISM instances, so the real-time-capture sky light (ambient) + Lumen indirect have no
+ *     occlusion inside caves / closed rooms. Direct sun/moon shadows (VSM) already work.
+ *   - Fix: Tick runs UpdateInteriorLighting(): at Exo.Light.InteriorProbeHz (10 Hz) ExoInterior::ProbeSkyVisibility casts
+ *     13 cosine-weighted upward rays from the local player camera against loaded voxel SDFs + structure occupancy
+ *     lattices; the weighted sky visibility maps to InteriorSkyFactor (1 = open sky .. Exo.Light.InteriorMinSky 0.08),
+ *     smoothed (Exo.Light.InteriorSmoothSeconds 0.35 s) and quantised (0.005). The sky light intensity is multiplied by
+ *     it and the daytime auto-exposure max EV is capped (Exo.Light.InteriorExposureCapEV 13.2) while enclosed, so the
+ *     histogram meter cannot normalise a dark room back to daylight. Outdoors the factor is exactly 1.0 (no change to
+ *     the Stage 5.6 look, no per-frame render-state pushes - Stage 5.7 caches stay intact). Cvars: Exo.Light.Interior*
+ *     (Occlusion, MinSky, ProbeHz, RayLengthCm, SmoothSeconds, ExposureCapEV, Debug).
  */
 UCLASS(Blueprintable)
 class EXOWORLD_API AExoWorldEnvironment : public AActor
@@ -160,6 +173,23 @@ public:
 
 	/** Logs one line with the current sky/time state (ExoSkyInfo). */
 	void LogSkyState(const TCHAR* Reason) const;
+
+	// ------------------------------------------------------------------ Interior / cave lighting (Stage 5.8, Agent LIGHT-INTERIOR)
+	/**
+	 * Current smoothed skylight multiplier driven by the upward sky-visibility probe (ExoInteriorProbe.h):
+	 * 1.0 = open sky (outdoor look untouched; also the value when the probe is disabled or has no local camera),
+	 * down to Exo.Light.InteriorMinSky (default 0.08) inside a closed structure or deep cave. Quantised to 0.005.
+	 */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Light")
+	float GetInteriorSkyFactor() const { return InteriorSkyFactor; }
+
+	/** Raw weighted sky visibility of the latest probe (1 = all probe rays reached the sky, 0 = fully blocked). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Light")
+	float GetInteriorSkyVisibility01() const { return InteriorSkyVisibility; }
+
+	/** True while the interior probe dims the ambient (skylight factor below 1). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Light")
+	bool IsInteriorOccluded() const { return InteriorSkyFactor < 0.999f; }
 
 	// ------------------------------------------------------------------ Underwater (Stage 3, Agent A4)
 	/** True while the local camera is below a water surface (raw query, independent of the blend). */
@@ -572,6 +602,8 @@ private:
 
 	/** Re-arms the real-time sky light capture when the sun/moon moved enough (throttled). */
 	void UpdateSkyLightMotion(float DeltaSeconds);
+	/** Stage 5.7: drops the quantised-write caches so the next ApplyBaselineLook pushes every value again. */
+	void InvalidateBaselinePushCache();
 
 	/** One-shot diagnostic log (3 s after BeginPlay): viewport size, screen percentage, TSR / VSM / Lumen cvars. */
 	void LogRenderState();
@@ -582,6 +614,12 @@ private:
 	void ApplyUnderwaterVisuals(float Blend, float DepthVis, float Pressure);
 	/** Restores the current (time-of-day) above-water post-process / fog / sky-light values. */
 	void RestoreUnderwaterBaseline();
+
+	// ---- Stage 5.8 interior lighting (Agent LIGHT-INTERIOR)
+	/** Throttled sky-visibility probe (Exo.Light.InteriorProbeHz) + smoothing + quantised push of the interior factor. */
+	void UpdateInteriorLighting(float DeltaSeconds);
+	/** Pushes the quantised interior factor (skylight intensity scale + daytime exposure max EV cap) without touching the sun/moon/fog. */
+	void ApplyInteriorVisuals();
 
 	/** Captured at build time / updated by ApplyWorldTime: the CURRENT above-water baseline (day/night aware). */
 	FLinearColor BaseFogInscatteringLuminance = FLinearColor::White;
@@ -610,6 +648,18 @@ private:
 	float LastCaptureSunIntensity = -1.0f;
 	float LastCaptureSkyIntensity = -1.0f;
 	float LastAppliedMieScale = -1.0f;
+	/** Stage 5.7: last values actually pushed to the fog / sky light (quantised writes; < 0 = unknown, push next time). */
+	float LastPushedFogDensity = -1.0f;
+	/** Stage 5.8: last sky-light intensity actually pushed = TimeLook.SkyLightIntensity * InteriorSkyFactor (quantised). */
+	float LastPushedSkyLightIntensity = -1.0f;
+
+	// --- Stage 5.8 interior lighting state (local player only; never touched on dedicated servers)
+	float InteriorSkyFactor = 1.0f;        // quantised factor currently applied (1 = open sky)
+	float InteriorSmoothFactor = 1.0f;     // continuous smoothed factor feeding the quantiser
+	float InteriorTargetFactor = 1.0f;     // target from the latest probe (or 1 when disabled / no camera)
+	float InteriorSkyVisibility = 1.0f;    // raw weighted visibility of the latest probe (0..1)
+	float InteriorProbeTimer = 0.0f;       // seconds until the next probe
+	int32 InteriorDebugLastState = -1;     // last logged state for Exo.Light.InteriorDebug (0 open, 1 occluded)
 
 	UPROPERTY(Transient)
 	TObjectPtr<ADirectionalLight> SunLight;

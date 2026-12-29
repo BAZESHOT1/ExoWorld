@@ -19,6 +19,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/App.h"
 #include "World/ExoFarTerrainActor.h"
+#include "Rendering/ExoInteriorProbe.h"
 #include "Rendering/ExoMountainFog.h"
 #include "Rendering/ExoSkyVisuals.h"
 #include "Rendering/ExoTimeSubsystem.h"
@@ -63,16 +64,26 @@ namespace
 		TEXT("Debug: with Exo.Water.DebugUnderwaterCm > 0, release the force after 60 s of world time."),
 		ECVF_Default);
 
-	// Stage 5.5: throttling of the real-time sky light capture re-arm while the celestial bodies move.
+	// Stage 5.5 / 5.7: throttling of the real-time sky light capture re-arm while the celestial bodies move.
+	// Stage 5.7 (OPT-RENDER): the old 1.25 s / 0.9 deg cadence re-armed the full sky capture almost continuously
+	// (the sun moves 0.72 deg/s with a 20 min day, so 1.25 s == 0.9 deg). Each re-arm does one full single-frame
+	// 6-face sky+cloud capture and then FreezeAfterCycles x 16 frames of time-sliced capture. Defaults are now
+	// 3.0 s / 2.2 deg, automatically tightened x0.55 during golden hour (sunrise/sunset, where the sky colour
+	// actually changes fast) and relaxed x2 at deep night (dim navy sky, no visible ambient change).
 	TAutoConsoleVariable<float> CVarExoSkyCaptureInterval(
 		TEXT("Exo.Sky.CaptureIntervalSeconds"),
-		1.25f,
-		TEXT("Minimum real seconds between real-time sky-light capture re-arms while the sun/moon move (default 1.25)."),
+		3.0f,
+		TEXT("Minimum real seconds between real-time sky-light capture re-arms while the sun/moon move (default 3.0; golden hour x0.55, deep night x2)."),
 		ECVF_Default);
 	TAutoConsoleVariable<float> CVarExoSkyCaptureAngle(
 		TEXT("Exo.Sky.CaptureAngleDegrees"),
-		0.9f,
-		TEXT("Sun/moon angular movement (degrees) that triggers a sky-light capture re-arm (default 0.9)."),
+		2.2f,
+		TEXT("Sun/moon angular movement (degrees) that triggers a sky-light capture re-arm (default 2.2; golden hour x0.55, deep night x2)."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarExoSkyLightRecapture(
+		TEXT("Exo.Sky.SkyLightRecapture"),
+		1,
+		TEXT("Periodic sky-light capture re-arm while the clock runs: 1 = on (default), 0 = off (initial capture only; for A/B)."),
 		ECVF_Default);
 
 	// Stage 5.6 tuning overrides (QA / live tuning, -1 = use the UPROPERTY defaults).
@@ -91,6 +102,57 @@ namespace
 		-1.0f,
 		TEXT("Override the moon key light ratio (moonKeyLux = 60000 * value; -1 = MoonKeyIntensityRatio default 0.022)."),
 		ECVF_Default);
+
+	// Stage 5.8 (Agent LIGHT-INTERIOR): sky-visibility probe that scales the sky light (ambient) down inside caves and
+	// closed structures. Defaults keep outdoor frames untouched (factor is exactly 1.0 whenever open sky is visible).
+	TAutoConsoleVariable<int32> CVarExoLightInteriorOcclusion(
+		TEXT("Exo.Light.InteriorOcclusion"),
+		1,
+		TEXT("Stage 5.8 interior/cave ambient occlusion: 1 = probe sky visibility and dim the sky light (+ cap daytime exposure) inside (default), 0 = off (factor stays 1)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoLightInteriorMinSky(
+		TEXT("Exo.Light.InteriorMinSky"),
+		0.08f,
+		TEXT("Skylight multiplier in a fully enclosed room / deep cave (1 = open sky; 0.08 = 8 % ambient; clamped 0.02..0.5)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoLightInteriorProbeHz(
+		TEXT("Exo.Light.InteriorProbeHz"),
+		10.0f,
+		TEXT("Sky-visibility probe rate in Hz (default 10; clamped 1..30)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoLightInteriorRayLengthCm(
+		TEXT("Exo.Light.InteriorRayLengthCm"),
+		2600.0f,
+		TEXT("Probe ray length in cm (default 2600 = 26 m; clamped 400..8000)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoLightInteriorSmoothSeconds(
+		TEXT("Exo.Light.InteriorSmoothSeconds"),
+		0.35f,
+		TEXT("Exponential smoothing time constant (seconds) of the interior skylight factor (default 0.35; clamped 0.05..3)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoLightInteriorExposureCapEV(
+		TEXT("Exo.Light.InteriorExposureCapEV"),
+		13.2f,
+		TEXT("Daytime auto-exposure max EV100 cap while enclosed, so auto exposure cannot brighten a dark interior (default 13.2; <= 0 disables; night bands are already below the cap)."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarExoLightInteriorDebug(
+		TEXT("Exo.Light.InteriorDebug"),
+		0,
+		TEXT("Stage 5.8: 1 = log interior probe transitions / factor changes (ExoInterior: lines)."),
+		ECVF_Default);
+
+	float GetInteriorMinSky()
+	{
+		return FMath::Clamp(CVarExoLightInteriorMinSky.GetValueOnGameThread(), 0.02f, 0.5f);
+	}
+
+	/** Daytime auto-exposure max EV with the Stage 5.8 interior cap applied for the given quantised skylight factor. */
+	float ComputeInteriorExposureMaxEV(float BaseMaxEV, float BaseMinEV, float SkyFactor)
+	{
+		const float Enclosure = ExoInterior::ComputeEnclosure01(SkyFactor, GetInteriorMinSky());
+		const float MaxEV = ExoInterior::ComputeExposureMaxEV(BaseMaxEV, BaseMinEV, Enclosure, CVarExoLightInteriorExposureCapEV.GetValueOnGameThread());
+		return FMath::Max(MaxEV, BaseMinEV + 0.5f);
+	}
 
 	struct FColorRampStop
 	{
@@ -211,6 +273,7 @@ void AExoWorldEnvironment::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateUnderwater(DeltaSeconds);
 	UpdateSkyLightMotion(DeltaSeconds);
+	UpdateInteriorLighting(DeltaSeconds);
 }
 
 // ===========================================================================
@@ -313,12 +376,23 @@ void AExoWorldEnvironment::ComputeTimeLook(float Hour, FTimeLook& Out) const
 
 void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 {
+	// Stage 5.7 perf: this runs every frame while the clock advances. Light transforms are only pushed when the
+	// direction really changed (0.05 deg == 2.6 cm at 30 m shadow distance), intensity/colour setters already
+	// no-op in the engine when unchanged, and fog / sky-light intensities are quantised against the last push.
+	// The rotation is compared with the component's ACTUAL rotation, so a manual SetSunRotation override and
+	// the underwater restore path can never be skipped.
+	constexpr float LightRotationToleranceDeg = 0.05f;
+
 	// --- Sun directional light: always on the celestial arc (below the horizon at night, 0 lux there).
 	if (SunLight)
 	{
 		if (UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(SunLight->GetLightComponent()))
 		{
-			SunLight->SetActorRotation((-Look.SunDir).Rotation());
+			const FRotator SunRot = (-Look.SunDir).Rotation();
+			if (!SunLight->GetActorRotation().Equals(SunRot, LightRotationToleranceDeg))
+			{
+				SunLight->SetActorRotation(SunRot);
+			}
 			Sun->SetIntensity(Look.SunIntensity);
 			Sun->SetLightColor(Look.SunColor, true);
 		}
@@ -331,7 +405,11 @@ void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 	{
 		if (UDirectionalLightComponent* Moon = Cast<UDirectionalLightComponent>(MoonLight->GetLightComponent()))
 		{
-			MoonLight->SetActorRotation((-Look.MoonDir).Rotation());
+			const FRotator MoonRot = (-Look.MoonDir).Rotation();
+			if (!MoonLight->GetActorRotation().Equals(MoonRot, LightRotationToleranceDeg))
+			{
+				MoonLight->SetActorRotation(MoonRot);
+			}
 			Moon->SetIntensity(Look.MoonIntensity);
 			Moon->SetLightColor(MoonColor, true);
 		}
@@ -343,7 +421,11 @@ void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 	{
 		if (UDirectionalLightComponent* MoonKey = Cast<UDirectionalLightComponent>(MoonKeyLight->GetLightComponent()))
 		{
-			MoonKeyLight->SetActorRotation((-Look.MoonDir).Rotation());
+			const FRotator MoonKeyRot = (-Look.MoonDir).Rotation();
+			if (!MoonKeyLight->GetActorRotation().Equals(MoonKeyRot, LightRotationToleranceDeg))
+			{
+				MoonKeyLight->SetActorRotation(MoonKeyRot);
+			}
 			MoonKey->SetIntensity(Look.MoonKeyIntensity);
 			MoonKey->SetLightColor(MoonColor, true);
 		}
@@ -367,11 +449,17 @@ void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 	}
 
 	// --- Height fog: time-dependent density; the colour comes from SkyAtmosphere (warm at dusk, dark blue at night).
+	//     SetFogDensity marks the component's render state dirty, so quantise it (0.15 % steps, ~0.00004 absolute
+	//     at the 0.0026 day density) instead of re-registering the fog proxy every frame during dusk / night.
 	if (HeightFog)
 	{
 		if (UExponentialHeightFogComponent* Fog = HeightFog->GetComponent())
 		{
-			Fog->SetFogDensity(Look.FogDensity);
+			if (LastPushedFogDensity < 0.0f || FMath::Abs(Look.FogDensity - LastPushedFogDensity) > FMath::Max(LastPushedFogDensity * 0.0015f, 1.0e-5f))
+			{
+				LastPushedFogDensity = Look.FogDensity;
+				Fog->SetFogDensity(Look.FogDensity);
+			}
 			Fog->SetFogHeightFalloff(FogHeightFalloff);
 			Fog->SetFogMaxOpacity(FogMaxOpacity);
 			Fog->SetStartDistance(FogStartDistanceCm);
@@ -380,12 +468,20 @@ void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 		}
 	}
 
-	// --- Sky light: captured atmosphere times the time-of-day intensity.
+	// --- Sky light: captured atmosphere times the time-of-day intensity times the Stage 5.8 interior factor
+	//     (quantised: 0.0015 == ~0.4 % of the day value / 2.5 % of the night value; SetIntensity triggers the limited
+	//     render-state fast update). Outdoors InteriorSkyFactor is exactly 1.0, so the Stage 5.6/5.7 behaviour is unchanged.
+	const float InteriorFactor = FMath::Clamp(InteriorSkyFactor, 0.0f, 1.0f);
+	const float EffectiveSkyLightIntensity = Look.SkyLightIntensity * InteriorFactor;
 	if (SkyLight)
 	{
 		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
 		{
-			Sky->SetIntensity(Look.SkyLightIntensity);
+			if (LastPushedSkyLightIntensity < 0.0f || FMath::Abs(EffectiveSkyLightIntensity - LastPushedSkyLightIntensity) > 0.0015f)
+			{
+				LastPushedSkyLightIntensity = EffectiveSkyLightIntensity;
+				Sky->SetIntensity(EffectiveSkyLightIntensity);
+			}
 		}
 	}
 
@@ -399,7 +495,9 @@ void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
 		S.bOverride_AutoExposureMinBrightness = true;
 		S.AutoExposureMinBrightness = Look.ExposureMinEV;
 		S.bOverride_AutoExposureMaxBrightness = true;
-		S.AutoExposureMaxBrightness = FMath::Max(Look.ExposureMaxEV, Look.ExposureMinEV + 0.5f);
+		// Stage 5.8: inside a cave / closed room the daytime max EV is capped (Exo.Light.InteriorExposureCapEV) so the
+		// histogram meter cannot normalise the dark interior back to daylight; factor 1 (outdoors) leaves it unchanged.
+		S.AutoExposureMaxBrightness = ComputeInteriorExposureMaxEV(Look.ExposureMaxEV, Look.ExposureMinEV, InteriorFactor);
 		S.bOverride_AutoExposureBias = true;
 		S.AutoExposureBias = Look.ExposureBias;
 
@@ -499,19 +597,36 @@ void AExoWorldEnvironment::SetTimeOfDay(float Hour)
 	ApplyWorldTime(Hour);
 }
 
+void AExoWorldEnvironment::InvalidateBaselinePushCache()
+{
+	LastPushedFogDensity = -1.0f;
+	LastPushedSkyLightIntensity = -1.0f;
+	LastAppliedMieScale = -1.0f;
+	LastFarBrightness = -1.0f;
+}
+
 void AExoWorldEnvironment::UpdateSkyLightMotion(float DeltaSeconds)
 {
 	if (!bBuilt || !SkyLight || bManualSunOverride || !bTimeInitialized)
 	{
 		return;
 	}
+	if (CVarExoSkyLightRecapture.GetValueOnGameThread() == 0)
+	{
+		return; // A/B hook: keep the initial capture only
+	}
 	const double Now = FPlatformTime::Seconds();
-	const double Interval = FMath::Clamp(CVarExoSkyCaptureInterval.GetValueOnGameThread(), 0.2f, 30.0f);
-	if (Now - LastSkyLightRearmRealTime < static_cast<double>(Interval) * 0.5)
+	// Stage 5.7: cadence scales with how fast the sky look actually changes: x0.55 around sunrise/sunset (golden
+	// hour: warm horizon glow re-tints the ambient quickly), x2.0 at deep night (dim navy sky, sun below horizon).
+	const float Golden = FMath::Clamp(TimeLook.GoldenAmt, 0.0f, 1.0f);
+	const float Night = FMath::Clamp(TimeLook.NightAmt, 0.0f, 1.0f);
+	const float CadenceScale = FMath::Lerp(1.0f, 0.55f, Golden) * FMath::Lerp(1.0f, 2.0f, FMath::SmoothStep(0.6f, 1.0f, Night));
+	const double Interval = static_cast<double>(FMath::Clamp(CVarExoSkyCaptureInterval.GetValueOnGameThread(), 0.2f, 30.0f)) * CadenceScale;
+	if (Now - LastSkyLightRearmRealTime < Interval * 0.5)
 	{
 		return; // cheap early-out: the capture was re-armed very recently
 	}
-	const float AngleLimit = FMath::Clamp(CVarExoSkyCaptureAngle.GetValueOnGameThread(), 0.1f, 30.0f);
+	const float AngleLimit = FMath::Clamp(CVarExoSkyCaptureAngle.GetValueOnGameThread(), 0.1f, 30.0f) * CadenceScale;
 
 	const float SunAngle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(TimeLook.SunDir, LastCaptureSunDir)), -1.0f, 1.0f)));
 	const float MoonAngle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(TimeLook.MoonDir, LastCaptureMoonDir)), -1.0f, 1.0f)));
@@ -519,7 +634,7 @@ void AExoWorldEnvironment::UpdateSkyLightMotion(float DeltaSeconds)
 	const float IntensityDelta = FMath::Abs(TimeLook.SkyLightIntensity - LastCaptureSkyIntensity);
 	const float SunDelta = FMath::Abs(TimeLook.SunIntensity - LastCaptureSunIntensity) / FMath::Max(SunIntensity, 1.0f);
 	const bool bNeeds = SunAngle >= AngleLimit || (bMoonRelevant && MoonAngle >= AngleLimit) || IntensityDelta > 0.03f || SunDelta > 0.04f;
-	if (bNeeds && Now - LastSkyLightRearmRealTime >= static_cast<double>(Interval))
+	if (bNeeds && Now - LastSkyLightRearmRealTime >= Interval)
 	{
 		// Re-arm the real-time capture: toggling recreates the proxy and resets the FreezeAfterCycles counter so the
 		// sky light converges to the new sky and freezes again.
@@ -717,12 +832,14 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 		}
 	}
 
-	// --- Sky light: reduced so sky fill does not flatten the depth of the underwater scene.
+	// --- Sky light: reduced so sky fill does not flatten the depth of the underwater scene. Stage 5.8: multiplied
+	//     by the interior factor as well (an underwater cave stays dark; open water is unchanged at factor 1).
 	if (SkyLight)
 	{
 		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
 		{
-			Sky->SetIntensity(FMath::Lerp(TimeLook.SkyLightIntensity, TimeLook.SkyLightIntensity * FMath::Clamp(UnderwaterSkyLightScale, 0.0f, 1.0f), B));
+			const float InteriorFactor = FMath::Clamp(InteriorSkyFactor, 0.0f, 1.0f);
+			Sky->SetIntensity(FMath::Lerp(TimeLook.SkyLightIntensity, TimeLook.SkyLightIntensity * FMath::Clamp(UnderwaterSkyLightScale, 0.0f, 1.0f), B) * InteriorFactor);
 		}
 	}
 
@@ -760,6 +877,10 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 		S.bOverride_AutoExposureBias = true;
 		S.AutoExposureBias = TimeLook.ExposureBias + UnderwaterExposureBias * B - UnderwaterPressureExposureBias * PB;
 
+		// Stage 5.8: keep the interior daytime max-EV cap in sync while the underwater blend is layered on top.
+		S.bOverride_AutoExposureMaxBrightness = true;
+		S.AutoExposureMaxBrightness = ComputeInteriorExposureMaxEV(TimeLook.ExposureMaxEV, TimeLook.ExposureMinEV, FMath::Clamp(InteriorSkyFactor, 0.0f, 1.0f));
+
 		S.bOverride_BloomIntensity = true;
 		S.BloomIntensity = FMath::Max(0.0f, TimeLook.Bloom + 0.12f * B - UnderwaterPressureBloomDrop * PB);
 
@@ -775,10 +896,139 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 void AExoWorldEnvironment::RestoreUnderwaterBaseline()
 {
 	// Restore the CURRENT time-of-day look (not the old static Stage-1 constants): ApplyBaselineLook pushes TimeLook
-	// to fog, sky light and post process and refreshes the dynamic Base* fields.
+	// to fog, sky light and post process and refreshes the dynamic Base* fields. Stage 5.7: the underwater blend
+	// overwrote fog density / sky-light intensity, so drop the quantised-write caches to force a full re-push.
+	InvalidateBaselinePushCache();
 	ApplyBaselineLook(TimeLook);
 	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: underwater overrides restored to the current time-of-day baseline at %.2f h (fog density %.4f, falloff %.3f, maxOpacity %.2f, start %.0f cm, skylight %.2f, saturation %.2f, contrast %.2f, vignette %.2f, bias %.2f, EV [%.2f..%.2f])."),
 		CurrentHour, TimeLook.FogDensity, FogHeightFalloff, FogMaxOpacity, FogStartDistanceCm, TimeLook.SkyLightIntensity, TimeLook.Saturation, TimeLook.Contrast, TimeLook.Vignette, TimeLook.ExposureBias, TimeLook.ExposureMinEV, TimeLook.ExposureMaxEV);
+}
+
+// ===========================================================================
+// Stage 5.8 (Agent LIGHT-INTERIOR): interior / cave ambient occlusion - see Docs/STAGE_5_8_INTERIOR_LIGHTING.md
+// ===========================================================================
+void AExoWorldEnvironment::UpdateInteriorLighting(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	if (!World || !bBuilt || World->IsNetMode(NM_DedicatedServer))
+	{
+		return;
+	}
+
+	const bool bEnabled = CVarExoLightInteriorOcclusion.GetValueOnGameThread() != 0;
+	const float MinSky = GetInteriorMinSky();
+	const float Tau = FMath::Clamp(CVarExoLightInteriorSmoothSeconds.GetValueOnGameThread(), 0.05f, 3.0f);
+	const float Hz = FMath::Clamp(CVarExoLightInteriorProbeHz.GetValueOnGameThread(), 1.0f, 30.0f);
+	const bool bDebug = CVarExoLightInteriorDebug.GetValueOnGameThread() != 0;
+
+	// --- Probe (throttled): local player camera only. No camera (menu / spectator without a view) = open sky.
+	InteriorProbeTimer -= FMath::Max(DeltaSeconds, 0.0f);
+	if (InteriorProbeTimer <= 0.0f)
+	{
+		InteriorProbeTimer = 1.0f / Hz;
+		if (!bEnabled)
+		{
+			InteriorSkyVisibility = 1.0f;
+			InteriorTargetFactor = 1.0f;
+		}
+		else
+		{
+			FVector CameraLocation = FVector::ZeroVector;
+			bool bHasCamera = false;
+			if (const APlayerController* PC = World->GetFirstPlayerController())
+			{
+				if (PC->PlayerCameraManager)
+				{
+					CameraLocation = PC->PlayerCameraManager->GetCameraLocation();
+					bHasCamera = !CameraLocation.ContainsNaN();
+				}
+			}
+			if (bHasCamera)
+			{
+				const float RayLength = FMath::Clamp(CVarExoLightInteriorRayLengthCm.GetValueOnGameThread(), 400.0f, 8000.0f);
+				int32 OccludedRays = 0;
+				int32 TotalRays = 0;
+				InteriorSkyVisibility = ExoInterior::ProbeSkyVisibility(World, CameraLocation, RayLength, /*MinStepCm*/ 25.0f, /*MaxStepCm*/ 250.0f, &OccludedRays, &TotalRays);
+				InteriorTargetFactor = ExoInterior::ComputeSkyFactor(InteriorSkyVisibility, MinSky);
+				if (bDebug)
+				{
+					UE_LOG(LogExoRender, Log, TEXT("ExoInterior: probe camera=(%.0f,%.0f,%.0f) occluded=%d/%d visibility=%.3f -> targetFactor=%.3f"),
+						CameraLocation.X, CameraLocation.Y, CameraLocation.Z, OccludedRays, TotalRays, InteriorSkyVisibility, InteriorTargetFactor);
+				}
+			}
+			else
+			{
+				InteriorSkyVisibility = 1.0f;
+				InteriorTargetFactor = 1.0f;
+			}
+		}
+	}
+
+	// --- Smooth + quantise (0.005): only push when the bucket changes (no per-frame render-state dirties outdoors).
+	InteriorSmoothFactor = ExoInterior::SmoothFactor(InteriorSmoothFactor, InteriorTargetFactor, DeltaSeconds, Tau);
+	const float Quantised = ExoInterior::QuantizeFactor(InteriorSmoothFactor, 0.005f);
+	if (Quantised != InteriorSkyFactor)
+	{
+		const float Previous = InteriorSkyFactor;
+		InteriorSkyFactor = Quantised;
+		if (bUnderwaterApplied)
+		{
+			ApplyUnderwaterVisuals(UnderwaterBlend, UnderwaterDepthVis, UnderwaterPressure);
+		}
+		else
+		{
+			ApplyInteriorVisuals();
+		}
+		if (bDebug)
+		{
+			UE_LOG(LogExoRender, Log, TEXT("ExoInterior: skyFactor %.3f -> %.3f (visibility %.3f) | skyLight %.3f (base %.3f) | exposureMaxEV %.2f (base %.2f, cap %.2f)"),
+				Previous, InteriorSkyFactor, InteriorSkyVisibility,
+				TimeLook.SkyLightIntensity * InteriorSkyFactor, TimeLook.SkyLightIntensity,
+				ComputeInteriorExposureMaxEV(TimeLook.ExposureMaxEV, TimeLook.ExposureMinEV, InteriorSkyFactor),
+				TimeLook.ExposureMaxEV, CVarExoLightInteriorExposureCapEV.GetValueOnGameThread());
+		}
+		const int32 State = InteriorSkyFactor < 0.999f ? 1 : 0;
+		if (State != InteriorDebugLastState)
+		{
+			InteriorDebugLastState = State;
+			if (State == 1)
+			{
+				UE_LOG(LogExoRender, Log, TEXT("ExoInterior: entering shade/enclosure - skylight scaled to %.2f (visibility %.2f), daytime exposure max EV capped to %.2f."),
+					InteriorSkyFactor, InteriorSkyVisibility, ComputeInteriorExposureMaxEV(TimeLook.ExposureMaxEV, TimeLook.ExposureMinEV, InteriorSkyFactor));
+			}
+			else
+			{
+				UE_LOG(LogExoRender, Log, TEXT("ExoInterior: open sky visible again - skylight restored to %.2f (visibility %.2f), exposure clamp %.2f."),
+					TimeLook.SkyLightIntensity * InteriorSkyFactor, InteriorSkyVisibility, TimeLook.ExposureMaxEV);
+			}
+		}
+	}
+}
+
+void AExoWorldEnvironment::ApplyInteriorVisuals()
+{
+	// Deliberately narrow: only the two values the interior factor owns (sky light intensity, daytime exposure max EV).
+	// Sun/moon/fog/atmosphere are untouched, so this is safe during a manual SetSunRotation override and never
+	// re-dirties the Stage 5.7 quantised fog / sky-capture state.
+	const float Factor = FMath::Clamp(InteriorSkyFactor, 0.0f, 1.0f);
+	if (SkyLight && !bUnderwaterApplied)
+	{
+		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
+		{
+			const float Effective = TimeLook.SkyLightIntensity * Factor;
+			if (LastPushedSkyLightIntensity < 0.0f || FMath::Abs(Effective - LastPushedSkyLightIntensity) > 0.0015f)
+			{
+				LastPushedSkyLightIntensity = Effective;
+				Sky->SetIntensity(Effective);
+			}
+		}
+	}
+	if (PostProcess)
+	{
+		FPostProcessSettings& S = PostProcess->Settings;
+		S.bOverride_AutoExposureMaxBrightness = true;
+		S.AutoExposureMaxBrightness = ComputeInteriorExposureMaxEV(TimeLook.ExposureMaxEV, TimeLook.ExposureMinEV, Factor);
+	}
 }
 
 void AExoWorldEnvironment::BuildEnvironment()
@@ -897,14 +1147,35 @@ void AExoWorldEnvironment::LogRenderState()
 		*GetCVarText(TEXT("r.VolumetricFog.HistoryMissSupersampleCount")),
 		FogVolumetricDistanceCm,
 		*GetCVarText(TEXT("r.Streaming.PoolSize")));
-	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: render state: sky clouds=%s r.VolumetricCloud=%s r.VolumetricCloud.ViewRaySampleCountMax=%s r.VolumetricCloud.Shadow.ViewRaySampleCountMax=%s r.VolumetricRenderTarget=%s Exo.Sky.Clouds=%s Exo.Sky.CloudQuality=%s"),
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: render state: sky clouds=%s r.VolumetricCloud=%s shadowMap=%s skyAO=%s shadowMapRes=%s skyAORes=%s viewRayMax=%s shadowViewRayMax=%s r.VolumetricRenderTarget=%s Exo.Sky.Clouds=%s Exo.Sky.CloudQuality=%s"),
 		CloudField ? *CloudField->DescribeActiveBackend() : TEXT("<none>"),
 		*GetCVarText(TEXT("r.VolumetricCloud")),
-		*GetCVarText(TEXT("r.VolumetricCloud.ViewRaySampleCountMax")),
-		*GetCVarText(TEXT("r.VolumetricCloud.Shadow.ViewRaySampleCountMax")),
+		*GetCVarText(TEXT("r.VolumetricCloud.ShadowMap")),
+		*GetCVarText(TEXT("r.VolumetricCloud.SkyAO")),
+		*GetCVarText(TEXT("r.VolumetricCloud.ShadowMap.MaxResolution")),
+		*GetCVarText(TEXT("r.VolumetricCloud.SkyAO.MaxResolution")),
+		*GetCVarText(TEXT("r.VolumetricCloud.ViewRaySampleMaxCount")),
+		*GetCVarText(TEXT("r.VolumetricCloud.Shadow.ViewRaySampleMaxCount")),
 		*GetCVarText(TEXT("r.VolumetricRenderTarget")),
 		*GetCVarText(TEXT("Exo.Sky.Clouds")),
 		*GetCVarText(TEXT("Exo.Sky.CloudQuality")));
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: render state: interior occlusion: Exo.Light.InteriorOcclusion=%s minSky=%s probeHz=%s rayLengthCm=%s smoothSeconds=%s exposureCapEV=%s | current factor=%.3f visibility=%.3f"),
+		*GetCVarText(TEXT("Exo.Light.InteriorOcclusion")),
+		*GetCVarText(TEXT("Exo.Light.InteriorMinSky")),
+		*GetCVarText(TEXT("Exo.Light.InteriorProbeHz")),
+		*GetCVarText(TEXT("Exo.Light.InteriorRayLengthCm")),
+		*GetCVarText(TEXT("Exo.Light.InteriorSmoothSeconds")),
+		*GetCVarText(TEXT("Exo.Light.InteriorExposureCapEV")),
+		InteriorSkyFactor, InteriorSkyVisibility);
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: render state: sky capture: realTimeCapture=%s freezeAfterCycles=%s skyLightRecapture=%s captureInterval=%s captureAngle=%s | mountainFog=%s puffs=%d/%d"),
+		*GetCVarText(TEXT("r.SkyLight.RealTimeReflectionCapture")),
+		*GetCVarText(TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles")),
+		*GetCVarText(TEXT("Exo.Sky.SkyLightRecapture")),
+		*GetCVarText(TEXT("Exo.Sky.CaptureIntervalSeconds")),
+		*GetCVarText(TEXT("Exo.Sky.CaptureAngleDegrees")),
+		MountainFog ? TEXT("on") : TEXT("none"),
+		MountainFog ? MountainFog->GetPuffBudgetLastApplied() : 0,
+		MountainFog ? MountainFog->GetActiveBankCount() : 0);
 }
 
 void AExoWorldEnvironment::BuildSun()

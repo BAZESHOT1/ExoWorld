@@ -67,6 +67,18 @@ private:
 	static constexpr float MoonDistanceCm = 900000.0f;
 	static constexpr float MoonAngularRadiusDeg = 2.3f;
 
+	// Stage 5.7 perf: last-applied state so hidden / steady-state ticks skip MID writes and transform updates.
+	float LastPushedStarIntensity = -1.0f;
+	bool bStarConstPushed = false;
+	FVector LastDomeCam = FVector(1.0e9, 0.0, 0.0);
+	FQuat LastDomeQuat = FQuat::Identity;
+	bool bDomeTransformValid = false;
+	float LastPushedMoonOpacity = -1.0f;
+	float LastPushedMoonBrightness = -1.0f;
+	FVector LastMoonPos = FVector(1.0e9, 0.0, 0.0);
+	FRotator LastMoonRot = FRotator(0.0f, 0.0f, 0.0f);
+	bool bMoonTransformValid = false;
+
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> DomeMesh;
 
@@ -111,6 +123,11 @@ public:
 	int32 GetActiveBackend() const { return ActiveBackend; }
 	const TCHAR* GetActiveBackendName() const;
 	FString DescribeActiveBackend() const;
+	/** Stage 5.7: effective per-profile switches (including Exo.Sky.CloudShadowMap / CloudSkyAO overrides). */
+	int32 GetActiveProfile() const { return ActiveProfile; }
+	bool IsShadowMapActive() const { return bActiveShadowMap; }
+	bool IsSkyAOActive() const { return bActiveSkyAO; }
+	float GetActiveTracingMaxKm() const { return ActiveTracingMaxKm; }
 
 	/** Forces a re-evaluation of cvars / preset now. */
 	void ApplySettings(bool bForce);
@@ -143,8 +160,18 @@ private:
 	bool bCloudMaterialOk = false;
 	int32 ActiveBackend = 0;
 	int32 ActiveProfile = -1;   // 0 low, 1 medium, 2 high, 3 ultra
+	bool bActiveShadowMap = false;
+	bool bActiveSkyAO = false;
+	float ActiveTracingMaxKm = 0.0f;
+	/** Stage 5.7: everything that feeds ApplySettings (preset + cvars) is tracked so preset/override changes apply live. */
 	int32 LastSeenCloudsCVar = -999;
 	int32 LastSeenQualityCVar = -999;
+	int32 LastSeenPreset = -999;
+	int32 LastSeenShadowMapCVar = -999;
+	int32 LastSeenSkyAOCVar = -999;
+	int32 LastSeenShadowResCVar = -999;
+	int32 LastSeenTracingMaxMeters = -999999;
+	int32 LastSeenViewScaleMilli = -999999;
 	double LastPollRealTime = -1.0;
 	float LastApplyMs = 0.0f;
 };

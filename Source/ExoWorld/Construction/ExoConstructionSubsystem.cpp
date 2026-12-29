@@ -83,9 +83,13 @@ namespace
 
 	FVector BlockCenterWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def)
 	{
-		const FIntVector Size = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
+		// Visual centre: generic blocks rotate about the cell min corner (mesh pivot), vehicle parts about the cell box centre.
+		const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
+		const FIntVector Size = ExoStructureOps::BlockSizeCells(UseDef, S.GridKind);
 		const double CellCm = ExoGrid::CellCm(S.GridKind);
-		const FVector Local = S.CellToLocalCm(Block.Cell) + FVector(Size.X, Size.Y, Size.Z) * (CellCm * 0.5);
+		const FVector Half = FVector(Size.X, Size.Y, Size.Z) * (CellCm * 0.5);
+		const bool bCentrePivot = UseDef && UseDef->VehiclePart != EExoVehiclePart::None;
+		const FVector Local = S.CellToLocalCm(Block.Cell) + (bCentrePivot ? Half : Block.LocalRot.GetNormalized().RotateVector(Half));
 		return S.OriginCm + S.Rotation.RotateVector(Local);
 	}
 
@@ -509,14 +513,14 @@ bool UExoConstructionSubsystem::TraceBlock(const FVector& OriginCm, const FVecto
 		}
 		const FVector LocalO = S->Rotation.UnrotateVector(OriginCm - S->OriginCm);
 		const FVector LocalD = S->Rotation.UnrotateVector(D);
-		const double Cell = static_cast<double>(ExoGrid::CellCm(S->GridKind));
 
 		for (int32 i = 0; i < S->Blocks.Num(); ++i)
 		{
 			const FExoBlockInstance& Block = S->Blocks[i];
-			const FIntVector Size = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Block.DefId), S->GridKind);
-			const FVector Min(Block.Cell.X * Cell, Block.Cell.Y * Cell, Block.Cell.Z * Cell);
-			const FVector Max(Min.X + Size.X * Cell, Min.Y + Size.Y * Cell, Min.Z + Size.Z * Cell);
+			// Stage 5.8 STRUCT-CONNECT: trace the block's visual (rotated) box so rotated blocks are hit where they are drawn.
+			const FBox LocalBox = ExoStructureOps::BlockLocalBounds(*S, Block);
+			const FVector Min = LocalBox.Min;
+			const FVector Max = LocalBox.Max;
 
 			double TMin = 0.0;
 			double TMax = BestT;
@@ -1003,13 +1007,18 @@ int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName D
 	{
 		return INDEX_NONE;
 	}
+	// Stage 5.8 (POWER-GEN): big-grid-only blocks (hydro_generator) cannot be added to a Small-grid structure.
+	if (!ExoBlocks::IsAllowedOnGrid(*Def, S.GridKind))
+	{
+		return INDEX_NONE;
+	}
 	FIntVector Cell = FIntVector::ZeroValue;
 	if (!S.WorldToCell(WorldLocCm, LocalRot, Cell))
 	{
 		return INDEX_NONE;
 	}
 	const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
-	if (!S.IsCellFree(Cell, SizeCells))
+	if (!ExoStructureOps::IsCellFreeForBlock(S, Def, Cell, LocalRot))
 	{
 		return INDEX_NONE;
 	}
@@ -1020,7 +1029,7 @@ int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName D
 	{
 		ExoVeh::ApplyDefaultSettings(*Def, Block.Vehicle);
 	}
-	S.Occupy(Block, SizeCells);
+	ExoStructureOps::OccupyBlock(S, Block, Def);
 	S.Blocks.Add(Block);
 	S.Version++;
 	ExoPower::RebuildComponents(S);
@@ -1153,7 +1162,6 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 	ExoBlocks::EnsureInit();
 	const FExoBlockInstance Removed = S->Blocks[BlockIndex];
 	const FExoBlockDef* RemovedDef = ExoBlocks::Find(Removed.DefId);
-	const FIntVector RemovedSize = ExoStructureOps::BlockSizeCells(RemovedDef, S->GridKind);
 	// Stage 5.3: watertight hooks need the boxes BEFORE the block is detached from the structure.
 	const FBox RemovedWorldBox = ExoStructureOps::BlockWorldBounds(*S, Removed, RemovedDef);
 	const FBox OldStructureWorldBox = S->GetBoundsWorld();
@@ -1221,9 +1229,10 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		}
 	}
 
-	S->Vacate(Removed, RemovedSize);
+	// Remove the block, reindex the remaining blocks (Blocks[i].Index = i) and rebuild the occupancy from their
+	// visual footprints (handles rotated multi-cell footprints and overlapping old-save layouts; no stale CellToBlock).
 	S->Blocks.RemoveAt(BlockIndex);
-	ExoStructureOps::FillOccupancyFromBlocks(*S);
+	ExoStructureOps::RebuildOccupancy(*S);
 	MarkDirty();
 
 	// ---- last block: the structure disappears
@@ -1270,7 +1279,7 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 			S->Blocks.Last().Index = S->Blocks.Num() - 1;
 		}
 	}
-	ExoStructureOps::FillOccupancyFromBlocks(*S);
+	ExoStructureOps::RebuildOccupancy(*S);
 	S->Version++;
 	ExoPower::RebuildComponents(*S);
 
@@ -1302,7 +1311,7 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 				NewS->Blocks.Last().Index = NewS->Blocks.Num() - 1;
 			}
 		}
-		ExoStructureOps::FillOccupancyFromBlocks(*NewS);
+		ExoStructureOps::RebuildOccupancy(*NewS);
 		ExoPower::RebuildComponents(*NewS);
 		const int32 NewId = NewS->Id;
 		Structures.Add(NewId, NewS);
@@ -1346,11 +1355,11 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: unknown block '%s'."), *Req.Key.ToString());
 		return false;
 	}
-	// Stage 5.6: wheels/tracks are mounted under a structural block (top mount face) — they can never be the first block
+	// Stage 5.6/5.8: wheels/tracks are mounted on a side face of a structural block — they can never be the first block
 	// of a new structure.
 	if (Req.C == 0 && Def->VehiclePart != EExoVehiclePart::None)
 	{
-		UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no mounting block above / not upright / vehicle part cannot be the first block) '%s'."), *Def->Id.ToString());
+		UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no side mount block / not upright / vehicle part cannot be the first block) '%s'."), *Def->Id.ToString());
 		return false;
 	}
 	UExoInventoryComponent* Inv = PC->GetInventory();
@@ -1373,6 +1382,12 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	if (Req.C == 0)
 	{
 		const int32 GridKind = (Req.A == 1) ? 1 : 0;
+		// Stage 5.8 (POWER-GEN): big-grid-only blocks (hydro_generator) are rejected on the Small (0.25 m) grid.
+		if (!ExoBlocks::IsAllowedOnGrid(*Def, GridKind))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: '%s' is only placeable on the Big (1 m) grid (requested grid %d)."), *Def->Id.ToString(), GridKind);
+			return false;
+		}
 		const int32 Align = FMath::Clamp(Req.B, 0, 3);
 		const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, GridKind);
 		const double Cell = static_cast<double>(ExoGrid::CellCm(GridKind));
@@ -1426,7 +1441,7 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		}
 		// Stage 5.5 (Agent COMMANDS): Creative places a finished block (Progress 100) in one request, no frame cost.
 		FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, FIntVector::ZeroValue, FQuat::Identity, bCreative ? 100 : 0, 0);
-		S->Occupy(Block, SizeCells);
+		ExoStructureOps::OccupyBlock(*S, Block, Def);
 		S->Blocks.Add(Block);
 		S->Version++;
 		ExoPower::RebuildComponents(*S);
@@ -1461,17 +1476,28 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		return false;
 	}
 	const int32 GridKind = S->GridKind;
+	// Stage 5.8 (POWER-GEN): big-grid-only blocks (hydro_generator) are rejected on Small-grid structures.
+	if (!ExoBlocks::IsAllowedOnGrid(*Def, GridKind))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: '%s' is only placeable on the Big (1 m) grid (structure %d grid %d)."), *Def->Id.ToString(), S->Id, GridKind);
+		return false;
+	}
 	const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, GridKind);
 	const FIntVector Cell(Req.D, Req.E, Req.F);
-	if (!S->IsCellFree(Cell, SizeCells))
+	const FQuat LocalRot = (S->Rotation.Inverse() * RotQ).GetNormalized();
+	// Stage 5.8 STRUCT-CONNECT: validate the block's real occupied cells (visual footprint for quarter-turn rotations;
+	// identical to the base footprint for unrotated blocks / arbitrary tilt).
+	const ExoStructureOps::FExoBlockFootprint PlacementFootprint = ExoStructureOps::BlockFootprintForPlacement(Def, GridKind, Cell, LocalRot);
+	if (!S->IsCellFree(PlacementFootprint.MinCell, PlacementFootprint.SizeCells))
 	{
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: cell (%d,%d,%d) occupied on structure %d."), Cell.X, Cell.Y, Cell.Z, S->Id);
 		return false;
 	}
 	if (Def->VehiclePart != EExoVehiclePart::None)
 	{
-		// Stage 5.6 mounting rule: only the top (+Z) mount face attaches, so the wheel/track must be upright (local pitch/roll
-		// ~ 0, yaw multiple of 90 deg is fine) and at least one cell directly above its footprint must already be occupied.
+		// Stage 5.8 side-mount rule: the wheel/track must be upright (local pitch/roll ~ 0, yaw multiple of 90 deg is fine) and
+		// its footprint must touch the side of an existing non-vehicle structure block: at least one footprint cell has an
+		// occupied horizontal neighbour (+/-X, +/-Y) at the same Z level (free footprint already checked above).
 		const FQuat LocalRotV = (S->Rotation.Inverse() * RotQ).GetNormalized();
 		const FRotator LR(LocalRotV);
 		const float YawMod = FMath::Abs(FMath::Fmod(FMath::Abs(LR.Yaw), 90.0f));
@@ -1479,26 +1505,42 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		bool bMounted = false;
 		if (bUpright)
 		{
-			for (int32 dy = 0; dy < SizeCells.Y && !bMounted; ++dy)
+			static const FIntVector SideOffsets[4] = { FIntVector(1, 0, 0), FIntVector(-1, 0, 0), FIntVector(0, 1, 0), FIntVector(0, -1, 0) };
+			for (int32 dz = 0; dz < SizeCells.Z && !bMounted; ++dz)
 			{
-				for (int32 dx = 0; dx < SizeCells.X && !bMounted; ++dx)
+				for (int32 dy = 0; dy < SizeCells.Y && !bMounted; ++dy)
 				{
-					if (S->FindBlockAtCell(FIntVector(Cell.X + dx, Cell.Y + dy, Cell.Z + SizeCells.Z)) != INDEX_NONE)
+					for (int32 dx = 0; dx < SizeCells.X && !bMounted; ++dx)
 					{
-						bMounted = true;
+						const FIntVector CellP(Cell.X + dx, Cell.Y + dy, Cell.Z + dz);
+						for (int32 k = 0; k < 4; ++k)
+						{
+							const int32 NIdx = S->FindBlockAtCell(CellP + SideOffsets[k]);
+							if (NIdx != INDEX_NONE && S->Blocks.IsValidIndex(NIdx))
+							{
+								const FExoBlockDef* NDef = ExoBlocks::Find(S->Blocks[NIdx].DefId);
+								if (!NDef || NDef->VehiclePart == EExoVehiclePart::None)
+								{
+									bMounted = true;
+									break;
+								}
+							}
+						}
 					}
 				}
 			}
 		}
 		if (!bUpright || !bMounted)
 		{
-			UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no mounting block above / not upright) structure=%d block='%s' cell=(%d,%d,%d) upright=%d mounted=%d."),
+			UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no side attachment to a structure block / not upright) structure=%d block='%s' cell=(%d,%d,%d) upright=%d mounted=%d."),
 				S->Id, *Def->Id.ToString(), Cell.X, Cell.Y, Cell.Z, bUpright ? 1 : 0, bMounted ? 1 : 0);
 			return false;
 		}
 	}
 	const double CellCm = static_cast<double>(ExoGrid::CellCm(GridKind));
-	const FVector Center = S->OriginCm + S->Rotation.RotateVector(S->CellToLocalCm(Cell) + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
+	const FVector HalfSizeCm = FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5);
+	const bool bCentrePivot = Def->VehiclePart != EExoVehiclePart::None;
+	const FVector Center = S->OriginCm + S->Rotation.RotateVector(S->CellToLocalCm(Cell) + (bCentrePivot ? HalfSizeCm : LocalRot.RotateVector(HalfSizeCm)));
 	const double CenterDist = FVector::Dist(Eye, Center);
 	if (CenterDist > static_cast<double>(GConBlockOpReachCm) + SizeCells.Size() * CellCm * 0.5 + GConReachSlackCm)
 	{
@@ -1528,14 +1570,13 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: PlaceBlock frame cost consumption failed for '%s'."), *Def->Id.ToString());
 		return false;
 	}
-	const FQuat LocalRot = (S->Rotation.Inverse() * RotQ).GetNormalized();
 	// Stage 5.5 (Agent COMMANDS): Creative places a finished block (Progress 100) in one request, no frame cost.
 	FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, Cell, LocalRot, bCreative ? 100 : 0, S->Blocks.Num());
 	if (Def->VehiclePart != EExoVehiclePart::None)
 	{
 		ExoVeh::ApplyDefaultSettings(*Def, Block.Vehicle); // Stage 5.6: default wheel/track settings for the block size
 	}
-	S->Occupy(Block, SizeCells);
+	ExoStructureOps::OccupyBlock(*S, Block, Def);
 	S->Blocks.Add(Block);
 	S->Version++;
 	UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock structure=%d + '%s' block=%d cell=(%d,%d,%d) blocks=%d (player %d)."),
@@ -2855,49 +2896,55 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 			QaVehicleInputUntil.Remove(Pair.Key);
 		}
 
-		// ---- grounded / dynamic classification
-		if (bDirty || bClassifyAll || S->bDynamic)
+		// ---- grounded / dynamic classification (Stage 5.8: static structures stay static only while physically supportable)
+		if (!S->bDynamic)
 		{
-			bool bTerrainKnown = false;
-			const bool bNowGrounded = ExoDyn::IsStructureGrounded(*S, TerrainAt, ExoDyn::GroundToleranceCm, bTerrainKnown);
-			if (bNowGrounded != S->bGrounded)
+			if (bDirty || bClassifyAll)
 			{
-				if (!bNowGrounded)
+				bool bTerrainKnown = false;
+				const bool bGrounded = ExoDyn::IsStructureGrounded(*S, TerrainAt, ExoDyn::GroundToleranceCm, bTerrainKnown);
+				bool bStable = true;
+				if (bGrounded && bTerrainKnown)
 				{
+					// Stage 5.8: the CoM projection must lie inside the (shrunk) support polygon of the terrain-touching block corners
+					// and the contact slope must not exceed the friction angle. Unknown terrain keeps the structure static.
+					bool bSupportKnown = false;
+					bStable = ExoDyn::IsStructureStaticallyStable(*S, TerrainAt, ExoDyn::SupportContactToleranceCm, bSupportKnown);
+				}
+				if (!bGrounded || !bStable)
+				{
+					// Wake: unsupported / unstable -> dynamic with ZERO initial velocity; the contact solver tips / slides it naturally.
 					S->bGrounded = false;
 					S->bDynamic = true;
 					S->LinearVelocity = FVector::ZeroVector;
 					S->AngularVelocity = FVector::ZeroVector;
-					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d became DYNAMIC (mass %.1f kg, buoyancy %.0f cm3)"), S->Id, S->TotalMassKg, S->BuoyancyVolumeCm3);
+					S->DynamicsRestTimeSec = 0.0f;
+					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d became DYNAMIC (mass %.1f kg, buoyancy %.0f cm3, grounded=%d stable=%d)"), S->Id, S->TotalMassKg, S->BuoyancyVolumeCm3, bGrounded ? 1 : 0, bStable ? 1 : 0);
 					BroadcastStructureSync(S->Id);
 				}
 				else
 				{
 					S->bGrounded = true;
-					S->bDynamic = false;
-					S->LinearVelocity = FVector::ZeroVector;
-					S->AngularVelocity = FVector::ZeroVector;
-					ExoDyn::ClearBuoyancy(*S);
-					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d became GROUNDED (mass %.1f kg, origin %.1f, %.1f, %.1f)"), S->Id, S->TotalMassKg, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
-					NotifyWaterConstructionChanged(S->GetBoundsWorld());
-					BroadcastStructureSync(S->Id);
 				}
 			}
+			if (!S->bDynamic)
+			{
+				continue;
+			}
+			// (a DYNAMIC structure is converted back to grounded only by the solver's resting result below — never at first touch.)
 		}
 
-		if (!S->bDynamic)
-		{
-			continue;
-		}
-
-		// ---- dynamic: 2 deterministic substeps of Dt/2, buoyancy + gravity + drag + torque
+		// ---- dynamic: Stage 5.8 rigid-body step (adaptive substeps, PGS terrain/solid contacts, exact buoyancy)
 		const FBox OldBounds = S->GetBoundsWorld();
 		const FVector OldOrigin = S->OriginCm;
 		const FQuat OldRotation = S->Rotation;
 		// Stage 5.4: the buoyancy water surface is sampled on a ring 2.5 m outside the structure bounds. RIVERS' watertight
 		// construction treats the structure's own cells as solid walls (their water is displaced), so sampling the
 		// structure's own columns would read dry cells once it enters the water. The ring sees the surrounding free surface.
-		auto WaterAtForStructure = [&WaterAt, &OldBounds](float, float, float& OutSurfaceZcm) -> bool
+		// Stage 5.8: the 8 ring samples are fitted with a plane z = a + b*x + c*y by least squares (>= 3 valid samples, gradient
+		// clamped to +-ExoDyn::MaxWaterPlaneSlope; flat average fallback), so a sloped free surface tilts the displaced-water
+		// plane used by the exact block clipping in ExoDyn::ComputeBuoyancy / StepDynamicPhysics.
+		auto WaterAtForStructure = [&WaterAt, &OldBounds](float XCm, float YCm, float& OutSurfaceZcm) -> bool
 		{
 			if (!OldBounds.IsValid)
 			{
@@ -2911,50 +2958,109 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 			const double Y0 = OldBounds.Min.Y - M;
 			const double Y1 = OldBounds.Max.Y + M;
 			const double Pts[8][2] = { {X0, CY}, {X1, CY}, {CX, Y0}, {CX, Y1}, {X0, Y0}, {X1, Y0}, {X0, Y1}, {X1, Y1} };
-			float Sum = 0.0f;
 			int32 Count = 0;
+			double Sx = 0.0, Sy = 0.0, Sz = 0.0, Sxx = 0.0, Sxy = 0.0, Syy = 0.0, Sxz = 0.0, Syz = 0.0;
 			for (int32 p = 0; p < 8; ++p)
 			{
 				float Z = 0.0f;
-				if (WaterAt(static_cast<float>(Pts[p][0]), static_cast<float>(Pts[p][1]), Z))
+				if (WaterAt(static_cast<float>(Pts[p][0]), static_cast<float>(Pts[p][1]), Z) && FMath::IsFinite(Z))
 				{
-					Sum += Z;
+					const double x = Pts[p][0], y = Pts[p][1], z = static_cast<double>(Z);
 					++Count;
+					Sx += x; Sy += y; Sz += z;
+					Sxx += x * x; Sxy += x * y; Syy += y * y;
+					Sxz += x * z; Syz += y * z;
 				}
 			}
 			if (Count == 0)
 			{
 				return false;
 			}
-			OutSurfaceZcm = Sum / static_cast<float>(Count);
+			const double Mx = Sx / Count, My = Sy / Count, Mz = Sz / Count;
+			double B = 0.0, C = 0.0;
+			if (Count >= 3)
+			{
+				const double Cxx = Sxx - Count * Mx * Mx;
+				const double Cyy = Syy - Count * My * My;
+				const double Cxy = Sxy - Count * Mx * My;
+				const double Cxz = Sxz - Count * Mx * Mz;
+				const double Cyz = Syz - Count * My * Mz;
+				const double Det = Cxx * Cyy - Cxy * Cxy;
+				const double Scale = (Cxx + Cyy) * (Cxx + Cyy);
+				if (FMath::Abs(Det) > 1.0e-6 * FMath::Max(1.0, Scale) && FMath::IsFinite(Det))
+				{
+					B = (Cxz * Cyy - Cyz * Cxy) / Det;
+					C = (Cyz * Cxx - Cxz * Cxy) / Det;
+				}
+			}
+			const double MaxSlope = static_cast<double>(ExoDyn::MaxWaterPlaneSlope);
+			B = FMath::Clamp(B, -MaxSlope, MaxSlope);
+			C = FMath::Clamp(C, -MaxSlope, MaxSlope);
+			const double A = Mz - B * Mx - C * My;
+			const double Z = A + B * static_cast<double>(XCm) + C * static_cast<double>(YCm);
+			if (!FMath::IsFinite(Z))
+			{
+				return false;
+			}
+			OutSurfaceZcm = static_cast<float>(Z);
 			return true;
 		};
-		bool bTouchedTerrain = false;
-		const int32 Substeps = 2;
-		for (int32 Step = 0; Step < Substeps; ++Step)
+		// Stage 5.8 structure-vs-structure landing: cache the top faces of nearby OTHER structures' physical blocks once per tick.
+		// A falling structure's block sample points then collide with those top faces (flat +Z normal contact) instead of passing through.
+		TArray<ExoDyn::FSolidTopFace> SolidTopFaces;
+		if (Structures.Num() > 1)
 		{
-			bTouchedTerrain |= ExoDyn::StepDynamicPhysics(*S, TerrainAt, WaterAtForStructure, Dt / static_cast<float>(Substeps));
+			const FBox QueryBounds = OldBounds.ExpandBy(FVector(1200.0, 1200.0, 2500.0));
+			for (const TPair<int32, TSharedPtr<FExoStructure>>& OtherPair : Structures)
+			{
+				if (OtherPair.Key == Pair.Key || !OtherPair.Value.IsValid() || OtherPair.Value->Blocks.Num() == 0)
+				{
+					continue;
+				}
+				const FBox OtherBounds = OtherPair.Value->GetBoundsWorld();
+				if (!OtherBounds.IsValid || !OtherBounds.Intersect(QueryBounds))
+				{
+					continue;
+				}
+				ExoDyn::AppendStructureTopFaces(*OtherPair.Value, SolidTopFaces);
+			}
 		}
+		auto SolidTopAt = [&SolidTopFaces](float XCm, float YCm, float MaxZCm, float& OutTopZcm) -> bool
+		{
+			return SolidTopFaces.Num() > 0 && ExoDyn::QuerySolidTopAt(SolidTopFaces, XCm, YCm, MaxZCm, OutTopZcm);
+		};
+		// One call per tick: StepDynamicPhysics splits Dt into adaptive substeps (<= TargetSubstepDt, clamped to MaxSubstepsPerCall,
+		// each <= MaxSubstepDt). It returns true only when the structure is RESTING on solid ground (terrain contact + low speeds for
+		// RestHoldTimeSec); sliding / tumbling / bouncing bodies keep simulating.
+		const bool bRestingOnSolid = ExoDyn::StepDynamicPhysics(*S, TerrainAt, WaterAtForStructure, Dt, SolidTopAt);
 
-		if (bTouchedTerrain)
+		if (bRestingOnSolid)
 		{
 			bool bTerrainKnown = false;
 			if (ExoDyn::IsStructureGrounded(*S, TerrainAt, ExoDyn::GroundToleranceCm, bTerrainKnown) && bTerrainKnown)
 			{
-				// Landed: static again, keep the resting OriginCm/Rotation, zero velocities, resync + water masks.
-				S->bGrounded = true;
-				S->bDynamic = false;
-				S->LinearVelocity = FVector::ZeroVector;
-				S->AngularVelocity = FVector::ZeroVector;
-				ExoDyn::ClearBuoyancy(*S);
-				UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d landed -> GROUNDED (mass %.1f kg, origin %.1f, %.1f, %.1f)"), S->Id, S->TotalMassKg, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
-				NotifyWaterConstructionChanged(S->GetBoundsWorld());
-				BroadcastStructureSync(S->Id);
-				LastMotionSyncOrigin.Remove(Pair.Key);
-				LastMotionSyncRotation.Remove(Pair.Key);
-				LastDynamicWaterNotifyOrigin.Remove(Pair.Key);
-				continue;
+				bool bSupportKnown = false;
+				const bool bStable = ExoDyn::IsStructureStaticallyStable(*S, TerrainAt, ExoDyn::SupportContactToleranceCm, bSupportKnown);
+				if (bStable)
+				{
+					// Landed and physically settled: static again, keep the resting OriginCm/Rotation, zero velocities, resync + water masks.
+					S->bGrounded = true;
+					S->bDynamic = false;
+					S->LinearVelocity = FVector::ZeroVector;
+					S->AngularVelocity = FVector::ZeroVector;
+					S->DynamicsRestTimeSec = 0.0f;
+					ExoDyn::ClearBuoyancy(*S);
+					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d landed -> GROUNDED (mass %.1f kg, origin %.1f, %.1f, %.1f)"), S->Id, S->TotalMassKg, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
+					NotifyWaterConstructionChanged(S->GetBoundsWorld());
+					BroadcastStructureSync(S->Id);
+					LastMotionSyncOrigin.Remove(Pair.Key);
+					LastMotionSyncRotation.Remove(Pair.Key);
+					LastDynamicWaterNotifyOrigin.Remove(Pair.Key);
+					continue;
+				}
 			}
+			// Resting on another structure's top face (terrain not reached): stays dynamic but motionless (zero velocities); if the
+			// support is later removed it simply falls, and the next solver pass picks a new resting contact.
 		}
 
 		const bool bMoved = !S->OriginCm.Equals(OldOrigin, 0.02) || !S->Rotation.Equals(OldRotation, 1.0e-5f);
@@ -3142,6 +3248,37 @@ void UExoConstructionSubsystem::SimTick(float Dt)
 		{
 			Env.WindSpeedMps = FMath::Max(0.0f, SpeedMps);
 		}
+	}
+	// Stage 5.8 (POWER-GEN): world samplers for the power tick — water columns for hydro generators (live/baseline water
+	// surface + current) and terrain height for wind hub-height shear relative to the ground.
+	{
+		UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(World);
+		const bool bWaterReady = Water != nullptr && Water->IsWorldInitialized();
+		Env.WaterColumnAt = [Water, bWaterReady](float XCm, float YCm, float& OutSurfaceZcm, float& OutSpeedCmS) -> bool
+		{
+			if (!bWaterReady)
+			{
+				return false;
+			}
+			uint8 BodyType = 0;
+			return Water->GetColumnSurface(XCm, YCm, OutSurfaceZcm, BodyType, OutSpeedCmS) && FMath::IsFinite(OutSurfaceZcm);
+		};
+		UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+		const bool bTerrainReady = Chunks != nullptr && Chunks->IsWorldInitialized();
+		Env.GroundZAt = [Chunks, bTerrainReady](float XCm, float YCm, float& OutGroundZcm) -> bool
+		{
+			if (!bTerrainReady)
+			{
+				return false;
+			}
+			const float HeightCm = Chunks->GetTerrainHeightCm(XCm, YCm);
+			if (!FMath::IsFinite(HeightCm))
+			{
+				return false;
+			}
+			OutGroundZcm = HeightCm;
+			return true;
+		};
 	}
 	for (TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 	{

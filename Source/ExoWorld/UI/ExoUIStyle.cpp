@@ -1270,6 +1270,31 @@ namespace ExoUI
 				P.L(Dx * 0.14f, -0.12f + Dy * 0.14f, Dx * 0.74f, -0.12f + Dy * 0.74f, 1.5f);
 			}
 		}
+		else if (Id == TEXT("block_hydro"))
+		{
+			// Stage 5.8 hydro generator: turbine housing arch + generator house on top + runner with blades + water waves.
+			P.StrokeRect(-0.72f, -0.24f, 0.72f, 0.46f, 0.10f);   // turbine housing
+			P.StrokeRect(-0.34f, 0.50f, 0.34f, 0.82f, 0.09f);    // generator house on top
+			P.L(0.0f, -0.10f, 0.0f, -0.34f, 1.4f);               // shaft from housing to runner
+			P.Circ(0.0f, -0.42f, 0.22f, false);                  // runner rim
+			P.Circ(0.0f, -0.42f, 0.07f, true);                   // hub
+			P.L(-0.20f, -0.42f, 0.20f, -0.42f, 1.1f);            // blades (cross)
+			P.L(0.0f, -0.62f, 0.0f, -0.22f, 1.1f);
+			// water waves under / through the runner
+			for (int32 w = 0; w < 2; ++w)
+			{
+				const float Y = -0.76f - 0.16f * static_cast<float>(w);
+				const float X0 = (w == 0) ? -0.92f : -0.62f;
+				const float X1 = (w == 0) ? 0.92f : 0.62f;
+				P.L(X0, Y, X0 + 0.16f, Y - 0.09f, 0.95f);
+				P.L(X0 + 0.16f, Y - 0.09f, X0 + 0.32f, Y, 0.95f);
+				P.L(X0 + 0.32f, Y, X0 + 0.48f, Y - 0.09f, 0.95f);
+				if (w == 0)
+				{
+					P.L(X0 + 0.48f, Y - 0.09f, X1, Y, 0.95f);
+				}
+			}
+		}
 		else if (Id == TEXT("block_advanced_assembler"))
 		{
 			// Advanced assembler: heavy chassis, two-link robotic arm with effector + calibration spark.
@@ -1447,6 +1472,109 @@ namespace ExoUI
 			P.L(0.46f, 0.0f, 0.92f, 0.0f, 1.0f);
 			P.L(0.42f, -0.34f, 0.82f, -0.58f, 0.9f);
 			P.L(0.42f, 0.34f, 0.82f, 0.58f, 0.9f);
+		}
+		// ---- Stage 5.8 silicon-chain item + glass block glyphs (vector fallback on the slot tile; no atlas cells)
+		else if (Id == TEXT("silicon"))
+		{
+			// Silicon: cluster of three faceted crystals.
+			auto Crystal = [&P](float Cx, float Cy, float R)
+			{
+				P.Poly({ FVector2D(Cx, Cy - R), FVector2D(Cx + R * 0.62f, Cy), FVector2D(Cx, Cy + R), FVector2D(Cx - R * 0.62f, Cy) }, false, 1.15f);
+				P.L(Cx, Cy - R, Cx, Cy + R, 0.7f);
+				P.L(Cx - R * 0.62f, Cy, Cx + R * 0.62f, Cy, 0.7f);
+			};
+			Crystal(-0.16f, 0.06f, 0.74f);
+			Crystal(0.46f, 0.40f, 0.40f);
+			Crystal(-0.52f, 0.50f, 0.34f);
+		}
+		else if (Id == TEXT("glass"))
+		{
+			// Glass: tilted sheet with diagonal shine strokes.
+			P.Poly({ FVector2D(-0.62f, -0.76f), FVector2D(0.40f, -0.76f), FVector2D(0.68f, 0.76f), FVector2D(-0.34f, 0.76f) }, false, 1.25f);
+			P.L(-0.30f, -0.42f, -0.08f, 0.18f, 1.0f);
+			P.L(0.02f, -0.42f, 0.24f, 0.18f, 1.0f);
+			P.L(0.14f, 0.34f, 0.30f, 0.70f, 0.72f);
+			P.Poly({ FVector2D(-0.64f, -0.50f), FVector2D(-0.36f, -0.50f), FVector2D(-0.46f, -0.30f), FVector2D(-0.74f, -0.30f) }, true);
+		}
+		else if (Id == TEXT("solar_cell"))
+		{
+			// Photovoltaic cell: framed panel with 3x2 grid and two sun rays.
+			P.StrokeRect(-0.80f, -0.52f, 0.72f, 0.62f, 0.10f);
+			P.L(-0.28f, -0.52f, -0.28f, 0.62f, 0.85f);
+			P.L(0.24f, -0.52f, 0.24f, 0.62f, 0.85f);
+			P.L(-0.80f, 0.05f, 0.72f, 0.05f, 0.85f);
+			P.L(0.72f, 0.62f, 0.88f, -0.62f, 0.8f);
+			P.L(0.88f, -0.62f, 0.72f, -0.52f, 0.8f);
+		}
+		else if (Id == TEXT("processor"))
+		{
+			// Processor: chip body with die and pins on all four sides.
+			P.StrokeRect(-0.50f, -0.50f, 0.50f, 0.50f, 0.12f);
+			P.FillRect(-0.22f, -0.22f, 0.22f, 0.22f);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float T = -0.36f + 0.24f * static_cast<float>(i);
+				P.L(T, -0.50f, T, -0.82f, 0.9f);
+				P.L(T, 0.50f, T, 0.82f, 0.9f);
+				P.L(-0.50f, T, -0.82f, T, 0.9f);
+				P.L(0.50f, T, 0.82f, T, 0.9f);
+			}
+		}
+		else if (Id == TEXT("block_glass"))
+		{
+			// Glass block: isometric cube outline, inner glass pane highlight and a bright reflection stroke.
+			P.Poly({ FVector2D(0.0f, -0.84f), FVector2D(0.80f, -0.42f), FVector2D(0.80f, 0.44f), FVector2D(0.0f, 0.86f), FVector2D(-0.80f, 0.44f), FVector2D(-0.80f, -0.42f) }, false, 0.9f);
+			P.L(0.0f, -0.84f, 0.0f, 0.02f, 0.8f);
+			P.L(0.0f, 0.02f, 0.80f, -0.42f, 0.8f);
+			P.L(0.0f, 0.02f, -0.80f, -0.42f, 0.8f);
+			P.L(0.0f, 0.02f, 0.0f, 0.86f, 0.8f);
+			P.L(-0.52f, -0.30f, -0.22f, 0.16f, 1.05f);
+			P.L(-0.26f, -0.44f, 0.04f, 0.02f, 1.05f);
+			P.L(0.22f, 0.28f, 0.46f, 0.40f, 1.05f);
+		}
+		else if (Id == TEXT("wall_glass"))
+		{
+			// Glass wall: upright framed pane (18 cm slab elevation) with reflection strokes.
+			P.StrokeRect(-0.64f, -0.80f, 0.64f, 0.80f, 0.08f);
+			P.L(-0.64f, -0.80f, 0.64f, 0.80f, 0.7f);
+			P.L(0.64f, -0.80f, -0.64f, 0.80f, 0.7f);
+			P.L(-0.36f, -0.44f, -0.36f, -0.06f, 1.0f);
+			P.L(-0.14f, -0.44f, -0.14f, 0.14f, 1.0f);
+			P.L(-0.82f, -0.80f, 0.82f, 0.80f, 0.6f);
+		}
+		// ---- Stage 5.8 light glyphs (Agent LIGHTS; vector fallback, no atlas cells)
+		else if (Id == TEXT("block_lamp"))
+		{
+			// Ceiling lamp: suspension cord, trapezoid shade, glowing diffuser bar and three light rays.
+			P.L(0.0f, -0.88f, 0.0f, -0.50f, 1.1f);
+			P.ScanFill({ FVector2D(-0.30f, -0.50f), FVector2D(0.30f, -0.50f), FVector2D(0.62f, 0.06f), FVector2D(-0.62f, 0.06f) });
+			P.FillRect(-0.46f, 0.12f, 0.46f, 0.30f);
+			P.L(-0.34f, 0.48f, -0.52f, 0.78f, 1.0f);
+			P.L(0.0f, 0.46f, 0.0f, 0.86f, 1.0f);
+			P.L(0.34f, 0.48f, 0.52f, 0.78f, 1.0f);
+		}
+		else if (Id == TEXT("block_spotlight"))
+		{
+			// Floodlight: tapered housing with a bright lens line, mounting bracket below and three beam rays.
+			P.Poly({ FVector2D(-0.60f, -0.30f), FVector2D(0.14f, -0.44f), FVector2D(0.36f, -0.38f), FVector2D(0.36f, 0.06f),
+				FVector2D(0.36f, 0.38f), FVector2D(0.14f, 0.44f), FVector2D(-0.60f, 0.30f) }, false, 1.15f);
+			P.L(0.24f, -0.40f, 0.24f, 0.40f, 1.35f);
+			P.L(-0.30f, 0.44f, -0.30f, 0.66f, 0.95f);
+			P.L(-0.64f, 0.66f, 0.04f, 0.66f, 0.95f);
+			P.L(0.52f, -0.24f, 0.94f, -0.50f, 1.0f);
+			P.L(0.52f, 0.0f, 0.98f, 0.0f, 1.0f);
+			P.L(0.52f, 0.24f, 0.94f, 0.50f, 1.0f);
+		}
+		else if (Id == TEXT("flashlight"))
+		{
+			// Handheld flashlight: body, flared head with bright lens, switch and three beam rays.
+			P.StrokeRect(-0.80f, -0.17f, -0.18f, 0.17f, 0.06f);
+			P.ScanFill({ FVector2D(-0.16f, -0.17f), FVector2D(0.16f, -0.34f), FVector2D(0.16f, 0.34f), FVector2D(-0.16f, 0.17f) });
+			P.FillRect(0.18f, -0.32f, 0.27f, 0.32f);
+			P.FillRect(-0.52f, 0.20f, -0.32f, 0.28f);
+			P.L(0.44f, -0.20f, 0.86f, -0.46f, 1.0f);
+			P.L(0.44f, 0.0f, 0.92f, 0.0f, 1.0f);
+			P.L(0.44f, 0.20f, 0.86f, 0.46f, 1.0f);
 		}
 		else
 		{

@@ -115,6 +115,26 @@ private:
 	bool bFrostscapeSeasonZeroed = false;
 	double NextFrostscapeLookupRealTime = 0.0;
 
+	// ------------------------------------------------------------------ Stage 5.7 OPT-VEG MPC push dedup
+	/**
+	 * Last values written to MPC_ExoWind. PushToMaterialParameterCollection() skips the parameter writes (and the
+	 * per-tick player lookup is already reduced to a few cheap pointer reads before that point) when every value
+	 * the materials read is unchanged — e.g. while wind is frozen ("Animations" off) and the player stands still.
+	 * While wind is disabled the material WindTime clock is held at the last pushed value so a frozen forest costs
+	 * zero MPC updates until the player moves or wind is re-enabled.
+	 */
+	bool bHasLastMPCPush = false;
+	FLinearColor LastPushedWindDir = FLinearColor::Black;
+	FLinearColor LastPushedPlayerPos = FLinearColor::Black;
+	float LastPushedWindStrength = -1.0f;
+	float LastPushedGust = -1.0f;
+	float LastPushedWindTime = -1.0f;
+	/** Stage 5.7 OPT-VEG: Frostscape MPC bridge throttle (the pack wind is pinned constant: push at most every 0.5 s, only on change). */
+	double NextFrostscapePushRealTime = 0.0;
+	bool bHasLastFrostscapePush = false;
+	float LastFrostscapeDir = -1.0f;
+	float LastFrostscapeSpeed = -1.0f;
+
 	// ------------------------------------------------------------------ Stage 4 Light Foliage wind bridge
 	struct FFoliageWindMID
 	{

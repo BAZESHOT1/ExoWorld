@@ -2,13 +2,49 @@
 #include "Core/ExoLog.h"
 #include "Trees/ExoTreeMaterials.h"
 #include "Trees/ExoTreeRegistry.h"
+#include "Vegetation/ExoVegPerf.h"
 
 #include "Components/CapsuleComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "UnrealEngine.h"
+
+namespace
+{
+	// ============================================================================ Stage 5.7 OPT-VEG cvars
+	// All accept -1 = auto (derive from the active quality preset, see Vegetation/ExoVegPerf.h); explicit values >= 0 win.
+
+	/** Camera distance (cm) beyond which tree wind WPO is not evaluated / VSM pages can be cached. Auto: 6000 / 8500 / 11000 / 13000. */
+	TAutoConsoleVariable<float> CVarExoTreeWPOCullCm(
+		TEXT("Exo.Tree.WPO.CullCm"),
+		-1.0f,
+		TEXT("Stage 5.7 OPT-VEG: camera distance in cm beyond which Black Alder tree World Position Offset (wind sway) is ")
+		TEXT("disabled (0 = never disable WPO). Clamped to 92% of the tree cull distance. Beyond this distance the tree ")
+		TEXT("HISM instances skip the WPO vertex work in the base pass and their VSM shadow pages stop invalidating ")
+		TEXT("(VirtualShadowMapIsWPOAllowed -> cacheable). -1 = auto from quality preset (Low 6000, Medium 8500, High 11000, Ultra 13000)."),
+		ECVF_Default);
+	const float GTreeWPOCullAutoCm[4] = { 6000.0f, 8500.0f, 11000.0f, 13000.0f };
+
+	/** Tree WPO velocity output into the separate velocity pass. Default 0 = skip (calm slow sway, no motion vectors). */
+	TAutoConsoleVariable<int32> CVarExoTreeWPOVelocity(
+		TEXT("Exo.Tree.WPO.Velocity"),
+		0,
+		TEXT("Stage 5.7 OPT-VEG: 1 = tree wind WPO writes velocity (tree HISM renders into the velocity pass, old behaviour); ")
+		TEXT("0 = trees skip the velocity pass (default; calm alder sway is slow, so missing motion vectors only mean a faint ")
+		TEXT("TAA/TSR softness on the canopy edge)."),
+		ECVF_Default);
+
+	/** Multiplier on the tree HISM cull distance (FarCullCm + 1500 cm). */
+	TAutoConsoleVariable<float> CVarExoTreeCullScale(
+		TEXT("Exo.Tree.CullScale"),
+		1.0f,
+		TEXT("Stage 5.7 OPT-VEG: multiplies the Black Alder tree HISM cull distance (FarCullCm + 1500 cm; clamped 0.25..2.0, ")
+		TEXT("default 1.0 = legacy per-quality distances: Low 165 m, Medium 200 m, High 235 m, Ultra 285 m)."),
+		ECVF_Default);
+}
 
 AExoTreeWorldActor::AExoTreeWorldActor()
 {
@@ -30,12 +66,87 @@ AExoTreeWorldActor::AExoTreeWorldActor()
 void AExoTreeWorldActor::SetFarCullDistanceCm(float InFarCm)
 {
 	FarCullCm = FMath::Clamp(InFarCm, 2000.0f, 60000.0f);
+	// Re-applies cull distance (with Exo.Tree.CullScale) + WPO disable distance + WPO velocity to every component.
+	ApplyPerfSettings(true);
+}
+
+int32 AExoTreeWorldActor::ResolveEndCullCm() const
+{
+	const float CullScale = FMath::Clamp(AppliedTreeCullScale, 0.02f, 4.0f);
+	return FMath::Max(1, FMath::RoundToInt((FarCullCm + 1500.0f) * CullScale));
+}
+
+int32 AExoTreeWorldActor::ResolveWPODisableDistanceCm(int32 EndCull) const
+{
+	if (AppliedTreeWPOCullCm <= 0)
+	{
+		return 0; // WPO never disabled (legacy)
+	}
+	// Clamped to 92% of the tree cull distance so the disable point always lies inside the visible ring.
+	const int32 MaxDisableCm = FMath::Max(100, FMath::RoundToInt(static_cast<float>(FMath::Max(1, EndCull)) * 0.92f));
+	return FMath::Clamp(AppliedTreeWPOCullCm, 100, MaxDisableCm);
+}
+
+void AExoTreeWorldActor::ApplyPerfSettings(bool bForce)
+{
+	// Stage 5.7 OPT-VEG: resolve cvars -> effective values (negative cvar = auto from the quality preset).
+	const int32 WPOCullCm = FMath::Clamp(FMath::RoundToInt(ExoVegPerf::ResolveAuto(CVarExoTreeWPOCullCm.GetValueOnGameThread(), GTreeWPOCullAutoCm)), 0, 200000);
+	const int32 WPOVelocity = CVarExoTreeWPOVelocity.GetValueOnGameThread() != 0 ? 1 : 0;
+	const float CullScale = FMath::Clamp(CVarExoTreeCullScale.GetValueOnGameThread(), 0.25f, 2.0f);
+
+	const bool bHadValues = bPerfSettingsValid;
+	const bool bDiffers = !bHadValues
+		|| WPOCullCm != AppliedTreeWPOCullCm
+		|| WPOVelocity != AppliedTreeWPOVelocity
+		|| !FMath::IsNearlyEqual(CullScale, AppliedTreeCullScale, 0.001f);
+	if (!bForce && !bDiffers)
+	{
+		return;
+	}
+
+	AppliedTreeWPOCullCm = WPOCullCm;
+	AppliedTreeWPOVelocity = WPOVelocity;
+	AppliedTreeCullScale = CullScale;
+	bPerfSettingsValid = true;
+
 	for (UHierarchicalInstancedStaticMeshComponent* Comp : Components)
 	{
-		if (Comp)
-		{
-			Comp->SetCullDistances(0, FMath::RoundToInt(FarCullCm + 1500.0f));
-		}
+		ApplyPerfToComponent(Comp);
+	}
+
+	if (bHadValues && bDiffers)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreePerf: wpoDisableCm=%d wpoWritesVelocity=%d cullScale=%.2f (auto resolved from %s preset) farCull=%d cm | %d HISM component(s) updated."),
+			AppliedTreeWPOCullCm, AppliedTreeWPOVelocity, AppliedTreeCullScale, ExoVegPerf::PresetName(ExoVegPerf::GetQualityPresetIndex()), ResolveEndCullCm(), Components.Num());
+	}
+}
+
+void AExoTreeWorldActor::ApplyPerfToComponent(UHierarchicalInstancedStaticMeshComponent* Comp) const
+{
+	if (Comp == nullptr)
+	{
+		return;
+	}
+
+	// Cull distance (with Exo.Tree.CullScale). SetCullDistances handles the render-thread update itself.
+	const int32 EndCull = ResolveEndCullCm();
+	Comp->SetCullDistances(0, EndCull);
+
+	// WPO disable distance: read once when the primitive scene proxy is built (the runtime setter is a no-op for
+	// non-Nanite static mesh proxies) -> rebuild the proxy when it changed.
+	const int32 WPODisableCm = ResolveWPODisableDistanceCm(EndCull);
+	if (Comp->GetWorldPositionOffsetDisableDistance() != WPODisableCm)
+	{
+		Comp->SetWorldPositionOffsetDisableDistance(WPODisableCm);
+		Comp->MarkRenderStateDirty();
+	}
+
+	// WPO velocity output (velocity pass): also baked into the proxy at construction -> rebuild on change.
+	const bool bWantWPOVelocity = AppliedTreeWPOVelocity != 0;
+	if (Comp->bWorldPositionOffsetWritesVelocity != bWantWPOVelocity)
+	{
+		Comp->bWorldPositionOffsetWritesVelocity = bWantWPOVelocity;
+		Comp->MarkRenderStateDirty();
 	}
 }
 
@@ -55,6 +166,10 @@ UHierarchicalInstancedStaticMeshComponent* AExoTreeWorldActor::EnsureComponent(u
 	{
 		return nullptr;
 	}
+	// Stage 5.7 OPT-VEG: refresh the cached perf cvar values before the new component is created so the proxy bakes
+	// the final WPO disable distance / WPO velocity / cull distance at registration (no post-registration rebuild).
+	ApplyPerfSettings(false);
+
 	const FExoTreeVariantDef& Def = FExoTreeRegistry::Get(static_cast<uint8>(V));
 	const FName CompName = MakeUniqueObjectName(this, UHierarchicalInstancedStaticMeshComponent::StaticClass(), FName(*FString::Printf(TEXT("Alder_%s"), *Def.Key)));
 	UHierarchicalInstancedStaticMeshComponent* Comp = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, CompName);
@@ -69,13 +184,21 @@ UHierarchicalInstancedStaticMeshComponent* AExoTreeWorldActor::EnsureComponent(u
 	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Comp->SetGenerateOverlapEvents(false);
 	Comp->SetCanEverAffectNavigation(false);
+	// Trees keep casting dynamic shadows (VSM): their canopy shadow is a major part of the forest look.
 	Comp->SetCastShadow(true);
 	Comp->SetReceivesDecals(false);
 	Comp->bDisableCollision = true;
 	Comp->bAffectDistanceFieldLighting = false;
 	Comp->bAffectDynamicIndirectLighting = false;
+	// Stage 5.7 OPT-VEG: trees never feed ray tracing (r.RayTracing is off in every preset; keeps Lumen/RT state lean).
+	Comp->bVisibleInRayTracing = false;
 	Comp->bAutoRebuildTreeOnInstanceChanges = false;
-	Comp->SetCullDistances(0, FMath::RoundToInt(FarCullCm + 1500.0f));
+	// Stage 5.7 OPT-VEG: cull distance (incl. Exo.Tree.CullScale), wind WPO disable distance and WPO velocity output are
+	// baked before RegisterComponent() (non-Nanite proxies only read the WPO settings at proxy construction).
+	const int32 EndCull = ResolveEndCullCm();
+	Comp->SetCullDistances(0, EndCull);
+	Comp->WorldPositionOffsetDisableDistance = ResolveWPODisableDistanceCm(EndCull);
+	Comp->bWorldPositionOffsetWritesVelocity = AppliedTreeWPOVelocity != 0;
 	Comp->RegisterComponent();
 	Components[V] = Comp;
 	return Comp;
@@ -439,6 +562,9 @@ float AExoTreeWorldActor::ComputeSpawnStartScale(float DistanceCm) const
 void AExoTreeWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
 {
 	const double StartSeconds = FPlatformTime::Seconds();
+	// Stage 5.7 OPT-VEG: live cvar poll (three cvar reads + compare; no-op unless Exo.Tree.WPO.CullCm /
+	// Exo.Tree.WPO.Velocity / Exo.Tree.CullScale or the quality preset changed).
+	ApplyPerfSettings(false);
 	GrowthClock += FMath::Max(0.0f, DeltaSeconds);
 	int32 Budget = 1500;
 	constexpr double MaxFrameSeconds = 0.0008; // 0.8 ms

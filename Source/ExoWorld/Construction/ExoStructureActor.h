@@ -85,7 +85,7 @@ public:
 	int32 GetInstanceCount() const { return TotalInstances; }
 
 private:
-	UInstancedStaticMeshComponent* GetOrCreateIsm(const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle);
+	UInstancedStaticMeshComponent* GetOrCreateIsm(const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle, bool bNoShadow = false);
 	UStaticMesh* GetMesh(const FString& Path);
 	UMaterialInterface* GetMaterial(const FString& Path);
 
@@ -137,6 +137,8 @@ private:
 		FVector CellLocalCm = FVector::ZeroVector;
 		/** Physical wheel diameter D = VehicleSizeBlocks * 100 cm. */
 		float DiameterCm = 100.0f;
+		/** Stage 5.6 hotfix #2: block yaw (Block.LocalRot quarter turns about structure up); wheel centre = cell box centre. */
+		FQuat LocalYaw = FQuat::Identity;
 		/** Last applied telemetry inputs (skip redundant instance updates while nothing changed). */
 		float LastAngleRad = 0.0f;
 		float LastSteerDeg = 0.0f;
@@ -152,6 +154,9 @@ private:
 		FName DefId;
 		/** Block min corner in structure-local cm. */
 		FVector CellLocalCm = FVector::ZeroVector;
+		/** Stage 5.6 hotfix #2: cell box size (LengthCm, WidthCm, 100) and block yaw; all track sub-parts pivot about CellLocalCm + SizeLocalCm * 0.5. */
+		FVector SizeLocalCm = FVector(500.0, 100.0, 100.0);
+		FQuat LocalYaw = FQuat::Identity;
 		float LengthCm = 500.0f;
 		float WidthCm = 100.0f;
 		/** Pad instances: range [PadStart, PadStart + NumPads) inside the shared pad ISM (0 pads when the pad mesh is missing). */
@@ -198,6 +203,9 @@ private:
 	bool bMotionActive = false;
 	float MotionLinearSpeedCmS = 0.0f;
 	float MotionAngularSpeedDegS = 0.0f;
+	/** Stage 5.8 critically damped motion smoothing state (cm/s and world rotation vector rate rad/s) for jitter-free presentation. */
+	FVector MotionSmoothVel = FVector::ZeroVector;
+	FVector MotionRotVel = FVector::ZeroVector;
 	/** Per-block target angular speed (rad/s) refreshed on EVERY SyncFromStructure (even when the visual hash matches). */
 	TMap<int32, float> RotorTargetSpeedByBlock;
 	/** Smoothed current angular speed (rad/s) and accumulated spin angle (radians) per block index. */

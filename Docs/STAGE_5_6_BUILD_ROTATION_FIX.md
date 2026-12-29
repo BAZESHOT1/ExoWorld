@@ -157,3 +157,82 @@ settings work, unrelated to the files touched here (no grid/rotation/build check
 * Build-menu thumbnails / icons still show the tire-only mesh (`UI/ExoBlockPreviewSubsystem.cpp` uses `MeshCompletePath`);
   the vehicle gets a full suspension+wheel visual once in the world, so thumbnails were left unchanged.
 * Fallback cube ghost (missing authored mesh assets) still ignores rotation on the placed block; not touched.
+
+## 8. Follow-up #2 — vehicle yaw rotation, seat-aligned default, centre-pivot transforms
+
+User feedback: wheel/track projections looked rotated sideways ("across the vehicle") and could not be rotated on the
+structure. Cause: the vehicle branch forced `PreviewRotation = S.Rotation` with `LocalRot = Identity` and ignored
+`UserRot`; the actor and track physics assumed structure +X as the rolling/length axis; vehicles were rendered with a
+min-corner pivot while their placement now pivots about the footprint centre.
+
+### 8.1 Pure helpers (`Construction/ExoGridMath.h/.cpp`, ~lines 1086-1163)
+* `NormalizeYawSteps(Steps)` -> 0..3 (positive modulo), `VehicleYawQuat(Steps)` = `FQuat(Up, Steps*90 deg)`.
+* `YawStepsFromQuat(LocalRot)` — quarter-turn yaw of `FRotator(LocalRot).Yaw` (nearest 90 deg, pitch/roll ignored).
+* `VehicleDefaultYawSteps(S)` — facing of the first **complete** `PilotSeat` block (same scan order as
+  `ExoVeh::ComputeSeatFrameLocal`), projected to structure-local XY, rounded to quarter turns (+X->0, +Y->1, -X->2,
+  -Y->3); no complete seat -> 0.
+* `PivotAboutCentre(CellMinLocalCm, SizeLocalCm, Yaw)` — `FTransform(Yaw, CellMin + Half - Yaw*Half, 1)` with
+  `Half = SizeLocalCm * 0.5`: maps a mesh point `p` (pivot at the min corner) to `C + Yaw*(p - Half)` in cell-local
+  space, `C = CellMin + Half`; the cell box centre is fixed, Identity returns the old min-corner transform.
+* `TransformTrackPartAroundCentre(Base, CellMin, SizeLocal, Yaw)` — `Pos' = C + Yaw*(Pos - C)`, `Rot' = Yaw*Rot`.
+* `TrackRollerLocal(BaseX, CellCentre, CellMinZ, RideHeightCm, Yaw)` —
+  `(Cx, Cy, CellMinZ - RH) + Yaw*(BaseX - Cx, 0, 0)`.
+
+### 8.2 Build component (`Stage4/ExoBuildComponent.cpp`)
+* Vehicle branch in `RefreshPreview` (~lines 895-930): `TotalYawSteps = (VehicleDefaultYawSteps(S) + YawStepsFromQuat(UserRot)) mod 4`,
+  `LocalRotYaw = VehicleYawQuat(TotalYawSteps)`, `PreviewRotation = (S.Rotation * LocalRotYaw).Normalized`.
+  Pitch/roll steps are ignored for vehicles (they stay upright); **yaw rotate keys now visibly turn the ghost in 90 deg
+  steps** (same `RotateYaw/RotatePitch/RotateRoll`/`ApplyRotationDelta` path, `UserRot` drives the yaw steps;
+  `ResetPreviewRotation` returns to the seat-aligned default). Mount cell via `VehicleMountCell` is unchanged
+  (yaw-independent, base footprint, cell directly under the aimed block).
+* `PreviewCentreWorld` (new member) = cell box centre for vehicles (`CellToWorld(mount) + S.Rotation*(SizeLocal*0.5)`,
+  yaw-independent) and the visual centre for all other blocks; used by the ghost, reach check and placement sound.
+* `UpdateGhostTransform` (~lines 417-460): for `Wheel`/`Track` families the ghost equals the built transform:
+  `GhostMesh` (mount/housing/track assembly) at `PreviewCentreWorld - PreviewRotation*(SizeLocal*0.5)`, rotation
+  `PreviewRotation`, scale 1 (= `PivotAboutCentre`, reduces to `PreviewLocation` at yaw 0); `GhostMesh2` (wheel
+  tire/rim/hub) at `PreviewCentreWorld` with `PreviewRotation` (wheel centre = cell centre for the D x D x D block on
+  both grids, only the axle turns with the yaw). Fallback cube ghost uses `PreviewCentreWorld` for vehicles.
+* `ConfirmPlacement`: `Req.Rot = PreviewRotation.Rotator()` = `S.Rotation * LocalRotYaw`; `Req.C = structure id`,
+  `Req.D/E/F = PreviewCell` (mount cell). Server `HandlePlaceBlock` existing-structure path keeps the cell from
+  `Req.D/E/F`, computes `LocalRot = S.Rotation^-1 * RotQ = LocalRotYaw` and stores that yaw quat as `Block.LocalRot`;
+  upright check accepts pitch/roll 0 with yaw multiple of 90 deg; mounted check uses the base footprint + aimed block
+  above (unchanged). Server side needed no edits.
+
+### 8.3 Actor (`Construction/ExoStructureActor.h/.cpp`)
+* `FExoWheelInstance::LocalYaw`, `FExoTrackInstance::SizeLocalCm` + `LocalYaw` (set in `BuildWheelInstance` /
+  `BuildTrackInstance` from `Block.LocalRot` via `VehicleYawQuat(YawStepsFromQuat(...))`).
+* Static mount/housing ISM batch in `SyncFromStructure` (~lines 1149-1160): Wheel/Track families use
+  `ExoGrid::PivotAboutCentre(CellLocalCm, SizeLocalCm, Yaw)` (scale = `MeshScaleForBlock`); other families unchanged.
+* `ComputeWheelTransform(..., BlockYaw)` returns `BlockYaw * SteerQ * SpinQ` at the same wheel centre
+  (`CellLocal + (R, R, R - ride*100 + travel)`); at yaw 0 identical to before.
+* Tracks: every sub-part (pads, rollers, sprocket, idler) is computed in the base min-corner track frame as before and
+  wrapped with `ExoGrid::TransformTrackPartAroundCentre(..., CellLocalCm, SizeLocalCm=(LengthCm, WidthCm, 100), LocalYaw)`
+  in both `BuildTrackInstance` (initial instances) and `UpdateVehicleDynamicTransforms` (runtime animation), so the whole
+  belt loop rotates rigidly about the cell footprint centre with the block yaw.
+
+### 8.4 Physics (`Construction/ExoVehiclePhysics.cpp`, ~lines 674-684)
+* Track roller contact points: `G.RollerLocal[k] = ExoGrid::TrackRollerLocal(X, G.CellCenterLocal, G.CellMinLocal.Z, RH, BlockYaw)`
+  with `BlockYaw` from `B.LocalRot` — the along-length offsets (75% of belt length around the cell centre) now lie
+  along the block's yawed length axis; wheels are circles whose contact is the cell centre (unchanged, yaw-independent).
+  Everything else (seat frame, front/lateral, differential) unchanged.
+
+### 8.5 Selftests
+Grid (`ExoGrid::SelfTests` 23a-23e, grid suite 32 passed / 0 failed): yaw steps <-> quaternion, `YawStepsFromQuat`
+nearest-quarter rounding and pitch/roll ignore; `VehicleDefaultYawSteps` 0/90/180/270 -> 0/1/2/3, incomplete seats
+ignored, first complete seat wins, no seat -> 0; `PivotAboutCentre` fixed centre + identity + yaw 0..3, track sub-part
+helper; `TrackRollerLocal` yaw 0/90/180/270; `VehicleMountCell` yaw-independent.
+Vehicle physics (`ExoVeh::SelfTests`, 2 new): track at 90 deg yaw (seat facing +Y) samples ground contact along
+structure Y through the cell centre (`x = 250` constant, `y = 50 +/- 187.5`); 1x1 wheel at 90 deg yaw keeps its contact
+ray at the cell centre (50, 50); default yaw from seat = 1 in both.
+Full `ExoSelfTest`: 621 checks, 0 failures. Editor build: Succeeded. No windowed QA.
+
+### 8.6 Limitations
+* Occupancy box of a yawed wheel/track stays the unrotated base footprint at the mount cell (server
+  `BlockSizeCells`, pre-existing convention for multi-cell rotated blocks); a 90 deg-yawed track's visual belt loop
+  extends along structure Y from the cell box centre while its occupied cells remain the base X-length footprint.
+* Vehicle yaw is quantized to 0/90/180/270 deg (pitch/roll steps ignored, `NudgeYaw` only snaps at 45 deg boundaries).
+* The default seat-aligned yaw is computed when the ghost refreshes: if the player rotates/moves the pilot seat after
+  placing wheels/tracks, already placed parts keep their stored `LocalRot` (no automatic re-orientation).
+* Wheel/track physics inertia / mass box still use the unrotated base footprint (cell centre unchanged; fine for cubes,
+  approximation for yawed track boxes).
+* Build-menu thumbnails unchanged (icons show the base orientation).

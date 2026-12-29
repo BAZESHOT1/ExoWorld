@@ -1,0 +1,78 @@
+{
+ "generator": "gen_power_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); block meshes pivot at cell min corner, rotor pivot at hub centre",
+ "meshes": [
+  {
+   "asset": "SM_Con_hydro_generator",
+   "file": "SM_Con_hydro_generator.gltf",
+   "family": "hydro",
+   "desc": "5x3x3 m hydro generator housing: skid, steel casing with open flow throat along +X, intake trash rack (-X), outlet guide vanes (+X), roof generator house, ribs, hazard stripes",
+   "scale_mode": "physical",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 5556,
+   "triangles_by_slot": {
+    "MetalDark": 2196,
+    "MetalPanel": 572,
+    "MetalLight": 1828,
+    "DeviceMetal": 440,
+    "MetalOrange": 440,
+    "Rubber": 80
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalLight",
+    "DeviceMetal",
+    "MetalOrange",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     500.0,
+     300.0,
+     300.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_hydro_generator_rotor",
+   "file": "SM_Con_hydro_generator_rotor.gltf",
+   "family": "hydro_rotor",
+   "desc": "hydro runner: hub barrel + 4 blades + orange shroud ring, pivot at hub centre, spin axis +X (placed at RotorOffsetCm 160/150/140)",
+   "scale_mode": "physical",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1272,
+   "triangles_by_slot": {
+    "MetalLight": 72,
+    "MetalDark": 848,
+    "MetalPanel": 160,
+    "MetalOrange": 192
+   },
+   "slots": [
+    "MetalLight",
+    "MetalDark",
+    "MetalPanel",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -30.0,
+     -76.0,
+     -76.0
+    ],
+    "max": [
+     30.0,
+     76.0,
+     76.0
+    ]
+   }
+  }
+ ]
+}

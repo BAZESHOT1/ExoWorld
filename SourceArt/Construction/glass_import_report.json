@@ -1,0 +1,144 @@
+{
+ "material": {
+  "path": "/Game/Construction/Materials/M_Con_Glass",
+  "blend": "TRANSLUCENT",
+  "two_sided": true,
+  "shading": "MSM_DEFAULT_LIT / TLM_SURFACE_FORWARD_SHADING",
+  "tint": [
+   0.55,
+   0.82,
+   0.84
+  ],
+  "opacity_core": 0.24,
+  "opacity_edge": 0.72,
+  "roughness": 0.06,
+  "metallic": 0.0,
+  "specular": 0.85,
+  "nanite": false,
+  "compile": {
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 337,
+    "pixel_instructions": 1768,
+    "samplers": 5
+   }
+  }
+ },
+ "meshes": {
+  "SM_Con_glass_block": {
+   "asset": "SM_Con_glass_block",
+   "path": "/Game/Construction/Meshes/SM_Con_glass_block.SM_Con_glass_block",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Glass",
+     "material": "/Game/Construction/Materials/M_Con_Glass"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "nanite_was_enabled": true,
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 572,
+   "nanite_enabled": false
+  },
+  "SM_Con_glass_wall": {
+   "asset": "SM_Con_glass_wall",
+   "path": "/Game/Construction/Meshes/SM_Con_glass_wall.SM_Con_glass_wall",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     18.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Glass",
+     "material": "/Game/Construction/Materials/M_Con_Glass"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "nanite_was_enabled": true,
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     18.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 264,
+   "nanite_enabled": false
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 12.2
+}

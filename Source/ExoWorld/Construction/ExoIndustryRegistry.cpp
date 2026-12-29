@@ -32,7 +32,7 @@ namespace
 	FExoIndustryData BuildIndustryData()
 	{
 		FExoIndustryData D;
-		D.Recipes.Reserve(16);
+		D.Recipes.Reserve(28);
 
 		auto AddRecipe = [&D](const TCHAR* Id, const TCHAR* NameRu, const TCHAR* NameEn, const TCHAR* Machine,
 			const TCHAR* InputItem, int32 InputCount, const TCHAR* OutputItem, int32 OutputCount,
@@ -69,8 +69,13 @@ namespace
 			TEXT("cobalt_ore"), 3, TEXT("cobalt_ingot"), 1, 5.0f, 35.0f);
 		AddRecipe(TEXT("refine_philonite"), TEXT("Выплавка филонита"), TEXT("Philonite Smelting"), TEXT("refiner"),
 			TEXT("philonite_ore"), 3, TEXT("philonite_ingot"), 1, 6.0f, 40.0f);
+		// Stage 5.8: soil & sand processing chain (dirt -> sand -> silicon); input ids are unique refiner keys.
+		AddRecipe(TEXT("refine_soil"), TEXT("Промывка грунта"), TEXT("Soil Washing"), TEXT("refiner"),
+			TEXT("soil"), 2, TEXT("sand"), 1, 2.0f, 20.0f);
+		AddRecipe(TEXT("refine_silicon"), TEXT("Восстановление кремния"), TEXT("Silicon Reduction"), TEXT("refiner"),
+			TEXT("sand"), 2, TEXT("silicon"), 1, 3.0f, 25.0f);
 
-		// ------------------------------------------------------------------ regular assembler: 10 components
+		// ------------------------------------------------------------------ regular assembler: 12 components (10 + 2 silicon-chain)
 		AddRecipe(TEXT("asm_gear"), TEXT("Шестерня"), TEXT("Gear"), TEXT("assembler"),
 			TEXT("iron_ingot"), 1, TEXT("gear"), 1, 2.0f, 20.0f);
 		AddRecipe(TEXT("asm_wire"), TEXT("Провод"), TEXT("Wire"), TEXT("assembler"),
@@ -85,9 +90,10 @@ namespace
 		AddRecipe(TEXT("asm_copper_coil"), TEXT("Медная катушка"), TEXT("Copper Coil"), TEXT("assembler"),
 			TEXT("copper_ingot"), 2, TEXT("copper_coil"), 1, 3.0f, 25.0f,
 			{ MakeIngredient(TEXT("wire"), 1) });
+		// Stage 5.8: the microchip (circuit) is now built on a silicon die: 1 gold_ingot + 2 wire + 1 silicon.
 		AddRecipe(TEXT("asm_circuit"), TEXT("Микросхема"), TEXT("Circuit"), TEXT("assembler"),
 			TEXT("gold_ingot"), 1, TEXT("circuit"), 1, 4.0f, 30.0f,
-			{ MakeIngredient(TEXT("wire"), 2) });
+			{ MakeIngredient(TEXT("wire"), 2), MakeIngredient(TEXT("silicon"), 1) });
 		AddRecipe(TEXT("asm_bearing"), TEXT("Подшипник"), TEXT("Bearing"), TEXT("assembler"),
 			TEXT("steel_plate"), 1, TEXT("bearing"), 1, 3.0f, 25.0f,
 			{ MakeIngredient(TEXT("gear"), 1) });
@@ -96,8 +102,14 @@ namespace
 		AddRecipe(TEXT("asm_motor"), TEXT("Мотор"), TEXT("Motor"), TEXT("assembler"),
 			TEXT("gear"), 1, TEXT("motor"), 1, 5.0f, 35.0f,
 			{ MakeIngredient(TEXT("copper_coil"), 1), MakeIngredient(TEXT("steel_plate"), 1) });
+		// Stage 5.8: silicon -> glass (glass blocks/walls) and silicon photovoltaic cells.
+		AddRecipe(TEXT("asm_glass"), TEXT("Стекло"), TEXT("Glass"), TEXT("assembler"),
+			TEXT("silicon"), 2, TEXT("glass"), 1, 3.0f, 25.0f);
+		AddRecipe(TEXT("asm_solar_cell"), TEXT("Кремниевый фотоэлемент"), TEXT("Photovoltaic Cell"), TEXT("assembler"),
+			TEXT("silicon"), 2, TEXT("solar_cell"), 2, 3.0f, 25.0f,
+			{ MakeIngredient(TEXT("wire"), 1) });
 
-		// ------------------------------------------------------------------ rare assembler: 6 elite components (advanced assembler only)
+		// ------------------------------------------------------------------ rare assembler: 7 elite components (advanced assembler only)
 		AddRecipe(TEXT("asm_servo_drive"), TEXT("Сервопривод"), TEXT("Servo Drive"), TEXT("assembler_advanced"),
 			TEXT("motor"), 1, TEXT("servo_drive"), 1, 8.0f, 50.0f,
 			{ MakeIngredient(TEXT("gear"), 1), MakeIngredient(TEXT("circuit"), 1), MakeIngredient(TEXT("wire"), 1) });
@@ -116,6 +128,10 @@ namespace
 		AddRecipe(TEXT("asm_ion_thruster"), TEXT("Ионный двигатель"), TEXT("Ion Thruster"), TEXT("assembler_advanced"),
 			TEXT("philonite_core"), 1, TEXT("ion_thruster"), 1, 14.0f, 75.0f,
 			{ MakeIngredient(TEXT("composite_plate"), 1), MakeIngredient(TEXT("servo_drive"), 1), MakeIngredient(TEXT("metal_pipe"), 2), MakeIngredient(TEXT("circuit"), 1) });
+		// Stage 5.8: top-tier silicon processor (2 silicon + 1 microchip + 2 wire) — advanced assembler only.
+		AddRecipe(TEXT("asm_processor"), TEXT("Процессор"), TEXT("Processor"), TEXT("assembler_advanced"),
+			TEXT("silicon"), 2, TEXT("processor"), 1, 8.0f, 50.0f,
+			{ MakeIngredient(TEXT("circuit"), 1), MakeIngredient(TEXT("wire"), 2) });
 
 		// ------------------------------------------------------------------ derived lookup tables
 		const FName RefinerMachine(TEXT("refiner"));

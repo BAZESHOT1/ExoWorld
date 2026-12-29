@@ -40,10 +40,13 @@ namespace
 		for (int32 i = 0; i < S.Blocks.Num(); ++i)
 		{
 			const FExoBlockInstance& Block = S.Blocks[i];
-			const FIntVector Size = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Block.DefId), S.GridKind);
-			if (C.X >= Block.Cell.X && C.X < Block.Cell.X + Size.X
-				&& C.Y >= Block.Cell.Y && C.Y < Block.Cell.Y + Size.Y
-				&& C.Z >= Block.Cell.Z && C.Z < Block.Cell.Z + Size.Z)
+			// Stage 5.8 STRUCT-CONNECT: occupied cells are the block's visual (rotated) footprint.
+			const ExoStructureOps::FExoBlockFootprint Footprint = ExoStructureOps::BlockFootprintCells(S, Block);
+			const FIntVector& Min = Footprint.MinCell;
+			const FIntVector& Size = Footprint.SizeCells;
+			if (C.X >= Min.X && C.X < Min.X + Size.X
+				&& C.Y >= Min.Y && C.Y < Min.Y + Size.Y
+				&& C.Z >= Min.Z && C.Z < Min.Z + Size.Z)
 			{
 				return i;
 			}
@@ -157,9 +160,9 @@ namespace ExoGrid
 	{
 		const double Cell = static_cast<double>(CellCm(S.GridKind));
 		const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
-		const FIntVector Size = ExoStructureOps::BlockSizeCells(UseDef, S.GridKind);
-		const FVector Min = S.CellToLocalCm(Block.Cell);
-		const FVector Max = Min + FVector(Size.X, Size.Y, Size.Z) * Cell;
+		const ExoStructureOps::FExoBlockFootprint Footprint = ExoStructureOps::BlockFootprintCells(S, Block, UseDef);
+		const FVector Min = S.CellToLocalCm(Footprint.MinCell);
+		const FVector Max = S.CellToLocalCm(Footprint.MinCell + Footprint.SizeCells);
 		const FVector Center = (Min + Max) * 0.5;
 		const FVector Half = (Max - Min) * 0.5;
 		const FVector Local = S.Rotation.UnrotateVector(HitWorldCm - S.OriginCm);
@@ -263,8 +266,9 @@ namespace ExoGrid
 		if (AimedIdx != INDEX_NONE && S.Blocks.IsValidIndex(AimedIdx))
 		{
 			const FExoBlockInstance& AimedBlock = S.Blocks[AimedIdx];
-			BaseCell = AimedBlock.Cell;
-			AimedSize = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(AimedBlock.DefId), S.GridKind);
+			const ExoStructureOps::FExoBlockFootprint Footprint = ExoStructureOps::BlockFootprintCells(S, AimedBlock);
+			BaseCell = Footprint.MinCell;
+			AimedSize = Footprint.SizeCells;
 		}
 
 		FVector EffNormal = FVector::ZeroVector;
@@ -587,9 +591,9 @@ namespace ExoGrid
 			for (int32 i = 0; i < S->Blocks.Num(); ++i)
 			{
 				const FExoBlockInstance& Block = S->Blocks[i];
-				const FIntVector Size = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Block.DefId), S->GridKind);
-				const FVector Min(Block.Cell.X * Cell, Block.Cell.Y * Cell, Block.Cell.Z * Cell);
-				const FVector Max(Min.X + Size.X * Cell, Min.Y + Size.Y * Cell, Min.Z + Size.Z * Cell);
+				const ExoStructureOps::FExoBlockFootprint Footprint = ExoStructureOps::BlockFootprintCells(*S, Block);
+				const FVector Min(Footprint.MinCell.X * Cell, Footprint.MinCell.Y * Cell, Footprint.MinCell.Z * Cell);
+				const FVector Max(Min.X + Footprint.SizeCells.X * Cell, Min.Y + Footprint.SizeCells.Y * Cell, Min.Z + Footprint.SizeCells.Z * Cell);
 				const FVector Center = (Min + Max) * 0.5;
 				const FVector Half = (Max - Min) * 0.5;
 
@@ -698,8 +702,10 @@ namespace ExoGrid
 		const FIntVector Size = MaxSize(InSizeCells);
 		const double Cell = static_cast<double>(CellCm(S.GridKind));
 		const FExoBlockInstance& Aimed = S.Blocks[AimedBlockIndex];
-		const FIntVector AimedSize = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Aimed.DefId), S.GridKind);
-		const FIntVector Base = Aimed.Cell;
+		// Stage 5.8 STRUCT-CONNECT: snap against the aimed block's visual (rotated) footprint box, not its recorded cell box.
+		const ExoStructureOps::FExoBlockFootprint AimedFootprint = ExoStructureOps::BlockFootprintCells(S, Aimed, ExoBlocks::Find(Aimed.DefId));
+		const FIntVector AimedSize = AimedFootprint.SizeCells;
+		const FIntVector Base = AimedFootprint.MinCell;
 
 		const FVector LocalHit = Pick.LocalHitCm;
 		FVector LocalNormal = Pick.LocalNormal.GetSafeNormal();
@@ -1007,8 +1013,15 @@ namespace ExoGrid
 	FIntVector CentrePreservingFreeCell(const FExoStructure& S, const FVector& CentreWorldCm, const FQuat& NewLocalRot, const FVector& SizeLocalCm, const FIntVector& InFootprintCells)
 	{
 		const FIntVector Footprint = MaxSize(InFootprintCells);
+		// Stage 5.8 STRUCT-CONNECT: a generic block rotated about its min corner occupies the rotated (visual) cell box;
+		// check the cells that will really be occupied at the candidate cell.
+		auto IsFreeAt = [&S, &Footprint, &NewLocalRot](const FIntVector& CandidateCell)
+		{
+			const ExoStructureOps::FExoBlockFootprint Cells = ExoStructureOps::MakeBlockFootprint(CandidateCell, Footprint, NewLocalRot, /*bCentrePivot*/ false);
+			return S.IsCellFree(Cells.MinCell, Cells.SizeCells);
+		};
 		const FIntVector Rounded = CentrePreservingCell(S, CentreWorldCm, NewLocalRot, SizeLocalCm);
-		if (S.IsCellFree(Rounded, Footprint))
+		if (IsFreeAt(Rounded))
 		{
 			return Rounded;
 		}
@@ -1027,7 +1040,7 @@ namespace ExoGrid
 						continue;
 					}
 					const FIntVector C = Rounded + FIntVector(OffsetX, OffsetY, OffsetZ);
-					if (!S.IsCellFree(C, Footprint))
+					if (!IsFreeAt(C))
 					{
 						continue;
 					}
@@ -1080,6 +1093,166 @@ namespace ExoGrid
 			AimCentre.Y - (VehicleSizeCells.Y - 1) / 2,
 			AimedBlockCell.Z - VehicleSizeCells.Z);
 		return true;
+	}
+
+	// ==================================================================================================== Stage 5.8 (side mounting)
+	namespace
+	{
+		/** floor((AimedSize - VehSize) / 2) as an integer cell offset (centres the vehicle footprint on the aimed block face). */
+		int32 VehSideCentreOffset(int32 AimedSize, int32 VehSize)
+		{
+			return FMath::FloorToInt(static_cast<float>(AimedSize - VehSize) * 0.5f);
+		}
+	}
+
+	bool VehicleSideMountCell(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells, int32 FaceAxis, int32 FaceSign, FIntVector& OutCell)
+	{
+		if (AimedBlockSize.X <= 0 || AimedBlockSize.Y <= 0 || AimedBlockSize.Z <= 0
+			|| VehicleSizeCells.X <= 0 || VehicleSizeCells.Y <= 0 || VehicleSizeCells.Z <= 0
+			|| (FaceAxis != 0 && FaceAxis != 1) || (FaceSign != 1 && FaceSign != -1))
+		{
+			OutCell = FIntVector::ZeroValue;
+			return false;
+		}
+		const int32 Z = AimedBlockCell.Z + AimedBlockSize.Z - VehicleSizeCells.Z;
+		if (FaceAxis == 0)
+		{
+			const int32 X = (FaceSign > 0) ? (AimedBlockCell.X + AimedBlockSize.X) : (AimedBlockCell.X - VehicleSizeCells.X);
+			const int32 Y = AimedBlockCell.Y + VehSideCentreOffset(AimedBlockSize.Y, VehicleSizeCells.Y);
+			OutCell = FIntVector(X, Y, Z);
+		}
+		else
+		{
+			const int32 Y = (FaceSign > 0) ? (AimedBlockCell.Y + AimedBlockSize.Y) : (AimedBlockCell.Y - VehicleSizeCells.Y);
+			const int32 X = AimedBlockCell.X + VehSideCentreOffset(AimedBlockSize.X, VehicleSizeCells.X);
+			OutCell = FIntVector(X, Y, Z);
+		}
+		return true;
+	}
+
+	bool VehicleSideMountFromAim(const FQuat& StructureRotation, const FVector& AimDirWorld, const FVector& HitNormalWorld,
+		const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells,
+		FIntVector& OutCell, int32& OutFaceAxis, int32& OutFaceSign)
+	{
+		const FQuat InvRot = StructureRotation.GetNormalized().Inverse();
+		const FVector NLocal = InvRot.RotateVector(HitNormalWorld);
+		const FVector DLocal = InvRot.RotateVector(AimDirWorld);
+		int32 Axis = 0;
+		int32 Sign = 1;
+		if (FMath::Abs(NLocal.X) >= 0.5 || FMath::Abs(NLocal.Y) >= 0.5)
+		{
+			// 1) clean horizontal hit face: the face that was hit (dominant horizontal normal component)
+			if (FMath::Abs(NLocal.X) >= FMath::Abs(NLocal.Y))
+			{
+				Axis = 0;
+				Sign = (NLocal.X >= 0.0) ? 1 : -1;
+			}
+			else
+			{
+				Axis = 1;
+				Sign = (NLocal.Y >= 0.0) ? 1 : -1;
+			}
+		}
+		else if (FMath::Abs(DLocal.X) >= 0.1 || FMath::Abs(DLocal.Y) >= 0.1)
+		{
+			// 2) top / bottom hit (or zero normal): horizontal aim direction -> the side facing the player (opposite the aim)
+			if (FMath::Abs(DLocal.X) >= FMath::Abs(DLocal.Y))
+			{
+				Axis = 0;
+				Sign = (DLocal.X >= 0.0) ? -1 : 1;
+			}
+			else
+			{
+				Axis = 1;
+				Sign = (DLocal.Y >= 0.0) ? -1 : 1;
+			}
+		}
+		else
+		{
+			// 3) deterministic fallback: +X face
+			Axis = 0;
+			Sign = 1;
+		}
+		OutFaceAxis = Axis;
+		OutFaceSign = Sign;
+		return VehicleSideMountCell(AimedBlockCell, AimedBlockSize, VehicleSizeCells, Axis, Sign, OutCell);
+	}
+
+	// ==================================================================================================== Stage 5.6 hotfix #2 (BUILD-ROT vehicles yaw)
+	int32 NormalizeYawSteps(int32 Steps)
+	{
+		int32 Out = Steps % 4;
+		if (Out < 0)
+		{
+			Out += 4;
+		}
+		return Out;
+	}
+
+	FQuat VehicleYawQuat(int32 Steps)
+	{
+		const int32 S = NormalizeYawSteps(Steps);
+		return FQuat(FVector::UpVector, static_cast<double>(S) * HALF_PI);
+	}
+
+	int32 YawStepsFromQuat(const FQuat& LocalRot)
+	{
+		const double YawDeg = static_cast<double>(FRotator(LocalRot.GetNormalized()).Yaw);
+		if (!FMath::IsFinite(YawDeg))
+		{
+			return 0;
+		}
+		double Norm = FMath::Fmod(YawDeg, 360.0);
+		if (Norm < 0.0)
+		{
+			Norm += 360.0;
+		}
+		return NormalizeYawSteps(FMath::RoundToInt(Norm / 90.0));
+	}
+
+	int32 VehicleDefaultYawSteps(const FExoStructure& S)
+	{
+		ExoBlocks::EnsureInit();
+		for (int32 i = 0; i < S.Blocks.Num(); ++i)
+		{
+			const FExoBlockInstance& B = S.Blocks[i];
+			const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+			if (!Def || Def->Family != EExoBlockFamily::PilotSeat || !B.IsComplete())
+			{
+				continue;
+			}
+			FVector Fwd = B.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0));
+			Fwd.Z = 0.0;
+			if (!Fwd.Normalize())
+			{
+				Fwd = FVector(1.0, 0.0, 0.0);
+			}
+			// +X -> 0, +Y -> 1 (+90 deg about +Z), -X -> 2, -Y -> 3.
+			return NormalizeYawSteps(FMath::RoundToInt(FMath::Atan2(Fwd.Y, Fwd.X) / HALF_PI));
+		}
+		return 0;
+	}
+
+	FTransform PivotAboutCentre(const FVector& CellMinLocalCm, const FVector& SizeLocalCm, const FQuat& Yaw)
+	{
+		const FQuat Q = Yaw.GetNormalized();
+		const FVector Half = SizeLocalCm * 0.5;
+		const FVector Translation = CellMinLocalCm + Half - Q.RotateVector(Half);
+		return FTransform(Q, Translation, FVector::OneVector);
+	}
+
+	FTransform TransformTrackPartAroundCentre(const FTransform& Base, const FVector& CellMinLocalCm, const FVector& SizeLocalCm, const FQuat& Yaw)
+	{
+		const FQuat Q = Yaw.GetNormalized();
+		const FVector Centre = CellMinLocalCm + SizeLocalCm * 0.5;
+		const FVector Pos = Centre + Q.RotateVector(Base.GetTranslation() - Centre);
+		return FTransform((Q * Base.GetRotation()).GetNormalized(), Pos, Base.GetScale3D());
+	}
+
+	FVector TrackRollerLocal(double BaseX, const FVector& CellCentreLocalCm, double CellMinZ, double RideHeightCm, const FQuat& Yaw)
+	{
+		const FVector Pivot(CellCentreLocalCm.X, CellCentreLocalCm.Y, CellMinZ - RideHeightCm);
+		return Pivot + Yaw.GetNormalized().RotateVector(FVector(BaseX - CellCentreLocalCm.X, 0.0, 0.0));
 	}
 
 	// ==================================================================================================== selftests
@@ -1502,17 +1675,21 @@ namespace ExoGrid
 				const FIntVector Rounded = CentrePreservingCell(S, OldCell, FQuat::Identity, Yaw90, FIntVector(2, 1, 1));
 				FExoStructure FS = S;
 				ExoBlocks::EnsureInit();
+				// Stage 5.8 STRUCT-CONNECT: a yaw-90 2x1 block at `Rounded` occupies its rotated visual footprint
+				// (min = Rounded + (-1,0,0), size (1,2,1)); put the blocker into that real footprint cell.
+				const ExoStructureOps::FExoBlockFootprint BlockedCells = ExoStructureOps::MakeBlockFootprint(Rounded, FIntVector(2, 1, 1), Yaw90, false);
 				FExoBlockInstance Blocker;
 				Blocker.Index = 0;
 				Blocker.DefId = WoodBlock;
-				Blocker.Cell = Rounded;
+				Blocker.Cell = BlockedCells.MinCell;
 				FS.Blocks.Add(Blocker);
 				FS.Occupy(Blocker, FIntVector(1, 1, 1));
 				const FIntVector FreeCell = CentrePreservingFreeCell(FS, OldCentre, Yaw90, SizeLocal, FIntVector(2, 1, 1));
 				const FVector NewCentre = BlockVisualCentreWorld(FS, FreeCell, Yaw90, SizeLocal);
+				const ExoStructureOps::FExoBlockFootprint FreeCells = ExoStructureOps::MakeBlockFootprint(FreeCell, FIntVector(2, 1, 1), Yaw90, false);
 				const FIntVector RoundedFreeCell = CentrePreservingFreeCell(S, OldCentre, Yaw90, SizeLocal, FIntVector(2, 1, 1));
 				const bool bOk = RoundedFreeCell == Rounded && FreeCell != Rounded
-					&& !FS.IsCellFree(Rounded, FIntVector(2, 1, 1)) && FS.IsCellFree(FreeCell, FIntVector(2, 1, 1))
+					&& !FS.IsCellFree(BlockedCells.MinCell, BlockedCells.SizeCells) && FS.IsCellFree(FreeCells.MinCell, FreeCells.SizeCells)
 					&& FVector::Dist(NewCentre, OldCentre) <= FMath::Sqrt(0.5) * Cell + 1e-3;
 				Check(bOk, TEXT("Stage 5.6 BUILD-ROT: centre-preserving free cell skips an occupied rounded cell and picks the nearest free neighbour (centre error <= half-cell diagonal)"));
 			}
@@ -1615,6 +1792,175 @@ namespace ExoGrid
 			const bool bInvalid = !VehicleMountCell(Aim, AimSize, FIntVector(0, 1, 1), C) && !VehicleMountCell(Aim, FIntVector(1, 0, 1), FIntVector(1, 1, 1), C);
 			Check(bOk && bMulti && bBig && bInvalid,
 				TEXT("Stage 5.6 vehicles: VehicleMountCell - wheel 1x1/3x3/5x5 and tracks 1x5/2x9/3x16 (<-8,20,29> / <6,20,29> / <3,19,29>), small-grid wheel_3x3 12^3 -> <-5,-5,-12>, hangs under the aimed block (top face flush, aimed cell inside the footprint column)"));
+		}
+
+		// ---- 23) Stage 5.6 hotfix #2: vehicle yaw rotation (seat-aligned default), centre-pivot transforms, track rollers
+		{
+			ExoBlocks::EnsureInit();
+			const FName SeatId(TEXT("pilot_seat"));
+			const bool bHasSeat = ExoBlocks::Find(SeatId) != nullptr;
+
+			// 23a) yaw steps <-> quaternion
+			const bool bSteps = NormalizeYawSteps(-1) == 3 && NormalizeYawSteps(4) == 0 && NormalizeYawSteps(5) == 1
+				&& VehicleYawQuat(1).RotateVector(FVector(1, 0, 0)).Equals(FVector(0, 1, 0), 1e-5)
+				&& VehicleYawQuat(2).RotateVector(FVector(1, 0, 0)).Equals(FVector(-1, 0, 0), 1e-5)
+				&& VehicleYawQuat(3).RotateVector(FVector(1, 0, 0)).Equals(FVector(0, -1, 0), 1e-5)
+				&& VehicleYawQuat(0).Equals(FQuat::Identity, 1e-6);
+			bool bFromQuat = true;
+			for (int32 S = 0; S < 4; ++S)
+			{
+				bFromQuat = bFromQuat && YawStepsFromQuat(VehicleYawQuat(S)) == S;
+			}
+			// pitch/roll are ignored by the vehicle yaw extraction; yaw 85 deg rounds to 1, yaw 170 to 2, yaw -85 to 3
+			bFromQuat = bFromQuat && YawStepsFromQuat(FRotator(0.0f, 85.0f, 0.0f).Quaternion()) == 1
+				&& YawStepsFromQuat(FRotator(0.0f, 170.0f, 0.0f).Quaternion()) == 2
+				&& YawStepsFromQuat(FRotator(0.0f, -85.0f, 0.0f).Quaternion()) == 3
+				&& YawStepsFromQuat(FRotator(0.0f, 5.0f, 0.0f).Quaternion()) == 0;
+			// addLocal rotation composition on top of a base: yaw +90 (UserRot) -> 1 step
+			bFromQuat = bFromQuat && YawStepsFromQuat(AddLocalRotation(FQuat::Identity, 90.0f, 0.0f, 0.0f)) == 1
+				&& YawStepsFromQuat(AddLocalRotation(FQuat::Identity, 0.0f, 90.0f, 0.0f)) == 0;
+			Check(bSteps && bFromQuat, TEXT("Stage 5.6 vehicles yaw: NormalizeYawSteps/VehicleYawQuat (+90 about +Z maps +X to +Y), YawStepsFromQuat round-trips 0..3, rounds to the nearest quarter turn and ignores pitch/roll"));
+
+			// 23b) default yaw from the pilot seat (0/90/180/270), incomplete seat ignored, no seat -> 0
+			if (bHasSeat)
+			{
+				bool bDefault = VehicleDefaultYawSteps(FExoStructure()) == 0;
+				for (int32 S = 0; S < 4; ++S)
+				{
+					FExoStructure SeatS;
+					SeatS.GridKind = 0;
+					FExoBlockInstance Seat;
+					Seat.DefId = SeatId;
+					Seat.Cell = FIntVector(0, 0, 2);
+					Seat.LocalRot = VehicleYawQuat(S);
+					Seat.Progress = 100;
+					SeatS.Blocks.Add(Seat);
+					bDefault = bDefault && VehicleDefaultYawSteps(SeatS) == S;
+				}
+				// first complete seat wins (scan order): incomplete seat yaw 180 before a complete seat yaw 270 -> 3
+				{
+					FExoStructure TwoSeats;
+					TwoSeats.GridKind = 0;
+					FExoBlockInstance Incomplete;
+					Incomplete.DefId = SeatId;
+					Incomplete.Cell = FIntVector(0, 0, 2);
+					Incomplete.LocalRot = VehicleYawQuat(2);
+					Incomplete.Progress = 50;
+					TwoSeats.Blocks.Add(Incomplete);
+					FExoBlockInstance Complete;
+					Complete.DefId = SeatId;
+					Complete.Cell = FIntVector(1, 0, 2);
+					Complete.LocalRot = VehicleYawQuat(3);
+					Complete.Progress = 100;
+					TwoSeats.Blocks.Add(Complete);
+					bDefault = bDefault && VehicleDefaultYawSteps(TwoSeats) == 3;
+				}
+				Check(bDefault, TEXT("Stage 5.6 vehicles yaw: VehicleDefaultYawSteps = pilot seat facing in quarter turns (seat yaw 0/90/180/270 -> 0/1/2/3), first complete seat wins, incomplete seats ignored, no seat -> 0"));
+			}
+
+			// 23c) centre-pivot transform: the cell box centre is a fixed point, identity reduces to the old min-corner transform
+			{
+				const FVector CellMin(100.0, 300.0, 50.0);
+				const FVector SizeLocal(900.0, 200.0, 100.0); // 9x2x1 track on the big grid
+				const FVector Centre = CellMin + SizeLocal * 0.5;
+				bool bPivot = true;
+				for (int32 S = 0; S < 4; ++S)
+				{
+					const FQuat Yaw = VehicleYawQuat(S);
+					const FTransform Xf = PivotAboutCentre(CellMin, SizeLocal, Yaw);
+					// mesh-space cell box centre (half size) maps to the cell-local footprint centre C
+					bPivot = bPivot && Xf.TransformPosition(SizeLocal * 0.5).Equals(Centre, 1e-4)
+						&& Xf.GetRotation().Equals(Yaw, 1e-5)
+						&& Xf.GetScale3D().Equals(FVector::OneVector, 1e-6);
+					// a base mesh point p (mesh-local, pivot at the min corner) maps to C + Yaw*(p - half)
+					const FVector P(123.0, 45.0, 67.0);
+					bPivot = bPivot && Xf.TransformPosition(P).Equals(Centre + Yaw.RotateVector(P - SizeLocal * 0.5), 1e-4);
+				}
+				const FTransform Id = PivotAboutCentre(CellMin, SizeLocal, FQuat::Identity);
+				bPivot = bPivot && Id.GetLocation().Equals(CellMin, 1e-6) && Id.GetRotation().Equals(FQuat::Identity, 1e-6);
+				// track sub-part helper: position/rotation rotated rigidly about the centre
+				const FQuat Yaw90Q = VehicleYawQuat(1);
+				const FQuat Spin(FVector(0, 1, 0), 0.3);
+				const FVector BasePos = CellMin + FVector(500.0, 100.0, 30.0);
+				const FTransform BaseXf(Spin, BasePos, FVector(1.0, 2.0, 1.0));
+				const FTransform Mapped = TransformTrackPartAroundCentre(BaseXf, CellMin, SizeLocal, Yaw90Q);
+				const FVector WantPos = Centre + Yaw90Q.RotateVector(BasePos - Centre);
+				bPivot = bPivot && Mapped.GetLocation().Equals(WantPos, 1e-4)
+					&& Mapped.GetRotation().Equals((Yaw90Q * Spin).GetNormalized(), 1e-5) && Mapped.GetScale3D().Equals(FVector(1.0, 2.0, 1.0), 1e-6);
+				const FTransform MappedId = TransformTrackPartAroundCentre(BaseXf, CellMin, SizeLocal, FQuat::Identity);
+				bPivot = bPivot && MappedId.GetLocation().Equals(BasePos, 1e-6) && MappedId.GetRotation().Equals(Spin, 1e-6);
+				Check(bPivot, TEXT("Stage 5.6 vehicles yaw: PivotAboutCentre maps the cell box centre to itself for yaw 0/90/180/270, identity = old min-corner transform; TransformTrackPartAroundCentre rotates track sub-parts rigidly about the centre"));
+			}
+
+			// 23d) track roller contact points: along the block yaw axis around the cell centre
+			{
+				const FVector CellCentre(450.0, 100.0, 50.0);
+				const FVector R0 = TrackRollerLocal(650.0, CellCentre, 0.0, 0.0, FQuat::Identity);
+				const FVector R90 = TrackRollerLocal(650.0, CellCentre, 0.0, 0.0, VehicleYawQuat(1));
+				const FVector R180 = TrackRollerLocal(650.0, CellCentre, 0.0, 0.0, VehicleYawQuat(2));
+				const FVector R270 = TrackRollerLocal(650.0, CellCentre, 0.0, 0.0, VehicleYawQuat(3));
+				const bool bOk = R0.Equals(FVector(650.0, 100.0, 0.0), 1e-4)
+					&& R90.Equals(FVector(450.0, 300.0, 0.0), 1e-4)   // yaw 90: offset +200 along structure +Y
+					&& R180.Equals(FVector(250.0, 100.0, 0.0), 1e-4)
+					&& R270.Equals(FVector(450.0, -100.0, 0.0), 1e-4)
+					&& TrackRollerLocal(450.0, CellCentre, 0.0, 0.0, VehicleYawQuat(1)).Equals(FVector(450.0, 100.0, 0.0), 1e-4);
+				Check(bOk, TEXT("Stage 5.6 vehicles yaw: TrackRollerLocal - yaw 0 keeps (BaseX, centre.Y, minZ - RH); yaw 90/180/270 lay the track roller contacts along structure +/-Y (and -X) around the cell centre"));
+			}
+
+			// 23e) mount cell is independent of the vehicle yaw (cell depends on the aimed block only)
+			{
+				FIntVector C1 = FIntVector::ZeroValue, C2 = FIntVector::ZeroValue;
+				const bool bMount = VehicleMountCell(FIntVector(10, 20, 30), FIntVector(1, 1, 1), FIntVector(9, 2, 1), C1)
+					&& VehicleMountCell(FIntVector(10, 20, 30), FIntVector(1, 1, 1), FIntVector(9, 2, 1), C2) && C1 == C2 && C1 == FIntVector(6, 20, 29);
+				Check(bMount, TEXT("Stage 5.6 vehicles yaw: VehicleMountCell is yaw-independent (the mount cell uses the unrotated base footprint and is derived from the aimed block only)"));
+			}
+		}
+
+		// ---- 24) Stage 5.8: side mounting (wheel/track attached to a horizontal side face of the aimed block)
+		{
+			FIntVector C;
+			const FIntVector Aim(10, 20, 30);
+			const FIntVector Aim1(1, 1, 1);
+			bool bFaces = VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 0, +1, C) && C == FIntVector(11, 20, 30)   // +X face: wheel_1x1
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 0, -1, C) && C == FIntVector(9, 20, 30)             // -X face
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 1, +1, C) && C == FIntVector(10, 21, 30)            // +Y face
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 1, -1, C) && C == FIntVector(10, 19, 30);           // -Y face
+			// multi-cell wheels: footprint spans beside the face, top aligned with the aimed block top (3x3 hangs 2 cells lower, 5x5 4 cells)
+			const bool bWheels = VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(11, 19, 28)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(9, 17, 28)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(5, 5, 5), 0, -1, C) && C == FIntVector(5, 18, 26)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(12, 12, 12), 1, +1, C) && C == FIntVector(4, 21, 19); // small-grid wheel_3x3 (12^3)
+			// tracks: 1-cell high -> same Z level as the aimed block; inner side face flush with the aimed face plane
+			const bool bTracks = VehicleSideMountCell(Aim, Aim1, FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 21, 30)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(9, 2, 1), 0, -1, C) && C == FIntVector(1, 19, 30)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(16, 3, 1), 1, -1, C) && C == FIntVector(2, 17, 30);
+			// flush check: for +X the vehicle min X equals the aimed block max X; for -Y the vehicle max Y equals the aimed block min Y
+			const bool bFlush = (C.Y + 3) == Aim.Y;
+			FIntVector CP = FIntVector::ZeroValue;
+			const bool bFlush2 = VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 0, +1, CP) && CP == FIntVector(12, 21, 30)
+				&& VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 23, 30)
+				&& (C.Y == Aim.Y + 3);
+			const bool bBad = !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 2, 1, C) && !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 0, 0, C)
+				&& !VehicleSideMountCell(Aim, Aim1, FIntVector(0, 1, 1), 0, 1, C) && !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), -1, 1, C);
+			Check(bFaces && bWheels && bTracks && bFlush && bFlush2 && bBad,
+				TEXT("Stage 5.8 vehicles: VehicleSideMountCell - +X/-X/+Y/-Y side faces (1x1 wheel (11,20,30)/(9,20,30)/(10,21,30)/(10,19,30)), multi-cell 3x3/5x5 wheels and 12^3 small-grid wheel hang below the aimed block top, tracks 1x5/2x9/3x16 at the aimed block Z level with the inner side face flush with the aimed face, invalid axis/sign/size rejected"));
+
+			// face derivation from aim: hit normal -> face hit; top hit -> side facing the player; vertical aim -> deterministic +X fallback; structure rotation respected
+			int32 FA = -1, FS = 0;
+			const FQuat Rot90(FVector::UpVector, HALF_PI);
+			const bool bAim = VehicleSideMountFromAim(FQuat::Identity, FVector(1, 0, 0), FVector(-1, 0, 0), Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 0 && FS == -1 && C == FIntVector(9, 20, 30)
+				&& VehicleSideMountFromAim(FQuat::Identity, FVector(0, 1, 0), FVector(0, 1, 0), Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 1 && FS == 1 && C == FIntVector(10, 21, 30)
+				&& VehicleSideMountFromAim(FQuat::Identity, FVector(0.7, 0.7, -0.2), FVector(0, 0, 1), Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 0 && FS == -1 && C == FIntVector(9, 20, 30) // top hit, aiming +X/+Y -> face toward the player (-X)
+				&& VehicleSideMountFromAim(FQuat::Identity, FVector(0.0, 1.0, -1.0), FVector::ZeroVector, Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 1 && FS == -1 && C == FIntVector(10, 19, 30)
+				&& VehicleSideMountFromAim(FQuat::Identity, FVector(0, 0, -1), FVector::ZeroVector, Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 0 && FS == 1 && C == FIntVector(11, 20, 30) // vertical aim fallback
+				&& VehicleSideMountFromAim(Rot90, FVector(0, 1, 0), FVector(0, 1, 0), Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
+					&& FA == 0 && FS == 1 && C == FIntVector(11, 20, 30); // world +Y normal = local +X after 90 deg structure yaw
+			Check(bAim, TEXT("Stage 5.8 vehicles: VehicleSideMountFromAim - horizontal hit normal selects that face, top hit derives the face toward the player from the horizontal aim direction, fully vertical aim falls back to +X, structure rotation transforms the normal to local axes"));
 		}
 	}
 }

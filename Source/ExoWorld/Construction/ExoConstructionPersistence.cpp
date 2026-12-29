@@ -395,6 +395,10 @@ namespace
 			VO->SetNumberField(TEXT("driveMode"), static_cast<int32>(B.Vehicle.DriveMode));
 			VO->SetNumberField(TEXT("steerMode"), static_cast<int32>(B.Vehicle.SteerMode));
 			VO->SetNumberField(TEXT("maxSteerDeg"), B.Vehicle.MaxSteerDeg);
+			// Stage 5.8 additive track steering fields (old saves without them load with the FExoVehicleSettings defaults)
+			VO->SetNumberField(TEXT("trackSteerStrength"), B.Vehicle.TrackSteerStrength);
+			VO->SetNumberField(TEXT("trackPivotSteer"), static_cast<int32>(B.Vehicle.TrackPivotSteer));
+			VO->SetNumberField(TEXT("trackSteerMode"), static_cast<int32>(B.Vehicle.TrackSteerMode));
 			O->SetObjectField(TEXT("vehicle"), VO);
 		}
 		return O;
@@ -658,6 +662,10 @@ namespace
 				VS.DriveMode = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("driveMode"), Defaults.DriveMode), 0, 3));
 				VS.SteerMode = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("steerMode"), Defaults.SteerMode), 0, 3));
 				VS.MaxSteerDeg = ReadFloat(*VehPtr, TEXT("maxSteerDeg"), Defaults.MaxSteerDeg);
+				// Stage 5.8 track steering fields: absent in pre-5.8 saves -> defaults (strength 1.0, pivot on, mode auto)
+				VS.TrackSteerStrength = ReadFloat(*VehPtr, TEXT("trackSteerStrength"), Defaults.TrackSteerStrength);
+				VS.TrackPivotSteer = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("trackPivotSteer"), Defaults.TrackPivotSteer), 0, 1));
+				VS.TrackSteerMode = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("trackSteerMode"), Defaults.TrackSteerMode), 0, 3));
 				// Clamp every continuous field into its legal range (corrupt / hand-edited saves).
 				VS.Stiffness = ExoVeh::ClampFieldValue(EExoVehicleField::Stiffness, VS.Stiffness);
 				VS.Nonlinearity = ExoVeh::ClampFieldValue(EExoVehicleField::Nonlinearity, VS.Nonlinearity);
@@ -667,6 +675,9 @@ namespace
 				VS.MaxSpeedKmh = ExoVeh::ClampFieldValue(EExoVehicleField::MaxSpeedKmh, VS.MaxSpeedKmh);
 				VS.DrivePowerKW = ExoVeh::ClampFieldValue(EExoVehicleField::DrivePowerKW, VS.DrivePowerKW);
 				VS.MaxSteerDeg = ExoVeh::ClampFieldValue(EExoVehicleField::MaxSteerDeg, VS.MaxSteerDeg);
+				VS.TrackSteerStrength = ExoVeh::ClampFieldValue(EExoVehicleField::TrackSteerStrength, VS.TrackSteerStrength);
+				VS.TrackPivotSteer = static_cast<uint8>(ExoVeh::ClampFieldValue(EExoVehicleField::TrackPivotSteer, static_cast<float>(VS.TrackPivotSteer)));
+				VS.TrackSteerMode = static_cast<uint8>(ExoVeh::ClampFieldValue(EExoVehicleField::TrackSteerMode, static_cast<float>(VS.TrackSteerMode)));
 			}
 
 			// Inventories: parsed entries first, then resized to the definition slot counts (empty slots included).

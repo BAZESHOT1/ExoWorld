@@ -1,4 +1,4 @@
-﻿#include "Tests/ExoSelfTestCommandlet.h"
+#include "Tests/ExoSelfTestCommandlet.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoTypes.h"
@@ -17,12 +17,17 @@
 #include "Construction/ExoGridMath.h"
 #include "Construction/ExoStructureOps.h"
 #include "Construction/ExoPowerNetwork.h"
+#include "Construction/ExoStructureLights.h"
+#include "Character/ExoFlashlight.h"
 #include "Construction/ExoIndustry.h"
 #include "Construction/ExoIndustryRegistry.h"
 #include "Construction/ExoItemNetwork.h"
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoBaseSummary.h"
+#include "Rendering/ExoInteriorProbe.h"
+#include "Rendering/ExoCineLook.h"
+#include "Character/ExoSeatControl.h"
 #include "Audio/ExoGameAudioSubsystem.h"
 #include "Water/ExoWaterAudio.h"
 #include "Character/ExoCharacterMovement.h"
@@ -1838,7 +1843,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++BadItemDefs;
 			}
 		}
-		Check(Items.Num() == 51 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines 51 items incl. all required ids + Stage 5 components + Stage 5.1 drills + Stage 5.2 components (%d items, %d missing)"), Items.Num(), MissingItems));
+		Check(Items.Num() == 56 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines 56 items incl. all required ids + Stage 5 components + Stage 5.1 drills + Stage 5.2 components + Stage 5.8 silicon chain (silicon, glass, solar_cell, processor) + flashlight tool (%d items, %d missing)"), Items.Num(), MissingItems));
 		Check(BadItemDefs == 0 && SeenItemIds.Num() == Items.Num(), FString::Printf(TEXT("Stage 4 core: item definitions valid (unique ids, localized name != id, description, icon, mass, max stack, tint; %d bad)"), BadItemDefs));
 		const FString StoneName = ExoItems::DisplayName(FName(TEXT("stone")));
 		const bool bItemLabelsOk = !StoneName.IsEmpty() && !ExoItems::Description(FName(TEXT("stone"))).IsEmpty()
@@ -1914,10 +1919,11 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& RecipeYields(TEXT("tool_widebore"), TEXT("tool_widebore"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1}, {TEXT("circuit"), 1} })
 			&& RecipeYields(TEXT("tool_tunnel"), TEXT("tool_tunnel"), 1, { {TEXT("iron_ingot"), 3}, {TEXT("gear"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1} })
 			&& RecipeYields(TEXT("tool_directional"), TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} })
-			&& Recipes.Num() == 13
+			&& RecipeYields(TEXT("flashlight"), TEXT("flashlight"), 1, { {TEXT("glass"), 1}, {TEXT("wire"), 2}, {TEXT("energy_cell"), 1} })
+			&& Recipes.Num() == 14
 			&& ExoItems::FindRecipe(FName(TEXT("iron_ingot"))) == nullptr
 			&& ExoItems::FindRecipe(FName(TEXT("copper_ingot"))) == nullptr;
-		Check(bRecipeTableOk, TEXT("Stage 4 core / Stage 5 / Stage 5.1 / Stage 5.2: recipe table matches the contract (plank x6, stick x2, frame, wood x6/stone x12 block items, nail x4, mallet, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive; 13 recipes; ingot smelting removed)"));
+		Check(bRecipeTableOk, TEXT("Stage 4 core / Stage 5 / Stage 5.1 / Stage 5.2 / Stage 5.8: recipe table matches the contract (plank x6, stick x2, frame, wood x6/stone x12 block items, nail x4, mallet, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive, flashlight glass+2 wire+energy cell; 14 recipes; ingot smelting removed)"));
 
 		// --- building registry: 6 blocks with resolving costs, sizes and categories
 		const TArray<FExoBuildBlockDef>& Blocks = ExoBuilding::Blocks();
@@ -2471,10 +2477,13 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		};
 		RunAgentSuite(TEXT("blocks"), &ExoBlocks::SelfTests);
 		RunAgentSuite(TEXT("grid"), &ExoGrid::SelfTests);
+		RunAgentSuite(TEXT("structures"), &ExoStructureOps::SelfTests); // Stage 5.8 STRUCT-CONNECT
 		RunAgentSuite(TEXT("power"), &ExoPower::SelfTests);
 		RunAgentSuite(TEXT("industry"), &ExoIndustrySim::SelfTests);
 		RunAgentSuite(TEXT("itemnet"), &ExoItemNetwork::SelfTests);
 		RunAgentSuite(TEXT("crafting"), &ExoItems::Stage5SelfTests);
+		RunAgentSuite(TEXT("lights"), &ExoLights::SelfTests);          // Stage 5.8 lamp / spotlight blocks + power + pool
+		RunAgentSuite(TEXT("flashlight"), &ExoFlash::SelfTests);       // Stage 5.8 handheld flashlight tool
 
 		// ---- persistence: ExportStructureJson / ImportStructureJson round-trip on a synthetic 7-block structure
 		ExoBlocks::EnsureInit();
@@ -3038,8 +3047,8 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 
 		// ---- item registry: 51 items / 13 player recipes; 16 components with RU/EN names, mass, icon and world mesh
 		const TArray<FExoItemDef>& AllItems52 = ExoItems::All();
-		Check(AllItems52.Num() == 51 && ExoItems::Recipes().Num() == 13,
-			FString::Printf(TEXT("Stage 5.2 data: item registry = 51 items (40 + 11 new components), player recipes = 13 (%d items, %d recipes)"), AllItems52.Num(), ExoItems::Recipes().Num()));
+		Check(AllItems52.Num() == 56 && ExoItems::Recipes().Num() == 14,
+			FString::Printf(TEXT("Stage 5.2/5.8 data: item registry = 56 items (40 base + 11 Stage 5.2 components + 4 Stage 5.8 silicon-chain components + flashlight tool), player recipes = 14 (%d items, %d recipes)"), AllItems52.Num(), ExoItems::Recipes().Num()));
 
 		struct FComp52 { const TCHAR* Id; const TCHAR* Icon; const TCHAR* Ru; const TCHAR* En; float Mass; };
 		const FComp52 Comps52[] = {
@@ -3169,8 +3178,8 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			else if (ExoIndustry::IsAdvancedRecipe(R)) ++RareCnt;
 			else if (ExoIndustry::IsAssemblerRecipe(R)) ++RegCnt;
 		}
-		Check(RefCnt == 7 && RegCnt == 10 && RareCnt == 6 && ExoIndustry::Recipes().Num() == 23,
-			FString::Printf(TEXT("Stage 5.2 data: industry recipes = 23 (7 refiner + 10 regular assembler + 6 rare assembler_advanced; actual %d/%d/%d/%d)"), RefCnt, RegCnt, RareCnt, ExoIndustry::Recipes().Num()));
+		Check(RefCnt == 9 && RegCnt == 12 && RareCnt == 7 && ExoIndustry::Recipes().Num() == 28,
+			FString::Printf(TEXT("Stage 5.2/5.8 data: industry recipes = 28 (9 refiner + 12 regular assembler + 7 rare assembler_advanced; actual %d/%d/%d/%d)"), RefCnt, RegCnt, RareCnt, ExoIndustry::Recipes().Num()));
 		auto MachineRecipeIs = [](const TCHAR* Id, const TCHAR* Machine, const TCHAR* Output, int32 OutCount, float Time, float Power, std::initializer_list<TPair<const TCHAR*, int32>> Ings) -> bool
 		{
 			const FExoMachineRecipe* R = ExoIndustry::FindRecipe(FName(Id));
@@ -3208,19 +3217,22 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& MachineRecipeIs(TEXT("asm_metal_pipe"), TEXT("assembler"), TEXT("metal_pipe"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 2} })
 			&& MachineRecipeIs(TEXT("asm_metal_grid"), TEXT("assembler"), TEXT("metal_grid"), 1, 2.0f, 20.0f, { {TEXT("steel_plate"), 1}, {TEXT("wire"), 1} })
 			&& MachineRecipeIs(TEXT("asm_copper_coil"), TEXT("assembler"), TEXT("copper_coil"), 1, 3.0f, 25.0f, { {TEXT("copper_ingot"), 2}, {TEXT("wire"), 1} })
-			&& MachineRecipeIs(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2} })
+			&& MachineRecipeIs(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2}, {TEXT("silicon"), 1} })
 			&& MachineRecipeIs(TEXT("asm_bearing"), TEXT("assembler"), TEXT("bearing"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 1}, {TEXT("gear"), 1} })
 			&& MachineRecipeIs(TEXT("asm_fasteners"), TEXT("assembler"), TEXT("fasteners"), 4, 2.0f, 20.0f, { {TEXT("steel_plate"), 1} })
-			&& MachineRecipeIs(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} });
-		Check(bReg52, TEXT("Stage 5.2 data: 10 regular assembler recipes exact (gear, wire x2, metal plate, metal pipe, metal grating, copper coil, circuit, bearing, fasteners x4, motor = gear+copper_coil+steel_plate)"));
+			&& MachineRecipeIs(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} })
+			&& MachineRecipeIs(TEXT("asm_glass"), TEXT("assembler"), TEXT("glass"), 1, 3.0f, 25.0f, { {TEXT("silicon"), 2} })
+			&& MachineRecipeIs(TEXT("asm_solar_cell"), TEXT("assembler"), TEXT("solar_cell"), 2, 3.0f, 25.0f, { {TEXT("silicon"), 2}, {TEXT("wire"), 1} });
+		Check(bReg52, TEXT("Stage 5.2/5.8 data: 12 regular assembler recipes exact (gear, wire x2, metal plate, metal pipe, metal grating, copper coil, circuit = gold_ingot+2 wire+silicon, bearing, fasteners x4, motor = gear+copper_coil+steel_plate, glass = 2 silicon, solar_cell x2 = 2 silicon+wire)"));
 		const bool bRare52 =
 			MachineRecipeIs(TEXT("asm_servo_drive"), TEXT("assembler_advanced"), TEXT("servo_drive"), 1, 8.0f, 50.0f, { {TEXT("motor"), 1}, {TEXT("gear"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 1} })
 			&& MachineRecipeIs(TEXT("asm_energy_cell"), TEXT("assembler_advanced"), TEXT("energy_cell"), 1, 10.0f, 55.0f, { {TEXT("uranium_ingot"), 1}, {TEXT("cobalt_ingot"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
 			&& MachineRecipeIs(TEXT("asm_composite_plate"), TEXT("assembler_advanced"), TEXT("composite_plate"), 1, 8.0f, 50.0f, { {TEXT("steel_plate"), 2}, {TEXT("cobalt_ingot"), 1}, {TEXT("metal_grid"), 1} })
 			&& MachineRecipeIs(TEXT("asm_philonite_core"), TEXT("assembler_advanced"), TEXT("philonite_core"), 1, 12.0f, 65.0f, { {TEXT("philonite_ingot"), 1}, {TEXT("energy_cell"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
 			&& MachineRecipeIs(TEXT("asm_gyro_stabilizer"), TEXT("assembler_advanced"), TEXT("gyro_stabilizer"), 1, 10.0f, 60.0f, { {TEXT("motor"), 1}, {TEXT("bearing"), 2}, {TEXT("servo_drive"), 1}, {TEXT("circuit"), 1} })
-			&& MachineRecipeIs(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} });
-		Check(bRare52, TEXT("Stage 5.2 data: 6 rare assembler_advanced recipes exact (servo_drive, energy_cell, composite_plate, philonite_core, gyro_stabilizer, ion_thruster with outputs/time/power)"));
+			&& MachineRecipeIs(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} })
+			&& MachineRecipeIs(TEXT("asm_processor"), TEXT("assembler_advanced"), TEXT("processor"), 1, 8.0f, 50.0f, { {TEXT("silicon"), 2}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} });
+		Check(bRare52, TEXT("Stage 5.2/5.8 data: 7 rare assembler_advanced recipes exact (servo_drive, energy_cell, composite_plate, philonite_core, gyro_stabilizer, ion_thruster, processor = 2 silicon+circuit+2 wire with outputs/time/power)"));
 
 		const FExoBlockDef* BlkRef52 = ExoBlocks::Find(FName(TEXT("refiner")));
 		const FExoBlockDef* BlkAsm52 = ExoBlocks::Find(FName(TEXT("assembler")));
@@ -3236,15 +3248,19 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& ExoIndustry::RecipeAllowedForBlock(*BlkAsm52, *RecReg52) && !ExoIndustry::RecipeAllowedForBlock(*BlkAsm52, *RecRare52)
 			&& ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecReg52) && ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecRare52) && !ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecRef52)
 			&& !ExoIndustry::RecipeAllowedForBlock(*BlkBox52, *RecReg52)
-			&& ExoIndustry::RecipesForBlock(*BlkRef52).Num() == 7 && ExoIndustry::RecipesForBlock(*BlkAsm52).Num() == 10
-			&& ExoIndustry::RecipesForBlock(*BlkAdv52).Num() == 16 && ExoIndustry::RecipesForBlock(*BlkBox52).Num() == 0
-			&& ExoIndustry::AssemblerRecipes().Num() == 16 && ExoIndustry::RecipesProducing(FName(TEXT("ion_thruster"))).Num() == 1
+			&& ExoIndustry::RecipesForBlock(*BlkRef52).Num() == 9 && ExoIndustry::RecipesForBlock(*BlkAsm52).Num() == 12
+			&& ExoIndustry::RecipesForBlock(*BlkAdv52).Num() == 19 && ExoIndustry::RecipesForBlock(*BlkBox52).Num() == 0
+			&& ExoIndustry::AssemblerRecipes().Num() == 19 && ExoIndustry::RecipesProducing(FName(TEXT("ion_thruster"))).Num() == 1
+			&& ExoIndustry::RecipesProducing(FName(TEXT("glass"))).Num() == 1 && ExoIndustry::RecipesProducing(FName(TEXT("processor"))).Num() == 1
+			&& ExoIndustry::RecipesProducing(FName(TEXT("solar_cell"))).Num() == 1
+			&& ExoIndustry::IsRefinerInput(FName(TEXT("soil"))) && ExoIndustry::IsRefinerInput(FName(TEXT("sand"))) && !ExoIndustry::IsRefinerInput(FName(TEXT("silicon")))
+			&& ExoIndustry::IsAssemblerIngredient(FName(TEXT("silicon"))) && !ExoIndustry::IsAssemblerIngredient(FName(TEXT("solar_cell"))) && !ExoIndustry::IsAssemblerIngredient(FName(TEXT("glass")))
 			&& ExoIndustry::IsAssemblerIngredient(FName(TEXT("servo_drive"))) && ExoIndustry::IsAssemblerIngredient(FName(TEXT("philonite_ingot")));
-		Check(bApi52, TEXT("Stage 5.2 data: recipe API — IsAdvancedRecipe, RecipeAllowedForBlock matrix (refiner 7, assembler 10 regular only, advanced 16, container 0), AssemblerRecipes 16, RecipesProducing(ion_thruster) 1"));
+		Check(bApi52, TEXT("Stage 5.2/5.8 data: recipe API — IsAdvancedRecipe, RecipeAllowedForBlock matrix (refiner 9, assembler 12 regular only, advanced 19, container 0), AssemblerRecipes 19, RecipesProducing(ion_thruster/glass/processor/solar_cell) 1/1/1/1, refiner inputs soil+sand (not silicon), silicon is an assembler ingredient"));
 
-		// ---- blocks: 32 definitions (23 + 9 Stage 5.2 per plan table), new families/costs/ports/rotor
+		// ---- blocks: 41 definitions (23 + 9 Stage 5.2 + pilot_seat + 6 vehicle + 2 glass Stage 5.8), new families/costs/ports/rotor
 		const TArray<FExoBlockDef>& AllBlocks52 = ExoBlocks::All();
-		Check(AllBlocks52.Num() == 39, FString::Printf(TEXT("Stage 5.2/5.4/5.6 data: block registry = 39 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle blocks Stage 5.6; %d actual)"), AllBlocks52.Num()));
+		Check(AllBlocks52.Num() == 44, FString::Printf(TEXT("Stage 5.2/5.4/5.6/5.8 data: block registry = 44 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle blocks Stage 5.6 + 2 glass blocks + 2 light blocks (lamp, spotlight) + hydro_generator Stage 5.8; %d actual)"), AllBlocks52.Num()));
 
 		auto CostIs52 = [](const TCHAR* Id, int32 Grid, std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
 		{
@@ -3306,6 +3322,8 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			{ TEXT("stone_corner"), EExoBlockCategory::Construction }, { TEXT("stone_stairs"), EExoBlockCategory::Construction },
 			{ TEXT("stone_slope"), EExoBlockCategory::Construction }, { TEXT("stone_frame"), EExoBlockCategory::Construction },
 			{ TEXT("iron_sheathing"), EExoBlockCategory::Construction }, { TEXT("iron_frame"), EExoBlockCategory::Construction },
+			// Stage 5.8 glass: glass_block + glass_wall (Construction)
+			{ TEXT("glass_block"), EExoBlockCategory::Construction }, { TEXT("glass_wall"), EExoBlockCategory::Construction },
 			// Storage (6): container, conveyor, 4 connecting pipes
 			{ TEXT("conveyor"), EExoBlockCategory::Storage }, { TEXT("container"), EExoBlockCategory::Storage },
 			{ TEXT("pipe_corner"), EExoBlockCategory::Storage }, { TEXT("pipe_t"), EExoBlockCategory::Storage },
@@ -3313,9 +3331,12 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			// Production (3)
 			{ TEXT("refiner"), EExoBlockCategory::Production }, { TEXT("assembler"), EExoBlockCategory::Production },
 			{ TEXT("assembler_advanced"), EExoBlockCategory::Production },
-			// Energy (4)
+			// Energy (6): solar, batteries, wind turbine + Stage 5.8 light blocks (lamp, spotlight)
 			{ TEXT("solar_panel"), EExoBlockCategory::Energy }, { TEXT("battery_large"), EExoBlockCategory::Energy },
 			{ TEXT("battery_small"), EExoBlockCategory::Energy }, { TEXT("wind_turbine_small"), EExoBlockCategory::Energy },
+			{ TEXT("lamp"), EExoBlockCategory::Energy }, { TEXT("spotlight"), EExoBlockCategory::Energy },
+			// Stage 5.8 hydro generator (Energy, big grid only)
+			{ TEXT("hydro_generator"), EExoBlockCategory::Energy },
 			// Control (2): base panel + pilot seat (Stage 5.4)
 			{ TEXT("base_panel"), EExoBlockCategory::Control }, { TEXT("pilot_seat"), EExoBlockCategory::Control },
 			// Movement (6): wheels 1x1/3x3/5x5 + tracks 1x5/2x9/3x16 (Stage 5.6)
@@ -3337,9 +3358,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++CatCount53[static_cast<int32>(D->Category)];
 			}
 		}
-		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 39 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 39
-			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 2 && CatCount53[5] == 6,
-			FString::Printf(TEXT("Stage 5.3/5.6 categories: all 39 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 2 (base_panel, pilot_seat), Movement 6 (wheel_1x1/3x3/5x5, track_1x5/2x9/3x16) (%d bad)"), BadCat53));
+		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 44 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 44
+			&& CatCount53[0] == 20 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 7 && CatCount53[4] == 2 && CatCount53[5] == 6,
+			FString::Printf(TEXT("Stage 5.3/5.6/5.8 categories: all 44 block defs map to the role table — Construction 20 (wood/stone 16 + iron_sheathing + iron_frame + glass_block + glass_wall), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 7 (solar_panel, battery_large, battery_small, wind_turbine_small, lamp, spotlight, hydro_generator), Control 2 (base_panel, pilot_seat), Movement 6 (wheel_1x1/3x3/5x5, track_1x5/2x9/3x16) (%d bad)"), BadCat53));
 
 		// ---- Stage 5.4: pilot_seat definition + physical mass/buoyancy data for all 33 blocks
 		{
@@ -3373,14 +3394,22 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			const FExoBlockDef* Conv54 = ExoBlocks::Find(FName(TEXT("conveyor")));
 			const FExoBlockDef* Wind54 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
 			const FExoBlockDef* FrameIron54 = ExoBlocks::Find(FName(TEXT("iron_frame")));
-			const bool bPhysOk54 = BadPhys54 == 0 && ExoBlocks::All().Num() == 39
+			const FExoBlockDef* Hydro54 = ExoBlocks::Find(FName(TEXT("hydro_generator")));
+			const bool bPhysOk54 = BadPhys54 == 0 && ExoBlocks::All().Num() == 44
+				&& Hydro54 && FMath::IsNearlyEqual(Hydro54->MassKg, 3200.0f, 0.01f) && FMath::IsNearlyEqual(Hydro54->BuoyancyVolumeCm3, 2400000.0f, 1.0f)
+				&& Hydro54->MassKg * 1000.0f > Hydro54->BuoyancyVolumeCm3
+				&& Hydro54->bBigGridOnly && !ExoBlocks::IsAllowedOnGrid(*Hydro54, 1) && ExoBlocks::IsAllowedOnGrid(*Hydro54, 0)
+				&& Hydro54->Family == EExoBlockFamily::HydroTurbine && Hydro54->PowerPeakW == 3000.0f && Hydro54->SizeCellsBig == FIntVector(5, 3, 3)
+				&& Hydro54->IconId == FName(TEXT("block_hydro"))
+				&& CostIs52(TEXT("hydro_generator"), 0, { {TEXT("steel_plate"), 6}, {TEXT("motor"), 2}, {TEXT("metal_grid"), 4}, {TEXT("wire"), 4}, {TEXT("circuit"), 2}, {TEXT("fasteners"), 8} })
+				&& Hydro54->CostSmall.Num() == 0
 				&& WoodB54 && StoneB54 && WoodB54->MassKg * 1000.0f < WoodB54->BuoyancyVolumeCm3 && StoneB54->MassKg * 1000.0f > StoneB54->BuoyancyVolumeCm3
 				&& BatSmall54 && FMath::IsNearlyEqual(BatSmall54->MassKg, 22.0f, 0.01f) && FMath::IsNearlyEqual(BatSmall54->BuoyancyVolumeCm3, 31250.0f, 1.0f)
 				&& Solar54 && FMath::IsNearlyEqual(Solar54->MassKg, 45.0f, 0.01f) && FMath::IsNearlyEqual(Solar54->BuoyancyVolumeCm3, 500000.0f, 1.0f)
 				&& Conv54 && FMath::IsNearlyEqual(Conv54->MassKg, 26.0f, 0.01f) && FMath::IsNearlyEqual(Conv54->BuoyancyVolumeCm3, 38000.0f, 1.0f)
 				&& Wind54 && FMath::IsNearlyEqual(Wind54->MassKg, 170.0f, 0.01f) && FMath::IsNearlyEqual(Wind54->BuoyancyVolumeCm3, 2000000.0f, 1.0f)
 				&& FrameIron54 && FrameIron54->MassKg * 1000.0f < FrameIron54->BuoyancyVolumeCm3;
-			Check(bPhysOk54, FString::Printf(TEXT("Stage 5.4/5.6 data: all 39 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats (~18%% submerged), stone_block %.0f kg / %.0f cm3 sinks; battery_small 22 kg / 31,250 cm3, solar_panel 45 kg / 500,000 cm3, conveyor 26 kg / 38,000 cm3, wind_turbine_small 170 kg / 2,000,000 cm3, iron_frame 160 kg / 500,000 cm3 buoyant"),
+			Check(bPhysOk54, FString::Printf(TEXT("Stage 5.4/5.6/5.8 data: all 41 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats (~18%% submerged), stone_block %.0f kg / %.0f cm3 sinks; battery_small 22 kg / 31,250 cm3, solar_panel 45 kg / 500,000 cm3, conveyor 26 kg / 38,000 cm3, wind_turbine_small 170 kg / 2,000,000 cm3, iron_frame 160 kg / 500,000 cm3 buoyant"),
 				BadPhys54, WoodB54 ? WoodB54->MassKg : 0.0f, WoodB54 ? WoodB54->BuoyancyVolumeCm3 : 0.0f, StoneB54 ? StoneB54->MassKg : 0.0f, StoneB54 ? StoneB54->BuoyancyVolumeCm3 : 0.0f));
 		}
 		const bool bCatLabels53 =
@@ -3482,19 +3511,29 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(bPanel52, TEXT("Stage 5.2 data: base_panel — BasePanel, 1x1x1 / 4x4x4, functional, conductive, no storage, 0 W, icon block_base_panel"));
 
 		// ---- wind formula direct checks (curve, height, combined output)
+		// Stage 5.8 POWER-GEN wind model: cubic curve (cut-in 2.5, rated 10.5, cut-out 25) + power-law shear (h/10 m)^0.143.
 		const float Curve6 = ExoPower::WindCurve(6.0f);
+		const float Shear2m = ExoPower::WindHeightFactor(200.0f);
 		const bool bWindMath52 = ExoPower::WindCurve(2.5f) == 0.0f && ExoPower::WindCurve(2.4f) == 0.0f
-			&& ExoPower::WindCurve(11.0f) == 1.0f && ExoPower::WindCurve(27.99f) > 0.99f && ExoPower::WindCurve(28.0f) == 0.0f
-			&& FMath::IsNearlyEqual(Curve6, FMath::Pow((6.0f - 2.5f) / 8.5f, 1.5f), 0.0001f)
-			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(200.0f), 1.0f, 0.0001f)
-			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(4200.0f), 1.75f, 0.0001f)
+			&& FMath::IsNearlyEqual(ExoPower::WindCurve(10.5f), 1.0f, 0.0001f) && FMath::IsNearlyEqual(ExoPower::WindCurve(11.0f), 1.0f, 0.0001f)
+			&& ExoPower::WindCurve(24.0f) > 0.0f && ExoPower::WindCurve(24.0f) < 0.5f && ExoPower::WindCurve(25.0f) == 0.0f && ExoPower::WindCurve(26.0f) == 0.0f
+			&& FMath::IsNearlyEqual(Curve6, FMath::Pow((6.0f - 2.5f) / 8.0f, 3.0f), 0.0001f)
+			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(1000.0f), 1.0f, 0.0001f)
+			&& FMath::IsNearlyEqual(Shear2m, FMath::Pow(0.2f, 0.143f), 0.0002f)
+			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(4200.0f), FMath::Pow(4.2f, 0.143f), 0.0002f)
 			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(-3000.0f), 0.55f, 0.0001f);
+		// At a 2 m hub the 10 m reference wind 11 m/s shears to 8.73 m/s; rated 441 W needs 13.85 m/s at 10 m.
+		const float Curve11At2m = ExoPower::WindCurve(11.0f * Shear2m);
+		const float Rated2m = ExoPower::WindCurve(11.0f / Shear2m);
 		const bool bWindOut52 = WindDef52
-			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f, true), 450.0f * 0.98f, 0.02f)
-			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 6.0f, true), 450.0f * Curve6 * 0.98f, 0.02f)
+			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f / Shear2m, true), 450.0f * 0.98f, 0.05f)
+			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f, true), 450.0f * Curve11At2m * 0.98f, 0.02f)
+			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 1000.0f, 11.0f, true), 450.0f * 0.98f, 0.05f)
+			&& FMath::IsNearlyEqual(Rated2m, 1.0f, 0.0001f)
 			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f, false) == 0.0f
-			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 28.5f, true) == 0.0f;
-		Check(bWindMath52 && bWindOut52, TEXT("Stage 5.2 data: wind formula — curve (V-2.5)/8.5^1.5, cut-in 2.5, rated 11, cut-out >=28; height clamp 0.55..1.75 (2 m = 1.0, 42 m = 1.75); output = 450 * curve * height * 0.98 (441 W rated at 2 m), disabled/complete gating"));
+			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 2.0f, true) == 0.0f
+			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 40.0f, true) == 0.0f;
+		Check(bWindMath52 && bWindOut52, TEXT("Stage 5.8 data: wind formula — cubic curve ((V-2.5)/8.0)^3, cut-in 2.5, rated 10.5, smooth cut-out 22..25; shear (h/10 m)^0.143 clamped 0.55..1.50 (2 m -> 0.794, 10 m -> 1.0, 42 m -> 1.226); output = 450 * curve(v_ref * shear) * 0.98 (441 W net at rated hub wind), disabled/below-cut-in/cut-out -> 0"));
 
 		// ---- rotated ports end-to-end: corner pipe rotated 90° routes refiner output into the rotated +Y container
 		{
@@ -4447,6 +4486,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		ExoSky::SelfTests(P55, F55);
 		ExoVeh::SelfTests(P55, F55); // Stage 5.6 vehicle physics (wheels / tracks)
 		ExoFar::SelfTests(P55, F55); // Stage 5.6 far-terrain chunk coverage (no far geometry over loaded chunks)
+		ExoInterior::SelfTests(P55, F55); // Stage 5.8 interior lighting: sky-visibility probe + exposure cap
+		ExoCine::SelfTests(P55, F55); // Stage 5.8 cinematic look: HDR backdrop, lens/fisheye, grade, camera feel
+		ExoSeat::SelfTests(P55, F55); // Stage 5.8 pilot seat controls: seated look/snap, K panel toggle, WASD input
 		for (const FString& Label : P55)
 		{
 			Check(true, Label);
@@ -4473,7 +4515,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			const FValues High = DefaultsForPreset(2, false);
 			const FValues Ultra = DefaultsForPreset(3, false);
 			const bool bOk = FMath::IsNearlyEqual(Low.ViewDistance, 0.5f) && Low.ShadowLevel == ShadowLow && Low.AntiAliasing == AATAA
-				&& Low.LumenGI == 0 && Low.Bloom == 1 && Low.Clouds == CloudsOff && Low.WaterQuality == 0 && Low.WaterMist == 0
+				&& Low.LumenGI == 0 && Low.Bloom == 1 && Low.Clouds == CloudsOff && Low.WaterQuality == 0 && Low.WaterMist == 0 && Low.MountainFog == 0
 				&& FMath::IsNearlyEqual(Med.ViewDistance, 0.6f) && Med.ShadowLevel == ShadowMedium && Med.AntiAliasing == AATAA
 				&& Med.LumenGI == 1 && Med.Reflections == 0 && Med.Bloom == 1 && Med.Clouds == CloudsFull && Med.WaterQuality == 1 && Med.WaterMist == 1
 				&& FMath::IsNearlyEqual(High.ViewDistance, 1.0f) && High.ShadowLevel == ShadowHigh && High.AntiAliasing == AATSR
@@ -4526,9 +4568,129 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				&& ShadowDistanceFieldForLevel(0) == 0 && ShadowDistanceFieldForLevel(1) == 1 && ShadowDistanceFieldForLevel(3) == 1
 				&& ShadowContactForLevel(0) == 0 && ShadowContactForLevel(1) == 0 && ShadowContactForLevel(2) == 1 && ShadowContactForLevel(3) == 1
 				&& FString(ShadowBiasForLevel(0)) == TEXT("2.0") && FString(ShadowBiasForLevel(1)) == TEXT("2.0")
-				&& FString(ShadowBiasForLevel(2)) == TEXT("0.5") && FString(ShadowBiasForLevel(3)) == TEXT("0");
+				&& FString(ShadowBiasForLevel(2)) == TEXT("2.0") && FString(ShadowBiasForLevel(3)) == TEXT("0");
 			const bool bBloom = BloomQualityForPreset(0) == 2 && BloomQualityForPreset(1) == 3 && BloomQualityForPreset(2) == 4 && BloomQualityForPreset(3) == 5;
-			Check(bAA && bShadow && bBloom, TEXT("Stage 5.6 graphics mappings: AA mode -> r.AntiAliasingMethod (0/1/2/4) + legacy AA key migration (0 -> TSR, 1 -> TAA); shadow level -> r.ShadowQuality 0..3, DF shadows, contact shadows, VSM bias; bloom quality per preset"));
+			Check(bAA && bShadow && bBloom, TEXT("Stage 5.6 graphics mappings: AA mode -> r.AntiAliasingMethod (0/1/2/4) + legacy AA key migration (0 -> TSR, 1 -> TAA); shadow level -> r.ShadowQuality 0..3, DF shadows, contact shadows, VSM bias (Off/Low/Medium 2.0, High 0); bloom quality per preset"));
+		}
+	}
+
+	// ================================================================ Stage 5.7 OPT-CONFIG: preset tables <-> stored graphics keys
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.7: preset tables <-> ExoGraphics defaults, stored-settings reconcile helpers ---"));
+		using namespace ExoGraphics;
+
+		// 6) stored-settings bookkeeping encoding (GraphicsPresetApplied: 0..3 = preset, +4 = «Минимум»)
+		{
+			const bool bOk = EncodeAppliedGraphicsPreset(1, false) == 1 && EncodeAppliedGraphicsPreset(0, true) == 4
+				&& EncodeAppliedGraphicsPreset(3, false) == 3 && EncodeAppliedGraphicsPreset(3, true) == 7
+				&& EncodeAppliedGraphicsPreset(9, false) == 3 && EncodeAppliedGraphicsPreset(-2, true) == 4
+				&& DecodeAppliedGraphicsPreset(0) == 0 && DecodeAppliedGraphicsPreset(2) == 2 && DecodeAppliedGraphicsPreset(4) == 0
+				&& DecodeAppliedGraphicsPreset(7) == 3 && DecodeAppliedGraphicsPreset(-1) == INDEX_NONE && DecodeAppliedGraphicsPreset(8) == INDEX_NONE
+				&& IsAppliedGraphicsPresetMinimum(4) && IsAppliedGraphicsPresetMinimum(7) && !IsAppliedGraphicsPresetMinimum(3) && !IsAppliedGraphicsPresetMinimum(-1)
+				&& GraphicsTableVersion() == 2;
+			Check(bOk, TEXT("Stage 5.7 GraphicsPresetApplied: encodes preset 0..3 + 4 for «Минимум», decodes back (invalid -> -1), table version = 2"));
+		}
+
+		// 7) re-seed decision table (ShouldReseedGraphicsKeys)
+		{
+			const int32 None = INDEX_NONE;
+			const bool bExplicitAlways = ShouldReseedGraphicsKeys(true, 1, 1, 0, 1) && ShouldReseedGraphicsKeys(true, 2, 2, 0, 2);
+			const bool bSteady = !ShouldReseedGraphicsKeys(false, 1, 1, 0, 1) && !ShouldReseedGraphicsKeys(false, 3, 3, 0, 3);
+			const bool bLegacySamePresetKeeps = !ShouldReseedGraphicsKeys(false, 1, None, 0, 1) && !ShouldReseedGraphicsKeys(false, 0, None, 1, 0);
+			const bool bFirstRunKeeps = !ShouldReseedGraphicsKeys(false, -1, None, 0, 1);
+			const bool bLegacyOtherPresetReseeds = ShouldReseedGraphicsKeys(false, 1, None, 0, 2) && ShouldReseedGraphicsKeys(false, 3, None, 0, 1);
+			const bool bAppliedOtherPresetReseeds = ShouldReseedGraphicsKeys(false, 1, 2, 0, 1) && ShouldReseedGraphicsKeys(false, 2, 1, 0, 2);
+			const bool bStoredKeyMismatchReseeds = ShouldReseedGraphicsKeys(false, 2, 1, 0, 1);
+			const bool bMinimumState = !ShouldReseedGraphicsKeys(false, 0, 4, 1, 0) && ShouldReseedGraphicsKeys(false, 0, 4, 0, 0)
+				&& ShouldReseedGraphicsKeys(false, 0, 0, 1, 0) && !ShouldReseedGraphicsKeys(false, 1, 1, 0, 1);
+			Check(bExplicitAlways && bSteady && bLegacySamePresetKeeps && bFirstRunKeeps && bLegacyOtherPresetReseeds && bAppliedOtherPresetReseeds && bStoredKeyMismatchReseeds && bMinimumState,
+				TEXT("Stage 5.7 re-seed logic: explicit preset command always re-seeds; legacy save with the same preset / first run / steady state keep the user's keys; changed preset (stored key or GraphicsPresetApplied) or «Минимум» state mismatch re-seeds"));
+		}
+
+		// 8) preset cvar tables <-> ExoGraphics::DefaultsForPreset (overlapping keys) + new Stage 5.7 knobs in all 4 tables
+		{
+			auto TableStr = [](int32 PresetIdx, const TCHAR* Name) -> FString
+			{
+				FString Value;
+				UExoQualitySubsystem::GetPresetCVarValue(static_cast<EExoQualityPreset>(PresetIdx), Name, Value);
+				return Value;
+			};
+			const TCHAR* SkyCvarNames[] = {
+				TEXT("r.ViewDistanceScale"), TEXT("r.AntiAliasingMethod"), TEXT("r.DynamicGlobalIlluminationMethod"), TEXT("r.Lumen.DiffuseIndirect.Allow"),
+				TEXT("r.Lumen.Reflections.Allow"), TEXT("r.BloomQuality"), TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), TEXT("r.Shadow.Virtual.Enable"),
+				TEXT("Exo.Sky.Clouds"), TEXT("Exo.Sky.MountainFog"), TEXT("Exo.Sky.CaptureAngleDegrees"), TEXT("Exo.Sky.CaptureIntervalSeconds"),
+				TEXT("Exo.Veg.ShrubShadows"), TEXT("Exo.Veg.WPO.CullCm"), TEXT("Exo.Veg.WPO.Velocity"), TEXT("Exo.Tree.WPO.CullCm"), TEXT("Exo.Tree.WPO.Velocity"), TEXT("Exo.Rock.Shadows"),
+				TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), TEXT("r.Lumen.IrradianceFieldGather.GridResolution"),
+				TEXT("r.TranslucencyLightingVolume.Dim"), TEXT("r.SSS.Quality"), TEXT("r.SSS.SampleSet"),
+				TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), TEXT("r.VolumetricFog"), TEXT("r.ScreenPercentage") };
+			bool bAllPresent = true;
+			FString MissingList;
+			for (int32 p = 0; p < 4; ++p)
+			{
+				for (const TCHAR* Name : SkyCvarNames)
+				{
+					FString Value;
+					if (!UExoQualitySubsystem::GetPresetCVarValue(static_cast<EExoQualityPreset>(p), Name, Value) || Value.IsEmpty())
+					{
+						bAllPresent = false;
+						MissingList += FString::Printf(TEXT("%d:%s "), p, Name);
+					}
+				}
+			}
+			Check(bAllPresent, FString::Printf(TEXT("Stage 5.7 preset tables: all 4 presets define the full set of overlapping + new Stage 5.7 cvars (missing: %s)"), MissingList.IsEmpty() ? TEXT("none") : *MissingList));
+
+			bool bMirror = true;
+			FString MirrorMismatch;
+			for (int32 p = 0; p < 4; ++p)
+			{
+				const EExoQualityPreset Preset = static_cast<EExoQualityPreset>(p);
+				const FValues D = DefaultsForPreset(p, false);
+				auto Expect = [&](const TCHAR* Name, const FString& Expected)
+				{
+					const FString Actual = TableStr(p, Name);
+					if (!Actual.Equals(Expected, ESearchCase::IgnoreCase))
+					{
+						bMirror = false;
+						MirrorMismatch += FString::Printf(TEXT("%d:%s=%s!=%s "), p, Name, *Actual, *Expected);
+					}
+				};
+				Expect(TEXT("r.ViewDistanceScale"), FString::SanitizeFloat(D.ViewDistance));
+				Expect(TEXT("r.AntiAliasingMethod"), FString::FromInt(AAMethodForMode(D.AntiAliasing)));
+				Expect(TEXT("r.DynamicGlobalIlluminationMethod"), D.LumenGI ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("r.Lumen.DiffuseIndirect.Allow"), D.LumenGI ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("r.Lumen.Reflections.Allow"), D.Reflections ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("r.BloomQuality"), FString::FromInt(D.Bloom ? BloomQualityForPreset(p) : 0));
+				Expect(TEXT("r.Shadow.Virtual.Enable"), D.ShadowLevel > ShadowOff ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), ShadowBiasForPresetLevel(D.ShadowLevel, p));
+				Expect(TEXT("Exo.Sky.Clouds"), D.Clouds <= 0 ? TEXT("0") : (D.Clouds == 1 ? TEXT("1") : TEXT("2")));
+				Expect(TEXT("Exo.Sky.MountainFog"), D.MountainFog ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("Exo.Veg.ShrubShadows"), p == 3 ? TEXT("1") : TEXT("0"));
+				Expect(TEXT("Exo.Veg.WPO.CullCm"), p == 0 ? TEXT("1700") : (p == 1 ? TEXT("2600") : (p == 2 ? TEXT("3400") : TEXT("4200"))));
+				Expect(TEXT("Exo.Veg.WPO.Velocity"), TEXT("0"));
+				Expect(TEXT("Exo.Tree.WPO.CullCm"), p == 0 ? TEXT("6000") : (p == 1 ? TEXT("8500") : (p == 2 ? TEXT("11000") : TEXT("13000"))));
+				Expect(TEXT("Exo.Tree.WPO.Velocity"), TEXT("0"));
+				Expect(TEXT("Exo.Rock.Shadows"), TEXT("0"));
+				Expect(TEXT("r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles"), p == 0 ? TEXT("2") : (p == 1 ? TEXT("2") : (p == 2 ? TEXT("3") : TEXT("4"))));
+				Expect(TEXT("r.TranslucencyLightingVolume.Dim"), p == 0 ? TEXT("32") : (p == 1 ? TEXT("48") : TEXT("64")));
+				Expect(TEXT("r.Lumen.IrradianceFieldGather.NumProbesToTraceBudget"), p == 0 ? TEXT("50") : (p == 1 ? TEXT("70") : TEXT("400")));
+				Expect(TEXT("r.Lumen.IrradianceFieldGather.GridResolution"), p == 0 ? TEXT("32") : (p == 1 ? TEXT("48") : TEXT("64")));
+				Expect(TEXT("r.SSS.SampleSet"), p == 0 ? TEXT("0") : (p == 1 ? TEXT("1") : TEXT("2")));
+				Expect(TEXT("r.ScreenPercentage"), FString::FromInt(D.ScreenPercentage));
+				if (UExoQualitySubsystem::WaterQualityForPreset(Preset) != D.WaterQuality || UExoQualitySubsystem::WaterMistForPreset(Preset) != D.WaterMist)
+				{
+					bMirror = false;
+					MirrorMismatch += FString::Printf(TEXT("%d:water=%d/%d!=%d/%d "), p, UExoQualitySubsystem::WaterQualityForPreset(Preset), UExoQualitySubsystem::WaterMistForPreset(Preset), D.WaterQuality, D.WaterMist);
+				}
+			}
+			Check(bMirror, FString::Printf(TEXT("Stage 5.7 preset tables <-> DefaultsForPreset overlap guard: view distance, AA, Lumen GI/reflections, bloom, VSM enable + bias, clouds, mountain fog, sky capture, freeze cycles, veg/rock WPO + shadows, IFG budget/grid, TLV dim, SSS samples, water quality/mist, screen percentage agree for all 4 presets (mismatches: %s)"), MirrorMismatch.IsEmpty() ? TEXT("none") : *MirrorMismatch));
+
+			// Medium must be the real Medium: TAA, 0.6 view distance, bias 2.0, clouds on without Lumen reflections, no volumetric fog.
+			const bool bMediumOk = TableStr(1, TEXT("r.ViewDistanceScale")) == TEXT("0.6") && TableStr(1, TEXT("r.AntiAliasingMethod")) == TEXT("2")
+				&& TableStr(1, TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional")) == TEXT("2.0") && TableStr(1, TEXT("r.Lumen.Reflections.Allow")) == TEXT("0")
+				&& TableStr(1, TEXT("r.VolumetricFog")) == TEXT("0") && TableStr(0, TEXT("Exo.Sky.Clouds")) == TEXT("0") && TableStr(1, TEXT("Exo.Sky.Clouds")) == TEXT("2")
+				&& FString(ShadowBiasForPresetLevel(ShadowMedium, 1)) == TEXT("2.0") && FString(ShadowBiasForPresetLevel(ShadowHigh, 2)) == TEXT("0")
+				&& FString(ShadowBiasForPresetLevel(ShadowHigh, 3)) == TEXT("-0.5") && FString(ShadowBiasForPresetLevel(ShadowOff, 3)) == TEXT("2.0");
+			Check(bMediumOk, TEXT("Stage 5.7 Medium/Low preset sanity: Medium = 0.6 view distance / TAA / VSM bias 2.0 / Lumen IFG on / reflections off / volumetric clouds + fog puffs; Low = clouds off; preset-aware VSM bias (Medium 2.0, High 0, Ultra -0.5)"));
 		}
 	}
 

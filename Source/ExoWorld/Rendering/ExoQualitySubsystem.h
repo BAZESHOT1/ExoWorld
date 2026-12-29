@@ -49,8 +49,20 @@ public:
 	// ------------------------------------------------------------------ API
 	static UExoQualitySubsystem* Get(const UObject* WorldContextObject);
 
-	/** Applies a preset now (renderer cvars, water quality, UExoWorldSettings::Quality CDO) and logs what changed. */
-	void ApplyPreset(EExoQualityPreset Preset, const TCHAR* Source);
+	/**
+	 * Applies a preset now (renderer cvars, water quality, UExoWorldSettings::Quality CDO) and logs what changed.
+	 * bExplicitPresetChange = true for deliberate preset commands (console ExoQuality / Exo.Quality change): the UI
+	 * subsystem then re-seeds the stored per-key graphics values from ExoGraphics::DefaultsForPreset() so stale
+	 * [ExoWorld.Settings] overrides cannot keep a different preset's look (Stage 5.7). World-begin / URL / ini
+	 * presets pass false and only re-seed when the stored preset key differs (see UExoUISubsystem::OnQualityPresetChanged).
+	 */
+	void ApplyPreset(EExoQualityPreset Preset, const TCHAR* Source, bool bExplicitPresetChange = false);
+
+	/** Stage 5.7: incremented on every ApplyPreset call; UExoUISubsystem::Tick polls it to stay decoupled from the renderer subsystem. */
+	uint32 GetPresetApplySerial() const { return PresetApplySerial; }
+
+	/** Stage 5.7: true when the most recent ApplyPreset was an explicit preset command (ExoQuality / Exo.Quality). */
+	bool WasLastPresetApplyExplicit() const { return bLastPresetApplyExplicit; }
 
 	/** Effective preset currently applied to this world. */
 	EExoQualityPreset GetPreset() const { return CurrentPreset; }
@@ -63,6 +75,16 @@ public:
 
 	/** Water quality level (Exo.Water.Quality) used by a preset. */
 	static int32 WaterQualityForPreset(EExoQualityPreset Preset);
+
+	/** Stage 5.7: water mist level (Exo.Water.Mist) used by a preset. */
+	static int32 WaterMistForPreset(EExoQualityPreset Preset);
+
+	/**
+	 * Stage 5.7: effective value of a renderer cvar in a preset's table (preset table first, then GCommonCVars, which
+	 * are applied last and therefore win). Returns false when the cvar is in neither table. Pure; used by
+	 * ExoGraphicsReport / self-tests to guard that ExoGraphics::DefaultsForPreset() and the cvar tables agree.
+	 */
+	static bool GetPresetCVarValue(EExoQualityPreset Preset, const TCHAR* CVarName, FString& OutValue);
 
 	/** Resets the frame-time statistics window. */
 	void ResetPerfWindow();
@@ -86,6 +108,8 @@ private:
 	bool bApplied = false;
 	bool bWorldReady = false;
 	int32 LastSeenQualityCVar = -1;
+	uint32 PresetApplySerial = 0;
+	bool bLastPresetApplyExplicit = false;
 
 	// --- frame-time logging
 	TArray<float> WindowFrameMs;

@@ -783,6 +783,14 @@ struct FExoFarTerrainImpl
 	bool bHasCoverageBox = false;
 	uint32 CoverageSignature = 0;
 	bool bForceCoveragePoll = true;
+	/** Stage 5.7 OPT-WORLD: chunk record-set revision the coverage was last collected for (O(1) steady-state poll). */
+	uint64 LastCoverageRevision = 0;
+	/** Stage 5.7 OPT-WORLD: true once every wanted tile is cached and nothing is in flight (skips the O(tiles) scan). */
+	bool bWantedSettled = false;
+	/** Stage 5.7 OPT-WORLD: last values pushed to FarMID (skip redundant per-tick MID writes). */
+	float AppliedHaze = -1.0f;
+	float AppliedHazeStart = -1.0f;
+	float AppliedHazeEnd = -1.0f;
 	/** Reused scratch for UExoChunkSubsystem::CollectLoadedChunks (no per-tick allocation). */
 	TArray<FExoChunkDebugInfo> PollScratch;
 
@@ -865,6 +873,8 @@ struct FExoFarTerrainImpl
 		bRingDirty = true;
 		bTilesDirty = false;
 		bWantedDirty = true;
+		bWantedSettled = false;
+		LastCoverageRevision = 0;
 		bLoggedSteady = false;
 		DirtyReason = TEXT("seed");
 		Stats = FExoFarTerrainStats();
@@ -879,6 +889,7 @@ struct FExoFarTerrainImpl
 		Wanted.Reset();
 		WantedKeys.Reset();
 		bWantedDirty = false;
+		bWantedSettled = false;
 
 		const float T = FarTileSizeCm;
 		const float RMax = EffDistanceCm;
@@ -948,6 +959,14 @@ struct FExoFarTerrainImpl
 	 */
 	bool PollLoadedChunks(UExoChunkSubsystem& Chunks)
 	{
+		// Stage 5.7 OPT-WORLD: steady-state fast path. The footprint only depends on the loaded chunk record set,
+		// whose revision counter is bumped on every add / remove / reset -> no O(records) collection per tick.
+		const uint64 Revision = Chunks.GetRecordsRevision();
+		if (!bForceCoveragePoll && Revision == LastCoverageRevision)
+		{
+			return false;
+		}
+		LastCoverageRevision = Revision;
 		Chunks.CollectLoadedChunks(PollScratch);
 		uint32 Sig = 0;
 		for (const FExoChunkDebugInfo& Info : PollScratch)
@@ -1320,9 +1339,25 @@ struct FExoFarTerrainImpl
 		}
 		if (Sub.FarMID)
 		{
-			Sub.FarMID->SetScalarParameterValue(TEXT("Haze"), FMath::Clamp(ExoFarCvars::CVarHaze.GetValueOnGameThread(), 0.0f, 1.0f));
-			Sub.FarMID->SetScalarParameterValue(TEXT("HazeStart"), FMath::Max(0.0f, ExoFarCvars::CVarHazeStart.GetValueOnGameThread()));
-			Sub.FarMID->SetScalarParameterValue(TEXT("HazeEnd"), FMath::Max(1000.0f, ExoFarCvars::CVarHazeEnd.GetValueOnGameThread()));
+			// Stage 5.7 OPT-WORLD: push MID scalars only when a value actually changed (no per-tick uniform updates).
+			const float WantHaze = FMath::Clamp(ExoFarCvars::CVarHaze.GetValueOnGameThread(), 0.0f, 1.0f);
+			const float WantHazeStart = FMath::Max(0.0f, ExoFarCvars::CVarHazeStart.GetValueOnGameThread());
+			const float WantHazeEnd = FMath::Max(1000.0f, ExoFarCvars::CVarHazeEnd.GetValueOnGameThread());
+			if (WantHaze != AppliedHaze)
+			{
+				AppliedHaze = WantHaze;
+				Sub.FarMID->SetScalarParameterValue(TEXT("Haze"), WantHaze);
+			}
+			if (WantHazeStart != AppliedHazeStart)
+			{
+				AppliedHazeStart = WantHazeStart;
+				Sub.FarMID->SetScalarParameterValue(TEXT("HazeStart"), WantHazeStart);
+			}
+			if (WantHazeEnd != AppliedHazeEnd)
+			{
+				AppliedHazeEnd = WantHazeEnd;
+				Sub.FarMID->SetScalarParameterValue(TEXT("HazeEnd"), WantHazeEnd);
+			}
 		}
 
 		if (!bActive)
@@ -1372,6 +1407,7 @@ struct FExoFarTerrainImpl
 			CoverageSignature = 0;
 			bForceCoveragePoll = true;
 			bWantedDirty = true;
+			bWantedSettled = false;
 			bRingDirty = true;
 			DirtyReason = TEXT("rebuild");
 			bLoggedSteady = false;
@@ -1427,40 +1463,47 @@ struct FExoFarTerrainImpl
 		}
 
 		// Ensure wanted tiles exist / are queued (nearest first; at most MaxWorkers in flight).
-		int32 Pending = 0;
-		for (const FWantedTile& W : Wanted)
+		// Stage 5.7 OPT-WORLD: once every wanted tile is cached and no bake is in flight this O(wanted) scan
+		// (425 tiles) is skipped entirely until the wanted list / cache / coverage changes.
+		int32 Pending = PendingCount;
+		if (!bWantedSettled)
 		{
-			TSharedPtr<FFarTile>* Found = Cache.Find(W.Key);
-			if (Found)
+			Pending = 0;
+			for (const FWantedTile& W : Wanted)
 			{
-				if (Found->IsValid() && (*Found)->LOD == W.LOD && (*Found)->Seed == Seed)
+				TSharedPtr<FFarTile>* Found = Cache.Find(W.Key);
+				if (Found)
 				{
-					(*Found)->LastUsedSerial = ++UseSerial;
+					if (Found->IsValid() && (*Found)->LOD == W.LOD && (*Found)->Seed == Seed)
+					{
+						(*Found)->LastUsedSerial = ++UseSerial;
+						continue;
+					}
+					// Baked for another LOD / seed: drop and rebake at the wanted LOD.
+					Cache.Remove(W.Key);
+				}
+				++Pending;
+				if (InFlightKeys.Contains(W.Key))
+				{
 					continue;
 				}
-				// Baked for another LOD / seed: drop and rebake at the wanted LOD.
-				Cache.Remove(W.Key);
+				if (InFlight.Num() >= MaxWorkers)
+				{
+					continue;
+				}
+				FFarBakeSpec Spec;
+				Spec.TX = W.TX;
+				Spec.TY = W.TY;
+				Spec.LOD = W.LOD;
+				Spec.Seed = Seed;
+				Spec.Epoch = Epoch;
+				Spec.bWater = EffWaterRadiusCm > 0.0f && W.MinDistCm <= EffWaterRadiusCm;
+				TUniquePtr<FAsyncTask<FFarTileBakeTask>> NewTask = MakeUnique<FAsyncTask<FFarTileBakeTask>>(Spec, Generator);
+				NewTask->StartBackgroundTask();
+				InFlight.Add(MoveTemp(NewTask));
+				InFlightKeys.Add(W.Key);
 			}
-			++Pending;
-			if (InFlightKeys.Contains(W.Key))
-			{
-				continue;
-			}
-			if (InFlight.Num() >= MaxWorkers)
-			{
-				continue;
-			}
-			FFarBakeSpec Spec;
-			Spec.TX = W.TX;
-			Spec.TY = W.TY;
-			Spec.LOD = W.LOD;
-			Spec.Seed = Seed;
-			Spec.Epoch = Epoch;
-			Spec.bWater = EffWaterRadiusCm > 0.0f && W.MinDistCm <= EffWaterRadiusCm;
-			TUniquePtr<FAsyncTask<FFarTileBakeTask>> NewTask = MakeUnique<FAsyncTask<FFarTileBakeTask>>(Spec, Generator);
-			NewTask->StartBackgroundTask();
-			InFlight.Add(MoveTemp(NewTask));
-			InFlightKeys.Add(W.Key);
+			bWantedSettled = (Pending == 0 && InFlight.Num() == 0);
 		}
 		PendingCount = Pending;
 

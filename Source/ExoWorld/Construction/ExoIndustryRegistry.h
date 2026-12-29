@@ -8,7 +8,7 @@
 namespace ExoIndustry
 {
 	EXOWORLD_API void EnsureInit();
-	/** All machine recipes in definition order: 7 refiner + 10 regular assembler + 6 rare (advanced assembler). */
+	/** All machine recipes in definition order: 9 refiner + 12 regular assembler + 7 rare (advanced assembler). */
 	EXOWORLD_API const TArray<FExoMachineRecipe>& Recipes();
 	EXOWORLD_API const FExoMachineRecipe* FindRecipe(FName Id);
 	/** Refiner recipe consuming InputItem (nullptr when that item cannot be refined). */

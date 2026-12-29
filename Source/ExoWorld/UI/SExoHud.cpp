@@ -1873,20 +1873,26 @@ void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32
 		return; // free seated gameplay only: the pilot panel covers the HUD, other modals hide the hint
 	}
 	const FString Text = EXOLOC("покинуть кресло", "leave seat");
+	// Stage 5.8 (SEAT-CTRL): K toggles the pilot control panel while seated (shown only while the panel is closed).
+	const FString PanelText = EXOLOC("панель управления", "controls");
 	const float FontPx = 12.5f * S;
 	const float KeyFont = 10.5f * S;
 	const float TextW = static_cast<float>(ExoUI::MeasureText(Text, FontPx, true).X);
+	const float PanelTextW = static_cast<float>(ExoUI::MeasureText(PanelText, FontPx, true).X);
 	const float KeyH = 20.f * S;
 	const float KeyFW = FMath::Max(22.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("F"), KeyFont, true).X) + 12.f * S);
 	const float KeyEscW = FMath::Max(32.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("Esc"), KeyFont, true).X) + 12.f * S);
+	const float KeyKW = FMath::Max(22.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("K"), KeyFont, true).X) + 12.f * S);
 	const FString SepTxt(TEXT(" / "));
 	const FString DashTxt(TEXT(" — "));
+	const FString DotTxt(TEXT("  ·  "));
 	const float SepW = static_cast<float>(ExoUI::MeasureText(SepTxt, FontPx, true).X);
 	const float DashW = static_cast<float>(ExoUI::MeasureText(DashTxt, FontPx, true).X);
+	const float DotW = static_cast<float>(ExoUI::MeasureText(DotTxt, FontPx, true).X);
 	const float PadX = 16.f * S;
-	const float PillW = PadX * 2.f + KeyFW + SepW + KeyEscW + DashW + TextW;
+	const float PillW = PadX * 2.f + KeyFW + SepW + KeyEscW + DashW + TextW + DotW + KeyKW + DashW + PanelTextW;
 	const float PillH = 38.f * S;
-	const float X = (W - PillW) * 0.5f;
+	const float X = FMath::Max(8.f * S, (W - PillW) * 0.5f);
 	// Sits 14*S above the hotbar (hotbar cells are 56*S with a 22*S bottom margin).
 	const float HotbarTop = H - 22.f * S - 56.f * S;
 	const float Y = HotbarTop - 14.f * S - PillH;
@@ -1908,6 +1914,14 @@ void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32
 	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
 	CX += DashW;
 	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, Text, FontPx, ExoUI::ColText, true, 0.0f, false);
+	CX += TextW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DotTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
+	CX += DotW;
+	DrawKey(CX, KeyKW, TEXT("K"));
+	CX += KeyKW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
+	CX += DashW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, PanelText, FontPx, ExoUI::ColText, true, 0.0f, false);
 
 	// ---- Stage 5.6 driving strip: shown while seated in a structure that has wheels / tracks (the pilot panel hides it) ----
 	if constexpr (THudHasSeated<AExoPlayerController>::value)
@@ -1919,7 +1933,7 @@ void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32
 		if (Struct.IsValid() && Struct->Vehicle.bHasVehicleParts)
 		{
 			const FExoVehicleState& Veh = Struct->Vehicle;
-			const FString HintTxt = EXOLOC("W/S — газ · A/D — руль · Пробел — тормоз · F — встать", "W/S — throttle · A/D — steer · Space — brake · F — stand up");
+			const FString HintTxt = EXOLOC("W/S — газ · A/D — руль · Пробел — тормоз · F — встать · K — панель", "W/S — throttle · A/D — steer · Space — brake · F — stand up · K — panel");
 			const float HintFont = 10.5f * S;
 			const float HintW = static_cast<float>(ExoUI::MeasureText(HintTxt, HintFont, false).X);
 			const float StripW = FMath::Max(392.f * S, HintW + 40.f * S);

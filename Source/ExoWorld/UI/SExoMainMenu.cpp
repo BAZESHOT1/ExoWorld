@@ -1822,7 +1822,7 @@ void SExoMainMenu::DrawSubpageBackdrop(const FCtx& C)
 
 	// Bottom-left hint: [Esc] Назад + version.
 	const float VY = H - 46.0f * S;
-	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.10.2"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.10.3"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	const FString Back = LocalizedKey(TEXT("Назад"), TEXT("Back"));
 	const float EscH = 30.0f * S;
@@ -2034,7 +2034,7 @@ void SExoMainMenu::PaintRoot(const FCtx& C)
 	DlgCircle(F, X0 + 14.0f * S, Pyr, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.12f), 1.0f);
 	DlgIcon(F, X0 + 14.0f * S, Pyr, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
 	DlgTextMid(F, X0 + 38.0f * S, Pyr, 16.0f * S, ProfileName, ExoUI::ColTextDim, true, 0.0f, true);
-	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.10.2"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.10.3"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	// ---- network status pill (top-right)
 	{

@@ -234,6 +234,11 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 	{
 		ApplyServerPawnGamemodeMode();
 	}
+	// Stage 5.8 (SEAT-CTRL): remote seated client's server proxy body follows the seat forward while the vehicle turns.
+	if (HasAuthority() && !IsLocalController() && bSeated)
+	{
+		UpdateSeatedProxyFacing();
+	}
 
 	if (ToastTimeRemaining > 0.0f)
 	{
@@ -1568,6 +1573,14 @@ void AExoPlayerController::SetSeatedState_Server(bool bInSeated, int32 InStructu
 	bSeated = bInSeated;
 	SeatedStructureId = bInSeated ? InStructureId : 0;
 	SeatedBlockIndex = bInSeated ? InBlockIndex : INDEX_NONE;
+	// Stage 5.8 (SEAT-CTRL): on the server's proxy of a REMOTE client (not the listening host) the Client RPC below does
+	// not execute locally, so face the proxy body along the seat forward here; the replicated body then reads as seated
+	// facing the seat on every other client. The owning client snaps its own view/body in Client_OnPilotSeatChanged.
+	// (Tick → UpdateSeatedProxyFacing keeps the proxy aligned as the vehicle turns.)
+	if (bInSeated && !IsLocalController())
+	{
+		UpdateSeatedProxyFacing();
+	}
 	// Client RPC: executes locally on the listen host, replicated to the owning client otherwise.
 	Client_OnPilotSeatChanged(bInSeated, InStructureId, InBlockIndex);
 }
@@ -1577,7 +1590,18 @@ void AExoPlayerController::Client_OnPilotSeatChanged_Implementation(bool bInSeat
 	bSeated = bInSeated;
 	SeatedStructureId = bInSeated ? InStructureId : 0;
 	SeatedBlockIndex = bInSeated ? InBlockIndex : INDEX_NONE;
-	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn());
+	if (bInSeated)
+	{
+		// Stage 5.8 (SEAT-CTRL): sit facing the seat forward — look yaw = seat forward, pitch 0, body capsule = seat forward.
+		BeginSeatedView(Char);
+	}
+	else
+	{
+		// Stage 5.8 (SEAT-CTRL): stand up with the last horizontal look yaw (no view jump), pitch levelled; body follows look again.
+		EndSeatedView(Char);
+	}
+	if (Char)
 	{
 		Char->SetSeatedState(bInSeated);
 		if (!bInSeated && Char->bIsCrouched)
@@ -1603,6 +1627,201 @@ void AExoPlayerController::Client_OnPilotSeatChanged_Implementation(bool bInSeat
 		}
 	}
 	UE_LOG(LogExoNet, Log, TEXT("Client_OnPilotSeatChanged: %s seated=%d structure=%d block=%d."), *GetName(), bInSeated ? 1 : 0, InStructureId, InBlockIndex);
+}
+
+// ============================================================================ Pilot seat view / free look (Stage 5.8, Agent SEAT-CTRL)
+
+bool AExoPlayerController::ComputeSeatedWorldYaw(int32 StructureId, int32 BlockIndex, float& OutYawDeg) const
+{
+	const UWorld* World = GetWorld();
+	const UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+	const TSharedPtr<FExoStructure> S = (Con && StructureId > 0) ? Con->FindStructure(StructureId) : nullptr;
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	const FExoBlockInstance& Block = S->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || Def->Family != EExoBlockFamily::PilotSeat || !Block.IsComplete())
+	{
+		return false;
+	}
+	// Seat mesh look direction = +X of the pilot seat block, rotated by the block LocalRot (same axis as
+	// ExoVeh::ComputeSeatFrameLocal / SeatFrameFromBlock), then by the structure world rotation.
+	const FVector SeatForwardWorld = S->Rotation.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0)));
+	const float StructureYawDeg = S->Rotation.Rotator().Yaw;
+	OutYawDeg = ExoSeat::ForwardYawDeg(SeatForwardWorld, StructureYawDeg);
+	return FMath::IsFinite(OutYawDeg);
+}
+
+void AExoPlayerController::BeginSeatedView(AExoPlayerCharacter* Char)
+{
+	// Default look = straight along the seat forward, pitch 0 (level). The offset is relative to the seat frame, so
+	// mouse look and vehicle rotation compose cleanly in UpdateSeatedCamera.
+	float SeatYawDeg = 0.0f;
+	const bool bHaveSeat = ComputeSeatedWorldYaw(SeatedStructureId, SeatedBlockIndex, SeatYawDeg);
+	SeatedLookOffset = ExoSeat::FLookOffset();
+	if (bHaveSeat)
+	{
+		bSeatedViewActive = true;
+		SeatedSeatYawDeg = SeatYawDeg;
+		if (IsLocalController())
+		{
+			SetControlRotation(ExoSeat::ResolveSitView(SeatedSeatYawDeg));
+		}
+		if (Char)
+		{
+			Char->SetSeatedViewFacing(true); // body capsule keeps facing the seat forward while the head (control rotation) looks around
+			if (IsLocalController())
+			{
+				Char->SetActorRotation(FRotator(0.0f, SeatedSeatYawDeg, 0.0f));
+			}
+		}
+	}
+	else
+	{
+		// Structure data not available yet (should not happen: the server validated the seat): UpdateSeatedCamera retries the
+		// snap on the next local tick; the body already gets the seated facing so it never spins with the mouse.
+		bSeatedViewActive = false;
+		if (Char)
+		{
+			Char->SetSeatedViewFacing(true);
+		}
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("SeatView: sit snap structure=%d block=%d seatYaw=%.1f (haveSeat=%d, local=%d)."),
+		SeatedStructureId, SeatedBlockIndex, SeatedSeatYawDeg, bHaveSeat ? 1 : 0, IsLocalController() ? 1 : 0);
+}
+
+void AExoPlayerController::EndSeatedView(AExoPlayerCharacter* Char)
+{
+	if (IsLocalController())
+	{
+		// Stand-up: keep the horizontal look yaw the player was last looking at (seat yaw + relative look yaw), level the
+		// pitch so the walking view does not jump sideways or start staring at the sky.
+		const FRotator StandRot = bSeatedViewActive
+			? ExoSeat::ResolveStandView(SeatedSeatYawDeg, SeatedLookOffset)
+			: ExoSeat::ResolveStandViewFromControl(GetControlRotation());
+		SetControlRotation(StandRot);
+		if (Char)
+		{
+			Char->SetSeatedViewFacing(false); // restore bUseControllerRotationYaw: the body follows the control yaw again
+			Char->SetActorRotation(FRotator(0.0f, StandRot.Yaw, 0.0f));
+		}
+		UE_LOG(LogExoWorld, Log, TEXT("SeatView: stand structure=%d block=%d -> control yaw=%.1f pitch=0 (seatYaw=%.1f lookYaw=%.1f)."),
+			SeatedStructureId, SeatedBlockIndex, StandRot.Yaw, SeatedSeatYawDeg, SeatedLookOffset.YawDeg);
+	}
+	else if (Char)
+	{
+		Char->SetSeatedViewFacing(false);
+	}
+	bSeatedViewActive = false;
+	SeatedSeatYawDeg = 0.0f;
+	SeatedLookOffset = ExoSeat::FLookOffset();
+}
+
+void AExoPlayerController::UpdateSeatedProxyFacing()
+{
+	// Server proxy of a remote seated client: no local camera here, only the replicated body transform. Keep it facing
+	// the seat forward so other clients see the player seated facing the pilot direction, also while the vehicle turns.
+	if (!HasAuthority() || IsLocalController() || !bSeated)
+	{
+		return;
+	}
+	float SeatYawDeg = 0.0f;
+	if (!ComputeSeatedWorldYaw(SeatedStructureId, SeatedBlockIndex, SeatYawDeg))
+	{
+		return;
+	}
+	if (AExoPlayerCharacter* ProxyChar = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		const FRotator ActorRot = ProxyChar->GetActorRotation();
+		if (FMath::Abs(ExoSeat::NormalizeYawDeg(ActorRot.Yaw - SeatYawDeg)) > 0.05f
+			|| !FMath::IsNearlyZero(ActorRot.Pitch, 0.05f) || !FMath::IsNearlyZero(ActorRot.Roll, 0.05f))
+		{
+			ProxyChar->SetActorRotation(FRotator(0.0f, SeatYawDeg, 0.0f));
+		}
+	}
+}
+
+void AExoPlayerController::AddSeatedLookInput(float DeltaYawDeg, float DeltaPitchDeg)
+{
+	if (!bSeated || !IsLocalController() || bDead)
+	{
+		return;
+	}
+	// Mouse look is only relative state; UpdateSeatedCamera (PlayerTick, every frame while seated) turns it into the
+	// control rotation relative to the CURRENT seat frame yaw, so the offsets survive vehicle turns without drift.
+	SeatedLookOffset = ExoSeat::ApplyLookDelta(SeatedLookOffset, DeltaYawDeg, DeltaPitchDeg, SeatedLookPitchLimitDeg);
+}
+
+void AExoPlayerController::UpdateSeatedCamera(float DeltaSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	const bool bDeadNow = IsDead() || (Profile && Profile->IsDead());
+	if (!bSeated || bDeadNow)
+	{
+		// Stand-up / death already ended the seated view (Client_OnPilotSeatChanged -> EndSeatedView); just drop the flag.
+		bSeatedViewActive = false;
+		return;
+	}
+	AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn());
+	UWorld* World = GetWorld();
+	const UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+	const TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(SeatedStructureId) : nullptr;
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(SeatedBlockIndex))
+	{
+		// Structure streamed out / not synced yet: keep the last view, retry next tick.
+		return;
+	}
+	const FExoBlockInstance& Block = S->Blocks[SeatedBlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || Def->Family != EExoBlockFamily::PilotSeat || !Block.IsComplete())
+	{
+		return;
+	}
+	const float SeatYawDeg = ExoSeat::ForwardYawDeg(S->Rotation.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0))), S->Rotation.Rotator().Yaw);
+	if (!bSeatedViewActive)
+	{
+		// Deferred sit snap (structure data arrived after the seat RPC): face the seat forward, pitch 0, zero offset.
+		bSeatedViewActive = true;
+		SeatedSeatYawDeg = SeatYawDeg;
+		SeatedLookOffset = ExoSeat::FLookOffset();
+		UE_LOG(LogExoWorld, Log, TEXT("SeatView: deferred sit snap structure=%d block=%d seatYaw=%.1f."), SeatedStructureId, SeatedBlockIndex, SeatedSeatYawDeg);
+	}
+	else if (!FMath::IsNearlyEqual(SeatedSeatYawDeg, SeatYawDeg, 0.001f))
+	{
+		// Vehicle / structure yaw changed (steering, physics): the look offsets stay relative to the new seat frame,
+		// so the camera turns together with the seat.
+		SeatedSeatYawDeg = SeatYawDeg;
+	}
+
+	// 1) Camera rotation = current seat forward yaw + relative look offset (pitch clamped to +/-85 deg).
+	SetControlRotation(ExoSeat::ComposeSeatedView(SeatedSeatYawDeg, SeatedLookOffset, SeatedLookPitchLimitDeg));
+
+	if (Char)
+	{
+		// 2) Body capsule keeps facing the seat forward (bUseControllerRotationYaw is disabled while seated), independent of
+		//    where the player looks. bUseControllerRotation* for pitch / roll are off, so only yaw is ever applied here.
+		const FRotator ActorRot = Char->GetActorRotation();
+		if (FMath::Abs(ExoSeat::NormalizeYawDeg(ActorRot.Yaw - SeatedSeatYawDeg)) > 0.05f
+			|| !FMath::IsNearlyZero(ActorRot.Pitch, 0.05f) || !FMath::IsNearlyZero(ActorRot.Roll, 0.05f))
+		{
+			Char->SetActorRotation(FRotator(0.0f, SeatedSeatYawDeg, 0.0f));
+		}
+		// 3) Seat eye point follows the live structure transform (moving / rotating vehicle). The server does the same in
+		//    UExoConstructionSubsystem::UpdateSeatedRiders; doing it on the owning client too keeps a remote client's
+		//    camera glued to the synced vehicle frame and is a no-op on the listening host once the server placed it.
+		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
+		const FVector SeatEye = ExoDyn::ComputeSeatEyeWorld(*S, Block, Def);
+		const FVector Target(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ);
+		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.25) // > 0.5 cm
+		{
+			Char->SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
 }
 
 void AExoPlayerController::NotifyPlayerDied()
@@ -5685,6 +5904,10 @@ void AExoPlayerController::ToggleCreativeFlight()
 void AExoPlayerController::PlayerTick(float DeltaSeconds)
 {
 	Super::PlayerTick(DeltaSeconds);
+	// Stage 5.8 (SEAT-CTRL): seated view first — control rotation = current seat frame yaw + relative mouse-look offset,
+	// body faces the seat forward, camera follows the seat eye point. Driving input below stays in the seat/vehicle frame
+	// (raw WASD), so looking around never changes throttle / steer.
+	UpdateSeatedCamera(DeltaSeconds);
 	UpdateGamemodeFlight(DeltaSeconds);
 	UpdateVehicleDrivingInput(DeltaSeconds);
 }
@@ -5923,26 +6146,33 @@ void AExoPlayerController::UpdateVehicleDrivingInput(float DeltaSeconds)
 	{
 		VehDriveCheckTimer = CheckIntervalSec;
 		VehDriveCheckedStructureId = SeatedSid;
+		// Stage 5.8 (SEAT-CTRL): ONE predicate for wheel AND track vehicles (ExoSeat::HasCompleteVehicleParts, covered by
+		// selftests): any complete Wheel or Track block makes the seated structure drivable — tracks are never gated out
+		// here, and the same (throttle, steer, brake) tuple reaches the server for both families (it integrates wheel
+		// steering and tank-style differential / pivot steering from Steer).
 		bool bHasParts = false;
 		if (Con)
 		{
 			if (const TSharedPtr<FExoStructure> S = Con->FindStructure(SeatedSid))
 			{
+				TArray<ExoSeat::FVehiclePartProbe> Probes;
+				Probes.Reserve(S->Blocks.Num());
 				for (const FExoBlockInstance& Block : S->Blocks)
 				{
-					if (!Block.IsComplete())
-					{
-						continue;
-					}
-					// Same predicate as ExoVeh::IsVehicleFamily (every wheel & track block); inlined so the driving input
-					// path has no link dependency on the vehicle physics module.
 					const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
-					if (Def && (Def->Family == EExoBlockFamily::Wheel || Def->Family == EExoBlockFamily::Track))
+					ExoSeat::FVehiclePartProbe Probe;
+					Probe.bComplete = Block.IsComplete();
+					if (Def && Def->Family == EExoBlockFamily::Wheel)
 					{
-						bHasParts = true;
-						break;
+						Probe.Family = ExoSeat::EVehiclePartFamily::Wheel;
 					}
+					else if (Def && Def->Family == EExoBlockFamily::Track)
+					{
+						Probe.Family = ExoSeat::EVehiclePartFamily::Track;
+					}
+					Probes.Add(Probe);
 				}
+				bHasParts = ExoSeat::HasCompleteVehicleParts(Probes);
 			}
 		}
 		bVehDriveHasVehicleParts = bHasParts;
@@ -5955,15 +6185,23 @@ void AExoPlayerController::UpdateVehicleDrivingInput(float DeltaSeconds)
 	}
 
 	// 5) Raw key reads (Slate-focus independent, like creative flight): W/Up forward, S/Down reverse, A/Left steer left,
-	// D/Right steer right, Space brake. Shift / Ctrl stay free for other systems.
+	// D/Right steer right, Space brake. Shift / Ctrl stay free for other systems. The keys are read in the seat/vehicle
+	// frame (world raw keys, never the camera look direction), so free mouse look in the seat does not affect driving.
 	const bool bFwd = IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up);
 	const bool bBack = IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down);
 	const bool bLeft = IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left);
 	const bool bRight = IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right);
-	const float Throttle = (bFwd && !bBack) ? 1.0f : ((bBack && !bFwd) ? -1.0f : 0.0f);
-	const float Steer = (bLeft && !bRight) ? 1.0f : ((bRight && !bLeft) ? -1.0f : 0.0f);
-	const float Brake = IsInputKeyDown(EKeys::SpaceBar) ? 1.0f : 0.0f;
-	const bool bNonZero = Throttle != 0.0f || Steer != 0.0f || Brake != 0.0f;
+	ExoSeat::FDriveKeys DriveKeys;
+	DriveKeys.bFwd = bFwd;
+	DriveKeys.bBack = bBack;
+	DriveKeys.bLeft = bLeft;
+	DriveKeys.bRight = bRight;
+	DriveKeys.bBrake = IsInputKeyDown(EKeys::SpaceBar);
+	const ExoSeat::FDriveInput Drive = ExoSeat::CombineDriveInput(DriveKeys);
+	const float Throttle = Drive.Throttle;
+	const float Steer = Drive.Steer;
+	const float Brake = Drive.Brake;
+	const bool bNonZero = !Drive.IsNeutral();
 	const bool bChanged = Throttle != VehDriveLastThrottle || Steer != VehDriveLastSteer || Brake != VehDriveLastBrake;
 	const double Now = FPlatformTime::Seconds();
 

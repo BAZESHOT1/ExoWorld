@@ -1,0 +1,76 @@
+{
+ "generator": "gen_glass_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); pivot at cell min corner",
+ "meshes": [
+  {
+   "asset": "SM_Con_glass_block",
+   "file": "SM_Con_glass_block.gltf",
+   "family": "glass",
+   "desc": "translucent glass cube with slim steel frame",
+   "size_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "scale_mode": "construction",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 572,
+   "triangles_by_slot": {
+    "Glass": 44,
+    "MetalDark": 528
+   },
+   "slots": [
+    "Glass",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_glass_wall",
+   "file": "SM_Con_glass_wall.gltf",
+   "family": "glass",
+   "desc": "18 cm glass wall slab with steel frame and mullion",
+   "size_cm": [
+    100.0,
+    18.0,
+    100.0
+   ],
+   "scale_mode": "construction",
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 264,
+   "triangles_by_slot": {
+    "Glass": 44,
+    "MetalDark": 220
+   },
+   "slots": [
+    "Glass",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ]
+   }
+  }
+ ]
+}

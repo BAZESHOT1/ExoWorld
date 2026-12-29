@@ -87,8 +87,25 @@ public:
 	/** Collider pool growth for tests/stats. */
 	int32 GetColliderPoolSize() const { return ColliderPool.Num(); }
 
+	/** Stage 5.7 OPT-VEG: cached tree render perf settings (resolved from cvars + quality preset). */
+	int32 GetAppliedWPOCullCm() const { return AppliedTreeWPOCullCm; }
+	int32 GetAppliedWPOVelocity() const { return AppliedTreeWPOVelocity != 0 ? 1 : 0; }
+	float GetAppliedCullScale() const { return AppliedTreeCullScale; }
+
 private:
 	UHierarchicalInstancedStaticMeshComponent* EnsureComponent(uint8 Variant);
+	/**
+	 * Stage 5.7 OPT-VEG: reads Exo.Tree.WPO.CullCm / Exo.Tree.WPO.Velocity / Exo.Tree.CullScale (each -1 = auto
+	 * from the quality preset) and applies them to every tree HISM when they changed (cheap no-op otherwise).
+	 * bForce re-applies even when the cvars are unchanged (far cull distance changed).
+	 */
+	void ApplyPerfSettings(bool bForce);
+	/** Applies the cached perf settings (cull distance incl. scale, WPO disable distance, WPO velocity output) to one component. */
+	void ApplyPerfToComponent(UHierarchicalInstancedStaticMeshComponent* Comp) const;
+	/** Stage 5.7: end cull distance (cm) for the current FarCullCm and cull scale. */
+	int32 ResolveEndCullCm() const;
+	/** Stage 5.7: WPO disable distance (cm) for a component with end cull EndCull (0 = never disable). */
+	int32 ResolveWPODisableDistanceCm(int32 EndCull) const;
 
 	UPROPERTY(Transient)
 	TObjectPtr<USceneComponent> Root;
@@ -101,6 +118,11 @@ private:
 	/** TreeId -> (Variant, instance index). */
 	TMap<uint64, TPair<uint8, int32>> TreeToInstance;
 	float FarCullCm = 18500.0f;
+	/** Stage 5.7 OPT-VEG cached render settings (polled by ApplyPerfSettings). */
+	int32 AppliedTreeWPOCullCm = 0;
+	int32 AppliedTreeWPOVelocity = 0;
+	float AppliedTreeCullScale = 1.0f;
+	bool bPerfSettingsValid = false;
 
 	/** Stage 5.5 spawn-in growth entry of one HISM tree instance (local/component space == world, root at origin). */
 	struct FGrowthInstance

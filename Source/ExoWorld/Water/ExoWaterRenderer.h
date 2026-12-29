@@ -97,6 +97,9 @@ struct FExoWaterChunkRender
 	bool bHasGeometry = false;
 	/** FNV-1a hash of the last uploaded geometry: an identical rebuild skips the PMC proxy update. */
 	uint64 GeometryHash = 0;
+	/** Stage 5.7 OPT-WORLD: hash of the quantized simulation columns the mesh was last generated from; equal -> skip meshing. */
+	uint64 InputHash = 0;
+	bool bHasInputHash = false;
 	/** FPlatformTime::Seconds() of the last rebuild (per-chunk throttle so flowing water does not recreate PMC proxies every tick). */
 	double LastRebuildSeconds = 0.0;
 	TArray<FExoWaterfallMarker> Markers;

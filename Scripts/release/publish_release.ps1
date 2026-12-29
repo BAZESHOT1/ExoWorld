@@ -5,7 +5,7 @@ param(
     [string]$BodyFile = "",
     [switch]$DryRun
 )
-# Publishes the prepared release folder (latest.json + ExoWorldLauncher.exe + archive parts) to GitHub Releases.
+# Publishes the prepared release folder (latest.json + ExoWorldLauncher.exe + ExoWorldLauncherSetup.exe + archive parts) to GitHub Releases.
 # Uses the token cached by Git Credential Manager for github.com (git credential fill) - nothing is stored in the repo.
 # The release is kept as a DRAFT while assets are being uploaded and is published only after the last asset finished,
 # so https://github.com/BAZESHOT1/ExoWorld/releases/latest/download/latest.json never resolves to a half-uploaded release.
@@ -77,9 +77,9 @@ Write-Output "Release page (draft until finished): $htmlUrl"
 
 if ($DryRun) { Write-Output "DRY_RUN done"; exit 0 }
 
-# ---- upload assets: latest.json FIRST (small), then the launcher, then the archive parts
-$order = @{ "latest.json" = 0; "ExoWorldLauncher.exe" = 1; "ExoWorld-PC-" = 2 }
-$files = Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -match '^(latest\.json|ExoWorldLauncher\.exe|ExoWorld-PC-.*\.zip\.\d{3})$' } | Sort-Object @{ Expression = { if ($_.Name -eq "latest.json") { 0 } elseif ($_.Name -eq "ExoWorldLauncher.exe") { 1 } else { 2 } } }, Name
+# ---- upload assets: latest.json FIRST (small), then the launcher, then the launcher installer, then the archive parts
+$order = @{ "latest.json" = 0; "ExoWorldLauncher.exe" = 1; "ExoWorldLauncherSetup.exe" = 2; "ExoWorld-PC-" = 3 }
+$files = Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -match '^(latest\.json|ExoWorldLauncher\.exe|ExoWorldLauncherSetup\.exe|ExoWorld-PC-.*\.zip\.\d{3})$' } | Sort-Object @{ Expression = { if ($_.Name -eq "latest.json") { 0 } elseif ($_.Name -eq "ExoWorldLauncher.exe") { 1 } elseif ($_.Name -eq "ExoWorldLauncherSetup.exe") { 2 } else { 3 } } }, Name
 foreach ($f in $files) {
     Write-Output ("Uploading {0} ({1:N0} MB)..." -f $f.Name, ($f.Length / 1MB))
     $t0 = Get-Date

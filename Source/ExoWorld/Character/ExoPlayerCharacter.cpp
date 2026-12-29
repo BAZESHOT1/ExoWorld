@@ -428,6 +428,39 @@ bool AExoPlayerCharacter::CanProcessInput() const
 	return true;
 }
 
+bool AExoPlayerCharacter::CanLookAroundSeated() const
+{
+	// Stage 5.8: seated look is independent of walking input; it is blocked only while some UI surface owns the mouse
+	// (pilot panel open, inventory, chat, pause / main menu, spawn select).
+	if (!IsLocallyControlled() || bDeadState || !bSeatedState)
+	{
+		return false;
+	}
+	const AExoPlayerController* PC = GetExoController();
+	return PC && !PC->IsGameplayBlockedByUI();
+}
+
+void AExoPlayerCharacter::SetSeatedViewFacing(bool bEnableSeatedFacing)
+{
+	// Stage 5.8: while seated the body capsule faces the seat forward (set by the controller each tick) instead of
+	// following the control yaw: APlayerController::UpdateRotation -> APawn::FaceRotation only rotates the actor when
+	// bUseControllerRotationYaw is true, so it is saved and disabled for the duration of the seat.
+	if (bEnableSeatedFacing)
+	{
+		if (!bSeatedFacingActive)
+		{
+			bSeatedSavedUseControllerYaw = bUseControllerRotationYaw;
+			bSeatedFacingActive = true;
+		}
+		bUseControllerRotationYaw = false;
+	}
+	else if (bSeatedFacingActive)
+	{
+		bSeatedFacingActive = false;
+		bUseControllerRotationYaw = bSeatedSavedUseControllerYaw;
+	}
+}
+
 void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 {
 	// Stage 5.4: seated in a pilot seat — like the dead state: input gated, movement disabled (MOVE_None), zero velocity,
@@ -467,6 +500,8 @@ void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 	}
 	else
 	{
+		// Stage 5.8: safety net — leaving the seat always restores the walking body-facing mode (bUseControllerRotationYaw).
+		SetSeatedViewFacing(false);
 		bRespawnPending = false;
 		ResetWaterState(true);
 		if (Move)
@@ -540,7 +575,26 @@ void AExoPlayerCharacter::SetDeadState(bool bInDead)
 
 void AExoPlayerCharacter::TurnInput(float Value)
 {
-	if (Value == 0.0f || !CanProcessInput() || !Controller)
+	if (Value == 0.0f || !Controller || bDeadState)
+	{
+		return;
+	}
+	// Stage 5.8 (SEAT-CTRL): free mouse look in the pilot seat. Walking input stays gated by bSeatedState
+	// (CanProcessInput() == false), but the look axes are forwarded to the controller as offsets relative to the seat
+	// forward direction; UpdateSeatedCamera turns them into the control rotation every tick. Sensitivity is the same
+	// Settings -> Controls MouseSensitivity multiplier as the walking camera.
+	if (bSeatedState)
+	{
+		if (CanLookAroundSeated())
+		{
+			if (AExoPlayerController* PC = GetExoController())
+			{
+				PC->AddSeatedLookInput(Value * GetMouseSensitivityCached(), 0.0f);
+			}
+		}
+		return;
+	}
+	if (!CanProcessInput())
 	{
 		return;
 	}
@@ -550,7 +604,24 @@ void AExoPlayerCharacter::TurnInput(float Value)
 
 void AExoPlayerCharacter::LookUpInput(float Value)
 {
-	if (Value == 0.0f || !CanProcessInput() || !Controller)
+	if (Value == 0.0f || !Controller || bDeadState)
+	{
+		return;
+	}
+	// Stage 5.8 (SEAT-CTRL): seated pitch is a relative look offset; the controller clamps it to +/-85 deg (same limit
+	// as the walking clamp below) when composing the seated view.
+	if (bSeatedState)
+	{
+		if (CanLookAroundSeated())
+		{
+			if (AExoPlayerController* PC = GetExoController())
+			{
+				PC->AddSeatedLookInput(0.0f, Value * GetMouseSensitivityCached());
+			}
+		}
+		return;
+	}
+	if (!CanProcessInput())
 	{
 		return;
 	}

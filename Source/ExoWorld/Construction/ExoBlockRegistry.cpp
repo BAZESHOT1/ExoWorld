@@ -5,6 +5,7 @@
 // Complete meshes live under /Game/Construction/Meshes (imported by Scripts/construction/import_construction_assets.py);
 // every complete mesh carries its own PBR material instances, partial (grey) and frame (ghost) stages use the two masters.
 #include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoStructureLights.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "UI/ExoLocalization.h"
 
@@ -528,6 +529,31 @@ namespace
 			Def.RotorMaxRadPerSec = 9.0f;
 			AddDef(MoveTemp(Def));
 		}
+		// hydro_generator (Stage 5.8, Agent POWER-GEN): large 5 x 3 x 3 m water turbine, BIG GRID ONLY (5 m along the flow axis
+		// local +X x 3 m wide x 3 m tall, 45 m^3 bbox). Output = 3000 W peak * (head / 4 m)^1.5 + run-of-river kinetic term;
+		// head = water-level difference between the opposite faces along local X (intake -X, outlet +X).
+		{
+			const FLinearColor HydroTint(0.12f, 0.46f, 0.56f);
+			FExoBlockDef Def = MakeBase(TEXT("hydro_generator"), TEXT("Гидрогенератор"), TEXT("Hydro Generator"),
+				TEXT("Крупная гидротурбина 5×3×3 м только для большой сетки (1 м): ставится в русло реки или на перепад воды. Вырабатывает энергию от проходящего потока: чем больше разница уровней воды по противоположным сторонам блока (вдоль его локальной оси X — вход −X, выход +X), тем выше выработка. До 3000 Вт при перепаде 4 м; в быстром течении работает и без перепада."),
+				TEXT("Large 5×3×3 m hydro turbine for the big (1 m) grid only: place it in a river channel or across a drop. Generates from the water flowing through it: the bigger the water-level difference between its opposite faces (along its local X axis — intake −X, outlet +X), the higher the output. Up to 3000 W at a 4 m head; it also harvests a fast current with no head."),
+				EExoBlockCategory::Energy, EExoBlockFamily::HydroTurbine, TEXT("SM_Con_hydro_generator"), TEXT("block_hydro"), HydroTint);
+			Def.SizeCellsBig = FIntVector(5, 3, 3);
+			Def.SizeCellsSmall = FIntVector(1, 1, 1); // unused: big-grid only
+			Def.bBigGridOnly = true;
+			Def.MassKg = 3200.0f;               // steel/concrete turbine housing + runner + generator
+			Def.BuoyancyVolumeCm3 = 2400000.0f; // open-flow housing: only the shell displaces water (2.4 m^3 < 3.2 m^3 -> sinks)
+			SetCost(Def.CostBig, { { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("metal_grid"), 4 }, { TEXT("wire"), 4 }, { TEXT("circuit"), 2 }, { TEXT("fasteners"), 8 } });
+			Def.bFunctional = true;
+			Def.bConductive = true;
+			Def.bGeneratesPower = true;
+			Def.PowerPeakW = 3000.0f;
+			Def.RotorMeshPath = MeshAssetPath(TEXT("SM_Con_hydro_generator_rotor"));
+			Def.RotorOffsetCm = FVector(160.0, 150.0, 140.0); // runner hub at the centre of the flow throat (Y 150, Z 140)
+			Def.RotorAxis = FVector(1.0, 0.0, 0.0);
+			Def.RotorMaxRadPerSec = 6.0f;
+			AddDef(MoveTemp(Def));
+		}
 		// assembler_advanced: 2x1x1 m machine (2x1x1 / 8x4x4 cells), 120 W, 12 input / 6 output slots, regular + rare recipes.
 		{
 			FExoBlockDef Def = MakeBase(TEXT("assembler_advanced"), TEXT("Продвинутый сборщик"), TEXT("Advanced Assembler"),
@@ -681,6 +707,82 @@ namespace
 				AddDef(MoveTemp(Def));
 			}
 		}
+
+		// ------------------------------------------------------------------ Stage 5.8 glass construction blocks
+		// Translucent blocks: the complete meshes carry M_Con_Glass (slot "Glass") + MI_Con_MetalDark (slim steel frame),
+		// so the complete stage keeps the mesh's own materials; ExoStructureActor disables shadow casting for the Glass
+		// family (light passes through). Collision stays solid (box), partial stage = grey clay, frame stage = ghost.
+		const FLinearColor GlassTint(0.62f, 0.88f, 0.90f);
+		{
+			FExoBlockDef Def = MakeBase(TEXT("glass_block"), TEXT("Стеклянный блок"), TEXT("Glass Block"),
+				TEXT("Прозрачный куб 1×1 м из стекла в тонкой стальной раме. Пропускает свет и не отбрасывает тень."),
+				TEXT("Transparent 1×1 m glass cube in a slim steel frame. Lets light through and casts no shadow."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Glass, TEXT("SM_Con_glass_block"), TEXT("block_glass"), GlassTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 1300.0f;               // 1 m^3 glass cube + steel frame (denser than water -> sinks)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
+			SetCost(Def.CostBig, { { TEXT("glass"), 2 } });
+			SetCost(Def.CostSmall, { { TEXT("glass"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+		{
+			FExoBlockDef Def = MakeBase(TEXT("glass_wall"), TEXT("Стеклянная стена"), TEXT("Glass Wall"),
+				TEXT("Тонкая стеклянная стена 18 см в стальном переплёте. Пропускает свет и не отбрасывает тень."),
+				TEXT("18 cm glass wall in a steel frame. Lets light through and casts no shadow."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Glass, TEXT("SM_Con_glass_wall"), TEXT("wall_glass"), GlassTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 420.0f;                // 100 x 18 x 100 cm glass slab + frame (~0.18 m^3; sinks)
+			Def.BuoyancyVolumeCm3 = 180000.0f;
+			SetCost(Def.CostBig, { { TEXT("glass"), 1 } });
+			SetCost(Def.CostSmall, { { TEXT("glass"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+
+		// ------------------------------------------------------------------ Stage 5.8 powered light blocks (Agent LIGHTS)
+		// Mains-powered lights: Family "Light", category Energy. Always on while complete, enabled and powered; the
+		// draw (60 W lamp / 400 W spotlight) comes from the structure grid (solar / wind / batteries) through
+		// ExoPower::TickStructure. Under-supply dims them proportionally (InPowerW / PowerUseW). Physical 1 m fixture
+		// on both grids (1x1x1 big cells / 4x4x4 small cells, mesh scale 1). Complete meshes: /Game/Construction/Meshes/
+		// SM_Con_lamp and SM_Con_spotlight (import_light_assets.py); the lens slot uses M_Con_LightEmissive (dim
+		// unpowered lens; ExoStructureLights adds the bright glow overlay + real light while powered).
+		{
+			const FLinearColor LampTint(1.0f, 0.82f, 0.55f);
+			FExoBlockDef Def = MakeBase(TEXT("lamp"), TEXT("Лампа"), TEXT("Lamp"),
+				TEXT("Потолочный светильник на 60 Вт с тёплым LED-диффузором. Светит, пока к блоку подведено питание; при нехватке энергии тускнеет пропорционально. Отключается переключателем в панели управления [F]."),
+				TEXT("60 W ceiling luminaire with a warm LED diffuser. Lit while the block is powered; dims proportionally when the supply falls short. Switch it off/on in the control panel [F]."),
+				EExoBlockCategory::Energy, EExoBlockFamily::Light, TEXT("SM_Con_lamp"), TEXT("block_lamp"), LampTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 18.0f;                 // 1 m LED luminaire (steel tray + diffuser + driver)
+			Def.BuoyancyVolumeCm3 = 1000000.0f; // 1 m^3 sealed envelope
+			SetCost(Def.CostBig, { { TEXT("glass"), 2 }, { TEXT("steel_plate"), 2 }, { TEXT("wire"), 2 }, { TEXT("circuit"), 1 } });
+			SetCost(Def.CostSmall, { { TEXT("glass"), 1 }, { TEXT("steel_plate"), 1 }, { TEXT("wire"), 1 }, { TEXT("circuit"), 1 } });
+			Def.bFunctional = true;
+			Def.bConductive = true;
+			Def.bConsumesPower = true;
+			Def.PowerUseW = ExoLights::LampPowerW; // 60 W continuously while enabled and powered
+			AddDef(MoveTemp(Def));
+		}
+		{
+			const FLinearColor SpotTint(1.0f, 0.92f, 0.78f);
+			FExoBlockDef Def = MakeBase(TEXT("spotlight"), TEXT("Прожектор"), TEXT("Spotlight"),
+				TEXT("Мощный прожектор на 400 Вт: узкий луч (30°) вдоль передней грани (+X) на дальние дистанции. Потребляет энергию из сети постройки; при нехватке мощности луч тускнеет пропорционально. Отключается переключателем в панели управления [F]."),
+				TEXT("400 W floodlight: a narrow 30° beam along the front face (+X) for long distances. Draws power from the base grid; dims proportionally when the supply falls short. Switch it off/on in the control panel [F]."),
+				EExoBlockCategory::Energy, EExoBlockFamily::Light, TEXT("SM_Con_spotlight"), TEXT("block_spotlight"), SpotTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 32.0f;                 // floodlight head + yoke bracket + driver
+			Def.BuoyancyVolumeCm3 = 1000000.0f; // 1 m^3 sealed envelope
+			SetCost(Def.CostBig, { { TEXT("glass"), 2 }, { TEXT("steel_plate"), 3 }, { TEXT("wire"), 2 }, { TEXT("circuit"), 1 }, { TEXT("metal_grid"), 1 } });
+			SetCost(Def.CostSmall, { { TEXT("glass"), 1 }, { TEXT("steel_plate"), 2 }, { TEXT("wire"), 1 }, { TEXT("circuit"), 1 } });
+			Def.bFunctional = true;
+			Def.bConductive = true;
+			Def.bConsumesPower = true;
+			Def.PowerUseW = ExoLights::SpotlightPowerW; // 400 W continuously while enabled and powered
+			AddDef(MoveTemp(Def));
+		}
 	}
 
 	FString PickLoc(const FString& Ru, const FString& En)
@@ -730,7 +832,7 @@ namespace ExoBlocks
 		}
 		GBlocks.Reset();
 		GBlockIndexById.Reset();
-		GBlocks.Reserve(40);
+		GBlocks.Reserve(48);
 		BuildBlockRegistry();
 		GBlockRegistryInitialized = true;
 	}
@@ -786,8 +888,17 @@ namespace ExoBlocks
 
 	FIntVector SizeCellsFor(const FExoBlockDef& Def, int32 GridKind)
 	{
+		if (GridKind != 0 && Def.bBigGridOnly)
+		{
+			return FIntVector(1, 1, 1); // unused footprint: big-grid-only blocks cannot be placed on the Small grid
+		}
 		const FIntVector Size = (GridKind == 0) ? Def.SizeCellsBig : Def.SizeCellsSmall;
 		return FIntVector(FMath::Max(1, Size.X), FMath::Max(1, Size.Y), FMath::Max(1, Size.Z));
+	}
+
+	bool IsAllowedOnGrid(const FExoBlockDef& Def, int32 GridKind)
+	{
+		return GridKind == 0 || !Def.bBigGridOnly;
 	}
 
 	const TArray<FExoCraftIngredient>& CostFor(const FExoBlockDef& Def, int32 GridKind)
@@ -816,7 +927,7 @@ namespace ExoBlocks
 		EnsureInit();
 		const TArray<FExoBlockDef>& List = All();
 
-		// ---- 1) ids: 39 unique definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6), Find() resolves each + rejects unknown
+		// ---- 1) ids: 41 unique definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6 + 2 glass Stage 5.8), Find() resolves each + rejects unknown
 		{
 			int32 Unique = 0;
 			int32 FindOk = 0;
@@ -840,9 +951,9 @@ namespace ExoBlocks
 				}
 			}
 			const bool bUnknown = Find(FName(TEXT("does_not_exist_block"))) == nullptr && Find(NAME_None) == nullptr;
-			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat, Stage 5.6 adds 6 vehicle parts: 23 + 9 + 1 + 6 = 39 definitions.
-			Report(List.Num() == 39 && Unique == 39 && FindOk == 39 && bUnknown,
-				FString::Printf(TEXT("blocks: 39 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
+			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat, Stage 5.6 adds 6 vehicle parts, Stage 5.8 adds 2 glass blocks + 2 light blocks + hydro_generator: 23 + 9 + 1 + 6 + 2 + 2 + 1 = 44 definitions.
+			Report(List.Num() == 44 && Unique == 44 && FindOk == 44 && bUnknown,
+				FString::Printf(TEXT("blocks: 44 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6 + 2 glass + 2 light blocks + hydro_generator Stage 5.8) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
 			Report(EmptyNames == 0, FString::Printf(TEXT("blocks: every definition has non-empty RU/EN names and descriptions (%d bad)"), EmptyNames));
 		}
 
@@ -958,11 +1069,22 @@ namespace ExoBlocks
 			Expect(TEXT("track_2x9"), 1, { { TEXT("steel_plate"), 4 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 }, { TEXT("metal_pipe"), 1 } });
 			Expect(TEXT("track_3x16"), 0, { { TEXT("steel_plate"), 20 }, { TEXT("motor"), 6 }, { TEXT("servo_drive"), 4 }, { TEXT("gear"), 10 }, { TEXT("fasteners"), 20 }, { TEXT("metal_pipe"), 6 }, { TEXT("metal_grid"), 4 }, { TEXT("energy_cell"), 1 } });
 			Expect(TEXT("track_3x16"), 1, { { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 3 }, { TEXT("fasteners"), 6 }, { TEXT("metal_pipe"), 2 }, { TEXT("metal_grid"), 1 } });
-			// every ingredient of every def (both grids) resolves to an item, counts positive, TotalCostUnits matches the sum
+			// Stage 5.8 glass blocks: glass item only (block 2 big / 1 small, wall 1 / 1)
+			Expect(TEXT("glass_block"), 0, { { TEXT("glass"), 2 } });
+			Expect(TEXT("glass_block"), 1, { { TEXT("glass"), 1 } });
+			Expect(TEXT("glass_wall"), 0, { { TEXT("glass"), 1 } });
+			Expect(TEXT("glass_wall"), 1, { { TEXT("glass"), 1 } });
+			// Stage 5.8 hydro generator: big grid only (no small-grid cost table)
+			Expect(TEXT("hydro_generator"), 0, { { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("metal_grid"), 4 }, { TEXT("wire"), 4 }, { TEXT("circuit"), 2 }, { TEXT("fasteners"), 8 } });
+			// every ingredient of every def (every allowed grid) resolves to an item, counts positive, TotalCostUnits matches the sum
 			for (const FExoBlockDef& D : List)
 			{
 				for (int32 Grid = 0; Grid < 2; ++Grid)
 				{
+					if (!IsAllowedOnGrid(D, Grid))
+					{
+						continue; // big-grid-only defs have no Small-grid cost table
+					}
 					const TArray<FExoCraftIngredient>& Cost = CostFor(D, Grid);
 					int32 Sum = 0;
 					if (Cost.Num() == 0)
@@ -1004,11 +1126,14 @@ namespace ExoBlocks
 				case EExoBlockFamily::Refiner: case EExoBlockFamily::Assembler: case EExoBlockFamily::AssemblerAdvanced:
 					return EExoBlockCategory::Production;
 				case EExoBlockFamily::Battery: case EExoBlockFamily::Solar: case EExoBlockFamily::WindTurbine:
+				case EExoBlockFamily::Light: case EExoBlockFamily::HydroTurbine:
 					return EExoBlockCategory::Energy;
 				case EExoBlockFamily::BasePanel: case EExoBlockFamily::PilotSeat:
 					return EExoBlockCategory::Control;
 				case EExoBlockFamily::Wheel: case EExoBlockFamily::Track:
 					return EExoBlockCategory::Movement;
+				case EExoBlockFamily::Glass:
+					return EExoBlockCategory::Construction;
 				default:
 					return EExoBlockCategory::Construction;
 				}
@@ -1039,6 +1164,11 @@ namespace ExoBlocks
 				{ TEXT("track_1x5"), EExoBlockFamily::Track, FIntVector(5, 1, 1), FIntVector(20, 4, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
 				{ TEXT("track_2x9"), EExoBlockFamily::Track, FIntVector(9, 2, 1), FIntVector(36, 8, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
 				{ TEXT("track_3x16"), EExoBlockFamily::Track, FIntVector(16, 3, 1), FIntVector(64, 12, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				// Stage 5.8 light blocks: mains-powered consumers (60 W lamp / 400 W spotlight), no generation/storage/items/ports
+				{ TEXT("lamp"), EExoBlockFamily::Light, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, true, false, 0, 60, 0, 0, 0, 0, 0, false },
+				{ TEXT("spotlight"), EExoBlockFamily::Light, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, true, false, 0, 400, 0, 0, 0, 0, 0, false },
+				// Stage 5.8 hydro generator: big-grid-only 5x3x3 m water turbine, 3000 W peak, generates power, no storage/ports
+				{ TEXT("hydro_generator"), EExoBlockFamily::HydroTurbine, FIntVector(5, 3, 3), FIntVector(1, 1, 1), false, false, true, false, false, 3000, 0, 0, 0, 0, 0, 0, false },
 			};
 			int32 BadFunc = 0;
 			int32 FunctionalCount = 0;
@@ -1094,7 +1224,17 @@ namespace ExoBlocks
 					}
 					else if (D.Category == EExoBlockCategory::Energy)
 					{
-						if (D.bConsumesPower || D.bStoresItems || D.bIsPipe || (!D.bGeneratesPower && !D.bStoresPower))
+						if (D.Family == EExoBlockFamily::Light)
+						{
+							// Stage 5.8 lights: consume power (rated W), never generate/store energy, no storage/ports.
+							if (!D.bConsumesPower || D.bGeneratesPower || D.bStoresPower || D.bStoresItems || D.bIsPipe
+								|| D.PowerUseW <= 0.0f || D.PowerPeakW != 0.0f || D.PowerCapWh != 0.0f
+								|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() != 0)
+							{
+								++BadFunc;
+							}
+						}
+						else if (D.bConsumesPower || D.bStoresItems || D.bIsPipe || (!D.bGeneratesPower && !D.bStoresPower))
 						{
 							++BadFunc;
 						}
@@ -1138,9 +1278,9 @@ namespace ExoBlocks
 			}
 			const FExoBlockDef* Cont = Find(FName(TEXT("container")));
 			const bool bContainerFilterDefault = Cont && Cont->DefaultFilter == EExoItemFilter::All && Cont->InputSlots == 27 && Cont->OutputSlots == 0;
-			Report(FunctionalCount == 21 && BadFunc == 0 && bContainerFilterDefault
-				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 2 && CatCounts[5] == 6,
-				FString::Printf(TEXT("blocks: role categories cover all 39 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel + pilot seat; Movement %d = 3 wheels + 3 tracks) and 21 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6, vehicle parts consume power 0 W no storage/ports; %d bad)"),
+			Report(FunctionalCount == 24 && BadFunc == 0 && bContainerFilterDefault
+				&& CatCounts[0] == 20 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 7 && CatCounts[4] == 2 && CatCounts[5] == 6,
+				FString::Printf(TEXT("blocks: role categories cover all 44 defs (Construction %d = 16 wood/stone + iron block/frame + 2 glass; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind + hydro generator + lamp/spotlight lights; Control %d = base panel + pilot seat; Movement %d = 3 wheels + 3 tracks) and 24 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, hydro 3000 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, lights 60/400 W consume power no storage/ports, slots 27/0, 6/4, 8/4, 12/6, vehicle parts consume power 0 W no storage/ports; %d bad)"),
 					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], CatCounts[5], BadFunc));
 		}
 
@@ -1303,7 +1443,7 @@ namespace ExoBlocks
 				FString::Printf(TEXT("blocks: wind_turbine_small rotor (SM_Con_wind_turbine_rotor, offset 85/50/185, axis +X, max 9 rad/s, 450 W, 1x1x2 / 4x4x8, Energy), base_panel (BasePanel, Control, 1x1x1 / 4x4x4, no storage, 0 W) and iron construction blocks (Block/Frame family, Construction category, mesh contracts)")));
 		}
 
-		// ---- 5c) Stage 5.4: physical mass/buoyancy for all 39 blocks + pilot_seat definition
+		// ---- 5c) Stage 5.4: physical mass/buoyancy for all 43 blocks + pilot_seat definition
 		{
 			int32 BadPhysical = 0;
 			for (const FExoBlockDef& D : List)
@@ -1330,7 +1470,7 @@ namespace ExoBlocks
 				&& CostEquals(Seat->CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } })
 				&& CostEquals(Seat->CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
 			Report(BadPhysical == 0 && bWoodFloats && bStoneSinks,
-				FString::Printf(TEXT("blocks: all 39 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
+				FString::Printf(TEXT("blocks: all 44 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
 					BadPhysical, WoodBlock ? WoodBlock->MassKg : 0.0f, WoodBlock ? WoodBlock->BuoyancyVolumeCm3 : 0.0f, StoneBlock ? StoneBlock->MassKg : 0.0f, StoneBlock ? StoneBlock->BuoyancyVolumeCm3 : 0.0f));
 			Report(bSeat, TEXT("blocks: pilot_seat — PilotSeat / Control, 1x1x1 / 4x4x4, functional conductive 0 W no storage/ports, mesh SM_Con_pilot_seat, icon block_pilot_seat, costs steel_plate+circuit+motor+metal_grid+fasteners, 85 kg / 1,000,000 cm3"));
 		}
@@ -1396,7 +1536,7 @@ namespace ExoBlocks
 					VehFailInfo += FString::Printf(TEXT(" %s:0x%x"), E.Id, Mask);
 				}
 			}
-			const bool bThreeFamilies = PartCounts[1] == 3 && PartCounts[2] == 3 && PartCounts[0] == 33; // 33 non-vehicle defs + 3 wheels + 3 tracks
+			const bool bThreeFamilies = PartCounts[1] == 3 && PartCounts[2] == 3 && PartCounts[0] == 38; // 38 non-vehicle defs (incl. 2 glass + 2 lights + hydro) + 3 wheels + 3 tracks
 			const bool bMovementLabel = CategoryLabel(EExoBlockCategory::Movement) == ExoLoc::Tr(TEXT("Движение"), TEXT("Movement"));
 			Report(BadVeh == 0 && bThreeFamilies && bMovementLabel,
 				FString::Printf(TEXT("blocks: Stage 5.6 vehicle parts — 6 defs in category Movement (RU «Движение»), Wheel x3 (wheel_1x1/3x3/5x5) + Track x3 (track_1x5/2x9/3x16), sizes Big->Small x4 cells, VehiclePart/SizeBlocks/WidthBlocks, complete + mount meshes SM_Con_wheel_*/wheelsusp_*, SM_Con_track_*/trackframe_*, icons block_*, mass/buoyancy (60..5200 kg / 1..48 M cm3), functional conductive consumers 0 W no storage/ports, costs Big > Small; EExoVehiclePart counts None %d / Wheel %d / Track %d (%d bad%s)"),
@@ -1426,6 +1566,10 @@ namespace ExoBlocks
 				// Stage 5.6
 				{ TEXT("wheel_1x1"), TEXT("block_wheel_1x1") }, { TEXT("wheel_3x3"), TEXT("block_wheel_3x3") }, { TEXT("wheel_5x5"), TEXT("block_wheel_5x5") },
 				{ TEXT("track_1x5"), TEXT("block_track_1x5") }, { TEXT("track_2x9"), TEXT("block_track_2x9") }, { TEXT("track_3x16"), TEXT("block_track_3x16") },
+				// Stage 5.8
+				{ TEXT("glass_block"), TEXT("block_glass") }, { TEXT("glass_wall"), TEXT("wall_glass") },
+				{ TEXT("lamp"), TEXT("block_lamp") }, { TEXT("spotlight"), TEXT("block_spotlight") },
+				{ TEXT("hydro_generator"), TEXT("block_hydro") },
 			};
 			int32 BadIcons = 0;
 			int32 BadPaths = 0;
@@ -1464,8 +1608,37 @@ namespace ExoBlocks
 					++BadPaths;
 				}
 			}
-			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 39,
-				FString::Printf(TEXT("blocks: exact icon ids for all 39 blocks, FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
+			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 44,
+				FString::Printf(TEXT("blocks: exact icon ids for all 44 blocks (incl. block_lamp / block_spotlight / block_hydro), FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
+		}
+
+		// ---- 6b) Stage 5.8 glass blocks: family/category, translucent material contract (mesh-own material on complete stage),
+		//          solid collision flags, no power/storage/ports, costs, mass/buoyancy, RU/EN names
+		{
+			struct FGlassSpec { const TCHAR* Id; const TCHAR* Ru; const TCHAR* En; const TCHAR* Mesh; const TCHAR* Icon; int32 BigCost; int32 SmallCost; float MassKg; float VolCm3; };
+			const FGlassSpec Glass[] = {
+				{ TEXT("glass_block"), TEXT("Стеклянный блок"), TEXT("Glass Block"), TEXT("SM_Con_glass_block"), TEXT("block_glass"), 2, 1, 1300.0f, 1000000.0f },
+				{ TEXT("glass_wall"), TEXT("Стеклянная стена"), TEXT("Glass Wall"), TEXT("SM_Con_glass_wall"), TEXT("wall_glass"), 1, 1, 420.0f, 180000.0f },
+			};
+			int32 BadGlass = 0;
+			for (const FGlassSpec& G : Glass)
+			{
+				const FExoBlockDef* D = Find(FName(G.Id));
+				const FString WantMesh = FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), G.Mesh, G.Mesh);
+				if (!D || D->Family != EExoBlockFamily::Glass || D->Category != EExoBlockCategory::Construction
+					|| D->NameRu != G.Ru || D->NameEn != G.En || D->DescRu.IsEmpty() || D->DescEn.IsEmpty()
+					|| D->MeshCompletePath != WantMesh || D->IconId != FName(G.Icon)
+					|| D->SizeCellsBig != FIntVector(1, 1, 1) || D->SizeCellsSmall != FIntVector(1, 1, 1)
+					|| D->bFunctional || !D->bConductive || D->bStoresItems || D->bIsPipe || D->bGeneratesPower || D->bConsumesPower || D->bStoresPower
+					|| D->PowerUseW != 0.0f || D->InputSlots != 0 || D->OutputSlots != 0 || D->Ports.Num() != 0
+					|| !CostEquals(D->CostBig, { { TEXT("glass"), G.BigCost } }) || !CostEquals(D->CostSmall, { { TEXT("glass"), G.SmallCost } })
+					|| !FMath::IsNearlyEqual(D->MassKg, G.MassKg, 0.01f) || !FMath::IsNearlyEqual(D->BuoyancyVolumeCm3, G.VolCm3, 1.0f)
+					|| !(D->MassKg * 1000.0f > D->BuoyancyVolumeCm3)) // glass sinks
+				{
+					++BadGlass;
+				}
+			}
+			Report(BadGlass == 0, FString::Printf(TEXT("blocks: Stage 5.8 glass — glass_block (Стеклянный блок / Glass Block, 2 glass big / 1 small, 1300 kg / 1,000,000 cm3) and glass_wall (Стеклянная стена / Glass Wall, 1 glass, 420 kg / 180,000 cm3): family Glass, category Construction, 1x1x1 cells on both grids, solid non-functional conductive blocks without power/storage/ports, meshes SM_Con_glass_block / SM_Con_glass_wall (own M_Con_Glass material), icons block_glass / wall_glass, both sink (%d bad)"), BadGlass));
 		}
 
 		// ---- 7) lookup helpers: DisplayName / Description / CategoryLabel, grid-kind dispatch
@@ -1498,6 +1671,27 @@ namespace ExoBlocks
 				&& &CostFor(*Ref, 0) == &Ref->CostBig && &CostFor(*Ref, 1) == &Ref->CostSmall && TotalCostUnits(Ref->CostBig) == 17;
 			Report(EmptyLoc == 0 && bFallback && bDispatch && bRoleLabels,
 				FString::Printf(TEXT("blocks: localized DisplayName/Description/CategoryLabel non-empty (Construction blocks / Storage / Production / Energy / Control / Movement), unknown ids fall back to the id, SizeCellsFor/CostFor dispatch by grid kind (0 Big, 1 Small, %d bad)"), EmptyLoc));
+		}
+
+		// ---- 7) Stage 5.8 hydro generator block: big-grid-only large turbine def contract
+		{
+			const FExoBlockDef* H = Find(FName(TEXT("hydro_generator")));
+			const FString WantMesh = TEXT("/Game/Construction/Meshes/SM_Con_hydro_generator.SM_Con_hydro_generator");
+			const FString WantRotor = TEXT("/Game/Construction/Meshes/SM_Con_hydro_generator_rotor.SM_Con_hydro_generator_rotor");
+			const bool bHydro = H && H->Family == EExoBlockFamily::HydroTurbine && H->Category == EExoBlockCategory::Energy
+				&& H->NameRu == TEXT("Гидрогенератор") && H->NameEn == TEXT("Hydro Generator")
+				&& !H->DescRu.IsEmpty() && !H->DescEn.IsEmpty()
+				&& H->SizeCellsBig == FIntVector(5, 3, 3) && H->bBigGridOnly && IsAllowedOnGrid(*H, 0) && !IsAllowedOnGrid(*H, 1)
+				&& H->CostBig.Num() == 6 && H->CostSmall.Num() == 0 && TotalCostUnits(H->CostBig) == 26
+				&& H->bFunctional && H->bConductive && H->bGeneratesPower && !H->bConsumesPower && !H->bStoresPower && !H->bStoresItems && !H->bIsPipe
+				&& H->PowerPeakW == 3000.0f && H->PowerUseW == 0.0f && H->InputSlots == 0 && H->OutputSlots == 0 && H->Ports.Num() == 0
+				&& FMath::IsNearlyEqual(H->MassKg, 3200.0f, 0.01f) && FMath::IsNearlyEqual(H->BuoyancyVolumeCm3, 2400000.0f, 1.0f)
+				&& H->MassKg * 1000.0f > H->BuoyancyVolumeCm3 // heavy: sinks
+				&& H->MeshCompletePath == WantMesh && H->RotorMeshPath == WantRotor
+				&& H->RotorOffsetCm.Equals(FVector(160.0, 150.0, 140.0), 0.001) && H->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.001)
+				&& FMath::IsNearlyEqual(H->RotorMaxRadPerSec, 6.0f, 0.001f) && H->IconId == FName(TEXT("block_hydro"));
+			Report(bHydro, FString::Printf(TEXT("blocks: Stage 5.8 hydro_generator — Гидрогенератор / Hydro Generator, family HydroTurbine, category Energy, big-grid-only 5x3x3 cells (5 m along flow x 3 m x 3 m, small grid rejected: allowed big=%d small=%d), cost 6 steel_plate + 2 motor + 4 metal_grid + 4 wire + 2 circuit + 8 fasteners (26 units, no small cost), 3000 W peak, 3200 kg / 2.4 M cm3 sinks, mesh SM_Con_hydro_generator, rotor SM_Con_hydro_generator_rotor at (160,150,140) axis +X 6 rad/s, icon block_hydro"),
+				H && IsAllowedOnGrid(*H, 0) ? 1 : 0, H && IsAllowedOnGrid(*H, 1) ? 1 : 0));
 		}
 	}
 }

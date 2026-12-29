@@ -49,6 +49,9 @@ public:
 
 	bool IsActive() const { return ActiveBanks > 0; }
 	int32 GetActiveBankCount() const { return ActiveBanks; }
+	/** Stage 5.7 perf: max simultaneously active puffs for the current preset / Exo.Sky.MountainFog.MaxPuffs. */
+	int32 GetPuffBudget() const;
+	int32 GetPuffBudgetLastApplied() const { return AppliedPuffBudget; }
 	int32 GetCandidateCount() const { return SelectedCount; }
 	int32 GetSampledMaxReliefCm() const { return SampledMaxReliefCm; }
 	/** 0 = none, 1 = hills/valleys, 2 = peaks/ridges (region description of the last scan). */
@@ -141,6 +144,9 @@ private:
 		float CurAlpha = 0.0f;
 		float TargetAlpha = 0.0f;
 		float Phase = 0.0f;
+		/** Stage 5.7: score of the matched candidate (refreshed by the 0.8 s scan) and last pushed MID Density. */
+		float MatchedScore01 = 0.0f;
+		float LastPushedDensity = -1.0f;
 	};
 
 	void InitFog(AExoWorldEnvironment* Env);
@@ -177,6 +183,7 @@ private:
 	int32 SampledPeaks = 0;
 	int32 SelectedCount = 0;
 	int32 ActiveBanks = 0;
+	int32 AppliedPuffBudget = -1;
 	float LastLoggedStatRealTime = -100.0f;
 	bool bLoggedScanOnce = false;
 	double DriftTime = 0.0;

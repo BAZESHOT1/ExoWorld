@@ -12,6 +12,7 @@
 #include "Camera/CameraComponent.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
+#include "Character/ExoSeatControl.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoConstructionPersistence.h"
@@ -163,24 +164,30 @@ namespace ExoGraphics
 		switch (static_cast<EExoQualityPreset>(FMath::Clamp(PresetIndex, 0, 3)))
 		{
 		case EExoQualityPreset::Low:
-			// Mirrors GCVarsLow: Lumen GI off, TAA, VSM half-density bias, 50 % view distance, water Low without mist, clouds auto=off.
+			// Mirrors GCVarsLow: Lumen GI off, TAA, VSM half-density bias 2.0, 50 % view distance, water Low without mist,
+			// clouds off (Exo.Sky.Clouds 0), no mountain fog. Stage 5.7: Low is the "no fog" preset.
 			V.ViewDistance = 0.5f; V.ShadowLevel = ShadowLow; V.AntiAliasing = AATAA;
 			V.LumenGI = 0; V.Reflections = 0; V.Bloom = 1; V.Clouds = CloudsOff;
+			V.MountainFog = 0;
 			V.WaterQuality = 0; V.WaterMist = 0;
 			break;
 		case EExoQualityPreset::High:
+			// Mirrors GCVarsHigh: TSR, Lumen SPG GI + Lumen reflections, full-res VSM (bias 0), water High, clouds full.
 			V.ViewDistance = 1.0f; V.ShadowLevel = ShadowHigh; V.AntiAliasing = AATSR;
 			V.LumenGI = 1; V.Reflections = 1; V.Bloom = 1; V.Clouds = CloudsFull;
 			V.WaterQuality = 2; V.WaterMist = 1;
 			break;
 		case EExoQualityPreset::Ultra:
+			// Mirrors GCVarsUltra: High + water Ultra (shrub shadows ON via the preset table, still off in the UI key).
 			V.ViewDistance = 1.0f; V.ShadowLevel = ShadowHigh; V.AntiAliasing = AATSR;
 			V.LumenGI = 1; V.Reflections = 1; V.Bloom = 1; V.Clouds = CloudsFull;
 			V.WaterQuality = 3; V.WaterMist = 1;
 			break;
 		case EExoQualityPreset::Medium:
 		default:
-			// Mirrors GCVarsMedium: Lumen GI (IFG) on, Lumen reflections off (SSR), TAA, VSM bias 2.0, 60 % view distance, water Medium.
+			// Mirrors GCVarsMedium (Stage 5.7): Lumen GI (IFG, budget 70 / grid 48) on, Lumen reflections off (SSR 2),
+			// TAA, VSM bias 2.0 (ShadowMedium -> 2.0), 60 % view distance, water Medium, volumetric clouds with the
+			// Medium cloud profile (shadow map + sky AO off - auto), mountain fog 10 puffs (auto).
 			V.ViewDistance = 0.6f; V.ShadowLevel = ShadowMedium; V.AntiAliasing = AATAA;
 			V.LumenGI = 1; V.Reflections = 0; V.Bloom = 1; V.Clouds = CloudsFull;
 			V.WaterQuality = 1; V.WaterMist = 1;
@@ -243,14 +250,28 @@ namespace ExoGraphics
 
 	const TCHAR* ShadowBiasForLevel(int32 Level)
 	{
+		// Stage 5.7: Medium now uses the same half-resolution VSM bias as the Medium preset table (GCVarsMedium 2.0)
+		// instead of 0.5, so the persisted UI defaults reproduce the preset's intended look/cost (100 FPS target).
+		// High stays full resolution (0) like GCVarsHigh; Ultra's -0.5 is preset-table only.
 		switch (ClampShadowLevel(Level))
 		{
-		case ShadowMedium: return TEXT("0.5");
 		case ShadowHigh:   return TEXT("0");
 		case ShadowLow:
+		case ShadowMedium:
 		case ShadowOff:
 		default:           return TEXT("2.0");
 		}
+	}
+
+	const TCHAR* ShadowBiasForPresetLevel(int32 Level, int32 PresetIndex)
+	{
+		// Stage 5.7: Ultra keeps its sharper -0.5 VSM bias (GCVarsUltra) when shadows are on High; every other
+		// preset/level combination uses the per-level table above.
+		if (ClampShadowLevel(Level) == ShadowHigh && FMath::Clamp(PresetIndex, 0, 3) == 3)
+		{
+			return TEXT("-0.5");
+		}
+		return ShadowBiasForLevel(Level);
 	}
 
 	int32 BloomQualityForPreset(int32 PresetIndex)
@@ -269,6 +290,118 @@ namespace ExoGraphics
 	float ClampScreenPercentage(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 50.0f, 100.0f) : 100.0f; }
 	float ClampGrassDensity(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 0.0f, 1.0f) : 1.0f; }
 	float ClampFarTerrainMeters(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 400.0f, 4000.0f) : 2800.0f; }
+
+	// ---- Stage 5.7: stored-settings / preset reconciliation (pure helpers, used by UExoUISubsystem + ExoSelfTest) ----
+
+	int32 EncodeAppliedGraphicsPreset(int32 PresetIndex, bool bMinimum)
+	{
+		return FMath::Clamp(PresetIndex, 0, 3) + (bMinimum ? 4 : 0);
+	}
+
+	int32 DecodeAppliedGraphicsPreset(int32 Encoded)
+	{
+		if (Encoded < 0 || Encoded > 7)
+		{
+			return INDEX_NONE;
+		}
+		return Encoded & 3;
+	}
+
+	bool IsAppliedGraphicsPresetMinimum(int32 Encoded)
+	{
+		return Encoded >= 4 && Encoded <= 7;
+	}
+
+	int32 GraphicsTableVersion()
+	{
+		// 2 = Stage 5.7 table (Lumen IFG budget 70 / grid 48, TLV dim 48, SSS sample set 1, FreezeAfterCycles 2,
+		//     clouds off + no fog on Low, VSM Medium bias 2.0, capture cadence + veg WPO culls explicit per preset).
+		return 2;
+	}
+
+	bool ShouldReseedGraphicsKeys(bool bExplicitPresetApply, int32 StoredQualityPreset, int32 AppliedGraphicsPreset, int32 StoredMinPreset, int32 ActivePresetIndex)
+	{
+		const int32 Active = FMath::Clamp(ActivePresetIndex, 0, 3);
+		if (bExplicitPresetApply)
+		{
+			return true;
+		}
+		// The stored preset key belongs to another preset than the one being applied (URL ?Quality=, -Quality=,
+		// Exo.Quality cvar, ini default): the stored keys describe the wrong preset -> re-seed.
+		if (StoredQualityPreset >= 0 && StoredQualityPreset != Active)
+		{
+			return true;
+		}
+		// Legacy save (pre-5.7, no GraphicsPresetApplied key): keep the user's individual keys, only stamp them.
+		if (AppliedGraphicsPreset < 0)
+		{
+			return false;
+		}
+		const int32 AppliedPreset = DecodeAppliedGraphicsPreset(AppliedGraphicsPreset);
+		if (AppliedPreset != Active)
+		{
+			return true;
+		}
+		const bool bAppliedMin = IsAppliedGraphicsPresetMinimum(AppliedGraphicsPreset);
+		if (bAppliedMin != (StoredMinPreset != 0))
+		{
+			return true; // «Минимум» state of the same preset index differs -> re-seed
+		}
+		return false;
+	}
+}
+
+// Stage 5.7: single place that writes the persisted graphics keys ([ExoWorld.Settings]) so that SaveUserSettings(),
+// LoadUserSettings() re-seeding and OnQualityPresetChanged() can never drift apart.
+namespace ExoGraphicsStore
+{
+	const TCHAR* const GSection = TEXT("ExoWorld.Settings");
+
+	/** Clamps + writes every graphics key, the preset bookkeeping keys and SettingsVersion (no flush, no FOV/volume). */
+	void WriteNormalizedValues(const ExoGraphics::FValues& In, int32 PresetIdx, bool bMinimumPreset)
+	{
+		if (!GConfig)
+		{
+			return;
+		}
+		const int32 Idx = FMath::Clamp(PresetIdx, 0, 3);
+		ExoGraphics::FValues V = In;
+		V.ViewDistance = ExoGraphics::ClampViewDistance(V.ViewDistance);
+		V.ShadowLevel = ExoGraphics::ClampShadowLevel(V.ShadowLevel);
+		V.AntiAliasing = ExoGraphics::ClampAntiAliasing(V.AntiAliasing);
+		V.Clouds = ExoGraphics::ClampClouds(V.Clouds);
+		V.WaterQuality = ExoGraphics::ClampWaterQuality(V.WaterQuality);
+		V.ScreenPercentage = FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(V.ScreenPercentage)));
+		V.MaxFPS = ExoGraphics::ClampMaxFPS(V.MaxFPS);
+		V.FarTerrainDistance = ExoGraphics::ClampFarTerrainMeters(V.FarTerrainDistance);
+		V.GrassDensity = ExoGraphics::ClampGrassDensity(V.GrassDensity);
+		GConfig->SetFloat(GSection, TEXT("ViewDistance"), V.ViewDistance, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("ShadowQuality"), V.ShadowLevel, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("AntiAliasing"), V.AntiAliasing, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("AA"), ExoGraphics::LegacyAAForMode(V.AntiAliasing), GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("VSync"), V.VSync, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("MaxFPS"), V.MaxFPS, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("ScreenPercentage"), V.ScreenPercentage, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("LumenGI"), V.LumenGI, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("Reflections"), V.Reflections, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("Bloom"), V.Bloom, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("MotionBlur"), V.MotionBlur, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("LensFlare"), V.LensFlare, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("Clouds"), V.Clouds, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("MountainFog"), V.MountainFog, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("SkyBodies"), V.SkyBodies, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("WaterQuality"), V.WaterQuality, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("WaterMist"), V.WaterMist, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("FarTerrain"), V.FarTerrain, GGameUserSettingsIni);
+		GConfig->SetFloat(GSection, TEXT("FarTerrainDistance"), V.FarTerrainDistance, GGameUserSettingsIni);
+		GConfig->SetFloat(GSection, TEXT("GrassDensity"), V.GrassDensity, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("Animations"), V.Animations, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("SettingsVersion"), 2, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("QualityPreset"), Idx, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("MinPreset"), bMinimumPreset ? 1 : 0, GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("GraphicsPresetApplied"), ExoGraphics::EncodeAppliedGraphicsPreset(Idx, bMinimumPreset), GGameUserSettingsIni);
+		GConfig->SetInt(GSection, TEXT("GraphicsTableVersion"), ExoGraphics::GraphicsTableVersion(), GGameUserSettingsIni);
+	}
 }
 
 // Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers.
@@ -1611,6 +1744,19 @@ void UExoUISubsystem::Tick(float DeltaTime)
 	AExoPlayerController* PC = GetExoPC();
 	AExoWorldManager* Manager = GetWorldManager();
 
+	// Stage 5.7: react to preset applications made by UExoQualitySubsystem (world-begin, URL/ini preset, console
+	// ExoQuality / Exo.Quality). Re-seeds the stored per-key graphics keys from the preset defaults when the preset
+	// changed (or when the apply was an explicit preset command) so stale keys can never override the chosen preset.
+	if (const UExoQualitySubsystem* Quality = UExoQualitySubsystem::Get(this))
+	{
+		const uint32 Serial = Quality->GetPresetApplySerial();
+		if (Serial != LastSeenPresetApplySerial)
+		{
+			LastSeenPresetApplySerial = Serial;
+			OnQualityPresetChanged(Quality->GetPreset(), Quality->WasLastPresetApplyExplicit());
+		}
+	}
+
 	// Stage 5.6: re-apply the persisted expanded graphics settings once the world has begun play, so the user's
 	// individual overrides land on top of the quality preset cvars applied by UExoQualitySubsystem::OnWorldBeginPlay.
 	if (bGraphicsSettingsPending && World->HasBegunPlay())
@@ -1845,6 +1991,41 @@ void UExoUISubsystem::Tick(float DeltaTime)
 				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: F while seated -> RequestSitSeat(false) (structure=%d, seat block=%d)."), SeatSid, SeatBlock);
 				PCRequestSitSeat(PC, SeatSid, SeatBlock, false);
 				ApplyInputMode();
+			}
+		}
+		// Stage 5.8 (SEAT-CTRL): K while seated toggles the pilot control panel — opens it when closed (so the player can
+		// look around / drive with the mouse captured) and closes it when open (so mouse look works again). K is not bound
+		// to any other action. When the panel is open its widget has keyboard focus but leaves K unhandled (SExoBasePanel::
+		// OnKeyDown only consumes Esc / 1..5), so the key bubbles to the viewport and PlayerInput records the press.
+		// Chat / text entry / pause / main menu / spawn select / other gameplay modals block the toggle (pure state machine
+		// ExoSeat::ResolvePilotPanelKey); OpenPilotPanel / ClosePilotPanel re-apply the input mode (cursor + flush keys).
+		if (PC && PC->IsLocalController() && PCIsSeated(PC) && PC->WasInputKeyJustPressed(EKeys::K))
+		{
+			ExoSeat::FPilotPanelKeyContext Ctx;
+			Ctx.bSeated = true;
+			Ctx.bKeyPressed = true;
+			Ctx.bDead = PC->IsDead();
+			Ctx.bPilotPanelOpen = bPilotPanelOpen;
+			Ctx.bChatInputOpen = bChatInputOpen;
+			Ctx.bTextInputFocused = bChatInputOpen; // the chat line is the only gameplay text entry
+			Ctx.bPausedMenuVisible = (State == EExoUIState::Paused);
+			Ctx.bMainMenuVisible = (State == EExoUIState::MainMenu);
+			Ctx.bSpawnSelectOpen = bSpawnSelectOpen;
+			Ctx.bInventoryOpen = bInventoryOpen;
+			Ctx.bControlPanelOpen = bControlPanelOpen;
+			Ctx.bBasePanelOpen = bBasePanelOpen;
+			const ExoSeat::EPilotPanelKeyAction Action = ExoSeat::ResolvePilotPanelKey(Ctx);
+			const int32 SeatSid = PCSeatedStructureId(PC);
+			const int32 SeatBlock = PCSeatedBlockIndex(PC);
+			if (Action == ExoSeat::EPilotPanelKeyAction::Open)
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: K while seated -> open pilot panel (structure=%d, seat block=%d)."), SeatSid, SeatBlock);
+				OpenPilotPanel(SeatSid, SeatBlock);
+			}
+			else if (Action == ExoSeat::EPilotPanelKeyAction::Close)
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: K while seated -> close pilot panel (structure=%d, seat block=%d)."), SeatSid, SeatBlock);
+				ClosePilotPanel();
 			}
 		}
 		// Picks up toggles that bypass the subsystem (e.g. F1 hides the HUD via the player controller).
@@ -3558,13 +3739,29 @@ void UExoUISubsystem::LoadUserSettings()
 		bWroteDefaults = true;
 	}
 
+	// Stage 5.7: capture the stored preset bookkeeping BEFORE the Ensure* block writes first-run defaults.
+	const int32 StoredQualityPreset = GetSettingInt(TEXT("QualityPreset"), -1);
+	const bool bHadAppliedGraphicsPreset = HasKey(TEXT("GraphicsPresetApplied"));
+	const int32 StoredAppliedGraphicsPreset = bHadAppliedGraphicsPreset ? GetSettingInt(TEXT("GraphicsPresetApplied"), INDEX_NONE) : INDEX_NONE;
+	const int32 StoredMinPreset = GetSettingInt(TEXT("MinPreset"), 0);
+
 	// First run defaults (Stage 5.6): borderless fullscreen at the desktop resolution. Saved keys always win.
 	const FIntPoint Desk = GetDesktopResolution();
 	int32 ResX = Desk.X;
 	int32 ResY = Desk.Y;
 	int32 WindowMode = 1; // borderless fullscreen
 
-	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(UExoWorldSettings::Get()->Quality), 0, 3);
+	// Stage 5.7: active preset at load = Exo.Quality cvar (0..3) if set, else UExoWorldSettings::Quality
+	// (URL ?Quality= / -Quality= are already written to the CDO by AExoGameMode::InitGame before world begin play).
+	int32 PresetIdx = FMath::Clamp(static_cast<int32>(UExoWorldSettings::Get()->Quality), 0, 3);
+	if (const IConsoleVariable* QualityCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Exo.Quality")))
+	{
+		const int32 Q = QualityCVar->GetInt();
+		if (Q >= 0 && Q <= 3)
+		{
+			PresetIdx = Q;
+		}
+	}
 	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(PresetIdx, false);
 	EnsureFloat(TEXT("FOV"), 92.0f);
 	EnsureFloat(TEXT("ViewDistance"), D.ViewDistance);
@@ -3599,6 +3796,35 @@ void UExoUISubsystem::LoadUserSettings()
 	EnsureInt(TEXT("Animations"), D.Animations);
 	EnsureInt(TEXT("MinPreset"), 0);
 
+	// Stage 5.7: reconcile the stored per-key graphics keys with the active preset.
+	//  * preset key / GraphicsPresetApplied disagree with the active preset (changed via URL ?Quality=, -Quality=,
+	//    Exo.Quality cvar, ini default, or the previous session ended on another preset): overwrite the individual
+	//    keys with ExoGraphics::DefaultsForPreset() so a stale High-ish [ExoWorld.Settings] block can no longer
+	//    override the Medium preset table (0.6 / TAA / shadow bias 2.0 / clouds Medium profile).
+	//  * legacy save without GraphicsPresetApplied and the same preset: keep the user's individual keys (migration
+	//    compromise for 0.10.2 players), just stamp them with the active preset. The next explicit preset change
+	//    (Settings «Качество» preset chip + Apply, ExoQuality command / Exo.Quality change) re-seeds the defaults.
+	//  * first run / steady state: keys are kept (Ensure* already wrote first-run defaults); only bookkeeping is aligned.
+	const bool bReseed = ExoGraphics::ShouldReseedGraphicsKeys(false, StoredQualityPreset, StoredAppliedGraphicsPreset, StoredMinPreset, PresetIdx);
+	if (bReseed)
+	{
+		ExoGraphicsStore::WriteNormalizedValues(ExoGraphics::DefaultsForPreset(PresetIdx, false), PresetIdx, false);
+		bWroteDefaults = true;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoUI: stored graphics keys re-seeded from preset %s (%d) (stored QualityPreset=%d, GraphicsPresetApplied=%d, MinPreset=%d)."),
+			UExoQualitySubsystem::PresetName(static_cast<EExoQualityPreset>(PresetIdx)), PresetIdx, StoredQualityPreset, StoredAppliedGraphicsPreset, StoredMinPreset);
+	}
+	else
+	{
+		// Never touches the individual graphics keys: only aligns QualityPreset / MinPreset / GraphicsPresetApplied /
+		// GraphicsTableVersion so the next preset change is detected reliably.
+		const bool bKeepMinimum = StoredMinPreset != 0 && StoredQualityPreset == PresetIdx;
+		SetSettingInt(TEXT("QualityPreset"), PresetIdx);
+		SetSettingInt(TEXT("MinPreset"), bKeepMinimum ? 1 : 0);
+		SetSettingInt(TEXT("GraphicsPresetApplied"), ExoGraphics::EncodeAppliedGraphicsPreset(PresetIdx, bKeepMinimum));
+		SetSettingInt(TEXT("GraphicsTableVersion"), ExoGraphics::GraphicsTableVersion());
+		bWroteDefaults = true;
+	}
+
 	if (bWroteDefaults)
 	{
 		GConfig->Flush(false, GGameUserSettingsIni);
@@ -3631,45 +3857,15 @@ void UExoUISubsystem::SaveUserSettings()
 	}
 	// Keep the persisted quality preset aligned with what is applied right now.
 	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
-	GConfig->SetInt(GSettingsSection, TEXT("QualityPreset"), PresetIdx, GGameUserSettingsIni);
 	// Stage 5.1: keep the mouse sensitivity inside the Controls slider range (0.2..3.0) whenever settings are saved.
 	GConfig->SetFloat(GSettingsSection, TEXT("MouseSensitivity"), FMath::Clamp(GetSettingFloat(TEXT("MouseSensitivity"), 1.0f), 0.2f, 3.0f), GGameUserSettingsIni);
 
-	// Stage 5.6: normalise + persist every expanded graphics key, then write the legacy binary AA key for
-	// compatibility with older tools that still read 'AA' (1 = TAA, 0 = TSR-like).
-	ExoGraphics::FValues V = GetStoredGraphicsValues();
-	V.ViewDistance = ExoGraphics::ClampViewDistance(V.ViewDistance);
-	V.ShadowLevel = ExoGraphics::ClampShadowLevel(V.ShadowLevel);
-	V.AntiAliasing = ExoGraphics::ClampAntiAliasing(V.AntiAliasing);
-	V.Clouds = ExoGraphics::ClampClouds(V.Clouds);
-	V.WaterQuality = ExoGraphics::ClampWaterQuality(V.WaterQuality);
-	V.ScreenPercentage = FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(V.ScreenPercentage)));
-	V.MaxFPS = ExoGraphics::ClampMaxFPS(V.MaxFPS);
-	V.FarTerrainDistance = ExoGraphics::ClampFarTerrainMeters(V.FarTerrainDistance);
-	V.GrassDensity = ExoGraphics::ClampGrassDensity(V.GrassDensity);
-	GConfig->SetFloat(GSettingsSection, TEXT("ViewDistance"), V.ViewDistance, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("ShadowQuality"), V.ShadowLevel, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("AntiAliasing"), V.AntiAliasing, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("AA"), ExoGraphics::LegacyAAForMode(V.AntiAliasing), GGameUserSettingsIni);
+	// Stage 5.6 + 5.7: normalise + persist every expanded graphics key (incl. the legacy binary AA key, the
+	// «Минимум» flag, QualityPreset and GraphicsPresetApplied = current preset + minimum flag). Explicit user edits
+	// from the Settings page ("Применить") therefore win and are recorded as belonging to the active preset.
+	const bool bMinimumPreset = GetSettingInt(TEXT("MinPreset"), 0) != 0;
+	ExoGraphicsStore::WriteNormalizedValues(GetStoredGraphicsValues(), PresetIdx, bMinimumPreset);
 	GConfig->SetFloat(GSettingsSection, TEXT("FOV"), FMath::Clamp(GetSettingFloat(TEXT("FOV"), 92.0f), 60.0f, 120.0f), GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("VSync"), V.VSync, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("MaxFPS"), V.MaxFPS, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("ScreenPercentage"), V.ScreenPercentage, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("LumenGI"), V.LumenGI, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("Reflections"), V.Reflections, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("Bloom"), V.Bloom, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("MotionBlur"), V.MotionBlur, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("LensFlare"), V.LensFlare, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("Clouds"), V.Clouds, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("MountainFog"), V.MountainFog, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("SkyBodies"), V.SkyBodies, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("WaterQuality"), V.WaterQuality, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("WaterMist"), V.WaterMist, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("FarTerrain"), V.FarTerrain, GGameUserSettingsIni);
-	GConfig->SetFloat(GSettingsSection, TEXT("FarTerrainDistance"), V.FarTerrainDistance, GGameUserSettingsIni);
-	GConfig->SetFloat(GSettingsSection, TEXT("GrassDensity"), V.GrassDensity, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("Animations"), V.Animations, GGameUserSettingsIni);
-	GConfig->SetInt(GSettingsSection, TEXT("SettingsVersion"), 2, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 
 	// Master volume; renderer cvars are applied by ApplyGraphicsSettings().
@@ -3701,33 +3897,54 @@ void UExoUISubsystem::ApplyQualityPreset(EExoQualityPreset Preset)
 	{
 		Settings->Quality = Clamped;
 	}
-	SetSettingInt(TEXT("QualityPreset"), static_cast<int32>(Clamped));
-	// Re-align the advanced overrides with the newly chosen preset's base values (the settings page can then tune
-	// them individually; the draft / ApplyDisplaySettings + ApplyGraphicsSettings run right after and win).
-	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(static_cast<int32>(Clamped), false);
-	SetSettingFloat(TEXT("ViewDistance"), D.ViewDistance);
-	SetSettingInt(TEXT("ShadowQuality"), D.ShadowLevel);
-	SetSettingInt(TEXT("AntiAliasing"), D.AntiAliasing);
-	SetSettingInt(TEXT("AA"), ExoGraphics::LegacyAAForMode(D.AntiAliasing));
-	SetSettingInt(TEXT("LumenGI"), D.LumenGI);
-	SetSettingInt(TEXT("Reflections"), D.Reflections);
-	SetSettingInt(TEXT("Bloom"), D.Bloom);
-	SetSettingInt(TEXT("MotionBlur"), D.MotionBlur);
-	SetSettingInt(TEXT("LensFlare"), D.LensFlare);
-	SetSettingInt(TEXT("Clouds"), D.Clouds);
-	SetSettingInt(TEXT("MountainFog"), D.MountainFog);
-	SetSettingInt(TEXT("SkyBodies"), D.SkyBodies);
-	SetSettingInt(TEXT("WaterQuality"), D.WaterQuality);
-	SetSettingInt(TEXT("WaterMist"), D.WaterMist);
-	SetSettingInt(TEXT("FarTerrain"), D.FarTerrain);
-	SetSettingFloat(TEXT("FarTerrainDistance"), D.FarTerrainDistance);
-	SetSettingFloat(TEXT("GrassDensity"), D.GrassDensity);
-	SetSettingInt(TEXT("Animations"), D.Animations);
-	SetSettingInt(TEXT("ScreenPercentage"), D.ScreenPercentage);
-	SetSettingInt(TEXT("MinPreset"), 0);
+	// Stage 5.7: re-align every stored graphics key with the newly chosen preset's defaults through the single
+	// writer (also stamps QualityPreset / MinPreset=0 / GraphicsPresetApplied / GraphicsTableVersion). The Settings
+	// page draft (preset defaults + per-key user edits) overwrites these keys right after in SExoMainMenu::ApplyDraft()
+	// and SaveUserSettings() persists them, so explicit per-key edits still win and stay attached to this preset.
+	ExoGraphicsStore::WriteNormalizedValues(ExoGraphics::DefaultsForPreset(static_cast<int32>(Clamped), false), static_cast<int32>(Clamped), false);
 	if (GConfig)
 	{
 		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+}
+
+void UExoUISubsystem::OnQualityPresetChanged(EExoQualityPreset NewPreset, bool bExplicitPresetApply)
+{
+	const int32 Idx = FMath::Clamp(static_cast<int32>(NewPreset), 0, 3);
+	const int32 StoredPreset = GetSettingInt(TEXT("QualityPreset"), -1);
+	// GetSettingInt returns INDEX_NONE when GraphicsPresetApplied is absent (legacy save): no recorded applied preset.
+	const int32 Applied = GetSettingInt(TEXT("GraphicsPresetApplied"), INDEX_NONE);
+	const int32 StoredMin = GetSettingInt(TEXT("MinPreset"), 0);
+	if (ExoGraphics::ShouldReseedGraphicsKeys(bExplicitPresetApply, StoredPreset, Applied, StoredMin, Idx))
+	{
+		ExoGraphicsStore::WriteNormalizedValues(ExoGraphics::DefaultsForPreset(Idx, false), Idx, false);
+		if (GConfig)
+		{
+			GConfig->Flush(false, GGameUserSettingsIni);
+		}
+		// Apply immediately (overrides any earlier one-shot pending apply) so the renderer matches the re-seeded keys.
+		bGraphicsSettingsPending = false;
+		ApplyGraphicsSettings();
+		const ExoGraphics::FValues V = GetStoredGraphicsValues();
+		UE_LOG(LogExoWorld, Log, TEXT("ExoUI: graphics keys re-seeded from preset %s (%d) [%s] -> viewDist=%.2f shadowLevel=%d aaMode=%d clouds=%d mountainFog=%d waterQ=%d waterMist=%d."),
+			UExoQualitySubsystem::PresetName(static_cast<EExoQualityPreset>(Idx)), Idx, bExplicitPresetApply ? TEXT("explicit-preset") : TEXT("preset-changed"),
+			V.ViewDistance, V.ShadowLevel, V.AntiAliasing, V.Clouds, V.MountainFog, V.WaterQuality, V.WaterMist);
+	}
+	else
+	{
+		// Keep the user's individual keys; only keep the bookkeeping keys aligned (cheap, no cvar writes needed).
+		const bool bKeepMinimum = ExoGraphics::IsAppliedGraphicsPresetMinimum(Applied) && StoredPreset == Idx && StoredMin != 0;
+		if (StoredPreset != Idx || Applied < 0 || GetSettingInt(TEXT("GraphicsTableVersion"), -1) != ExoGraphics::GraphicsTableVersion())
+		{
+			SetSettingInt(TEXT("QualityPreset"), Idx);
+			SetSettingInt(TEXT("MinPreset"), bKeepMinimum ? 1 : 0);
+			SetSettingInt(TEXT("GraphicsPresetApplied"), ExoGraphics::EncodeAppliedGraphicsPreset(Idx, bKeepMinimum));
+			SetSettingInt(TEXT("GraphicsTableVersion"), ExoGraphics::GraphicsTableVersion());
+			if (GConfig)
+			{
+				GConfig->Flush(false, GGameUserSettingsIni);
+			}
+		}
 	}
 }
 
@@ -3803,8 +4020,8 @@ void UExoUISubsystem::ApplyGraphicsSettings()
 	SetCVar(TEXT("r.ShadowQuality"), FString::FromInt(ExoGraphics::ShadowCVarQualityForLevel(ShadowLevel)));
 	SetCVar(TEXT("r.DistanceFieldShadowing"), FString::FromInt(ExoGraphics::ShadowDistanceFieldForLevel(ShadowLevel)));
 	SetCVar(TEXT("r.ContactShadows"), FString::FromInt(ExoGraphics::ShadowContactForLevel(ShadowLevel)));
-	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), ExoGraphics::ShadowBiasForLevel(ShadowLevel));
-	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving"), ExoGraphics::ShadowBiasForLevel(ShadowLevel));
+	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), ExoGraphics::ShadowBiasForPresetLevel(ShadowLevel, PresetIdx));
+	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving"), ExoGraphics::ShadowBiasForPresetLevel(ShadowLevel, PresetIdx));
 
 	// ---- anti-aliasing: Off / FXAA / TAA / TSR -> r.AntiAliasingMethod 0/1/2/4
 	SetCVar(TEXT("r.AntiAliasingMethod"), FString::FromInt(ExoGraphics::AAMethodForMode(V.AntiAliasing)));
@@ -3895,9 +4112,11 @@ void UExoUISubsystem::LogGraphicsSettingsReport(const TCHAR* Reason) const
 	const ExoGraphics::FValues V = GetStoredGraphicsValues();
 	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
 	const float EngineMaxFps = GEngine ? GEngine->GetMaxFPS() : -1.0f;
-	UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport[%s]: preset=%s(%d) minPreset=%d | display: ResX=%d ResY=%d WindowMode=%d Vsync=%d MaxFPS=%d | viewDist=%.2f shadowLevel=%d aaMode=%d lumenGI=%d reflections=%d bloom=%d motionBlur=%d lensFlare=%d clouds=%d mountainFog=%d skyBodies=%d waterQ=%d waterMist=%d farTerrain=%d farDist=%.0fm grassDensity=%.2f anim=%d screenPct=%d"),
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport[%s]: preset=%s(%d) minPreset=%d appliedPreset=%d tableVer=%d (stored QualityPreset=%d GraphicsPresetApplied=%d) | display: ResX=%d ResY=%d WindowMode=%d Vsync=%d MaxFPS=%d | viewDist=%.2f shadowLevel=%d aaMode=%d lumenGI=%d reflections=%d bloom=%d motionBlur=%d lensFlare=%d clouds=%d mountainFog=%d skyBodies=%d waterQ=%d waterMist=%d farTerrain=%d farDist=%.0fm grassDensity=%.2f anim=%d screenPct=%d"),
 		Reason ? Reason : TEXT("?"), UExoQualitySubsystem::PresetName(static_cast<EExoQualityPreset>(PresetIdx)), PresetIdx,
 		GetSettingInt(TEXT("MinPreset"), 0),
+		GetSettingInt(TEXT("GraphicsPresetApplied"), INDEX_NONE), GetSettingInt(TEXT("GraphicsTableVersion"), -1),
+		GetSettingInt(TEXT("QualityPreset"), -1), GetSettingInt(TEXT("GraphicsPresetApplied"), INDEX_NONE),
 		GetSettingInt(TEXT("ResX"), 1920), GetSettingInt(TEXT("ResY"), 1080), GetSettingInt(TEXT("WindowMode"), 1),
 		V.VSync, V.MaxFPS, V.ViewDistance, V.ShadowLevel, V.AntiAliasing, V.LumenGI, V.Reflections, V.Bloom, V.MotionBlur,
 		V.LensFlare, V.Clouds, V.MountainFog, V.SkyBodies, V.WaterQuality, V.WaterMist, V.FarTerrain, V.FarTerrainDistance,

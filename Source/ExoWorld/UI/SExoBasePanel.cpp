@@ -252,6 +252,7 @@ namespace ExoBasePanelPrivate
 		case EExoBlockFamily::Assembler:         return EXOLOC("Сборщики", "Assemblers");
 		case EExoBlockFamily::AssemblerAdvanced: return EXOLOC("Продвинутые сборщики", "Advanced assemblers");
 		case EExoBlockFamily::WindTurbine:       return EXOLOC("Ветрогенераторы", "Wind turbines");
+		case EExoBlockFamily::HydroTurbine:      return EXOLOC("Гидрогенераторы", "Hydro generators");
 		case EExoBlockFamily::BasePanel:         return EXOLOC("Панели базы", "Base panels");
 		case EExoBlockFamily::Wheel:             return EXOLOC("Колёса", "Wheels");
 		case EExoBlockFamily::Track:             return EXOLOC("Гусеницы", "Tracks");
@@ -500,7 +501,7 @@ namespace ExoBasePanelPrivate
 	// ====================================================================================================================
 	bool VehIsDiscrete(EExoVehicleField Field)
 	{
-		return Field == EExoVehicleField::DriveMode || Field == EExoVehicleField::SteerMode;
+		return Field == EExoVehicleField::DriveMode || Field == EExoVehicleField::SteerMode || Field == EExoVehicleField::TrackSteerMode;
 	}
 
 	void VehFieldRange(EExoVehicleField Field, float& OutMin, float& OutMax, float& OutStep)
@@ -515,6 +516,10 @@ namespace ExoBasePanelPrivate
 		case EExoVehicleField::MaxSpeedKmh:  OutMin = ExoVeh::MinSpeedKmh; OutMax = ExoVeh::MaxSpeedKmh; OutStep = 5.0f; break;
 		case EExoVehicleField::DrivePowerKW: OutMin = ExoVeh::MinDrivePowerKW; OutMax = ExoVeh::MaxDrivePowerKW; OutStep = 0.25f; break;
 		case EExoVehicleField::MaxSteerDeg:  OutMin = ExoVeh::MinSteerDeg; OutMax = ExoVeh::MaxSteerDeg; OutStep = 1.0f; break;
+		// Stage 5.8 track steering fields (differential authority, neutral pivot 0..1, steering mode 0..3)
+		case EExoVehicleField::TrackSteerStrength: OutMin = ExoVeh::MinTrackSteerStrength; OutMax = ExoVeh::MaxTrackSteerStrength; OutStep = 0.05f; break;
+		case EExoVehicleField::TrackPivotSteer:    OutMin = 0.0f; OutMax = 1.0f; OutStep = 1.0f; break;
+		case EExoVehicleField::TrackSteerMode:     OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
 		case EExoVehicleField::DriveMode:
 		case EExoVehicleField::SteerMode:    OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
 		default:                             OutMin = 0.0f; OutMax = 1.0f; OutStep = 0.05f; break;
@@ -545,9 +550,14 @@ namespace ExoBasePanelPrivate
 		case EExoVehicleField::DriveMode:    return EXOLOC("Режим привода", "Drive mode");
 		case EExoVehicleField::SteerMode:    return EXOLOC("Режим руля", "Steering mode");
 		case EExoVehicleField::MaxSteerDeg:  return EXOLOC("Макс. угол поворота", "Max steering angle");
+		case EExoVehicleField::TrackSteerStrength: return EXOLOC("Сила поворота гусениц", "Track steering strength");
+		case EExoVehicleField::TrackPivotSteer:    return EXOLOC("Разворот на месте", "Pivot turn in place");
+		case EExoVehicleField::TrackSteerMode:     return EXOLOC("Режим поворота гусениц", "Track steering mode");
 		default:                             return FString();
 		}
 	}
+
+	FString VehChipLabelDisp(EExoVehicleField Field, int32 Value);
 
 	FString VehFormatValueDisp(EExoVehicleField Field, const FExoVehicleSettings& Set)
 	{
@@ -562,6 +572,9 @@ namespace ExoBasePanelPrivate
 		case EExoVehicleField::MaxSpeedKmh:  return FString::Printf(TEXT("%d %s"), FMath::RoundToInt(V), *EXOLOC("км/ч", "km/h"));
 		case EExoVehicleField::DrivePowerKW: return FString::Printf(TEXT("%.2f %s"), V, *EXOLOC("кВт", "kW"));
 		case EExoVehicleField::MaxSteerDeg:  return FString::Printf(TEXT("%d°"), FMath::RoundToInt(V));
+		case EExoVehicleField::TrackSteerStrength: return FString::Printf(TEXT("%.2f"), V);
+		case EExoVehicleField::TrackPivotSteer:    return (FMath::RoundToInt(V) != 0) ? EXOLOC("Вкл", "On") : EXOLOC("Выкл", "Off");
+		case EExoVehicleField::TrackSteerMode:     return VehChipLabelDisp(Field, FMath::RoundToInt(V));
 		case EExoVehicleField::DriveMode:
 		case EExoVehicleField::SteerMode:
 		default:                             return FString::Printf(TEXT("%d"), FMath::RoundToInt(V));
@@ -578,6 +591,16 @@ namespace ExoBasePanelPrivate
 			case 1: return EXOLOC("Вперёд", "Forward");
 			case 2: return EXOLOC("Реверс", "Reverse");
 			default: return EXOLOC("Откл", "Off");
+			}
+		}
+		if (Field == EExoVehicleField::TrackSteerMode)
+		{
+			switch (Value)
+			{
+			case 0: return EXOLOC("Дифференциал", "Differential");
+			case 1: return EXOLOC("Разворот", "Pivot");
+			case 2: return EXOLOC("Инверт.", "Inverted");
+			default: return EXOLOC("Фиксир.", "Fixed");
 			}
 		}
 		switch (Value)

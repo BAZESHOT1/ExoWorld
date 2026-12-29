@@ -198,8 +198,20 @@ private:
 	UStaticMesh* LoadMeshCached(const FString& MeshPath);
 	/** Quiet LoadObject with a cache for derived / pack material instances. */
 	UMaterialInterface* LoadMaterialCached(const FString& MaterialPath);
-	/** Applies SetCullDistances for the component's category and lod from Lods. */
+	/** Applies SetCullDistances + WorldPositionOffsetDisableDistance for the component's category and lod. */
 	void ApplyCullDistances(FVisualComponent& Record) const;
+	/**
+	 * Stage 5.7 OPT-VEG: re-reads the vegetation perf cvars (Exo.Veg.ShrubShadows / Exo.Veg.WPO.CullCm /
+	 * Exo.Veg.WPO.Velocity / Exo.Veg.CullScale, each -1 / auto = quality preset) and applies them to every HISM
+	 * component when they changed (cheap no-op otherwise). bForce re-applies even when the cvars are unchanged
+	 * (LOD distances changed). Called when a component is created, from SetLodDistances and polled once per frame
+	 * from AdvanceSpawnAnimation.
+	 */
+	void ApplyPerfSettings(bool bForce);
+	/** Applies the cached perf settings (shadow flags, WPO velocity, cull scale, WPO disable distance) to one component. */
+	void ApplyPerfToComponent(FVisualComponent& Record) const;
+	/** Stage 5.7: WPO disable distance (cm) for a component whose own end cull distance is ComponentEndCull (0 = never disable). */
+	int32 ResolveWPODisableDistanceCm(int32 ComponentEndCull) const;
 	/** Destroys every HISM component (full reset for InitializeVisuals). */
 	void DestroyAllComponents();
 	/** Patches the growth list of a component after HISM swap-removed LastIndex into RemovedIndex (-1: drop only). */
@@ -242,6 +254,12 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInstanceDynamic>> ActiveMIDs;
 	FLodDistances Lods;
+	/** Stage 5.7 OPT-VEG cached render settings (resolved from cvars + quality preset, polled by ApplyPerfSettings). */
+	int32 AppliedShrubShadows = 0;
+	int32 AppliedWPOCullCm = 0;
+	int32 AppliedWPOVelocity = 0;
+	float AppliedCullScale = 1.0f;
+	bool bPerfSettingsValid = false;
 	/** Monotonic handle counter, never reset for the lifetime of the actor (stale handles stay invalid). */
 	uint64 NextHandle = 1;
 	bool bVisualsInitialized = false;

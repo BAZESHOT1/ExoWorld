@@ -9,26 +9,57 @@ struct FExoBlockDef;
 
 namespace ExoStructureOps
 {
+	/** Integer cell box (min cell + size in cells) occupied by a block. */
+	struct FExoBlockFootprint
+	{
+		FIntVector MinCell = FIntVector::ZeroValue;
+		FIntVector SizeCells = FIntVector(1, 1, 1);
+
+		bool operator==(const FExoBlockFootprint& Other) const { return MinCell == Other.MinCell && SizeCells == Other.SizeCells; }
+	};
+
 	// ------------------------------------------------------------------ occupancy / blocks
-	/** Footprint of a block def on a grid kind; falls back to (1,1,1) for unknown defs. */
+	/** Unrotated base footprint of a block def on a grid kind; falls back to (1,1,1) for unknown defs. */
 	FIntVector BlockSizeCells(const FExoBlockDef* Def, int32 GridKind);
 
-	/** Local (structure-space) cm bounds of the axis-aligned block cell box. */
+	/**
+	 * Occupied cell footprint of a block placed at Cell with LocalRot, matching its visual cell box for quarter-turn
+	 * rotations (signed permutation of axes: 90/180/270 deg yaw/pitch/roll, tolerance ~7 deg):
+	 *  - generic blocks are drawn with the cell min corner as pivot: footprint min = Cell + min over rotated corners;
+	 *  - vehicle parts (Wheel/Track) are drawn rotated about the cell box centre: footprint is centred on the cell box.
+	 * Non-quarter-turn rotations (45 deg nudge etc.) fall back to the unrotated base footprint at Cell (legacy convention).
+	 */
+	FExoBlockFootprint MakeBlockFootprint(const FIntVector& Cell, const FIntVector& BaseSizeCells, const FQuat& LocalRot, bool bCentrePivot);
+	/** Visual footprint of a block instance using its definition (vehicle parts use the centre pivot). */
+	FExoBlockFootprint BlockFootprintCells(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def = nullptr);
+	/** Visual footprint of a block about to be placed (Def decides the pivot convention). */
+	FExoBlockFootprint BlockFootprintForPlacement(const FExoBlockDef* Def, int32 GridKind, const FIntVector& Cell, const FQuat& LocalRot);
+	/** Legacy unrotated base footprint at Block.Cell (the convention of old saves / lattice snapping). */
+	FExoBlockFootprint BlockBaseFootprintCells(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def = nullptr);
+
+	/** True when the block's visual footprint at Cell/LocalRot does not overlap any other block in S. */
+	bool IsCellFreeForBlock(const FExoStructure& S, const FExoBlockDef* Def, const FIntVector& Cell, const FQuat& LocalRot, int32 IgnoreBlock = -1);
+	/** Adds the visual footprint cells of Block to S.CellToBlock mapped to Block.Index (does not touch Blocks). */
+	void OccupyBlock(FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def = nullptr);
+
+	/** Local (structure-space) cm bounds of the block's visual (rotated) box. */
 	FBox BlockLocalBounds(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def = nullptr);
 
-	/** World-space AABB of one block (transforms the 8 corners of the local cell box). */
+	/** World-space AABB of one block (transforms the 8 corners of the local visual box). */
 	FBox BlockWorldBounds(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def = nullptr);
 
-	/** Reindexes Blocks[i].Index = i and rebuilds CellToBlock from block defs' footprints. Returns occupied cell count. */
+	/** Reindexes Blocks[i].Index = i and rebuilds CellToBlock from block visual footprints. Returns occupied cell count. */
 	int32 RebuildOccupancy(FExoStructure& S);
 
-	/** Clears CellToBlock and fills it from the blocks (does not touch Block.Index). Returns occupied cell count. */
+	/** Clears CellToBlock and fills it from the blocks' visual footprints (does not touch Block.Index). Returns occupied cell count. */
 	int32 FillOccupancyFromBlocks(FExoStructure& S);
 
 	/**
 	 * Splits the structure into connected components of blocks: two blocks are connected when any of their occupied cells
-	 * share a face (6-neighbourhood), regardless of build stage. Returns components as sorted block-index arrays,
-	 * ordered by their lowest block index (component containing block 0 first). Empty structure -> empty array.
+	 * (visual footprint, plus the legacy base footprint so old saves / lattice-snapped neighbours stay attached) share a
+	 * face (6-neighbourhood) or overlap, regardless of build stage. Robust against overlapping footprints (union-find;
+	 * every block lands in exactly one component). Returns components as sorted block-index arrays, ordered by their
+	 * lowest block index (component containing block 0 first). Empty structure -> empty array.
 	 */
 	TArray<TArray<int32>> SplitDisconnected(const FExoStructure& S);
 
@@ -40,7 +71,10 @@ namespace ExoStructureOps
 	 */
 	bool CanMergeStructures(const FExoStructure& Keeper, const FExoStructure& Other, FIntVector& OutCellOffset);
 
-	/** True when any block of Other (shifted by OtherToKeeperOffset) face-touches any occupied cell of Keeper. */
+	/**
+	 * True when any block of Other (shifted by OtherToKeeperOffset) face-touches or overlaps any occupied cell of Keeper
+	 * (visual footprints + legacy base footprints, same rule as SplitDisconnected).
+	 */
 	bool AreStructuresTouching(const FExoStructure& Keeper, const FExoStructure& Other, const FIntVector& OtherToKeeperOffset);
 
 	/** Appends all blocks of Other to Keeper with Cell += CellOffset and reindexes/rebuilds Keeper. Other is left untouched. */
@@ -68,4 +102,8 @@ namespace ExoStructureOps
 	 * Only positive entries are appended to OutCost. Takes GridKind only through the cost array (caller passes CostFor(def, grid)).
 	 */
 	void GetMalletStepCost(const TArray<FExoCraftIngredient>& Cost, int32 HitIndex, TArray<FExoCraftIngredient>& OutCost);
+
+	// ------------------------------------------------------------------ selftests (Stage 5.8 STRUCT-CONNECT)
+	/** Pure headless selftests for block footprints, connectivity, split/merge/extract and structure removal integration. */
+	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

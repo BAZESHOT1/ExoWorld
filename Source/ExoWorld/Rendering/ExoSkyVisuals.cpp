@@ -54,6 +54,41 @@ static TAutoConsoleVariable<int32> CVarExoSkyCloudQuality(
 	TEXT("Volumetric cloud quality profile: -1 = auto by quality preset (default), 0 = off, 1 = medium, 2 = high, 3 = ultra."),
 	ECVF_Default);
 
+// ----------------------------------------------------------------------------
+// Stage 5.7 (OPT-RENDER) - cloud shadow map / cloud sky AO / tracing overrides.
+// The cloud shadow map (~1.9 ms) and cloud sky AO (~1.5 ms) are the two most expensive
+// cloud passes on the 2070 SUPER baseline; Medium disables both and keeps the volumetric look.
+// ----------------------------------------------------------------------------
+static TAutoConsoleVariable<int32> CVarExoSkyCloudShadowMap(
+	TEXT("Exo.Sky.CloudShadowMap"),
+	-1,
+	TEXT("Volumetric cloud shadow map (r.VolumetricCloud.ShadowMap): -1 = auto by cloud profile (Low/Medium off, High/Ultra on), 0 = off, 1 = on."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarExoSkyCloudSkyAO(
+	TEXT("Exo.Sky.CloudSkyAO"),
+	-1,
+	TEXT("Volumetric cloud sky ambient occlusion map (r.VolumetricCloud.SkyAO): -1 = auto by cloud profile (Low/Medium off, High/Ultra on), 0 = off, 1 = on."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarExoSkyCloudTracingMaxKm(
+	TEXT("Exo.Sky.CloudTracingMaxKm"),
+	-1.0f,
+	TEXT("Override cloud tracing max distance in km (-1 = profile default: Medium 14, High 24, Ultra 45). 8-14 cuts far empty-space cloud marching."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarExoSkyCloudViewScale(
+	TEXT("Exo.Sky.CloudViewSampleScale"),
+	-1.0f,
+	TEXT("Override the cloud view ray sample count scale (-1 = profile default: Medium 0.45, High 0.65, Ultra 1.0)."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarExoSkyCloudShadowMapRes(
+	TEXT("Exo.Sky.CloudShadowMapRes"),
+	-1,
+	TEXT("Override the cloud shadow map max resolution (-1 = profile default: High 512, Ultra 2048)."),
+	ECVF_Default);
+
 namespace
 {
 	FActorSpawnParameters MakeSkySpawnParams()
@@ -79,17 +114,37 @@ namespace
 		float SkyLightCloudBottomOcclusion;
 		float Coverage;
 		float Density;
+		// Stage 5.7 (OPT-RENDER): renderer budgets per profile.
+		int32 ViewRaySampleCap;        // r.VolumetricCloud.ViewRaySampleMaxCount (engine caps 96 * ViewSampleScale to this)
+		int32 ReflectionRaySampleCap;  // r.VolumetricCloud.ReflectionRaySampleMaxCount
+		int32 ShadowRaySampleCap;      // r.VolumetricCloud.Shadow.ViewRaySampleMaxCount
+		int32 DistanceToSampleMaxKm;   // r.VolumetricCloud.DistanceToSampleMaxCount
+		int32 SampleMinCount;          // r.VolumetricCloud.SampleMinCount
+		bool bShadowMap;               // r.VolumetricCloud.ShadowMap (1.88 ms @ 1080p medium baseline)
+		int32 ShadowMapMaxRes;         // r.VolumetricCloud.ShadowMap.MaxResolution
+		int32 ShadowMapRaySamples;     // r.VolumetricCloud.ShadowMap.RaySampleMaxCount
+		bool bSkyAO;                   // r.VolumetricCloud.SkyAO (1.50 ms @ 1080p medium baseline)
+		int32 SkyAOMaxRes;             // r.VolumetricCloud.SkyAO.MaxResolution
+		int32 SkyAOTraceSamples;       // r.VolumetricCloud.SkyAO.TraceSampleCount
 	};
 
 	// Index = quality profile 0 (Low, off) .. 3 (Ultra). Coverage/Density override the MI_ExoClouds values.
 	// Stage 5.5 follow-up: coverage 0.12 / density 0.011 produced a full grey overcast sheet at noon and bright grey
 	// clouds at night. Coverage -0.36 + density 0.0085 keeps ~30-45 % distinct cumulus with blue sky between them.
+	//
+	// Stage 5.7 perf profiles (look preserved: same coverage/density/material, cheaper tracing budgets):
+	//   Medium: volumetric clouds stay visible, but the cloud shadow map and cloud sky AO map are OFF
+	//           (-3.38 ms GPU measured), tracing 22 -> 14 km, fewer view/reflection samples, earlier transmittance exit.
+	//   High:   shadow map ON at 512 (vs 2048, ~16x fewer texels) with 48-ray budget (vs 128), sky AO ON at 1024
+	//           with 8 trace samples (vs 2048/10), tracing 32 -> 24 km, view 0.75 -> 0.65.
+	//   Ultra:  previous full quality (2048 shadow map + 2048 sky AO, 45 km, 1.0 / 0.75 sample scales).
 	const FExoCloudProfile GCloudProfiles[4] =
 	{
-		{ false, TEXT("off"),            0.00f, 0.00f, 0.00f, 0.00f, 350.0f,  1.0f,  1.0f, 0.10f, 0.50f, -0.20f, 0.0000f },
-		{ true,  TEXT("medium"),         0.50f, 0.25f, 0.50f, 0.25f, 350.0f, 22.0f,  8.0f, 0.020f, 0.50f, -0.36f, 0.0085f },
-		{ true,  TEXT("high"),           0.75f, 0.50f, 0.75f, 0.50f, 350.0f, 32.0f, 11.0f, 0.010f, 0.50f, -0.36f, 0.0085f },
-		{ true,  TEXT("ultra"),          1.00f, 0.75f, 1.00f, 0.75f, 350.0f, 45.0f, 15.0f, 0.005f, 0.50f, -0.36f, 0.0085f },
+		// enabled, name, view, refl, shadow, shadowRefl, traceStart, traceMax, shadowTrace, stopTrans, skyBottomOcc, coverage, density, viewCap, reflCap, shadowCap, distToSampleMaxKm, sampleMin, shadowMap, shadowMapRes, shadowMapRays, skyAO, skyAORes, skyAOTrace
+		{ false, TEXT("off"),       0.00f, 0.00f, 0.00f, 0.00f, 350.0f,  1.0f,  1.0f, 0.10f,  0.50f, -0.20f, 0.0000f,   0,  0,  0,  1, 1, false,  256,  16, false,  256,  4 },
+		{ true,  TEXT("medium"),    0.45f, 0.20f, 0.00f, 0.00f, 350.0f, 14.0f,  6.0f, 0.030f, 0.50f, -0.36f, 0.0085f,  64, 32, 12, 10, 1, false,  512,  32, false,  512,  6 },
+		{ true,  TEXT("high"),      0.65f, 0.35f, 0.50f, 0.35f, 350.0f, 24.0f,  8.0f, 0.015f, 0.50f, -0.36f, 0.0085f,  96, 48, 24, 12, 2, true,   512,  48, true,  1024,  8 },
+		{ true,  TEXT("ultra"),     1.00f, 0.75f, 1.00f, 0.75f, 350.0f, 45.0f, 15.0f, 0.005f, 0.50f, -0.36f, 0.0085f, 128, 80, 32, 15, 2, true,  2048, 128, true,  2048, 10 },
 	};
 
 	void SetCVarByConsole(const TCHAR* Name, const TCHAR* Value)
@@ -98,6 +153,16 @@ namespace
 		{
 			CVar->Set(Value, ECVF_SetByConsole);
 		}
+	}
+
+	void SetCVarByConsole(const TCHAR* Name, int32 Value)
+	{
+		SetCVarByConsole(Name, *FString::FromInt(Value));
+	}
+
+	void SetCVarByConsole(const TCHAR* Name, float Value)
+	{
+		SetCVarByConsole(Name, *FString::SanitizeFloat(Value));
 	}
 }
 
@@ -257,62 +322,117 @@ void AExoStarDome::ApplySkyTime(float Hour, float NightAmt, float DeltaSeconds)
 	// Stars fade in as the sun drops under the horizon (NightAmt: 0 day .. 1 deep night).
 	const float Fade = FMath::SmoothStep(0.10f, 0.82f, NightAmt);
 	LastFade = Fade;
-	const float CvarOn = CVarExoSkyStars.GetValueOnGameThread() != 0 ? 1.0f : 0.0f;
+	const int32 StarsCvar = CVarExoSkyStars.GetValueOnGameThread();
+	const float CvarOn = StarsCvar != 0 ? 1.0f : 0.0f;
 	const float Scale = FMath::Clamp(CVarExoSkyStarIntensity.GetValueOnGameThread(), 0.0f, 50.0f);
 	const float Intensity = Scale * Fade * CvarOn;
 	CurrentIntensity = Intensity;
-	DomeMID->SetScalarParameterValue(TEXT("StarIntensity"), Intensity);
-	DomeMID->SetScalarParameterValue(TEXT("HorizonFade"), 0.07f);
-	DomeMID->SetScalarParameterValue(TEXT("TwinkleAmount"), 0.22f);
 
+	// Stage 5.7 perf: in daylight Fade == 0 -> the dome is hidden; only push MID parameters when the value actually
+	// changed (quantised), and push the two constant parameters once.
 	const bool bWantVisible = Intensity > 0.004f;
+	if (FMath::Abs(Intensity - LastPushedStarIntensity) > 0.002f)
+	{
+		LastPushedStarIntensity = Intensity;
+		DomeMID->SetScalarParameterValue(TEXT("StarIntensity"), Intensity);
+	}
+	if (!bStarConstPushed)
+	{
+		bStarConstPushed = true;
+		DomeMID->SetScalarParameterValue(TEXT("HorizonFade"), 0.07f);
+		DomeMID->SetScalarParameterValue(TEXT("TwinkleAmount"), 0.22f);
+	}
 	if (bWantVisible != bDomeVisible)
 	{
 		bDomeVisible = bWantVisible;
 		DomeComponent->SetVisibility(bDomeVisible);
 	}
 
-	// Camera position every frame (the dome and the moon disc both follow the camera).
-	FVector Cam = GetActorLocation();
-	if (APlayerController* PC = World->GetFirstPlayerController())
-	{
-		if (PC->PlayerCameraManager)
-		{
-			Cam = PC->PlayerCameraManager->GetCameraLocation();
-		}
-	}
-	if (bWantVisible)
-	{
-		// Follow the camera and wheel around the celestial pole with the hour angle (-ha, right-hand rule).
-		SetActorLocation(Cam);
-		const float H = ExoTime::WrapHours(Hour);
-		SetActorRotation(FQuat(ExoTime::GetCelestialPoleAxis(), -ExoTime::GetHourAngleRadians(H)));
-	}
-
 	// --- Explicit lunar disc: far beyond the terrain, inside the star dome, textured with the procedural lunar
 	//     albedo; fades in with MoonStrength (moon above horizon + sun below horizon) and is hidden in daytime.
 	bool bWantMoon = false;
-	if (MoonComponent && MoonMID && EnvPtr.IsValid() && CVarExoSkyMoon.GetValueOnGameThread() != 0 && CVarExoSkyStars.GetValueOnGameThread() >= 0)
+	FVector MoonDir = FVector::UpVector;
+	float MoonOpacity = 0.0f;
+	float MoonBrightness = 0.0f;
+	if (MoonComponent && MoonMID && EnvPtr.IsValid() && CVarExoSkyMoon.GetValueOnGameThread() != 0 && StarsCvar >= 0)
 	{
 		const AExoWorldEnvironment* Env = EnvPtr.Get();
-		const FVector MoonDir = Env->GetMoonDirectionWorld();
+		MoonDir = Env->GetMoonDirectionWorld();
 		const float MoonStrength = Env->GetMoonStrength01();
-		const float Opacity = FMath::SmoothStep(0.02f, 0.40f, MoonStrength);
-		bWantMoon = Opacity > 0.01f && MoonDir.Z > -0.02f;
+		MoonOpacity = FMath::SmoothStep(0.02f, 0.40f, MoonStrength);
+		bWantMoon = MoonOpacity > 0.01f && MoonDir.Z > -0.02f;
 		if (bWantMoon)
 		{
-			const FVector Pos = Cam + MoonDir * MoonDistanceCm;
-			// Local -X maps the centre of the equirect lunar texture; yaw it towards the camera.
-			MoonComponent->SetWorldLocationAndRotation(Pos, FRotator(0.0f, MoonDir.Rotation().Yaw, 0.0f));
-			const float Brightness = FMath::Clamp(CVarExoSkyMoonBrightness.GetValueOnGameThread(), 0.1f, 200.0f);
-			MoonMID->SetScalarParameterValue(TEXT("MoonOpacity"), Opacity);
-			MoonMID->SetScalarParameterValue(TEXT("MoonBrightness"), Brightness * Opacity);
+			MoonBrightness = FMath::Clamp(CVarExoSkyMoonBrightness.GetValueOnGameThread(), 0.1f, 200.0f) * MoonOpacity;
 		}
 	}
 	if (bWantMoon != bMoonVisible && MoonComponent)
 	{
 		bMoonVisible = bWantMoon;
 		MoonComponent->SetVisibility(bMoonVisible);
+	}
+
+	// Camera position only when at least one of the two sky bodies is actually visible (in daylight both are hidden:
+	// zero work in this function besides the fade maths).
+	FVector Cam = LastDomeCam;
+	if (bWantVisible || bWantMoon)
+	{
+		Cam = GetActorLocation();
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (PC->PlayerCameraManager)
+			{
+				Cam = PC->PlayerCameraManager->GetCameraLocation();
+			}
+		}
+	}
+	if (bWantVisible)
+	{
+		// Follow the camera and wheel around the celestial pole with the hour angle (-ha, right-hand rule).
+		// Quantised: update the actor transform only when the camera moved > 0.25 cm or the dome rotated > 0.05 deg.
+		const float H = ExoTime::WrapHours(Hour);
+		const FQuat DesiredQuat(ExoTime::GetCelestialPoleAxis(), -ExoTime::GetHourAngleRadians(H));
+		const bool bCamMoved = !bDomeTransformValid || FVector::DistSquared(Cam, LastDomeCam) > 0.0625f;
+		const bool bRotChanged = !bDomeTransformValid || !DesiredQuat.Equals(LastDomeQuat, 0.0009f);
+		if (bCamMoved || bRotChanged)
+		{
+			LastDomeCam = Cam;
+			LastDomeQuat = DesiredQuat;
+			bDomeTransformValid = true;
+			SetActorLocationAndRotation(Cam, DesiredQuat);
+		}
+	}
+	else
+	{
+		bDomeTransformValid = false;
+	}
+
+	if (bWantMoon && MoonComponent && MoonMID)
+	{
+		const FVector Pos = Cam + MoonDir * MoonDistanceCm;
+		// Local -X maps the centre of the equirect lunar texture; yaw it towards the camera.
+		const FRotator Rot(0.0f, MoonDir.Rotation().Yaw, 0.0f);
+		if (!bMoonTransformValid || FVector::DistSquared(Pos, LastMoonPos) > 1.0f || !Rot.Equals(LastMoonRot, 0.05f))
+		{
+			LastMoonPos = Pos;
+			LastMoonRot = Rot;
+			bMoonTransformValid = true;
+			MoonComponent->SetWorldLocationAndRotation(Pos, Rot);
+		}
+		if (FMath::Abs(MoonOpacity - LastPushedMoonOpacity) > 0.002f)
+		{
+			LastPushedMoonOpacity = MoonOpacity;
+			MoonMID->SetScalarParameterValue(TEXT("MoonOpacity"), MoonOpacity);
+		}
+		if (LastPushedMoonBrightness < 0.0f || FMath::Abs(MoonBrightness - LastPushedMoonBrightness) > FMath::Max(0.004f, LastPushedMoonBrightness * 0.004f))
+		{
+			LastPushedMoonBrightness = MoonBrightness;
+			MoonMID->SetScalarParameterValue(TEXT("MoonBrightness"), MoonBrightness);
+		}
+	}
+	else
+	{
+		bMoonTransformValid = false;
 	}
 }
 
@@ -432,8 +552,9 @@ FString AExoCloudField::DescribeActiveBackend() const
 		return FString::Printf(TEXT("off(backend=%d, profile=%d)"), ActiveBackend, ActiveProfile);
 	}
 	const FExoCloudProfile& P = GCloudProfiles[ActiveProfile];
-	return FString::Printf(TEXT("%s(profile=%s, view=%.2f, shadow=%.2f, refl=%.2f, tracing=%.0f..%.0fkm, shadowTrace=%.0fkm, skyOcc=%.2f)"),
-		GetActiveBackendName(), P.Name, P.ViewSampleScale, P.ShadowSampleScale, P.ReflectionSampleScale, P.TracingStartMaxKm, P.TracingMaxKm, P.ShadowTracingKm, P.SkyLightCloudBottomOcclusion);
+	return FString::Printf(TEXT("%s(profile=%s, view=%.2f, shadow=%.2f, refl=%.2f, tracing=%.0f..%.0fkm, shadowTrace=%.0fkm, skyOcc=%.2f, shadowMap=%d@%d, skyAO=%d@%d)"),
+		GetActiveBackendName(), P.Name, P.ViewSampleScale, P.ShadowSampleScale, P.ReflectionSampleScale, P.TracingStartMaxKm, P.TracingMaxKm, P.ShadowTracingKm, P.SkyLightCloudBottomOcclusion,
+		bActiveShadowMap ? 1 : 0, bActiveShadowMap ? P.ShadowMapMaxRes : 0, bActiveSkyAO ? 1 : 0, bActiveSkyAO ? P.SkyAOMaxRes : 0);
 }
 
 void AExoCloudField::ApplySettings(bool bForce)
@@ -451,12 +572,30 @@ void AExoCloudField::ApplySettings(bool bForce)
 	}
 	const int32 QualityCVar = CVarExoSkyCloudQuality.GetValueOnGameThread();
 	const int32 CloudsCVar = CVarExoSkyClouds.GetValueOnGameThread();
-	if (!bForce && QualityCVar == LastSeenQualityCVar && CloudsCVar == LastSeenCloudsCVar)
+	const int32 ShadowMapCVar = FMath::Clamp(CVarExoSkyCloudShadowMap.GetValueOnGameThread(), -1, 1);
+	const int32 SkyAOCVar = FMath::Clamp(CVarExoSkyCloudSkyAO.GetValueOnGameThread(), -1, 1);
+	const int32 ShadowResCVar = CVarExoSkyCloudShadowMapRes.GetValueOnGameThread();
+	const float TracingOverrideKm = CVarExoSkyCloudTracingMaxKm.GetValueOnGameThread();
+	const float ViewScaleOverride = CVarExoSkyCloudViewScale.GetValueOnGameThread();
+	const int32 TracingMeters = TracingOverrideKm > 0.0f ? FMath::RoundToInt(FMath::Clamp(TracingOverrideKm, 2.0f, 100.0f) * 1000.0f) : -1;
+	const int32 ViewScaleMilli = ViewScaleOverride > 0.0f ? FMath::RoundToInt(FMath::Clamp(ViewScaleOverride, 0.05f, 2.0f) * 1000.0f) : -1;
+	// Stage 5.7: preset + every input cvar (incl. the new shadow/AO/tracing overrides) are polled; switching
+	// Exo.Quality now re-applies the cloud profile live (the old code only watched Exo.Sky.Clouds/CloudQuality).
+	if (!bForce
+		&& QualityCVar == LastSeenQualityCVar && CloudsCVar == LastSeenCloudsCVar && Preset == LastSeenPreset
+		&& ShadowMapCVar == LastSeenShadowMapCVar && SkyAOCVar == LastSeenSkyAOCVar && ShadowResCVar == LastSeenShadowResCVar
+		&& TracingMeters == LastSeenTracingMaxMeters && ViewScaleMilli == LastSeenViewScaleMilli)
 	{
 		return;
 	}
 	LastSeenQualityCVar = QualityCVar;
 	LastSeenCloudsCVar = CloudsCVar;
+	LastSeenPreset = Preset;
+	LastSeenShadowMapCVar = ShadowMapCVar;
+	LastSeenSkyAOCVar = SkyAOCVar;
+	LastSeenShadowResCVar = ShadowResCVar;
+	LastSeenTracingMaxMeters = TracingMeters;
+	LastSeenViewScaleMilli = ViewScaleMilli;
 
 	const int32 ProfileFromCVar = FMath::Clamp(QualityCVar >= 0 ? QualityCVar : Preset, 0, 3);
 	int32 DesiredBackend = 0;
@@ -495,7 +634,14 @@ void AExoCloudField::ApplySettings(bool bForce)
 	if (ActiveBackend == 0 || !Comp || !bCloudMaterialOk)
 	{
 		SetCloudVisible(false);
-		SetCVarByConsole(TEXT("r.VolumetricCloud"), TEXT("0"));
+		// Kill the cloud passes outright: r.VolumetricCloud alone removes the view trace, but the shadow map /
+		// sky AO are driven by separate cvars (and by the directional light's Cast Cloud Shadows).
+		SetCVarByConsole(TEXT("r.VolumetricCloud"), 0);
+		SetCVarByConsole(TEXT("r.VolumetricCloud.ShadowMap"), 0);
+		SetCVarByConsole(TEXT("r.VolumetricCloud.SkyAO"), 0);
+		bActiveShadowMap = false;
+		bActiveSkyAO = false;
+		ActiveTracingMaxKm = 0.0f;
 		if (bChanged)
 		{
 			UE_LOG(LogExoRender, Log, TEXT("ExoCloudField: clouds OFF (Exo.Sky.Clouds=%d, quality=%d, preset=%d, material %s)."),
@@ -506,16 +652,44 @@ void AExoCloudField::ApplySettings(bool bForce)
 	}
 
 	const FExoCloudProfile& P = GCloudProfiles[ActiveProfile];
-	SetCVarByConsole(TEXT("r.VolumetricCloud"), TEXT("1"));
+	const bool bShadowMap = ShadowMapCVar >= 0 ? (ShadowMapCVar != 0) : P.bShadowMap;
+	const bool bSkyAO = SkyAOCVar >= 0 ? (SkyAOCVar != 0) : P.bSkyAO;
+	const float TracingMaxKm = TracingMeters > 0 ? static_cast<float>(TracingMeters) * 0.001f : P.TracingMaxKm;
+	const float ViewScale = ViewScaleMilli > 0 ? static_cast<float>(ViewScaleMilli) * 0.001f : P.ViewSampleScale;
+	const int32 ShadowRes = ShadowResCVar > 0 ? FMath::Clamp(ShadowResCVar, 64, 4096) : P.ShadowMapMaxRes;
+	bActiveShadowMap = bShadowMap;
+	bActiveSkyAO = bSkyAO;
+	ActiveTracingMaxKm = TracingMaxKm;
+
+	SetCVarByConsole(TEXT("r.VolumetricCloud"), 1);
+	// Cloud shadow map + sky AO toggles (1.88 + 1.50 ms on the Medium baseline). Set before the resolution cvars.
+	SetCVarByConsole(TEXT("r.VolumetricCloud.ShadowMap"), bShadowMap ? 1 : 0);
+	SetCVarByConsole(TEXT("r.VolumetricCloud.SkyAO"), bSkyAO ? 1 : 0);
+	SetCVarByConsole(TEXT("r.VolumetricCloud.ShadowMap.MaxResolution"), ShadowRes);
+	SetCVarByConsole(TEXT("r.VolumetricCloud.ShadowMap.RaySampleMaxCount"), FMath::Max(8, P.ShadowMapRaySamples));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.SkyAO.MaxResolution"), FMath::Max(64, P.SkyAOMaxRes));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.SkyAO.TraceSampleCount"), FMath::Max(2, P.SkyAOTraceSamples));
+	// Per-profile tracing / sampling budgets. NOTE: the engine cvar names are ViewRaySampleMaxCount /
+	// Shadow.ViewRaySampleMaxCount (the old code wrote ...SampleCountMax, which does not exist in the engine).
+	SetCVarByConsole(TEXT("r.VolumetricCloud.ViewRaySampleMaxCount"), FMath::Max(8, P.ViewRaySampleCap));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.ReflectionRaySampleMaxCount"), FMath::Max(4, P.ReflectionRaySampleCap));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.Shadow.ViewRaySampleMaxCount"), FMath::Max(2, P.ShadowRaySampleCap));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"), FMath::Max(1, P.DistanceToSampleMaxKm));
+	SetCVarByConsole(TEXT("r.VolumetricCloud.SampleMinCount"), FMath::Clamp(P.SampleMinCount, 1, 8));
+
 	Comp->SetLayerBottomAltitude(LayerBottomAltitudeKm);
 	Comp->SetLayerHeight(LayerHeightKm);
+	// Shadow ray scales are 0 on the Medium profile (shadow map off); if a test forces Exo.Sky.CloudShadowMap 1 on
+	// such a profile fall back to a usable scale instead of the 2-sample minimum.
+	const float ShadowViewScale = bShadowMap ? (P.ShadowSampleScale > 0.01f ? P.ShadowSampleScale : 0.5f) : 0.0f;
+	const float ShadowReflScale = bShadowMap ? (P.ShadowReflectionSampleScale > 0.01f ? P.ShadowReflectionSampleScale : 0.25f) : 0.0f;
 	Comp->SetTracingStartMaxDistance(P.TracingStartMaxKm);
-	Comp->SetTracingMaxDistance(P.TracingMaxKm);
+	Comp->SetTracingMaxDistance(TracingMaxKm);
 	Comp->SetShadowTracingDistance(P.ShadowTracingKm);
-	Comp->SetViewSampleCountScale(P.ViewSampleScale);
+	Comp->SetViewSampleCountScale(ViewScale);
 	Comp->SetReflectionViewSampleCountScale(P.ReflectionSampleScale);
-	Comp->SetShadowViewSampleCountScale(P.ShadowSampleScale);
-	Comp->SetShadowReflectionViewSampleCountScale(P.ShadowReflectionSampleScale);
+	Comp->SetShadowViewSampleCountScale(ShadowViewScale);
+	Comp->SetShadowReflectionViewSampleCountScale(ShadowReflScale);
 	Comp->SetStopTracingTransmittanceThreshold(P.StopTracingTransmittance);
 	Comp->SetSkyLightCloudBottomOcclusion(P.SkyLightCloudBottomOcclusion);
 	if (CloudMID)
@@ -526,15 +700,9 @@ void AExoCloudField::ApplySettings(bool bForce)
 	}
 	SetCloudVisible(true);
 
-	// Sampling caps (renderer cvars): let the component scales above drive the sample counts.
-	SetCVarByConsole(TEXT("r.VolumetricCloud.ViewRaySampleCountMax"), TEXT("128"));
-	SetCVarByConsole(TEXT("r.VolumetricCloud.Shadow.ViewRaySampleCountMax"), TEXT("32"));
 	LastApplyMs = static_cast<float>((FPlatformTime::Seconds() - Start) * 1000.0);
-	if (bChanged)
-	{
-		UE_LOG(LogExoRender, Log, TEXT("ExoCloudField: backend=%s (Exo.Sky.Clouds=%d, Exo.Sky.CloudQuality=%d, preset=%d) apply %.2f ms."),
-			*DescribeActiveBackend(), CloudsCVar, QualityCVar, Preset, LastApplyMs);
-	}
+	UE_LOG(LogExoRender, Log, TEXT("ExoCloudField: backend=%s tracingMax=%.0fkm viewScale=%.2f (Exo.Sky.Clouds=%d, Exo.Sky.CloudQuality=%d, preset=%d) apply %.2f ms."),
+		*DescribeActiveBackend(), ActiveTracingMaxKm, ViewScale, CloudsCVar, QualityCVar, Preset, LastApplyMs);
 }
 
 void AExoCloudField::Tick(float DeltaSeconds)

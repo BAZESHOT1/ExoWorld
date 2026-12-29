@@ -124,33 +124,126 @@ namespace ExoPower
 		};
 	}
 
-	// =================================================================================================== wind turbine model
-	float WindHeightFactor(float HubWorldZcm)
+	// =================================================================================================== Stage 5.8 generation models
+	// Legacy names kept for the self-test commandlet: they delegate to ExoPowerGen (see ExoPowerGen.h).
+	float WindHeightFactor(float HubHeightAboveGroundCm)
 	{
-		const float Z = FMath::IsFinite(HubWorldZcm) ? HubWorldZcm : 200.0f;
-		const float Factor = 1.0f + ((Z - 200.0f) / 2000.0f) * 0.45f;
-		return FMath::Clamp(Factor, 0.55f, 1.75f);
+		return ExoPowerGen::WindShearFactor(HubHeightAboveGroundCm);
 	}
 
-	float WindCurve(float WindSpeedMps)
+	float WindCurve(float HubSpeedMps)
 	{
-		if (!FMath::IsFinite(WindSpeedMps) || WindSpeedMps <= WindCutInMps || WindSpeedMps >= WindCutOutMps)
-		{
-			return 0.0f;
-		}
-		const float Linear = FMath::Clamp((WindSpeedMps - WindCutInMps) / (WindRatedMps - WindCutInMps), 0.0f, 1.0f);
-		return FMath::Pow(Linear, 1.5f);
+		return ExoPowerGen::WindPowerCurve(HubSpeedMps);
 	}
 
-	float WindTurbineOutputW(const FExoBlockDef& Def, float HubWorldZcm, float WindSpeedMps, bool bEnabledAndComplete)
+	float WindTurbineOutputW(const FExoBlockDef& Def, float HubHeightAboveGroundCm, float WindSpeedAtRefMps, bool bEnabledAndComplete)
 	{
-		if (!bEnabledAndComplete)
+		return ExoPowerGen::WindTurbineOutputW(Def, HubHeightAboveGroundCm, WindSpeedAtRefMps, bEnabledAndComplete);
+	}
+
+	float SolarPanelOutputW(const FExoBlockDef& Def, const FVector& PanelNormalWorld, const FVector& SunDirWorld,
+		float Daylight01, float CloudCover01, bool bEnabledAndComplete, float DiffuseFraction, float CloudAtten, float Scale)
+	{
+		return ExoPowerGen::SolarPanelOutputW(Def, PanelNormalWorld, SunDirWorld, Daylight01, CloudCover01, bEnabledAndComplete, DiffuseFraction, CloudAtten, Scale);
+	}
+
+	namespace
+	{
+		/** Median of 1..3 samples (insertion sort on a fixed 3-slot buffer). */
+		float MedianSmall(const float* Values, int32 Num)
 		{
-			return 0.0f;
+			float Tmp[3] = { 0.0f, 0.0f, 0.0f };
+			const int32 N = FMath::Clamp(Num, 0, 3);
+			for (int32 i = 0; i < N; ++i)
+			{
+				float V = Values[i];
+				int32 j = i - 1;
+				while (j >= 0 && Tmp[j] > V)
+				{
+					Tmp[j + 1] = Tmp[j];
+					--j;
+				}
+				Tmp[j + 1] = V;
+			}
+			return N > 0 ? Tmp[N / 2] : 0.0f;
 		}
-		const float PeakW = FMath::Max(0.0f, Def.PowerPeakW);
-		const float Out = PeakW * WindCurve(WindSpeedMps) * WindHeightFactor(HubWorldZcm) * (1.0f - LineLoss);
-		return FMath::IsFinite(Out) ? FMath::Max(0.0f, Out) : 0.0f;
+	}
+
+	ExoPowerGen::FHydroSample SampleHydro(const FExoStructure& S, const FExoBlockInstance& Inst, const FExoBlockDef& Def, const FExoPowerEnv& Env)
+	{
+		ExoPowerGen::FHydroSample Out;
+		const FIntVector Size = ExoBlocks::SizeCellsFor(Def, S.GridKind);
+		const float CellCm = (S.GridKind == 1) ? 25.0f : 100.0f;
+		const float LenCm = Size.X * CellCm;
+		const float WidthCm = Size.Y * CellCm;
+		const float HeightCm = Size.Z * CellCm;
+		Out.BlockWidthM = WidthCm * 0.01f;
+
+		const FQuat BlockRot = Inst.LocalRot.GetNormalized();
+		const FVector Half(Size.X * CellCm * 0.5f, Size.Y * CellCm * 0.5f, Size.Z * CellCm * 0.5f);
+		const FVector LocalMin = S.CellToLocalCm(Inst.Cell);
+		const FVector CenterLocal = LocalMin + BlockRot.RotateVector(Half);
+		const FVector CenterWorld = S.OriginCm + S.Rotation.RotateVector(CenterLocal);
+		const FQuat WorldBlockRot = (S.Rotation * BlockRot).GetNormalized();
+		const FVector FlowDir = WorldBlockRot.RotateVector(FVector(1.0, 0.0, 0.0)).GetSafeNormal(1e-6);
+		const FVector WidthDir = WorldBlockRot.RotateVector(FVector(0.0, 1.0, 0.0)).GetSafeNormal(1e-6);
+		const FVector UpDir = WorldBlockRot.RotateVector(FVector(0.0, 0.0, 1.0)).GetSafeNormal(1e-6);
+
+		// Block bottom = lowest corner of the oriented box (upright blocks: centre Z - height/2).
+		const double HalfExtentZ = FMath::Abs(UpDir.Z) * Half.Z + FMath::Abs(WidthDir.Z) * Half.Y + FMath::Abs(FlowDir.Z) * Half.X;
+		Out.BlockBottomZcm = static_cast<float>(CenterWorld.Z - HalfExtentZ);
+
+		if (!Env.WaterColumnAt)
+		{
+			return Out;
+		}
+
+		static const float RingOffsetsCm[3] = { 60.0f, 160.0f, 260.0f };
+		static const float WidthFracs[3] = { -0.35f, 0.0f, 0.35f }; // inside the block width across the channel
+		float MaxSpeedCmS = 0.0f;
+
+		auto SampleSide = [&](float SideSign, bool& bWet, float& OutSurfaceZ)
+		{
+			bWet = false;
+			OutSurfaceZ = 0.0f;
+			for (int32 Ring = 0; Ring < 3; ++Ring)
+			{
+				const float Offset = Half.X + RingOffsetsCm[Ring];
+				float Surfaces[3] = { 0.0f, 0.0f, 0.0f };
+				int32 NumSamples = 0;
+				float RingMaxSpeed = 0.0f;
+				for (int32 k = 0; k < 3; ++k)
+				{
+					const FVector P = CenterWorld + FlowDir * (SideSign * Offset) + WidthDir * (WidthFracs[k] * WidthCm);
+					float SurfZ = 0.0f;
+					float SpeedCmS = 0.0f;
+					if (Env.WaterColumnAt(static_cast<float>(P.X), static_cast<float>(P.Y), SurfZ, SpeedCmS) && FMath::IsFinite(SurfZ))
+					{
+						Surfaces[NumSamples++] = SurfZ;
+						if (FMath::IsFinite(SpeedCmS) && SpeedCmS > RingMaxSpeed)
+						{
+							RingMaxSpeed = SpeedCmS;
+						}
+					}
+				}
+				const int32 Need = (Ring < 2) ? 2 : 1;
+				if (NumSamples >= Need)
+				{
+					bWet = true;
+					OutSurfaceZ = MedianSmall(Surfaces, NumSamples);
+					if (RingMaxSpeed > MaxSpeedCmS)
+					{
+						MaxSpeedCmS = RingMaxSpeed;
+					}
+					return;
+				}
+			}
+		};
+
+		SampleSide(-1.0f, Out.bUpstreamWet, Out.UpstreamSurfaceZcm); // local -X face
+		SampleSide(+1.0f, Out.bDownstreamWet, Out.DownstreamSurfaceZcm); // local +X face
+		Out.MaxFlowSpeedCmS = MaxSpeedCmS;
+		return Out;
 	}
 
 	// =================================================================================================== RebuildComponents
@@ -261,6 +354,13 @@ namespace ExoPower
 			const FExoBlockDef* Def = ExoBlocks::Find(Inst.DefId);
 			Defs[i] = Def;
 
+			// Stage 5.8 lights: a complete, enabled light block always requests its rated PowerUseW (no recipe / machine
+			// state); a disabled or incomplete light requests nothing. The demand is served proportionally in 3c-ter.
+			if (Def && Def->Family == EExoBlockFamily::Light)
+			{
+				Inst.bRequestPower = Inst.IsComplete() && Inst.bEnabled;
+			}
+
 			if (Def && Def->bStoresPower)
 			{
 				// Stored energy is always a valid amount inside the battery, even when disabled or incomplete.
@@ -301,6 +401,12 @@ namespace ExoPower
 		const float SimDt = (FMath::IsFinite(Dt) && Dt > 0.0f) ? Dt : 0.0f;
 		const bool bCanStoreEnergy = SimDt > 0.0f;
 		const float WindSpeed = (FMath::IsFinite(Env.WindSpeedMps) && Env.WindSpeedMps > 0.0f) ? Env.WindSpeedMps : 0.0f;
+		// Stage 5.8 generation tunables (cvars Exo.Power.*).
+		const ExoPowerGen::FTunables GenT = ExoPowerGen::GetTunables();
+		const float CloudCover = FMath::Clamp(FMath::Max(FMath::IsFinite(Env.CloudCover01) ? Env.CloudCover01 : 0.0f, GenT.CloudCover), 0.0f, 1.0f);
+		const float WindRefSpeedMps = (Env.WindRefHeightCm > 0.0f && WindSpeed > 0.0f)
+			? WindSpeed / ExoPowerGen::WindShearFactor(Env.WindRefHeightCm, GenT.WindShearAlpha)
+			: WindSpeed; // Env wind is defined at WindRefHeightCm (10 m): rescale to the 10 m reference used by the shear law
 
 		// ---- 3. Balance each component independently.
 		for (int32 CompIdx = 0; CompIdx < Components.Num(); ++CompIdx)
@@ -340,22 +446,43 @@ namespace ExoPower
 				{
 					if (Def->Family == EExoBlockFamily::WindTurbine)
 					{
-						// Stage 5.2 wind turbine: hub world Z = block min corner + LocalRot.RotateVector(RotorOffsetCm),
-						// transformed by the structure origin/rotation. Output already includes (1 - LineLoss).
+						// Stage 5.8 wind turbine: hub world position = structure transform * (block min corner + LocalRot *
+						// RotorOffsetCm). Hub height above terrain comes from Env.GroundZAt (fallback: structure origin Z).
+						// Reference wind at 10 m is sheared to the hub height, cubic power curve, net of line loss.
 						const FVector HubLocal = S.CellToLocalCm(Inst.Cell) + Inst.LocalRot.RotateVector(Def->RotorOffsetCm);
-						const float HubWorldZ = static_cast<float>(S.OriginCm.Z + S.Rotation.RotateVector(HubLocal).Z);
-						Inst.OutPowerW = WindTurbineOutputW(*Def, HubWorldZ, WindSpeed, true);
+						const FVector HubWorld = S.OriginCm + S.Rotation.RotateVector(HubLocal);
+						float GroundZ = static_cast<float>(S.OriginCm.Z);
+						if (Env.GroundZAt)
+						{
+							float SampledGroundZ = 0.0f;
+							if (Env.GroundZAt(static_cast<float>(HubWorld.X), static_cast<float>(HubWorld.Y), SampledGroundZ) && FMath::IsFinite(SampledGroundZ))
+							{
+								GroundZ = SampledGroundZ;
+							}
+						}
+						const float HubHeightCm = static_cast<float>(HubWorld.Z) - GroundZ;
+						Inst.OutPowerW = ExoPowerGen::WindTurbineOutputW(*Def, HubHeightCm, WindRefSpeedMps, true, GenT.WindScale, GenT.WindShearAlpha, LineLoss);
+						Gen += Inst.OutPowerW;
+						DeliveredGen += Inst.OutPowerW;
+					}
+					else if (Def->Family == EExoBlockFamily::HydroTurbine)
+					{
+						// Stage 5.8 hydro generator: head = |water surface difference between the two opposite faces along
+						// local X| + run-of-river kinetic term, sampled from the live/baseline water columns. Net of line loss.
+						const ExoPowerGen::FHydroSample Sample = SampleHydro(S, Inst, *Def, Env);
+						const float OutNetW = ExoPowerGen::HydroTurbineOutputW(*Def, Sample, GenT.HydroScale) * Eff;
+						Inst.OutPowerW = FMath::IsFinite(OutNetW) ? FMath::Max(0.0f, OutNetW) : 0.0f;
 						Gen += Inst.OutPowerW;
 						DeliveredGen += Inst.OutPowerW;
 					}
 					else
 					{
-						// Solar: panel world normal = Structure.Rotation * LocalRot * Up.
+						// Stage 5.8 solar: panel world normal = Structure.Rotation * LocalRot * Up; cosine incidence +
+						// atmospheric attenuation (air mass) + diffuse sky component; cloud cover attenuates direct.
 						const FVector WorldNormal = (S.Rotation * Inst.LocalRot.RotateVector(FVector::UpVector)).GetSafeNormal();
-						const double Dot = FVector::DotProduct(WorldNormal, SunDir);
-						const float Cos = static_cast<float>(FMath::Max(0.0, Dot));
-						const float OutW = FMath::Max(0.0f, Def->PowerPeakW) * Cos * Daylight;
-						Inst.OutPowerW = FMath::IsFinite(OutW) ? OutW : 0.0f;
+						const float OutW = ExoPowerGen::SolarPanelOutputW(*Def, WorldNormal, SunDir, Daylight, CloudCover, true,
+							GenT.SolarDiffuse, GenT.SolarCloudAtten, GenT.SolarScale);
+						Inst.OutPowerW = FMath::IsFinite(OutW) ? FMath::Max(0.0f, OutW) : 0.0f;
 						Gen += Inst.OutPowerW;
 						DeliveredGen += Inst.OutPowerW * Eff;
 					}
@@ -426,6 +553,13 @@ namespace ExoPower
 				{
 					continue; // not requesting (bPowered stays false, InPowerW stays 0)
 				}
+				// Stage 5.8 lights are not all-or-nothing: they take whatever power is left after machines and vehicle
+				// units and dim proportionally (3c-ter below), so they must not consume the budget here.
+				const FExoBlockDef* KDef = Defs[Indices[k]];
+				if (KDef && KDef->Family == EExoBlockFamily::Light)
+				{
+					continue;
+				}
 				if (Remaining + PowerEps >= D)
 				{
 					FExoBlockInstance& Inst = S.Blocks[Indices[k]];
@@ -481,6 +615,65 @@ namespace ExoPower
 							continue;
 						}
 						const float P = Share * (Demand[k] / VehDemandLeft);
+						if (P > 0.0f)
+						{
+							Inst.InPowerW = P;
+							Inst.bPowered = P + PowerEps >= Demand[k];
+							ActualUse += P;
+							Given += P;
+						}
+					}
+					Remaining = FMath::Max(0.0f, Remaining - Given);
+				}
+			}
+
+			// ---- 3c-ter. Stage 5.8 lights: proportional dimming. Whatever supply is left after the all-or-nothing
+			// machines (3c) and the partial-power vehicle units (3c-bis) is shared between the still unserved light
+			// blocks in proportion to their rated demand. InPowerW = supplied watts (<= PowerUseW) drives the light
+			// intensity (ExoLights::PowerFraction = InPowerW / PowerUseW); bPowered is true only when fully served.
+			// No supply left -> InPowerW stays 0 -> the light is off. Batteries cover light demand through the deficit
+			// branch above (planned discharge includes the light demand), clamped to the energy actually used.
+			if (Remaining > PowerEps)
+			{
+				float LightDemandLeft = 0.0f;
+				for (int32 k = 0; k < Count; ++k)
+				{
+					if (Demand[k] <= 0.0f)
+					{
+						continue;
+					}
+					const FExoBlockInstance& Inst = S.Blocks[Indices[k]];
+					if (Inst.InPowerW > 0.0f)
+					{
+						continue;
+					}
+					const FExoBlockDef* Def = Defs[Indices[k]];
+					if (Def && Def->Family == EExoBlockFamily::Light)
+					{
+						LightDemandLeft += Demand[k];
+					}
+				}
+				if (LightDemandLeft > PowerEps)
+				{
+					const float Share = FMath::Min(Remaining, LightDemandLeft);
+					float Given = 0.0f;
+					for (int32 k = 0; k < Count; ++k)
+					{
+						if (Demand[k] <= 0.0f)
+						{
+							continue;
+						}
+						FExoBlockInstance& Inst = S.Blocks[Indices[k]];
+						if (Inst.InPowerW > 0.0f)
+						{
+							continue;
+						}
+						const FExoBlockDef* Def = Defs[Indices[k]];
+						if (!Def || Def->Family != EExoBlockFamily::Light)
+						{
+							continue;
+						}
+						const float P = Share * (Demand[k] / LightDemandLeft);
 						if (P > 0.0f)
 						{
 							Inst.InPowerW = P;
@@ -787,13 +980,19 @@ namespace ExoPower
 			Check(Near(S.Blocks[iSolar].OutPowerW, Peak, 0.05f) && Near(S.Blocks[iSolar].OutPowerW, 500.0f, 0.05f),
 				TEXT("c1 solar: normal incidence (panel Up == SunDir), Daylight 1 -> Out == PowerPeakW == 500 W"));
 
+			// Stage 5.8 model: direct (1-D)*cos(45)*Attn(45) + sky diffuse D*SkyView(Up=1)*Attn(45), D = 0.12.
 			const FVector Sun45 = FVector(1.0, 0.0, 1.0).GetSafeNormal();
+			const float Attn45 = ExoPowerGen::SolarAttenuation(static_cast<float>(Sun45.Z));
+			const float Want45Factor = ((1.0f - 0.12f) * 0.70710678f + 0.12f) * Attn45;
 			TickStructure(S, MakeEnv(Sun45, 1.0f), 0.1f);
-			Check(Near(S.Blocks[iSolar].OutPowerW, Peak * 0.70710678f, 0.05f),
-				TEXT("c2 solar: 45 deg incidence -> Out == PowerPeakW * cos(45) (~353.6 W)"));
+			Check(Near(S.Blocks[iSolar].OutPowerW, Peak * Want45Factor, 0.05f) && S.Blocks[iSolar].OutPowerW > 333.0f && S.Blocks[iSolar].OutPowerW < 343.0f,
+				TEXT("c2 solar: 45 deg sun (air mass 1.41, attenuation 0.910) -> (0.88*cos45 + 0.12)*0.910 == 0.6755 -> ~338 W (was 353.6 W in the pre-5.8 cosine-only model)"));
 
 			TickStructure(S, MakeEnv(FVector(0.0, 0.0, -1.0), 1.0f), 0.1f);
-			Check(S.Blocks[iSolar].OutPowerW == 0.0f, TEXT("c3 solar: sun behind panel (dot < 0) -> Out == 0"));
+			const float BehindSunOut = S.Blocks[iSolar].OutPowerW;
+			TickStructure(S, MakeEnv(FVector(0.0, 0.0, -1.0), 0.0f), 0.1f);
+			Check(BehindSunOut < 5.0f && S.Blocks[iSolar].OutPowerW == 0.0f,
+				TEXT("c3 solar: sun behind the panel with Daylight 1 leaves only a tiny diffuse residual (< 5 W, direct dot <= 0); with Daylight 0 (night) -> exactly 0"));
 
 			TickStructure(S, UpEnv(0.0f), 0.1f);
 			Check(S.Blocks[iSolar].OutPowerW == 0.0f, TEXT("c4 solar: night (Daylight == 0) -> Out == 0"));
@@ -805,24 +1004,31 @@ namespace ExoPower
 			TickStructure(S, UpEnv(5.0f), 0.1f);
 			Check(Near(S.Blocks[iSolar].OutPowerW, Peak, 0.05f), TEXT("c6 solar: Daylight clamped to [0, 1]"));
 
-			// Local panel rotation: roll 90 deg tilts the panel normal horizontal.
+			// Local panel rotation: roll 90 deg tilts the panel normal horizontal -> only the sky diffuse term remains under
+			// the zenith sun (0.12 * 0.5 = 0.06 -> 30 W); tilted 45 deg towards the 45 deg sun it tracks the beam (N == L).
 			const FQuat Roll90 = FRotator(0.0f, 0.0f, 90.0f).Quaternion();
 			S.Blocks[iSolar].LocalRot = Roll90;
 			TickStructure(S, UpEnv(1.0f), 0.1f);
 			const float RolledZenithOut = S.Blocks[iSolar].OutPowerW;
-			TickStructure(S, MakeEnv(Roll90.RotateVector(FVector::UpVector), 1.0f), 0.1f);
-			Check(RolledZenithOut < 0.01f && Near(S.Blocks[iSolar].OutPowerW, Peak, 0.05f),
-				TEXT("c7 solar: LocalRot rotates panel normal (roll 90: 0 W under zenith sun, Peak under sun along rotated normal)"));
+			S.Blocks[iSolar].LocalRot = FQuat::FindBetweenNormals(FVector(0.0, 0.0, 1.0), Sun45);
+			TickStructure(S, MakeEnv(Sun45, 1.0f), 0.1f);
+			const float Tilted45Out = S.Blocks[iSolar].OutPowerW;
+			Check(Near(RolledZenithOut, Peak * 0.06f, 0.05f) && Near(Tilted45Out, Peak * ((1.0f - 0.12f) + 0.12f * 0.85355339f) * Attn45, 0.1f) && Tilted45Out > 440.0f,
+				TEXT("c7 solar: LocalRot rotates panel normal (rolled 90 deg under zenith sun: direct 0, only sky diffuse 0.12*0.5 -> 30 W; tilted 45 deg to face the 45 deg sun: ~445 W)"));
 
-			// Structure rotation: pitch 90 deg tilts the whole structure's up axis.
+			// Structure rotation: pitch 90 deg tilts the whole structure's up axis (panel edge-on to the zenith sun -> 30 W);
+			// with the structure pitched 45 deg the same 45 deg sun is tracked by the whole structure (~445 W).
 			S.Blocks[iSolar].LocalRot = FQuat::Identity;
 			const FQuat Pitch90 = FRotator(90.0f, 0.0f, 0.0f).Quaternion();
 			S.Rotation = Pitch90;
 			TickStructure(S, UpEnv(1.0f), 0.1f);
 			const float StructZenithOut = S.Blocks[iSolar].OutPowerW;
-			TickStructure(S, MakeEnv(Pitch90.RotateVector(FVector::UpVector), 1.0f), 0.1f);
-			Check(StructZenithOut < 0.01f && Near(S.Blocks[iSolar].OutPowerW, Peak, 0.05f),
-				TEXT("c8 solar: structure Rotation is applied to the panel normal (pitched structure: 0 W at zenith, Peak at own normal)"));
+			const FQuat Pitch45 = FRotator(45.0f, 0.0f, 0.0f).Quaternion(); // pitches +X up: Up -> (0, -sin45, cos45)
+			S.Rotation = Pitch45;
+			TickStructure(S, MakeEnv(Pitch45.RotateVector(FVector::UpVector), 1.0f), 0.1f);
+			const float StructTrackedOut = S.Blocks[iSolar].OutPowerW;
+			Check(Near(StructZenithOut, Peak * 0.06f, 0.05f) && StructTrackedOut > 440.0f && StructTrackedOut < 450.0f,
+				TEXT("c8 solar: structure Rotation is applied to the panel normal (pitched 90 deg: 30 W diffuse at zenith; pitched 45 deg with the sun along the rotated normal: ~445 W)"));
 		}
 
 		// =========================================================================================== (d) battery charging
@@ -1303,7 +1509,7 @@ namespace ExoPower
 				TEXT("l4 negative ChargeWh clamped to 0, StoredWh == 0"));
 		}
 
-		// =========================================================================================== (m) Stage 5.2 wind turbine
+		// =========================================================================================== (m) Stage 5.8 wind turbine model
 		{
 			const FExoBlockDef* WindDef = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
 			const FString WantRotorMesh = TEXT("/Game/Construction/Meshes/SM_Con_wind_turbine_rotor.SM_Con_wind_turbine_rotor");
@@ -1316,66 +1522,76 @@ namespace ExoPower
 			else
 			{
 				const float PeakWind = WindDef->PowerPeakW; // 450 W
-				const float HubZ = 185.0f;                 // Big grid cell (0,0,0) at origin Z=0 -> hub Z = RotorOffsetCm.Z
-				const float MaxOut = PeakWind * (1.0f - LineLoss); // 441 W at rated wind, height factor 1.0
+				const float HubHeightAtOrigin = WindDef->RotorOffsetCm.Z; // 185 cm above the fallback ground (structure origin Z)
+				const float MaxOut = PeakWind * (1.0f - LineLoss); // 441 W at rated hub wind
 
-				// --- curve: cut-in, cubic-ish ramp, rated, cut-out
-				const float Curve6 = static_cast<float>(FMath::Pow((6.0f - WindCutInMps) / (WindRatedMps - WindCutInMps), 1.5));
+				// --- curve: cut-in 2.5, cubic, rated 10.5, smooth cut-out 22 -> 25
+				const float Curve6 = static_cast<float>(FMath::Pow((6.0f - WindCutInMps) / (WindRatedMps - WindCutInMps), 3.0));
 				const bool bCurveOk = WindCurve(2.0f) == 0.0f && WindCurve(2.5f) == 0.0f && WindCurve(0.0f) == 0.0f && WindCurve(-3.0f) == 0.0f
-					&& Near(WindCurve(6.0f), Curve6, 0.002f) && Curve6 > 0.25f && Curve6 < 0.28f
-					&& Near(WindCurve(11.0f), 1.0f, 0.001f) && Near(WindCurve(20.0f), 1.0f, 0.001f) && Near(WindCurve(27.5f), 1.0f, 0.001f)
-					&& WindCurve(28.0f) == 0.0f && WindCurve(30.0f) == 0.0f;
-				Check(bCurveOk, TEXT("m1 wind curve: cut-in 2.5 m/s (0 below), (V-2.5)/8.5 ^ 1.5 (6 m/s ~0.264), rated 1.0 from 11 m/s, cut-out 0 at >= 28 m/s"));
+					&& Near(WindCurve(6.0f), Curve6, 0.0005f) && Curve6 > 0.08f && Curve6 < 0.09f
+					&& Near(WindCurve(10.5f), 1.0f, 0.001f) && Near(WindCurve(11.0f), 1.0f, 0.001f) && Near(WindCurve(21.0f), 1.0f, 0.001f)
+					&& WindCurve(24.0f) > 0.0f && WindCurve(24.0f) < 0.5f && WindCurve(25.0f) == 0.0f && WindCurve(26.0f) == 0.0f;
+				Check(bCurveOk, TEXT("m1 wind curve: cut-in 2.5 m/s (0 below), cubic ((v-2.5)/8.0)^3 (6 m/s -> 0.0837), rated 1.0 from 10.5 m/s, smooth cut-out 22->25 (24 m/s ~0.26), 0 at >= 25 m/s"));
 
-				// --- height factor: 2 m -> 1.0, formula slope, clamp 0.55..1.75, 42 m -> 1.75
-				const bool bHeightOk = Near(WindHeightFactor(200.0f), 1.0f, 0.0001f)
-					&& Near(WindHeightFactor(1200.0f), 1.0f + (1000.0f / 2000.0f) * 0.45f, 0.0002f)
-					&& Near(WindHeightFactor(4200.0f), 1.75f, 0.0001f)
-					&& Near(WindHeightFactor(100000.0f), 1.75f, 0.0001f)
-					&& Near(WindHeightFactor(-3000.0f), 0.55f, 0.0001f)
-					&& Near(WindHeightFactor(-1000.0f), 1.0f - (1200.0f / 2000.0f) * 0.45f, 0.0002f);
-				Check(bHeightOk, TEXT("m2 wind height factor: 1 + (HubZcm-200)/2000*0.45, 2 m -> 1.0, 12 m -> 1.225, 42 m -> 1.75 clamp, low clamp 0.55"));
+				// --- shear: v(hub) = v_ref * (h / 10 m)^0.143
+				const float Shear2 = ExoPowerGen::WindShearFactor(200.0f);
+				const bool bHeightOk = Near(WindHeightFactor(1000.0f), 1.0f, 0.0001f)
+					&& Near(Shear2, FMath::Pow(0.2f, 0.143f), 0.0002f) && Shear2 > 0.79f && Shear2 < 0.80f
+					&& Near(WindHeightFactor(4200.0f), FMath::Pow(4.2f, 0.143f), 0.0002f)
+					&& WindHeightFactor(4200.0f) > 1.2f
+					&& Near(WindHeightFactor(100000.0f), 1.5f, 0.0001f)
+					&& Near(WindHeightFactor(-3000.0f), 0.55f, 0.0001f);
+				Check(bHeightOk, TEXT("m2 wind shear: 10 m -> 1.0, 2 m -> 0.794, 42 m -> 1.226, clamped to [0.55, 1.50]"));
 
-				// --- single turbine at origin (hub Z=185): OutPowerW = Peak * curve * height * 0.98, TotalGenW includes it
+				// --- single turbine at origin (hub 185 cm above origin ground): 6 m/s at 10 m -> hub 4.77 m/s
 				FExoStructure S = MakeTestStructure();
 				FExoPowerEnv WindEnv = UpEnv(1.0f);
 				WindEnv.WindSpeedMps = 6.0f;
 				const int32 iW = AddBlockRaw(S, TEXT("wind_turbine_small"), FIntVector(0, 0, 0));
 				RebuildComponents(S);
 				TickStructure(S, WindEnv, 0.5f);
-				const float Exp185 = WindTurbineOutputW(*WindDef, HubZ, 6.0f, true);
-				Check(Near(S.Blocks[iW].OutPowerW, Exp185, 0.02f) && Near(S.Blocks[iW].OutPowerW, PeakWind * Curve6 * WindHeightFactor(HubZ) * 0.98f, 0.02f)
+				const float Exp185 = WindTurbineOutputW(*WindDef, HubHeightAtOrigin, 6.0f, true);
+				const float VHub6 = 6.0f * ExoPowerGen::WindShearFactor(HubHeightAtOrigin);
+				Check(Near(S.Blocks[iW].OutPowerW, Exp185, 0.02f) && Near(S.Blocks[iW].OutPowerW, PeakWind * WindCurve(VHub6) * 0.98f, 0.02f)
+						&& S.Blocks[iW].OutPowerW > 0.5f && S.Blocks[iW].OutPowerW < 30.0f
 						&& Near(S.TotalGenW, S.Blocks[iW].OutPowerW, 0.02f) && S.TotalUseW == 0.0f && !S.Blocks[iW].bPowered,
-					TEXT("m3 wind turbine at origin (hub Z=185 cm): OutPowerW == 450 * WindCurve(6) * HeightFactor(185) * 0.98, counted in TotalGenW, consumes nothing"));
+					TEXT("m3 wind turbine at origin (hub 1.85 m above ground): 6 m/s at 10 m -> hub 4.77 m/s -> 450 * curve(4.77) * 0.98 (~14 W), counted in TotalGenW, consumes nothing"));
 
-				// --- height: raising the structure origin raises hub Z and output (until the 1.75 clamp)
-				S.OriginCm = FVector(0.0, 0.0, 15.0); // hub Z = 200 cm -> height factor exactly 1.0
+				// --- hub height above ground: raising the structure (or lowering the terrain) increases output
+				S.OriginCm = FVector(0.0, 0.0, 4015.0); // hub Z = 4200 cm, fallback ground = origin Z -> 42 m... use GroundZAt = 0 to make 42 m real
+				WindEnv.GroundZAt = [](float, float, float& OutZ) { OutZ = 0.0f; return true; };
 				TickStructure(S, WindEnv, 0.5f);
-				const float OutAt2m = S.Blocks[iW].OutPowerW;
-				Check(Near(WindHeightFactor(200.0f), 1.0f, 0.0001f) && Near(OutAt2m, PeakWind * Curve6 * 0.98f, 0.02f)
-						&& Near(OutAt2m, 450.0f * Curve6 * 0.98f, 0.02f) && OutAt2m > Exp185,
-					TEXT("m4 wind turbine hub Z = origin + RotorOffsetCm.Z: origin Z=15 puts hub at 200 cm -> height factor 1.0, OutPowerW == 450 * WindCurve(6) * 0.98"));
-				S.OriginCm = FVector(0.0, 0.0, 4015.0); // hub Z = 4200 cm -> clamp 1.75
-				WindEnv.WindSpeedMps = 11.0f;            // rated wind -> curve 1.0
+				const float OutAt42m = S.Blocks[iW].OutPowerW;
+				S.OriginCm = FVector(0.0, 0.0, 0.0);
 				TickStructure(S, WindEnv, 0.5f);
-				Check(Near(S.Blocks[iW].OutPowerW, MaxOut * 1.75f, 0.05f) && Near(S.Blocks[iW].OutPowerW, 771.75f, 0.05f),
-					TEXT("m5 wind turbine at 42 m hub height: height factor clamps at 1.75 -> 450 * 0.98 * 1.75 == 771.75 W at rated wind"));
+				const float OutAt185cm = S.Blocks[iW].OutPowerW;
+				Check(OutAt42m > OutAt185cm * 4.0f && OutAt42m < MaxOut && Near(OutAt42m, WindTurbineOutputW(*WindDef, 4200.0f, 6.0f, true), 0.05f)
+						&& Near(OutAt185cm, Exp185, 0.02f),
+					TEXT("m4 wind shear: same 6 m/s at 10 m gives > 4x more power at a 42 m hub (shear 1.226, hub 7.36 m/s, ~99 W) than at 1.85 m (shear 0.786, hub 4.71 m/s, ~9 W); equals the pure-math output"));
 
-				// --- wind speed: cut-in/cut-out zero, rated full, disabled/incomplete zero
-				S.OriginCm = FVector(0.0, 0.0, 15.0); // hub 200 cm
-				WindEnv.WindSpeedMps = 11.0f;
+				WindEnv.GroundZAt = [](float, float, float& OutZ) { OutZ = 1000.0f; return true; };
+				S.OriginCm = FVector(0.0, 0.0, 1100.0); // hub Z = 1285, ground 1000 -> hub height 285 cm
+				TickStructure(S, WindEnv, 0.5f);
+				Check(Near(S.Blocks[iW].OutPowerW, WindTurbineOutputW(*WindDef, 285.0f, 6.0f, true), 0.02f) && S.Blocks[iW].OutPowerW > OutAt185cm,
+					TEXT("m5 wind hub height is measured above sampled terrain (GroundZAt): hub at Z 1285 over ground 1000 -> 2.85 m hub height -> matches the pure-math output for 285 cm"));
+				WindEnv.GroundZAt = nullptr;
+				S.OriginCm = FVector::ZeroVector;
+
+				// --- rated / cut-in / cut-out through the full power tick (reference speed chosen for hub 11 m/s)
+				const float RefRated = 11.0f / ExoPowerGen::WindShearFactor(HubHeightAtOrigin);
+				WindEnv.WindSpeedMps = RefRated;
 				TickStructure(S, WindEnv, 0.5f);
 				const bool bRated = Near(S.Blocks[iW].OutPowerW, MaxOut, 0.02f) && Near(S.Blocks[iW].OutPowerW, 441.0f, 0.02f);
 				WindEnv.WindSpeedMps = 2.0f;
 				TickStructure(S, WindEnv, 0.5f);
 				const bool bBelowCutIn = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
-				WindEnv.WindSpeedMps = 28.5f;
+				WindEnv.WindSpeedMps = 26.0f / ExoPowerGen::WindShearFactor(HubHeightAtOrigin);
 				TickStructure(S, WindEnv, 0.5f);
 				const bool bCutOut = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
 				Check(bRated && bBelowCutIn && bCutOut,
-					TEXT("m6 wind turbine: 11 m/s rated -> 441 W (450*0.98) at hub 2 m; 2 m/s below cut-in -> 0 W; 28.5 m/s above cut-out -> 0 W"));
+					TEXT("m6 wind turbine: hub 11 m/s (ref ~13.85 m/s at 10 m) -> 441 W net; 2 m/s ref below cut-in -> 0 W; hub 26 m/s above cut-out -> 0 W"));
 
-				WindEnv.WindSpeedMps = 11.0f;
+				WindEnv.WindSpeedMps = RefRated;
 				S.Blocks[iW].bEnabled = false;
 				TickStructure(S, WindEnv, 0.5f);
 				const bool bDisabled = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
@@ -1386,9 +1602,8 @@ namespace ExoPower
 				const bool bIncomplete = S.Blocks[iW].PowerComponent == -1 && S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
 				Check(bDisabled && bIncomplete, TEXT("m7 wind turbine disabled -> 0 W; incomplete (Progress 99) -> 0 W, no component, TotalGenW == 0"));
 
-				// --- totals with solar + wind + battery + consumer: wind net delivered (no double line loss), battery charges from surplus
+				// --- totals with solar + wind (rated) + battery + consumer: wind net delivered (no double line loss)
 				FExoStructure T = MakeTestStructure();
-				T.OriginCm = FVector(0.0, 0.0, 15.0); // wind hub 200 cm
 				const int32 iSun = AddBlockRaw(T, DefId_Solar, FIntVector(0, 0, 0));
 				const int32 iWind = AddBlockRaw(T, TEXT("wind_turbine_small"), FIntVector(2, 0, 0));
 				const int32 iBat = AddBlockRaw(T, DefId_BatteryLarge, FIntVector(3, 0, 0));
@@ -1396,7 +1611,7 @@ namespace ExoPower
 				const int32 iRef = AddBlockRaw(T, DefId_Refiner, FIntVector(5, 0, 0));
 				T.Blocks[iRef].bRequestPower = true;
 				FExoPowerEnv Env2 = UpEnv(1.0f);
-				Env2.WindSpeedMps = 11.0f;
+				Env2.WindSpeedMps = RefRated;
 				RebuildComponents(T);
 				TickStructure(T, Env2, 1.0f);
 				const float WindOut = T.Blocks[iWind].OutPowerW;
@@ -1406,7 +1621,7 @@ namespace ExoPower
 				Check(Near(WindOut, MaxOut, 0.05f) && Near(SolarOut, Peak, 0.05f)
 						&& Near(T.TotalGenW, Peak + MaxOut, 0.1f) && Near(T.TotalGenW, 941.0f, 0.1f)
 						&& T.Blocks[iRef].bPowered && Near(T.Blocks[iRef].InPowerW, UseRef, 0.01f) && Near(T.TotalUseW, UseRef, 0.01f),
-					TEXT("m8 totals: solar 500 W + wind 441 W (net) -> TotalGenW == 941 W; refiner 40 W served (InPowerW == PowerUseW == 40 W)"));
+					TEXT("m8 totals: solar 500 W + wind 441 W (net, rated hub wind) -> TotalGenW == 941 W; refiner 40 W served"));
 				Check(Near(Surplus, 891.0f, 0.1f) && Near(T.Blocks[iBat].ChargeW, 500.0f, 0.05f) && Near(T.Blocks[iBat2].ChargeW, 391.0f, 0.1f)
 						&& Near(T.TotalChargeW, 891.0f, 0.1f),
 					TEXT("m9 wind net output is delivered once: available == 500*0.98 + 441 == 931 W; two batteries charge 500 + 391 == 891 W (no double line loss)"));
@@ -1460,5 +1675,212 @@ namespace ExoPower
 				}
 			}
 		}
+
+		// =========================================================================================== (n) Stage 5.8 solar physical model
+		{
+			FExoStructure S = MakeTestStructure();
+			const int32 iSolar = AddBlockRaw(S, DefId_Solar, FIntVector(0, 0, 0));
+			RebuildComponents(S);
+			const FVector Up(0.0, 0.0, 1.0);
+			const FVector LowSun = FVector(1.0, 0.0, 0.3).GetSafeNormal(); // ~17 deg elevation
+			const FVector DawnSun = FVector(0.97, 0.0, 0.24).GetSafeNormal();
+
+			// Low sun on a horizontal panel: attenuated direct + small diffuse.
+			FExoPowerEnv Env = MakeEnv(LowSun, 1.0f);
+			TickStructure(S, Env, 0.1f);
+			const float HorizLow = S.Blocks[iSolar].OutPowerW;
+			const float WantHorizLow = 500.0f * ExoPowerGen::SolarFactor(Up, LowSun, 1.0f, 0.0f);
+			Check(Near(HorizLow, WantHorizLow, 0.05f) && HorizLow > 90.0f && HorizLow < 140.0f,
+				TEXT("n1 solar low sun: 17 deg elevation on a horizontal panel -> direct cos(73)*Attn + diffuse == ~117 W (tick matches ExoPowerGen::SolarFactor)"));
+
+			// The same panel tilted toward the sun catches it far better (orientation matters).
+			S.Blocks[iSolar].LocalRot = FQuat::FindBetweenNormals(Up, LowSun);
+			TickStructure(S, Env, 0.1f);
+			const float TiltLow = S.Blocks[iSolar].OutPowerW;
+			Check(TiltLow > HorizLow * 2.0f && TiltLow < Peak * 0.7f,
+				TEXT("n2 solar tilt: panel tilted to face the 17 deg sun produces > 2x the horizontal panel (~300 W vs ~117 W)"));
+			S.Blocks[iSolar].LocalRot = FQuat::Identity;
+
+			// Dawn: low sun + reduced daylight -> low but non-zero.
+			TickStructure(S, MakeEnv(DawnSun, 0.7f), 0.1f);
+			const float DawnOut = S.Blocks[iSolar].OutPowerW;
+			Check(DawnOut > 10.0f && DawnOut < 80.0f && DawnOut < HorizLow,
+				TEXT("n3 solar dawn: 14 deg sun, Daylight 0.7 -> ~46 W (non-zero, well below midday and below the 17 deg clear case)"));
+
+			// Overcast: direct cut by 75 %, diffuse boosted; still substantial non-zero output.
+			TickStructure(S, MakeEnv(Up, 1.0f), 0.1f);
+			const float ClearNoon = S.Blocks[iSolar].OutPowerW;
+			FExoPowerEnv Overcast = UpEnv(1.0f);
+			Overcast.CloudCover01 = 1.0f;
+			TickStructure(S, Overcast, 0.1f);
+			const float CloudOut = S.Blocks[iSolar].OutPowerW;
+			Check(Near(ClearNoon, 500.0f, 0.05f) && Near(CloudOut, 500.0f * 0.37f, 0.05f) && CloudOut < ClearNoon,
+				TEXT("n4 solar overcast: CloudCover01 = 1 at noon -> 0.88*0.25 + 0.12*1.25 == 0.37 -> 185 W (no longer linearly pegged to daylight)"));
+
+			// Sun below the horizon: exactly 0 (no daylight).
+			TickStructure(S, MakeEnv(FVector(0.0, 0.0, -1.0), 0.0f), 0.1f);
+			Check(S.Blocks[iSolar].OutPowerW == 0.0f, TEXT("n5 solar night: sun below the horizon with Daylight 0 -> 0 W"));
+		}
+
+		// =========================================================================================== (o) Stage 5.8 hydro generator
+		{
+			const FExoBlockDef* HydroDef = ExoBlocks::Find(FName(TEXT("hydro_generator")));
+			const FString WantMesh = TEXT("/Game/Construction/Meshes/SM_Con_hydro_generator.SM_Con_hydro_generator");
+			const FString WantRotor = TEXT("/Game/Construction/Meshes/SM_Con_hydro_generator_rotor.SM_Con_hydro_generator_rotor");
+			const bool bDefOk = HydroDef && HydroDef->Family == EExoBlockFamily::HydroTurbine && HydroDef->Category == EExoBlockCategory::Energy
+				&& HydroDef->bFunctional && HydroDef->bConductive && HydroDef->bGeneratesPower && !HydroDef->bConsumesPower && !HydroDef->bStoresPower
+				&& !HydroDef->bStoresItems && HydroDef->SizeCellsBig == FIntVector(5, 3, 3) && HydroDef->SizeCellsSmall == FIntVector(1, 1, 1)
+				&& HydroDef->bBigGridOnly && HydroDef->PowerPeakW == 3000.0f
+				&& HydroDef->RotorMeshPath == WantRotor && HydroDef->RotorOffsetCm.Equals(FVector(160.0, 150.0, 140.0), 0.01)
+				&& HydroDef->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.001) && FMath::IsNearlyEqual(HydroDef->RotorMaxRadPerSec, 6.0f, 0.001f)
+				&& HydroDef->MeshCompletePath == WantMesh
+				&& HydroDef->MassKg * 1000.0f > HydroDef->BuoyancyVolumeCm3 && HydroDef->MassKg >= 2500.0f && HydroDef->MassKg <= 4000.0f
+				&& HydroDef->IconId == FName(TEXT("block_hydro"))
+				&& HydroDef->CostBig.Num() > 0 && HydroDef->CostSmall.Num() == 0;
+			Check(bDefOk, TEXT("o0 hydro_generator def: HydroTurbine/Energy, 5x3x3 big cells (5 m along flow x 3 m x 3 m), big-grid only (no small cost), 3000 W peak, rotor SM_Con_hydro_generator_rotor at (160,150,140) axis +X 6 rad/s, mesh SM_Con_hydro_generator, heavy sinking block (3200 kg / 2.4 m3), icon block_hydro"));
+
+			if (HydroDef)
+			{
+				const float PeakH = HydroDef->PowerPeakW; // 3000 W
+				const float NetH = 1.0f - LineLoss;
+
+				// Channel: block at cell (0,0,0) on the big grid -> X 0..500, Y 0..300, Z 0..300; centre (250,150,150).
+				// Faces sampled at X = -60 (local -X, upstream) and X = 560 (local +X, downstream), Y in {45,150,255}.
+				float ZUp = 350.0f, ZDown = 50.0f, CurSpeedCmS = 0.0f;
+				auto ChannelWater = [&ZUp, &ZDown, &CurSpeedCmS](float X, float Y, float& OutSurfZ, float& OutSpeed)
+				{
+					OutSpeed = CurSpeedCmS;
+					if (X < 250.0f)
+					{
+						OutSurfZ = ZUp;
+						return true;
+					}
+					OutSurfZ = ZDown;
+					return true;
+				};
+
+				FExoStructure S = MakeTestStructure();
+				const int32 iHyd = AddBlockRaw(S, TEXT("hydro_generator"), FIntVector(0, 0, 0));
+				RebuildComponents(S);
+				FExoPowerEnv Env = UpEnv(1.0f);
+				Env.Daylight01 = 0.0f; // night: isolate hydro
+				Env.WaterColumnAt = ChannelWater;
+
+				// 3 m head (350 vs 50 cm surfaces, block bottom 0): 3000 * (3/4)^1.5 = 1948.56 W gross -> *0.98 net
+				TickStructure(S, Env, 0.5f);
+				const float Exp3m = PeakH * FMath::Pow(3.0f / 4.0f, 1.5f) * NetH;
+				Check(Near(S.Blocks[iHyd].OutPowerW, Exp3m, 0.2f) && Near(S.Blocks[iHyd].OutPowerW, 1909.59f, 0.2f)
+						&& Near(S.TotalGenW, S.Blocks[iHyd].OutPowerW, 0.1f) && S.TotalUseW == 0.0f && !S.Blocks[iHyd].bPowered,
+					TEXT("o1 hydro in a 3 m head channel: OutPowerW == 3000 * (3/4)^1.5 * 0.98 == 1909.6 W (net), counted in TotalGenW, consumes nothing"));
+
+				// Battery charges from the hydro surplus (net delivered once).
+				const int32 iBat = AddBlockRaw(S, DefId_BatteryLarge, FIntVector(5, 0, 0));
+				RebuildComponents(S);
+				TickStructure(S, Env, 1.0f);
+				const float BigBatMaxCharge = ExoBlocks::Find(FName(DefId_BatteryLarge))->MaxChargeW; // 500 W
+				const float WantHydroCharge = FMath::Min(Exp3m, BigBatMaxCharge);
+				Check(Near(S.Blocks[iBat].ChargeW, WantHydroCharge, 0.3f) && Near(S.TotalChargeW, WantHydroCharge, 0.3f) && Near(S.Blocks[iBat].ChargeW, 500.0f, 0.1f)
+						&& NearWh(S.Blocks[iBat].ChargeWh, WantHydroCharge / SecondsPerHour, 2e-4f) && S.Blocks[iBat].ChargeW < Exp3m,
+					TEXT("o2 hydro surplus charges a battery_large: net 1909.6 W available, battery takes its 500 W charge cap (ChargeWh += 500/3600), no double line loss"));
+
+				// Higher head -> more power, rated clamp at 4 m.
+				ZUp = 450.0f; ZDown = 50.0f;
+				TickStructure(S, Env, 1.0f);
+				const float Out4m = S.Blocks[iHyd].OutPowerW;
+				ZUp = 850.0f;
+				TickStructure(S, Env, 1.0f);
+				const float Out8m = S.Blocks[iHyd].OutPowerW;
+				ZUp = 150.0f; ZDown = 50.0f;
+				TickStructure(S, Env, 1.0f);
+				const float Out1m = S.Blocks[iHyd].OutPowerW;
+				Check(Near(Out4m, PeakH * NetH, 0.1f) && Near(Out8m, PeakH * NetH, 0.05f) && Near(Out1m, PeakH * 0.125f * NetH, 0.1f)
+						&& Out1m < Exp3m && Exp3m < Out4m,
+					TEXT("o3 hydro head curve: 1 m -> 367.5 W, 3 m -> 1909.6 W, 4 m -> rated 2940 W net, 8 m -> clamped at 2940 W; output grows with head"));
+
+				// Swapped sides (higher water on the +X face) gives the same output.
+				ZUp = 50.0f; ZDown = 450.0f;
+				TickStructure(S, Env, 1.0f);
+				Check(Near(S.Blocks[iHyd].OutPowerW, PeakH * NetH, 0.1f),
+					TEXT("o4 hydro swapped faces: water 4.5 m on the +X face and 0.5 m on -X -> same rated 2940 W (uses |Z_a - Z_b|)"));
+
+				// Dry downstream face -> no throughput -> 0 W.
+				Env.WaterColumnAt = [&ZUp, &CurSpeedCmS](float X, float, float& OutSurfZ, float& OutSpeed)
+				{
+					if (X < 250.0f) { OutSurfZ = ZUp; OutSpeed = CurSpeedCmS; return true; }
+					OutSpeed = 0.0f;
+					return false;
+				};
+				ZUp = 450.0f; CurSpeedCmS = 200.0f;
+				TickStructure(S, Env, 1.0f);
+				const bool bDrySideZero = S.Blocks[iHyd].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
+
+				// No sampler (pure logic env) -> 0 W.
+				FExoPowerEnv NoWater = UpEnv(0.0f);
+				TickStructure(S, NoWater, 1.0f);
+				const bool bNoSamplerZero = S.Blocks[iHyd].OutPowerW == 0.0f;
+
+				// Flat river, no head, 3 m/s current: run-of-river kinetic term (clamped at rated).
+				Env.WaterColumnAt = ChannelWater;
+				ZUp = 250.0f; ZDown = 250.0f; CurSpeedCmS = 300.0f;
+				TickStructure(S, Env, 1.0f);
+				const float OutRapid = S.Blocks[iHyd].OutPowerW;
+
+				// Still lake: equal levels, no current -> 0 W.
+				CurSpeedCmS = 0.0f;
+				TickStructure(S, Env, 1.0f);
+				const float OutLake = S.Blocks[iHyd].OutPowerW;
+
+				// Intake above water: surfaces 30 cm above the block bottom (< 50 cm min submergence) -> 0 W.
+				ZUp = 30.0f; ZDown = 10.0f;
+				TickStructure(S, Env, 1.0f);
+				const float OutShallow = S.Blocks[iHyd].OutPowerW;
+
+				Check(bDrySideZero && bNoSamplerZero && OutRapid > 1000.0f && OutRapid <= PeakH * NetH + 0.05f && OutLake == 0.0f && OutShallow == 0.0f,
+					TEXT("o5 hydro gating: dry side -> 0 W; no water sampler -> 0 W; flat river 3 m/s (no head) -> 0.25*0.5*1000*0.9*27 = 3037 W clamped to 2940 W net; still lake -> 0 W; intake < 0.5 m submerged -> 0 W"));
+
+				// Disabled hydro -> 0.
+				ZUp = 450.0f; ZDown = 50.0f;
+				TickStructure(S, Env, 1.0f);
+				const float EnabledOut = S.Blocks[iHyd].OutPowerW;
+				S.Blocks[iHyd].bEnabled = false;
+				TickStructure(S, Env, 1.0f);
+				Check(EnabledOut > 0.0f && S.Blocks[iHyd].OutPowerW == 0.0f && S.TotalGenW == 0.0f,
+					TEXT("o6 disabled hydro generator produces 0 W (TotalGenW == 0)"));
+				S.Blocks[iHyd].bEnabled = true;
+
+				// Rotated block (local +X mapped to world +Y by yaw 90): sampling follows the rotated flow axis.
+				S.Blocks[iHyd].LocalRot = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+				auto RotatedChannel = [](float X, float Y, float& OutSurfZ, float& OutSpeed)
+				{
+					OutSpeed = 0.0f;
+					if (Y < 150.0f) { OutSurfZ = 450.0f; return true; } // local -X face -> world Y = -160
+					OutSurfZ = 50.0f;                                   // local +X face -> world Y = 460
+					return true;
+				};
+				Env.WaterColumnAt = RotatedChannel;
+				TickStructure(S, Env, 1.0f);
+				Check(Near(S.Blocks[iHyd].OutPowerW, PeakH * NetH, 0.1f),
+					TEXT("o7 hydro yaw 90 deg: flow axis local +X now points along world +Y, faces sampled at Y = -160 / 460 -> still 2940 W from the 4 m head"));
+				S.Blocks[iHyd].LocalRot = FQuat::Identity;
+
+				// SampleHydro directly: axis-aligned faces at 60 cm outside X 0..500, 3 columns inside width.
+				Env.WaterColumnAt = [](float X, float Y, float& OutSurfZ, float& OutSpeed)
+				{
+					if (X > -100.0f && X < 0.0f) { OutSurfZ = 320.0f; OutSpeed = 120.0f; return true; }
+					if (X > 500.0f && X < 600.0f) { OutSurfZ = 80.0f; OutSpeed = 60.0f; return true; }
+					OutSurfZ = -999.0f; // the block body itself is dry (solid)
+					OutSpeed = 0.0f;
+					return true;
+				};
+				const ExoPowerGen::FHydroSample Hs = SampleHydro(S, S.Blocks[iHyd], *HydroDef, Env);
+				Check(Hs.bUpstreamWet && Hs.bDownstreamWet && Near(Hs.UpstreamSurfaceZcm, 320.0f, 0.01f) && Near(Hs.DownstreamSurfaceZcm, 80.0f, 0.01f)
+						&& Near(Hs.MaxFlowSpeedCmS, 120.0f, 0.01f) && Near(ExoPowerGen::HydroHeadM(Hs), 2.4f, 0.001f) && Near(Hs.BlockBottomZcm, 0.0f, 0.01f)
+						&& Near(Hs.BlockWidthM, 3.0f, 0.001f),
+					TEXT("o8 SampleHydro: probes 3 columns per face 60 cm outside the block along local +-X (never inside the solid body), reports upstream 320 cm / downstream 80 cm, head 2.4 m, max current 120 cm/s, bottom Z 0, width 3 m"));
+			}
+		}
+
+		// =========================================================================================== (p) Stage 5.8 pure-math model suite
+		ExoPowerGen::SelfTests(OutPass, OutFail);
 	}
 }

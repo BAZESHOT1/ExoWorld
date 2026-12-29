@@ -414,13 +414,29 @@ void UExoBuildComponent::UpdateGhostTransform()
 		return;
 	}
 
+	// Stage 5.6 hotfix #2: vehicle parts (wheel / track) are yaw-rotatable and pivot about the cell footprint centre:
+	// the ghost transform equals the placed block transform (ExoGrid::PivotAboutCentre):
+	//   Location = CentreWorld - PreviewRotation * (SizeLocalCm * 0.5), Rotation = PreviewRotation (= S.Rotation * LocalRotYaw).
+	// With LocalRotYaw = Identity this reduces to PreviewLocation (cell min corner). GhostMesh2 (wheel) sits at CentreWorld.
+	const bool bVehiclePivot = (Def->Family == EExoBlockFamily::Wheel || Def->Family == EExoBlockFamily::Track);
+	const FIntVector GhostSizeCells = BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, PreviewGridKind));
+	const double GhostCellCm = static_cast<double>(ExoGrid::CellCm(PreviewGridKind));
+	const FVector GhostSizeLocalCm(GhostSizeCells.X * GhostCellCm, GhostSizeCells.Y * GhostCellCm, GhostSizeCells.Z * GhostCellCm);
+
 	if (bGhostUsingFallback)
 	{
-		const FIntVector Size = BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, PreviewGridKind));
-		const double Cell = ExoGrid::CellCm(PreviewGridKind);
-		const FVector Center = PreviewLocation + PreviewRotation.RotateVector(FVector(Size.X, Size.Y, Size.Z) * (Cell * 0.5));
+		const FVector Center = bVehiclePivot
+			? PreviewCentreWorld
+			: PreviewLocation + PreviewRotation.RotateVector(GhostSizeLocalCm * 0.5);
 		GhostMesh->SetWorldLocationAndRotation(Center, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
-		GhostMesh->SetWorldScale3D(FVector(Size.X, Size.Y, Size.Z) * (Cell / 100.0));
+		GhostMesh->SetWorldScale3D(FVector(GhostSizeCells.X, GhostSizeCells.Y, GhostSizeCells.Z) * (GhostCellCm / 100.0));
+	}
+	else if (bVehiclePivot)
+	{
+		const float Scale = ExoConVisuals::MeshScaleForDef(*Def, PreviewGridKind);
+		const FVector PivotLoc = PreviewCentreWorld - PreviewRotation.RotateVector(GhostSizeLocalCm * 0.5);
+		GhostMesh->SetWorldLocationAndRotation(PivotLoc, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		GhostMesh->SetWorldScale3D(FVector(Scale));
 	}
 	else
 	{
@@ -430,15 +446,13 @@ void UExoBuildComponent::UpdateGhostTransform()
 	}
 
 	// ---- Stage 5.6 hotfix: wheel assembly - tire/rim/hub mesh (MeshCompletePath) at the neutral wheel centre
-	//      = cell min corner + (D/2, D/2, D/2), D = VehicleSizeBlocks * 100 cm, scale 1 (identical to
-	//      AExoStructureActor::ComputeWheelTransform at ride height 0 / no steer / no spin). GhostMesh holds the suspension
-	//      mount mesh (VehicleMountMeshPath) in cell space at the cell min corner, as the built block does.
+	//      = block footprint centre (cell box centre = cell min + (D/2, D/2, D/2) for a D x D x D wheel block, both grids),
+	//      yawed with the block (identical to AExoStructureActor's ComputeWheelTransform at ride height 0 / no steer / no spin
+	//      with the block yaw). GhostMesh holds the suspension mount mesh (VehicleMountMeshPath).
 	const bool bWheelMeshActive = GhostMesh2 && GhostMesh2->GetStaticMesh() != nullptr && !bGhostUsingFallback;
 	if (bWheelMeshActive)
 	{
-		const double RadiusCm = static_cast<double>(FMath::Max(1, Def->VehicleSizeBlocks)) * 50.0;
-		const FVector WheelCentre = PreviewLocation + PreviewRotation.RotateVector(FVector(RadiusCm, RadiusCm, RadiusCm));
-		GhostMesh2->SetWorldLocationAndRotation(WheelCentre, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		GhostMesh2->SetWorldLocationAndRotation(PreviewCentreWorld, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
 		GhostMesh2->SetWorldScale3D(FVector::OneVector);
 	}
 	else if (GhostMesh2 && GhostMesh2->IsVisible())
@@ -874,28 +888,44 @@ void UExoBuildComponent::RefreshPreview()
 		const double CellCm = ExoGrid::CellCm(TargetStructure->GridKind);
 		if (Def->VehiclePart != EExoVehiclePart::None)
 		{
-			// ---- Stage 5.6 hotfix (vehicles): wheels/tracks mount UNDER the aimed structure block: upright with the
-			//      structure rotation (LocalRot = Identity), centred in X/Y under the aimed block, top face flush with
-			//      its bottom face. Handled before the generic face snap so pitch/roll/face orientation never applies.
+			// ---- Stage 5.8 (vehicles): wheels/tracks mount on a horizontal SIDE face of the aimed structure block: the unit
+			//      occupies the free adjacent cells beside that face (inner face flush with the aimed face plane, centred along
+			//      the other horizontal axis, top-aligned with the aimed block so big wheels hang below the hull). Handled before
+			//      the generic face snap so pitch/roll/face orientation never applies. Vehicle parts are YAW-rotatable about the
+			//      vertical: default yaw = pilot seat facing (so wheels/tracks roll along the vehicle direction), plus the user's
+			//      yaw quarter-turn steps (pitch/roll steps are ignored - the part stays upright).
 			TargetStructureId = TSid;
 			bHasPreview = false;
 			PreviewFaceAxis = -1;
 			PreviewFaceSign = 0;
 			PreviewSnapKind = static_cast<int32>(ExoGrid::ESnapKind::FaceAligned);
-			PreviewRotation = TargetStructure->Rotation;
+			const int32 DefaultYawSteps = ExoGrid::VehicleDefaultYawSteps(*TargetStructure);
+			const int32 UserYawSteps = ExoGrid::YawStepsFromQuat(UserRot);
+			const int32 TotalYawSteps = ExoGrid::NormalizeYawSteps(DefaultYawSteps + UserYawSteps);
+			const FQuat LocalRotYaw = ExoGrid::VehicleYawQuat(TotalYawSteps);
+			PreviewRotation = (TargetStructure->Rotation * LocalRotYaw).GetNormalized();
 			const FIntVector AimedSize = ExoStructureOps::BlockSizeCells(AimedDef, TargetStructure->GridKind);
 			FIntVector MountCell = FIntVector::ZeroValue;
-			if (!ExoGrid::VehicleMountCell(TargetBlock->Cell, AimedSize, SizeBase, MountCell))
+			int32 MountFaceAxis = 0;
+			int32 MountFaceSign = 1;
+			// Stage 5.8: side mounting - the wheel/track attaches to a horizontal SIDE face of the aimed block, chosen from the aim
+			// trace (hit normal; top/bottom hit -> the side facing the player derived from the aim direction; vertical fallback +X).
+			const FVector AimDirW = Dir.GetSafeNormal();
+			const FVector AimNormalW = BlockPick.NormalCm.IsNearlyZero() ? FVector::ZeroVector : BlockPick.NormalCm.GetSafeNormal();
+			if (!ExoGrid::VehicleSideMountFromAim(TargetStructure->Rotation, AimDirW, AimNormalW, TargetBlock->Cell, AimedSize, SizeBase, MountCell, MountFaceAxis, MountFaceSign))
 			{
-				InvalidReason = EXOLOC("Колёса и гусеницы крепятся только под блоком постройки", "Wheels and tracks attach only under a structure block");
+				InvalidReason = EXOLOC("Колёса и гусеницы крепятся к боковой грани блока постройки", "Wheels and tracks attach to a side face of a structure block");
 			}
 			else
 			{
+				PreviewFaceAxis = MountFaceAxis;
+				PreviewFaceSign = MountFaceSign;
 				PreviewCell = MountCell;
 				PreviewLocation = TargetStructure->CellToWorldCm(MountCell);
+				// Cell box centre in world (yaw-independent: vehicles pivot about the footprint centre).
+				PreviewCentreWorld = PreviewLocation + TargetStructure->Rotation.RotateVector(FVector(SizeBase.X, SizeBase.Y, SizeBase.Z) * (CellCm * 0.5));
 				bHasPreview = true;
-				const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(FVector(SizeBase.X, SizeBase.Y, SizeBase.Z) * (CellCm * 0.5));
-				const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+				const double CenterDist = FVector::Dist(ViewLoc, PreviewCentreWorld);
 				const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
 				if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
 				{
@@ -953,6 +983,7 @@ void UExoBuildComponent::RefreshPreview()
 			bHasPreview = true;
 
 			const FVector WorldCenter = ExoGrid::BlockVisualCentreWorld(*TargetStructure, PlaceCell, NewLocalRot, SizeLocalCm);
+			PreviewCentreWorld = WorldCenter;
 			const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
 			const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
 
@@ -965,8 +996,9 @@ void UExoBuildComponent::RefreshPreview()
 			{
 				SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
 			}
-			// Server validates and occupies the unrotated base footprint (ExoStructureOps::BlockSizeCells) at the cell.
-			if (!TargetStructure->IsCellFree(PlaceCell, SizeBase))
+			// Stage 5.8 STRUCT-CONNECT: the server validates and occupies the block's visual (quarter-turn rotated) cell box.
+			const ExoStructureOps::FExoBlockFootprint PlaceCells = ExoStructureOps::MakeBlockFootprint(PlaceCell, SizeBase, NewLocalRot, /*bCentrePivot*/ false);
+			if (!TargetStructure->IsCellFree(PlaceCells.MinCell, PlaceCells.SizeCells))
 			{
 				SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
 			}
@@ -978,7 +1010,7 @@ void UExoBuildComponent::RefreshPreview()
 		TargetStructureId = 0;
 		PreviewGridKind = GridKind;
 		bHasPreview = false;
-		InvalidReason = EXOLOC("Колёса и гусеницы крепятся только под блоком постройки", "Wheels and tracks attach only under a structure block");
+		InvalidReason = EXOLOC("Колёса и гусеницы крепятся к боковой грани блока постройки", "Wheels and tracks attach to a side face of a structure block");
 	}
 	else
 	{
@@ -1037,6 +1069,7 @@ void UExoBuildComponent::RefreshPreview()
 		bHasPreview = true;
 
 		const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(SizeLocalCm * 0.5);
+		PreviewCentreWorld = WorldCenter;
 		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
 		const FBox BlockBox = MakeBlockWorldBox(PreviewLocation, PreviewRotation, SizeBase, CellCm);
 		const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
@@ -1143,8 +1176,8 @@ void UExoBuildComponent::ConfirmPlacement()
 	// Stage 5.5 (AUDIO): soft frame set-down sound at the placed block centre (local player only, cosmetic).
 	if (const FExoBlockDef* SfxDef = ExoBlocks::Find(SelectedBlockId))
 	{
-		const FIntVector SfxSize = BuildSafeSize(ExoBlocks::SizeCellsFor(*SfxDef, PreviewGridKind));
-		const FVector SfxLoc = PreviewLocation + PreviewRotation.RotateVector(FVector(SfxSize.X, SfxSize.Y, SfxSize.Z) * (ExoGrid::CellCm(PreviewGridKind) * 0.5));
+		// Stage 5.6 hotfix #2: use the true visual centre (cell box centre for yawed vehicle parts), not the min corner + rotated half size.
+		const FVector SfxLoc = PreviewCentreWorld;
 		ExoAudio::PlayConstructionEvent(PC, FName(TEXT("Place")), SfxLoc, SelectedBlockId);
 	}
 
