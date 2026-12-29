@@ -158,7 +158,8 @@ enum class EExoInteractKind : uint8
 	MineTerrain = 5,  // [ЛКМ] Добыть — руда/порода (показывает HUD)
 	HarvestLog = 6,   // [F] Добыть брёвна — сваленное бревно (Black Alder, Agent ALDER)
 	UseBlock = 7,     // [F] Управление — завершённый функциональный блок (Stage 5 control panel)
-	PickRock = 8      // [F] Подобрать — лежащий небольшой камень (Stage 5.1; TargetId = rock id)
+	PickRock = 8,     // [F] Подобрать — лежащий небольшой камень (Stage 5.1; TargetId = rock id)
+	SitSeat = 9       // [F] Сесть — кресло пилота (Stage 5.4; StructureId/BlockIndex)
 };
 
 struct FExoInteractionInfo

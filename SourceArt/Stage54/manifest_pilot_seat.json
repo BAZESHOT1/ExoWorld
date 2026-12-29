@@ -1,0 +1,82 @@
+{
+ "generator": "gen_pilot_seat.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); pivot (0,0,0) = cell min corner",
+ "meshes": [
+  {
+   "asset": "SM_Con_pilot_seat",
+   "file": "SM_Con_pilot_seat.gltf",
+   "family": "pilot_seat",
+   "desc": "Pilot seat 1x1x1 m console chair facing +X: bolted dark steel base plate 80x80x6 with 4 anchor bolts, swivel pedestal (flange, ribbed rubber boot, orange ring, telescoping column, recline lever), padded bucket seat with orange piping, reclined backrest + headrest with orange stripe, hard rear shell with diagonal caution stripes, 4-point harness with buckle, armrests with joysticks, right-armrest angled cyan/orange display, left button cluster, sloped keypad console on the front of the base, floor-mounted ribbed footrest",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 6424,
+   "triangles_by_slot": {
+    "MetalDark": 816,
+    "DeviceMetal": 736,
+    "MetalOrange": 772,
+    "MetalLight": 1412,
+    "Copper": 56,
+    "LED_Green": 116,
+    "Rubber": 2300,
+    "LED_Orange": 128,
+    "LED_Cyan": 88
+   },
+   "slots": [
+    "MetalDark",
+    "DeviceMetal",
+    "MetalOrange",
+    "MetalLight",
+    "Copper",
+    "LED_Green",
+    "Rubber",
+    "LED_Orange",
+    "LED_Cyan"
+   ],
+   "bounds_cm": {
+    "min": [
+     10.0,
+     10.0,
+     0.0
+    ],
+    "max": [
+     97.25,
+     90.0,
+     98.46
+    ],
+    "size": [
+     87.25,
+     80.0,
+     98.46
+    ]
+   },
+   "checks": {
+    "front_plus_x": true,
+    "base_plate_cm": {
+     "x": [
+      10.0,
+      90.0
+     ],
+     "y": [
+      10.0,
+      90.0
+     ],
+     "z": [
+      0.0,
+      6.0
+     ]
+    },
+    "z_max_cm": 98.46,
+    "height_cm": 98.46,
+    "footprint_cm": [
+     87.25,
+     80.0
+    ]
+   }
+  }
+ ]
+}

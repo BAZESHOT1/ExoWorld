@@ -132,6 +132,11 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 	{
 		return Info;
 	}
+	if (PC->IsSeated())
+	{
+		// Stage 5.4: while seated in a pilot seat the world prompts are suppressed (the pilot panel is the UI).
+		return Info;
+	}
 	APawn* Pawn = PC->GetPawn();
 	UWorld* World = PC->GetWorld();
 	if (!Pawn || !World)
@@ -161,13 +166,26 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 	// merely owning a mallet in the inventory no longer shows the [ЛКМ] Построить hint while another tool / hands are in hand.
 	const bool bMalletInHand = !SelectedStack.IsEmpty() && SelectedStack.ItemId == FName(TEXT("tool_mallet"));
 
-	// ---------------------------------------------------------------- 1) UseBlock: completed functional block -> control panel
+	// ---------------------------------------------------------------- 1) UseBlock / SitSeat: completed functional block
 	// Stage 5.2: the BasePanel block (Def.Family == BasePanel) opens the base control panel (overview / crafting / access / respawn).
+	// Stage 5.4: the PilotSeat block (Def.Family == PilotSeat) -> [F] Сесть (sit down, opens the pilot panel).
 	if (TargetBlock.bValid && TargetBlock.bFunctional && TargetBlock.Progress >= 100)
 	{
 		Info.bValid = true;
-		Info.Kind = EExoInteractKind::UseBlock;
 		Info.KeyLabel = TEXT("F");
+		if (TargetBlock.Family == EExoBlockFamily::PilotSeat)
+		{
+			Info.Kind = EExoInteractKind::SitSeat;
+			Info.Action = EXOLOC("Сесть", "Sit");
+			Info.Target = TargetBlock.Name;
+			Info.SubTarget = EXOLOC("Панель пилота", "Pilot panel");
+			Info.WorldLocation = TargetBlock.CenterCm;
+			Info.StructureId = TargetBlock.StructureId;
+			Info.BlockIndex = TargetBlock.BlockIndex;
+			Info.Progress01 = 1.0f;
+			return Info;
+		}
+		Info.Kind = EExoInteractKind::UseBlock;
 		if (TargetBlock.Family == EExoBlockFamily::BasePanel)
 		{
 			Info.Action = EXOLOC("Управление", "Control");
@@ -451,6 +469,16 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 			return false;
 		}
 		UI->OpenControlPanel(Info.StructureId, Info.BlockIndex);
+		return true;
+	}
+	case EExoInteractKind::SitSeat:
+	{
+		// Stage 5.4: sit down in the pilot seat (server validates seat / access / reach / occupancy and opens the pilot panel).
+		if (PC->IsSeated() || Info.StructureId <= 0 || Info.BlockIndex < 0)
+		{
+			return false;
+		}
+		PC->RequestSitSeat(Info.StructureId, Info.BlockIndex, true);
 		return true;
 	}
 	case EExoInteractKind::PickRock:

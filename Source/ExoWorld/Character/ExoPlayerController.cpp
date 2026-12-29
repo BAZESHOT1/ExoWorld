@@ -94,6 +94,13 @@ namespace
 
 	template <typename T, typename = void> struct THasSetPlayerList : std::false_type {};
 	template <typename T> struct THasSetPlayerList<T, std::void_t<decltype(std::declval<T&>().SetPlayerList(std::declval<const TArray<FExoPlayerInfo>&>()))>> : std::true_type {};
+
+	// ---- Stage 5.4: pilot panel methods added by UI-BASE to UExoUISubsystem in parallel (detection idiom keeps this
+	// file compiling before they land and routes to them automatically once present).
+	template <typename T, typename = void> struct THasOpenPilotPanel : std::false_type {};
+	template <typename T> struct THasOpenPilotPanel<T, std::void_t<decltype(std::declval<T&>().OpenPilotPanel(0, 0))>> : std::true_type {};
+	template <typename T, typename = void> struct THasClosePilotPanel : std::false_type {};
+	template <typename T> struct THasClosePilotPanel<T, std::void_t<decltype(std::declval<T&>().ClosePilotPanel())>> : std::true_type {};
 }
 
 AExoPlayerController::AExoPlayerController()
@@ -1130,7 +1137,7 @@ void AExoPlayerController::Server_ConRequest_Implementation(const FExoConRequest
 
 bool AExoPlayerController::Server_ConRequest_Validate(const FExoConRequest& Req)
 {
-	if (Req.Type < static_cast<uint8>(EExoConRequestType::PlaceBlock) || Req.Type > static_cast<uint8>(EExoConRequestType::RequestPlayerList))
+	if (Req.Type < static_cast<uint8>(EExoConRequestType::PlaceBlock) || Req.Type > static_cast<uint8>(EExoConRequestType::SitSeat))
 	{
 		return false;
 	}
@@ -1256,6 +1263,11 @@ void AExoPlayerController::Server_RequestRespawn_Implementation(int32 StructureI
 		UE_LOG(LogExoNet, Log, TEXT("Server_RequestRespawn ignored: %s is not dead (option=%d)."), *GetName(), StructureId);
 		return;
 	}
+	// Stage 5.4: a seated player (edge case: respawn requested while still seated) stands up before teleporting.
+	if (bSeated)
+	{
+		RequestSitSeat(SeatedStructureId, SeatedBlockIndex, false);
+	}
 	FVector WorldSpawn = FVector(0.0, 0.0, 300.0);
 	ExoBase::GetWorldSpawnLocation(GetWorld(), WorldSpawn);
 	const int32 Pid = PlayerState ? PlayerState->GetPlayerId() : 0;
@@ -1362,11 +1374,75 @@ void AExoPlayerController::Client_NotifyProtectedDenied_Implementation()
 	ShowToast(EXOLOC("Территория защищена чужой базой (50 м)", "Protected by another player's base (50 m)"), 2.2f);
 }
 
+// ============================================================================ Pilot seat (Stage 5.4)
+
+void AExoPlayerController::RequestSitSeat(int32 StructureId, int32 BlockIndex, bool bSit)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		return;
+	}
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::SitSeat);
+	Req.A = StructureId;
+	Req.B = BlockIndex;
+	Req.C = bSit ? 1 : 0;
+	Con->SendRequest(this, Req); // authority -> HandleRequestServer directly; client -> Server_ConRequest
+}
+
+void AExoPlayerController::SetSeatedState_Server(bool bInSeated, int32 InStructureId, int32 InBlockIndex)
+{
+	bSeated = bInSeated;
+	SeatedStructureId = bInSeated ? InStructureId : 0;
+	SeatedBlockIndex = bInSeated ? InBlockIndex : INDEX_NONE;
+	// Client RPC: executes locally on the listen host, replicated to the owning client otherwise.
+	Client_OnPilotSeatChanged(bInSeated, InStructureId, InBlockIndex);
+}
+
+void AExoPlayerController::Client_OnPilotSeatChanged_Implementation(bool bInSeated, int32 InStructureId, int32 InBlockIndex)
+{
+	bSeated = bInSeated;
+	SeatedStructureId = bInSeated ? InStructureId : 0;
+	SeatedBlockIndex = bInSeated ? InBlockIndex : INDEX_NONE;
+	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		Char->SetSeatedState(bInSeated);
+		if (!bInSeated && Char->bIsCrouched)
+		{
+			Char->UnCrouch();
+		}
+	}
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		if (bInSeated)
+		{
+			if constexpr (THasOpenPilotPanel<UExoUISubsystem>::value)
+			{
+				UI->OpenPilotPanel(InStructureId, InBlockIndex);
+			}
+		}
+		else
+		{
+			if constexpr (THasClosePilotPanel<UExoUISubsystem>::value)
+			{
+				UI->ClosePilotPanel();
+			}
+		}
+	}
+	UE_LOG(LogExoNet, Log, TEXT("Client_OnPilotSeatChanged: %s seated=%d structure=%d block=%d."), *GetName(), bInSeated ? 1 : 0, InStructureId, InBlockIndex);
+}
+
 void AExoPlayerController::NotifyPlayerDied()
 {
 	if (!HasAuthority() || bDead)
 	{
 		return;
+	}
+	// Stage 5.4: dying while seated in a pilot seat -> stand up first (closes the pilot panel, leaves the seat).
+	if (bSeated)
+	{
+		RequestSitSeat(SeatedStructureId, SeatedBlockIndex, false);
 	}
 	bDead = true;
 	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
@@ -1857,6 +1933,19 @@ void AExoPlayerController::HandleUIHotbarPrev()
 	{
 		return;
 	}
+	// Stage 5.4: Ctrl + wheel in build mode adjusts the build projection distance (wheel up = farther) and never
+	// switches the hotbar (the same Ctrl+wheel branch also lives in UExoUISubsystem::OnMouseWheel).
+	if (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl))
+	{
+		if (UExoBuildComponent* Build = GetBuildSystem())
+		{
+			if (Build->IsInBuildMode())
+			{
+				Build->AdjustProjectionDistance(1.0f);
+				return;
+			}
+		}
+	}
 	Inventory->PreviewSelectHotbar((Inventory->GetSelectedHotbar() + UExoInventoryComponent::NumHotbar - 1) % UExoInventoryComponent::NumHotbar);
 }
 
@@ -1866,6 +1955,18 @@ void AExoPlayerController::HandleUIHotbarNext()
 	{
 		return;
 	}
+	// Stage 5.4: Ctrl + wheel in build mode adjusts the build projection distance (wheel down = closer).
+	if (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl))
+	{
+		if (UExoBuildComponent* Build = GetBuildSystem())
+		{
+			if (Build->IsInBuildMode())
+			{
+				Build->AdjustProjectionDistance(-1.0f);
+				return;
+			}
+		}
+	}
 	Inventory->PreviewSelectHotbar((Inventory->GetSelectedHotbar() + 1) % UExoInventoryComponent::NumHotbar);
 }
 
@@ -1873,6 +1974,12 @@ void AExoPlayerController::HandleUIInteract()
 {
 	if (!IsLocalController() || bDead || IsGameplayBlockedByUI())
 	{
+		return;
+	}
+	// Stage 5.4: F while seated (pilot panel closed) stands the player up.
+	if (bSeated)
+	{
+		RequestSitSeat(SeatedStructureId, SeatedBlockIndex, false);
 		return;
 	}
 	ExoInteraction::Execute(this);
@@ -4218,6 +4325,342 @@ void AExoPlayerController::ExoBaseSelfTest()
 	PrintMessage(FString::Printf(TEXT("Stage 5.2 base selftests: %d passed, %d failed"), Pass.Num(), Fail.Num()), true, Fail.Num() > 0);
 }
 
+// ============================================================================ Stage 5.4 QA: dynamic structures + pilot seat
+
+void AExoPlayerController::ExoDynInfo()
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	const UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoDynInfo: construction subsystem is not available."), true, true);
+		return;
+	}
+	int32 NumDynamic = 0;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+	{
+		const TSharedPtr<FExoStructure>& S = Pair.Value;
+		if (!S.IsValid())
+		{
+			continue;
+		}
+		NumDynamic += S->bDynamic ? 1 : 0;
+		const FVector Up = S->Rotation.RotateVector(FVector(0.0, 0.0, 1.0));
+		const float TiltDeg = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(Up.Z), -1.0f, 1.0f)));
+		const FBox Bounds = S->GetBoundsWorld();
+		const FVector Centre = Bounds.IsValid ? Bounds.GetCenter() : S->OriginCm;
+		float TerrainZ = 0.0f;
+		bool bTerrain = false;
+		if (Chunks && Chunks->IsWorldInitialized())
+		{
+			const float H = Chunks->GetTerrainHeightCm(static_cast<float>(Centre.X), static_cast<float>(Centre.Y));
+			if (FMath::IsFinite(H))
+			{
+				TerrainZ = H;
+				bTerrain = true;
+			}
+		}
+		float WaterZ = 0.0f;
+		bool bWater = false;
+		if (Water && Water->IsWorldInitialized())
+		{
+			uint8 BodyType = 0;
+			float Speed = 0.0f;
+			bWater = Water->GetColumnSurface(static_cast<float>(Centre.X), static_cast<float>(Centre.Y), WaterZ, BodyType, Speed);
+		}
+		UE_LOG(LogExoWorld, Log, TEXT("ExoDynInfo: struct #%d %s/%s mass=%.1f kg (blocks %.1f + items %.1f) CoM=(%.1f,%.1f,%.1f) buoyVol=%.0f cm3 sub=%.0f (%.1f%%) Fbuoy=%.1f Fgrav=%.1f Fnet=%.1f N vel=(%.1f,%.1f,%.1f) angVel=(%.1f,%.1f,%.1f) deg/s tilt=%.1f origin=(%.1f,%.1f,%.1f) terrainZ=%s%.1f waterZ=%s%.1f"),
+			S->Id, S->bDynamic ? TEXT("DYNAMIC") : TEXT("static"), S->bGrounded ? TEXT("grounded") : TEXT("air/water"),
+			S->TotalMassKg, S->BlockMassKg, S->InventoryMassKg, S->CenterOfMassLocalCm.X, S->CenterOfMassLocalCm.Y, S->CenterOfMassLocalCm.Z,
+			S->BuoyancyVolumeCm3, S->SubmergedVolumeCm3, S->SubmergedFraction * 100.0f, S->BuoyancyForceN, S->GravityForceN, S->NetForceN,
+			S->LinearVelocity.X, S->LinearVelocity.Y, S->LinearVelocity.Z, S->AngularVelocity.X, S->AngularVelocity.Y, S->AngularVelocity.Z, TiltDeg,
+			S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z, bTerrain ? TEXT("") : TEXT("?"), TerrainZ, bWater ? TEXT("") : TEXT("?"), WaterZ);
+	}
+	PrintMessage(FString::Printf(TEXT("DynInfo: %d structure(s), %d dynamic (see log)"), Con->GetStructures().Num(), NumDynamic), true, false);
+}
+
+void AExoPlayerController::ExoDynTest(int32 Material, int32 bOverWater)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	APawn* LocalPawn = GetPawn();
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoDynTest: host/standalone only."), true, true);
+		return;
+	}
+	if (!Con || !LocalPawn || !Chunks || !Chunks->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoDynTest: construction / chunk subsystem or pawn is not ready."), true, true);
+		return;
+	}
+	const FVector PawnLoc = LocalPawn->GetActorLocation();
+	const FVector Forward2D = FRotator(0.0f, GetControlRotation().Yaw, 0.0f).Vector();
+	double OriginX = 0.0;
+	double OriginY = 0.0;
+	float BaseZ = 0.0f;
+	bool bWaterSpot = false;
+	if (bOverWater != 0 && Water && Water->IsWorldInitialized())
+	{
+		// Search snapped 1 m platform origins around the player. A water spot needs all 5 sampled columns of the 3x3
+		// footprint (centre + 4 corner cell centres) to be wet so the platform floats without catching the bank.
+		auto IsWet = [Water](double X, double Y, float& OutZ) -> bool
+		{
+			uint8 BodyType = 0;
+			float Speed = 0.0f;
+			return Water->GetColumnSurface(static_cast<float>(X), static_cast<float>(Y), OutZ, BodyType, Speed) && FMath::IsFinite(OutZ);
+		};
+		bool bFound = false;
+		for (int32 Ring = 0; Ring <= 16 && !bFound; ++Ring)
+		{
+			const double R = 300.0 + Ring * 300.0;
+			const int32 Samples = 16;
+			for (int32 k = 0; k < Samples; ++k)
+			{
+				const double Ang = (2.0 * PI * k) / Samples;
+				const double OX = FMath::RoundToDouble((PawnLoc.X + FMath::Cos(Ang) * R - 150.0) / 100.0) * 100.0;
+				const double OY = FMath::RoundToDouble((PawnLoc.Y + FMath::Sin(Ang) * R - 150.0) / 100.0) * 100.0;
+				float Z0 = 0.0f, Z1 = 0.0f, Z2 = 0.0f, Z3 = 0.0f, Z4 = 0.0f;
+				if (IsWet(OX + 150.0, OY + 150.0, Z0) && IsWet(OX + 50.0, OY + 50.0, Z1) && IsWet(OX + 250.0, OY + 50.0, Z2)
+					&& IsWet(OX + 50.0, OY + 250.0, Z3) && IsWet(OX + 250.0, OY + 250.0, Z4))
+				{
+					OriginX = OX;
+					OriginY = OY;
+					BaseZ = Z0;
+					bWaterSpot = true;
+					bFound = true;
+					break;
+				}
+			}
+		}
+		if (!bFound)
+		{
+			// Fallback: first wet column up to ~90 m, platform centred on it.
+			for (int32 Ring = 0; Ring <= 18 && !bFound; ++Ring)
+			{
+				const double R = 300.0 + Ring * 500.0;
+				const int32 Samples = 12 + Ring * 4;
+				for (int32 k = 0; k < Samples; ++k)
+				{
+					const double Ang = (2.0 * PI * k) / Samples;
+					float Z = 0.0f;
+					if (IsWet(PawnLoc.X + FMath::Cos(Ang) * R, PawnLoc.Y + FMath::Sin(Ang) * R, Z))
+					{
+						OriginX = FMath::RoundToDouble((PawnLoc.X + FMath::Cos(Ang) * R - 150.0) / 100.0) * 100.0;
+						OriginY = FMath::RoundToDouble((PawnLoc.Y + FMath::Sin(Ang) * R - 150.0) / 100.0) * 100.0;
+						BaseZ = Z;
+						bWaterSpot = true;
+						bFound = true;
+						break;
+					}
+				}
+			}
+		}
+		if (!bFound)
+		{
+			PrintMessage(TEXT("ExoDynTest: no water within ~90 m; placing above the ground instead."), true, false);
+		}
+	}
+	if (!bWaterSpot)
+	{
+		const double TX = PawnLoc.X + Forward2D.X * 450.0;
+		const double TY = PawnLoc.Y + Forward2D.Y * 450.0;
+		OriginX = FMath::RoundToDouble((TX - 150.0) / 100.0) * 100.0;
+		OriginY = FMath::RoundToDouble((TY - 150.0) / 100.0) * 100.0;
+		BaseZ = Chunks->GetTerrainHeightCm(static_cast<float>(OriginX + 150.0), static_cast<float>(OriginY + 150.0));
+	}
+	// 3x3 platform 3 m above the base surface (terrain or water surface), snapped to the 1 m grid.
+	const FVector Origin(OriginX, OriginY, FMath::CeilToDouble(static_cast<double>(BaseZ) + 300.0));
+	const TSharedPtr<FExoStructure> S = Con->CreateStructureAuthoritative(Origin, FQuat::Identity, 0, PlayerState ? PlayerState->GetPlayerId() : 0);
+	if (!S.IsValid())
+	{
+		PrintMessage(TEXT("ExoDynTest: failed to create the test structure."), true, true);
+		return;
+	}
+	int32 Added = 0;
+	for (int32 X = 0; X < 3; ++X)
+	{
+		for (int32 Y = 0; Y < 3; ++Y)
+		{
+			FName DefId(TEXT("wood_block"));
+			if (Material == 1)
+			{
+				DefId = FName(TEXT("stone_block"));
+			}
+			else if (Material == 2)
+			{
+				DefId = ((X + Y) % 2 == 0) ? FName(TEXT("wood_block")) : FName(TEXT("stone_block"));
+			}
+			const FVector CellLoc = Origin + FVector(X * 100.0, Y * 100.0, 0.0);
+			if (Con->AddBlockAuthoritative(*S, DefId, CellLoc, FQuat::Identity, 100) != INDEX_NONE)
+			{
+				++Added;
+			}
+		}
+	}
+	// Stand ~9 m to the side of the platform (terrain or just above the water surface), looking slightly below the spawn
+	// point so both the drop and the resting/floating position (3 m lower) are in view.
+	const FVector LookAt(Origin.X + 150.0, Origin.Y + 150.0, Origin.Z - 150.0);
+	const FVector StandXY(Origin.X + 450.0, Origin.Y - 700.0, 0.0);
+	float StandZ = Chunks->GetTerrainHeightCm(static_cast<float>(StandXY.X), static_cast<float>(StandXY.Y)) + 150.0f;
+	if (Water && Water->IsWorldInitialized())
+	{
+		float SurfZ = 0.0f;
+		uint8 BodyType = 0;
+		float Speed = 0.0f;
+		if (Water->GetColumnSurface(static_cast<float>(StandXY.X), static_cast<float>(StandXY.Y), SurfZ, BodyType, Speed))
+		{
+			StandZ = FMath::Max(StandZ, SurfZ + 160.0f);
+		}
+	}
+	const FVector StandPos(StandXY.X, StandXY.Y, StandZ);
+	FRotator Face = (LookAt - StandPos).Rotation();
+	Face.Pitch = FMath::Clamp(Face.Pitch, -35.0f, 4.0f);
+	Face.Roll = 0.0f;
+	TeleportLocalPawnTo(StandPos, &Face);
+	const TCHAR* MatName = Material == 1 ? TEXT("stone") : (Material == 2 ? TEXT("mixed") : TEXT("wood"));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoDynTest: created structure %d with %d block(s) (%s%s) at origin (%.0f, %.0f, %.0f), baseZ=%.1f."),
+		S->Id, Added, MatName, bWaterSpot ? TEXT(" over water") : TEXT(" over terrain"), Origin.X, Origin.Y, Origin.Z, BaseZ);
+	PrintMessage(FString::Printf(TEXT("DynTest: structure #%d %s%s (%d blocks) at Z=%.0f — run ExoDynInfo to watch it"), S->Id, MatName,
+		bWaterSpot ? TEXT(" over water") : TEXT(""), Added, Origin.Z), true, Added < 9);
+}
+
+void AExoPlayerController::ExoPilotTest()
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	APawn* LocalPawn = GetPawn();
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoPilotTest: host/standalone only."), true, true);
+		return;
+	}
+	if (!Con || !LocalPawn || !Chunks || !Chunks->IsWorldInitialized())
+	{
+		PrintMessage(TEXT("ExoPilotTest: construction / chunk subsystem or pawn is not ready."), true, true);
+		return;
+	}
+	if (!ExoBlocks::Find(FName(TEXT("pilot_seat"))))
+	{
+		PrintMessage(TEXT("ExoPilotTest: block definition 'pilot_seat' is not registered."), true, true);
+		return;
+	}
+	const FVector PawnLoc = LocalPawn->GetActorLocation();
+	const FVector Forward2D = FRotator(0.0f, GetControlRotation().Yaw, 0.0f).Vector();
+	const double TX = PawnLoc.X + Forward2D.X * 500.0;
+	const double TY = PawnLoc.Y + Forward2D.Y * 500.0;
+	const float GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(TX), static_cast<float>(TY));
+	const FVector Origin(FMath::RoundToDouble(TX / 100.0) * 100.0, FMath::RoundToDouble(TY / 100.0) * 100.0, FMath::CeilToDouble(static_cast<double>(GroundZ) + 300.0));
+	const TSharedPtr<FExoStructure> S = Con->CreateStructureAuthoritative(Origin, FQuat::Identity, 0, PlayerState ? PlayerState->GetPlayerId() : 0);
+	if (!S.IsValid())
+	{
+		PrintMessage(TEXT("ExoPilotTest: failed to create the test structure."), true, true);
+		return;
+	}
+	int32 Added = 0;
+	for (int32 X = 0; X < 3; ++X)
+	{
+		for (int32 Y = 0; Y < 3; ++Y)
+		{
+			if (Con->AddBlockAuthoritative(*S, FName(TEXT("wood_block")), Origin + FVector(X * 100.0, Y * 100.0, 0.0), FQuat::Identity, 100) != INDEX_NONE)
+			{
+				++Added;
+			}
+		}
+	}
+	const int32 SeatIdx = Con->AddBlockAuthoritative(*S, FName(TEXT("pilot_seat")), Origin + FVector(100.0, 100.0, 100.0), FQuat::Identity, 100);
+	if (SeatIdx == INDEX_NONE)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotTest: pilot_seat placement failed on structure %d."), S->Id);
+	}
+	// Stand ~3.6 m from the platform centre on the terrain, facing it (inside the 500 cm seat reach once it has landed).
+	const FVector LookAt = Origin + FVector(150.0, 150.0, 100.0);
+	const FVector StandXY(Origin.X + 300.0, Origin.Y - 180.0, 0.0);
+	const FVector StandPos(StandXY.X, StandXY.Y, Chunks->GetTerrainHeightCm(static_cast<float>(StandXY.X), static_cast<float>(StandXY.Y)) + 140.0f);
+	FRotator Face = (LookAt - StandPos).Rotation();
+	Face.Pitch = FMath::Clamp(Face.Pitch, -35.0f, 10.0f);
+	Face.Roll = 0.0f;
+	TeleportLocalPawnTo(StandPos, &Face);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoPilotTest: created structure %d with %d blocks + pilot_seat block=%d at origin (%.0f, %.0f, %.0f)."), S->Id, Added, SeatIdx, Origin.X, Origin.Y, Origin.Z);
+	PrintMessage(FString::Printf(TEXT("PilotTest: structure #%d, pilot_seat block=%d — wait for the platform to land, then ExoSitSeat %d %d"), S->Id, SeatIdx, S->Id, SeatIdx), true, SeatIdx == INDEX_NONE);
+}
+
+void AExoPlayerController::ExoSitSeat(int32 StructureId, int32 BlockIndex)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoSitSeat: construction subsystem is not available."), true, true);
+		return;
+	}
+	if (IsSeated())
+	{
+		PrintMessage(TEXT("ExoSitSeat: already seated."), true, false);
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	int32 Sid = StructureId;
+	int32 Bid = BlockIndex;
+	if (Sid <= 0 || Bid < 0)
+	{
+		Sid = 0;
+		Bid = INDEX_NONE;
+		TArray<int32> Ids;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+		for (const int32 Id : Ids)
+		{
+			const TSharedPtr<FExoStructure> S = Con->FindStructure(Id);
+			if (!S.IsValid())
+			{
+				continue;
+			}
+			for (int32 i = 0; i < S->Blocks.Num(); ++i)
+			{
+				const FExoBlockDef* Def = ExoBlocks::Find(S->Blocks[i].DefId);
+				if (Def && Def->Family == EExoBlockFamily::PilotSeat && S->Blocks[i].IsComplete())
+				{
+					Sid = Id;
+					Bid = i;
+					break;
+				}
+			}
+			if (Bid != INDEX_NONE)
+			{
+				break;
+			}
+		}
+	}
+	if (Sid <= 0 || Bid == INDEX_NONE || Bid < 0)
+	{
+		PrintMessage(TEXT("ExoSitSeat: no complete pilot_seat block found (run ExoPilotTest first)."), true, true);
+		return;
+	}
+	RequestSitSeat(Sid, Bid, true);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoSitSeat: requested structure=%d block=%d (authority=%d, seated=%d)."), Sid, Bid, HasAuthority() ? 1 : 0, IsSeated() ? 1 : 0);
+}
+
+void AExoPlayerController::ExoStandUp()
+{
+	if (!IsSeated())
+	{
+		PrintMessage(TEXT("ExoStandUp: not seated."), true, false);
+		return;
+	}
+	RequestSitSeat(SeatedStructureId, SeatedBlockIndex, false);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoStandUp: requested stand-up from structure=%d block=%d (seated=%d)."), SeatedStructureId, SeatedBlockIndex, IsSeated() ? 1 : 0);
+}
+
 void AExoPlayerController::ExoLooseRocksInfo()
 {
 	UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this);
@@ -4502,6 +4945,11 @@ void AExoPlayerController::ExoHelp()
 		TEXT("  ExoBaseSelfTest    QA: run the Stage 5.2 base selftests (permissions, protection, respawn, queue, item transfer, summary, persistence, rotor, refund)"),
 		TEXT("  ExoBaseUsePanel    QA: aim at the first BasePanel block, log the F prompt and open the base panel through ExoInteraction::Execute"),
 		TEXT("  ExoBaseDismantle [blockIndex]  QA: send a RemoveBlock request (RMB mallet dismantle) and log the material refund"),
+		TEXT("  ExoDynInfo         log every structure's dynamic state: grounded/dynamic, masses, CoM, buoyancy, submerged fraction, forces, velocities"),
+		TEXT("  ExoDynTest [0 wood|1 stone|2 mixed] [0 ground|1 over water]  host QA: spawn a 3x3 platform 3 m above the ground/water (becomes dynamic)"),
+		TEXT("  ExoPilotTest       host QA: spawn a 3x3 platform with a completed pilot_seat block near the player"),
+		TEXT("  ExoSitSeat [sid] [block]  QA: sit in a pilot seat (default: first complete pilot_seat block) -> opens the pilot panel"),
+		TEXT("  ExoStandUp         QA: stand up from the pilot seat"),
 		TEXT("  ExoLooseRocksInfo  log loose rock stats (chunks, rocks, instances, picked, highlight, sync) and nearest rocks"),
 		TEXT("  ExoLooseRocksTest  host QA: aim at the nearest loose rock (highlight + prompt), press F, verify removal + stone grant + save"),
 	};

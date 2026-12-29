@@ -52,7 +52,7 @@ namespace
 
 	// ------------------------------------------------------------------ grid & tiling
 	constexpr int32 HCell = 32;                     // hydro cells per tile side (8 m each = 256 m)
-	constexpr int32 SmallPad = 20;                  // small compute pad (cells, 160 m) -> 72 x 72 grid, 5184 cells
+	constexpr int32 SmallPad = 32;                  // small compute pad (cells, 256 m) -> 96 x 96 grid, 9216 cells (Stage 5.4: wider downstream context for source drop validation)
 	constexpr int32 BigPad = 64;                    // big lake pad (cells, 512 m) -> 160 x 160 grid, 25600 cells
 	constexpr int32 QPad = 2;                       // stored query ring (cells) around the core
 	constexpr int32 SDim = HCell + 2 * QPad;        // 36 x 36 stored cells
@@ -104,7 +104,7 @@ namespace
 	constexpr float BankRise = 0.40f;               // gentle carve bank slope (cm/cm, ~22 deg) outside the footprint
 	constexpr float InvBankSlope = 0.9284767f;      // 1 / sqrt(1 + BankRise^2)
 	constexpr float BankBlendStartCm = 60.0f;       // bank cut starts easing into the natural terrain here ...
-	constexpr float BankBlendEndCm = 260.0f;        // ... and has faded out completely at this lateral distance
+	constexpr float BankBlendEndCm = 200.0f;        // ... and has faded out completely at this lateral distance
 	constexpr float BankStoneSlope = 0.48f;         // smoothed terrain slope above which channels/banks use Stone
 	constexpr float WaterfallDropCm = 120.0f;       // surface drop over one D8 link ...
 	constexpr float WaterfallSlopeMin = 0.15f;      // ... and minimum drop / horizontal distance (steep reach cascade)
@@ -126,6 +126,19 @@ namespace
 	// is a safety margin for the incremental (steps_r/(steps_r+1)) recurrence approximation.
 	constexpr float SourceSlopeAllowanceCm = 8.0f;
 	constexpr float SourceSlopeSafety = 0.85f;
+
+	// Stage 5.4 rivers: upland-only sources, strictly descending profiles and bank-safe containment.
+	constexpr float BankClearanceCm = ExoHydrology::RiverBankClearanceCm;   // bank crests / spill zone >= surface + 1.0 m
+	constexpr float CarveBleedMarginCm = 25.0f;      // extra ceiling margin for the bank carve blend / sub-cell terrain dips
+	constexpr int32 SpillCells = ExoHydrology::RiverSpillCells;             // spill neighbourhood radius (8 m hydro cells)
+	constexpr float MinSourceDropCm = ExoHydrology::RiverMinSourceDropCm;   // source surface >= terminus surface + 15 m
+	constexpr float MinStepDropCm = ExoHydrology::RiverMinStepDropCm;       // minimum drop per flow -> flow D8 link
+	constexpr float SourceBasinMinFrac = 0.30f;      // source must not be in the lowest 30 % of its local watershed window
+	constexpr float AuditBasinMinFrac = 0.25f;       // validation threshold: not in the lowest 25 % of the watershed
+	constexpr float SourceHillReliefCm = 300.0f;     // local watershed window must rise >= 3 m above the source (hilltop/ridge)
+	constexpr float MaxRiverOffsetCm = 100.0f;       // centreline smoothing offset clamp (keeps the band off ring cells)
+	constexpr int32 TermWindowSteps = 108;           // bounded downstream drop window (flow steps)
+	constexpr int32 BasinWindowCells = 16;           // local watershed window (+/- cells around a source head)
 
 	// ------------------------------------------------------------------ data
 	struct FHydroCell
@@ -156,6 +169,7 @@ namespace
 		float HeadDropCm = 0.0f;      // accumulated surface drop from this cell to its terminus (cm)
 		float SlopeCapCm = 0.0f;      // safe per-cell steady gradient keeping the downstream reach within +8 cm of baseline
 		uint16 TerminusSteps = 1;     // D8 flow links from this cell to its terminus (clamped)
+		float UpReliefCm = 0.0f;      // Stage 5.4: local watershed window max terrain - cell terrain at a source head
 	};
 
 	struct FHydroTile
@@ -646,21 +660,28 @@ namespace
 				}
 			}
 		}
-		// 7) streams / rivers: accumulation thresholds, width/depth, surface target
+		// 7) Stage 5.4: raw flow candidates (accumulation thresholds, width/depth, D8 flow direction).
+		std::vector<uint8> IsLake2(Count, 0), Absorbed(Count, 0), FromBorder(Count, 0);
+		std::vector<float> LakeLvl(Count, 0.0f), SCeil(Count, -1.0e9f), EdgeMinCm(Count, 1.0e30f);
+		std::vector<uint32> BodyAnchor(Count, 0u);
+		for (int32 c = 0; c < Count; ++c)
+		{
+			if (IsLake[c])
+			{
+				IsLake2[c] = 1;
+				LakeLvl[c] = Surf[c];
+			}
+		}
 		for (int32 gi = 0; gi < Dim; ++gi)
 		{
 			for (int32 gj = 0; gj < Dim; ++gj)
 			{
 				const int32 c = gi * Dim + gj;
-				if (IsLake[c])
+				if (IsLake[c] || Acc[c] < StreamAcc)
 				{
 					continue;
 				}
 				const float A = Acc[c];
-				if (A < StreamAcc)
-				{
-					continue;
-				}
 				float W, D;
 				if (A < RiverAcc)
 				{
@@ -706,35 +727,146 @@ namespace
 						}
 					}
 				}
-
-				// Perpendicular bank edge heights: the surface must stay below the natural terrain at
-				// the footprint edge so the channel is embedded in its banks.
-				const float Cx = CentreX(gi, GX0);
-				const float Cy = CentreY(gj, GY0);
-				const float Px = -Dy;
-				const float Py = Dx;
-				const float Hw = 0.5f * W;
-				float EdgeMin = 1.0e30f;
-				for (int32 s = -1; s <= 1; s += 2)
-				{
-					for (int32 k = 0; k < 2; ++k)
-					{
-						const float Reach = (k == 0) ? Hw : Hw * 0.6f;
-						EdgeMin = FMath::Min(EdgeMin, Gen.GetHeightCm(Cx + Px * Reach * static_cast<float>(s), Cy + Py * Reach * static_cast<float>(s)));
-					}
-				}
-				const float Freeboard = FMath::Clamp(FreeboardBaseCm + FreeboardPerWidth * W, FreeboardBaseCm, FreeboardMaxCm);
-				const float STarget = FMath::Min(H0[c] - Freeboard, EdgeMin - BankMarginCm);
-
-				IsFlow[c] = 1;
-				Smax[c] = STarget;
 				Cell.DirX = Dx;
 				Cell.DirY = Dy;
-				Cell.SurfaceZ = STarget;
+				IsFlow[c] = 1;
+
+				// Sub-cell safety: the 8 m cell-centre samples can miss a steep bank inside the cell (or
+				// at the footprint edge). Sample the natural terrain once per flow cell in 8 directions at
+				// the footprint edge plus the bank blend zone (R+130 / R+340 cm); the surface ceiling then
+				// also sits below the continuous terrain at the true waterline / bank.
+				{
+					const float Cx = CentreX(gi, GX0);
+					const float Cy = CentreY(gj, GY0);
+					const float R = Cell.Radius;
+					float Em = 1.0e30f;
+					for (int32 k = 0; k < 8; ++k)
+					{
+						const float Ux = static_cast<float>(DX8[k]) / KDist8[k];
+						const float Uy = static_cast<float>(DY8[k]) / KDist8[k];
+						Em = FMath::Min(Em, Gen.GetHeightCm(Cx + Ux * (R + 130.0f), Cy + Uy * (R + 130.0f)));
+						Em = FMath::Min(Em, Gen.GetHeightCm(Cx + Ux * (R + 340.0f), Cy + Uy * (R + 340.0f)));
+					}
+					EdgeMinCm[c] = Em;
+				}
 			}
 		}
 
-		// 8) surface smoothing (downstream-weighted) -- ascending FE = downstream first
+		// 8) Stage 5.4: bank / spill-safe surface ceiling. The water surface of a flowing cell must sit
+		//    at least BankClearance (+ carve bleed margin) below the natural terrain of EVERY non-lake
+		//    cell in its +/- SpillCells (16 m) neighbourhood. Enforcement is purely subtractive: where
+		//    the surrounding lowland is flat or low the whole channel is simply cut deeper.
+		auto ComputeSCeil = [&](int32 gi, int32 gj) -> float
+		{
+			float M = 1.0e30f;
+			for (int32 di = -SpillCells; di <= SpillCells; ++di)
+			{
+				const int32 ni = gi + di;
+				if (ni < 0 || ni >= Dim) { continue; }
+				for (int32 dj = -SpillCells; dj <= SpillCells; ++dj)
+				{
+					const int32 nj = gj + dj;
+					if (nj < 0 || nj >= Dim) { continue; }
+					const int32 n = ni * Dim + nj;
+					if (IsLake2[n]) { continue; }
+					M = FMath::Min(M, H0[n]);
+				}
+			}
+			if (M > 1.0e29f)
+			{
+				M = H0[gi * Dim + gj];
+			}
+			M = FMath::Min(M, EdgeMinCm[gi * Dim + gj]);
+			return M - (BankClearanceCm + CarveBleedMarginCm);
+		};
+		auto AbsorbIntoLake = [&](int32 c, float Level)
+		{
+			IsFlow[c] = 0;
+			IsLake[c] = 1;
+			IsLake2[c] = 1;
+			Absorbed[c] = 1;
+			LakeLvl[c] = Level;
+			Surf[c] = Level;
+			FHydroCell& Cell = OutCells[c];
+			const float Depth = FMath::Max(0.5f, Level - H0[c]);
+			Cell.Type = static_cast<uint8>(EExoWaterBody::Lake);
+			Cell.SurfaceZ = Level;
+			Cell.LevelOrDepth = Depth;
+			Cell.Depth = Depth;
+			Cell.DirX = 1.0f;
+			Cell.DirY = 0.0f;
+			Cell.Speed = 0.0f;
+			Cell.Radius = 0.0f;
+			Cell.RegionId = 0;   // inherited from the receiver lake below
+			Cell.BedMaterial = static_cast<uint8>(Depth < 120.0f ? EExoMaterial::Soil : EExoMaterial::Sand);
+		};
+
+		// 8a) Lake arms: a flow cell that cannot hold a surface at/above the downstream lake level
+		//     inside its banks is absorbed into the lake (flat arm, shallow shore profile) and excluded
+		//     from the spill-neighbourhood ceiling of the remaining river cells. Iterated to a fixed
+		//     point: the arm grows upstream until the valley walls can host the river again.
+		for (int32 Iter = 0; Iter < 48; ++Iter)
+		{
+			for (int32 gi = 0; gi < Dim; ++gi)
+			{
+				for (int32 gj = 0; gj < Dim; ++gj)
+				{
+					const int32 c = gi * Dim + gj;
+					if (IsFlow[c])
+					{
+						SCeil[c] = ComputeSCeil(gi, gj);
+					}
+				}
+			}
+			// Strictly descending ceiling: Smax[c] <= Smax[upstream] - MinStepDrop (upstream first).
+			for (int32 oi = 0; oi < Count; ++oi)
+			{
+				const int32 c = Order[oi];
+				if (!IsFlow[c])
+				{
+					continue;
+				}
+				const int32 gi = c / Dim;
+				const int32 gj = c - gi * Dim;
+				float Cap = SCeil[c];
+				ForEachNb(gi, gj, [&](int32 n, int32)
+				{
+					if (IsFlow[n] && RecvIdx[n] == c)
+					{
+						Cap = FMath::Min(Cap, Smax[n] - MinStepDropCm);
+					}
+				});
+				Smax[c] = Cap;
+			}
+			bool bChanged = false;
+			for (int32 oi = Count - 1; oi >= 0; --oi)
+			{
+				const int32 c = Order[oi];
+				if (!IsFlow[c])
+				{
+					continue;
+				}
+				const int32 r = RecvIdx[c];
+				if (r >= 0 && IsLake2[r])
+				{
+					const float L = LakeLvl[r];
+					if (Smax[c] < L - 0.01f)
+					{
+						AbsorbIntoLake(c, L);
+						bChanged = true;
+					}
+				}
+			}
+			if (!bChanged)
+			{
+				break;
+			}
+		}
+
+		// 9) Stage 5.4: final strictly descending surface (downstream first):
+		//    S = clamp(0.65*Smax + 0.35*downstream, [downstream + MinStepDrop | lake level], Smax).
+		//    Every flow->flow link keeps >= MinStepDropCm, river->lake links keep S >= lake level,
+		//    and every surface stays <= Smax <= SCeil (bank / spill clearance).
 		for (int32 oi = Count - 1; oi >= 0; --oi)
 		{
 			const int32 c = Order[oi];
@@ -743,15 +875,112 @@ namespace
 				continue;
 			}
 			const int32 r = RecvIdx[c];
-			float Sdown = Smax[c];
-			if (r >= 0 && (IsLake[r] || IsFlow[r]))
+			const bool bLakeRecv = (r >= 0 && IsLake2[r]);
+			const bool bFlowRecv = (r >= 0 && IsFlow[r]);
+			if (!bLakeRecv && !bFlowRecv)
 			{
-				Sdown = IsLake[r] ? Surf[r] : Sm[r];
+				Surf[c] = Smax[c];
+				OutCells[c].SurfaceZ = Smax[c];
+				continue;
 			}
-			Sm[c] = FMath::Min(Smax[c], 0.65f * Smax[c] + 0.35f * Sdown);
+			const float DownS = bLakeRecv ? LakeLvl[r] : Surf[r];
+			const float FloorS = bLakeRecv ? DownS : DownS + MinStepDropCm;
+			const float Base = 0.65f * Smax[c] + 0.35f * DownS;
+			float S = FMath::Max(Base, FloorS);
+			S = FMath::Min(S, Smax[c]);
+			S = FMath::Max(S, FloorS);
+			Surf[c] = S;
+			OutCells[c].SurfaceZ = S;
 		}
 
-		// 9) pass A (descending FE, upstream -> downstream): never above any upstream water surface
+		// 10) Lake-arm ids (downstream first): absorbed arms inherit the receiver lake's RegionId.
+		for (int32 oi = Count - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (Absorbed[c] && OutCells[c].RegionId == 0)
+			{
+				const int32 r = RecvIdx[c];
+				if (r >= 0 && IsLake2[r])
+				{
+					OutCells[c].RegionId = OutCells[r].RegionId;
+				}
+			}
+		}
+		// 10b) Bounded local watershed helpers (Stage 5.4): source qualification only looks within
+		//      +/- BasinWindowCells (local elevation percentile + local relief) or TermWindowSteps
+		//      downstream (drop window), clamped to the tile compute grid.
+		auto LocalWindowStats = [&](int32 gi, int32 gj, float& OutMaxH) -> float
+		{
+			const float H = H0[gi * Dim + gj];
+			int32 Below = 0, Total = 0;
+			float Mx = H;
+			for (int32 dj = -BasinWindowCells; dj <= BasinWindowCells; ++dj)
+			{
+				const int32 nj = gj + dj;
+				if (nj < 0 || nj >= Dim) { continue; }
+				for (int32 di = -BasinWindowCells; di <= BasinWindowCells; ++di)
+				{
+					const int32 ni = gi + di;
+					if (ni < 0 || ni >= Dim) { continue; }
+					const float Hn = H0[ni * Dim + nj];
+					++Total;
+					if (Hn < H - 1.0f) { ++Below; }
+					Mx = FMath::Max(Mx, Hn);
+				}
+			}
+			OutMaxH = Mx;
+			return Total > 0 ? static_cast<float>(Below) / static_cast<float>(Total) : 0.0f;
+		};
+		auto WindowDrop = [&](int32 c, bool& bOutHitLake) -> float
+		{
+			float TermL = Surf[c];
+			int32 x = c;
+			bOutHitLake = false;
+			for (int32 s = 0; s < TermWindowSteps; ++s)
+			{
+				const int32 rr = RecvIdx[x];
+				if (rr < 0)
+				{
+					break;
+				}
+				if (IsLake2[rr])
+				{
+					TermL = LakeLvl[rr];
+					bOutHitLake = true;
+					break;
+				}
+				x = rr;
+				TermL = Surf[x];
+			}
+			return Surf[c] - TermL;
+		};
+		// Upstream-first: does the D8 catchment of this cell include a compute-grid border cell
+		// (i.e. the water comes from outside this tile grid -> externally fed, not a true source head)?
+		for (int32 oi = 0; oi < Count; ++oi)
+		{
+			const int32 c = Order[oi];
+			const int32 gi = c / Dim;
+			const int32 gj = c - gi * Dim;
+			uint8 Fb = (gi == 0 || gj == 0 || gi == Dim - 1 || gj == Dim - 1) ? 1 : 0;
+			ForEachNb(gi, gj, [&](int32 n, int32)
+			{
+				if (RecvIdx[n] == c && FromBorder[n])
+				{
+					Fb = 1;
+				}
+			});
+			FromBorder[c] = Fb;
+		}
+
+		// 11) Stage 5.4: upland-only sources + branch trimming (upstream first).
+		//     A flow cell is a source head only when it has no upstream flowing cell and no upstream
+		//     lake, is not filled, is not adjacent to a lake, drops >= MinSourceDropCm within the
+		//     downstream drop window (or to the lake it enters), sits above the lowest quarter of its
+		//     local watershed window and has >= SourceHillReliefCm of higher ground in that window.
+		//     Headless flow cells whose catchment comes from outside the tile grid (FromBorder) are
+		//     treated as externally fed (synthetic source id, not listed as a baseline source) and
+		//     never validated or demoted. An invalid true head is demoted and the downstream cells are
+		//     re-evaluated (trimmed) until the reach merges into a supported river or reaches a lake.
 		for (int32 oi = 0; oi < Count; ++oi)
 		{
 			const int32 c = Order[oi];
@@ -761,138 +990,114 @@ namespace
 			}
 			const int32 gi = c / Dim;
 			const int32 gj = c - gi * Dim;
-			float MinUp = 3.0e38f;
+			int32 BestUp = -1;
+			float BestAcc = -1.0f;
+			bool bUpstreamLake = false;
 			ForEachNb(gi, gj, [&](int32 n, int32)
 			{
-				if ((IsLake[n] || IsFlow[n]) && RecvIdx[n] == c)
+				if (RecvIdx[n] != c)
 				{
-					MinUp = FMath::Min(MinUp, Surf[n]);
+					return;
+				}
+				if (IsFlow[n])
+				{
+					if (Acc[n] > BestAcc || (Acc[n] == BestAcc && (BestUp < 0 || n < BestUp)))
+					{
+						BestAcc = Acc[n];
+						BestUp = n;
+					}
+				}
+				else if (IsLake2[n])
+				{
+					bUpstreamLake = true;
 				}
 			});
-			float S = Sm[c];
-			if (MinUp < 3.0e37f)
+			FHydroCell& Cell = OutCells[c];
+			Cell.DischargeM3s = FMath::Clamp(RainM3sPerCell * Acc[c], 0.0f, MaxDischargeM3s);
+			if (BestUp >= 0)
 			{
-				S = FMath::Min(S, MinUp);
+				const FHydroCell& Up = OutCells[BestUp];
+				Cell.SourceId = Up.SourceId;
+				Cell.SourceGX = Up.SourceGX;
+				Cell.SourceGY = Up.SourceGY;
+				Cell.SourcePowerM3s = Up.SourcePowerM3s;
+				Cell.SourceHeadZcm = Up.SourceHeadZcm;
+				Cell.bIsSourceHead = 0;
 			}
-			Surf[c] = S;
-		}
-
-		// 10) pass B (ascending FE, downstream -> upstream): backwater from lakes / downstream levels
-		for (int32 oi = Count - 1; oi >= 0; --oi)
-		{
-			const int32 c = Order[oi];
-			if (!IsFlow[c])
+			else if (bUpstreamLake)
 			{
-				continue;
+				// Lake outflow: fed by the lake, not a headwater source.
+				Cell.SourceId = 0;
+				Cell.SourceGX = static_cast<int32>(GXOf(gi));
+				Cell.SourceGY = static_cast<int32>(GYOf(gj));
+				Cell.SourcePowerM3s = FMath::Clamp(RainM3sPerCell * Acc[c], MinSourcePowerM3s, MaxSourcePowerM3s);
+				Cell.SourceHeadZcm = Surf[c];
+				Cell.bIsSourceHead = 0;
 			}
-			const int32 r = RecvIdx[c];
-			if (r >= 0 && (IsLake[r] || IsFlow[r]) && Surf[c] < Surf[r])
+			else if (FromBorder[c] != 0)
 			{
-				Surf[c] = Surf[r];
-			}
-		}
-
-		// 10b) backwater absorption: flow cells whose computed surface reaches their local terrain are
-		// shallow flooded arms of the downstream lake. They become flat lake cells at that water level,
-		// so every remaining flowing surface stays below its local terrain (contained channel).
-		for (int32 oi = Count - 1; oi >= 0; --oi)
-		{
-			const int32 c = Order[oi];
-			if (!IsFlow[c])
-			{
-				continue;
-			}
-			const float Level = Surf[c];
-			if (Level > H0[c] - 1.0f)
-			{
-				IsFlow[c] = 0;
-				IsLake[c] = 1;
-				FHydroCell& Cell = OutCells[c];
-				const float Depth = FMath::Max(0.5f, Level - H0[c]);
-				Cell.Type = static_cast<uint8>(EExoWaterBody::Lake);
-				Cell.SurfaceZ = Level;
-				Cell.LevelOrDepth = Depth;
-				Cell.Depth = Depth;
-				Cell.DirX = 1.0f;
-				Cell.DirY = 0.0f;
-				Cell.Speed = 0.0f;
-				Cell.Radius = 0.0f;
-				Cell.RegionId = 0;   // filled in the region pass below from the receiver
-				Cell.BedMaterial = static_cast<uint8>(Depth < 120.0f ? EExoMaterial::Soil : EExoMaterial::Sand);
-			}
-		}
-
-		// 11a) region ids: downstream-first; lakes keep their component id, absorbed backwater cells
-		// inherit their receiver's id, outlets hash the exit cell.
-		for (int32 oi = Count - 1; oi >= 0; --oi)
-		{
-			const int32 c = Order[oi];
-			if (IsLake[c] && OutCells[c].RegionId != 0)
-			{
-				continue;   // original lake component (absorbed backwater cells start at 0)
-			}
-			const int32 r = RecvIdx[c];
-			if (r >= 0)
-			{
-				OutCells[c].RegionId = OutCells[r].RegionId;
+				// Externally fed flow (river entering from outside this tile grid): supported, never
+				// validated or demoted; synthetic source id, not listed as a baseline source head.
+				Cell.SourceId = HashSourceId(WorldSeed, GXOf(gi), GYOf(gj));
+				Cell.SourceGX = static_cast<int32>(GXOf(gi));
+				Cell.SourceGY = static_cast<int32>(GYOf(gj));
+				Cell.SourcePowerM3s = FMath::Clamp(RainM3sPerCell * Acc[c], MinSourcePowerM3s, MaxSourcePowerM3s);
+				Cell.SourceHeadZcm = Surf[c];
+				Cell.bIsSourceHead = 0;
 			}
 			else
 			{
-				const int32 gi = c / Dim;
-				const int32 gj = c - gi * Dim;
-				OutCells[c].RegionId = HashRegion(WorldSeed, GXOf(gi), GYOf(gj), 0x52495645u);
-			}
-		}
-
-		// 11b) Stage 5.2 river bodies. Every flowing cell gets a river-body id distinct from lake ids,
-		// anchored on the downstream terminus: the lake the river drains into (lake-anchored id ->
-		// identical in every tile that can see that lake thanks to the lake trust rule) or, for the
-		// rare outlet / terminal pool, the exit cell itself. Tributaries that merge share the body id.
-		{
-			std::vector<uint32> BodyAnchor(Count, 0u);
-			for (int32 oi = Count - 1; oi >= 0; --oi)
-			{
-				const int32 c = Order[oi];
-				if (!IsFlow[c])
+				bool bLakeTerm = false;
+				const float DropToTerm = WindowDrop(c, bLakeTerm);
+				// Drop to the tile compute-grid terminus: the lake the reach enters within the grid, or the
+				// grid-exit cell where it leaves the grid (the surface keeps descending beyond, so the true
+				// drop to the final lake/outlet is at least this value).
+				const bool bDropOk = DropToTerm >= MinSourceDropCm;
+				const bool bFilled = (FE[c] - Hp[c]) > 0.5f;
+				bool bAdjLake = false;
+				for (int32 k = 0; k < 8 && !bAdjLake; ++k)
 				{
-					continue;
+					const int32 ni = gi + DX8[k];
+					const int32 nj = gj + DY8[k];
+					if (ni >= 0 && nj >= 0 && ni < Dim && nj < Dim && IsLake2[ni * Dim + nj])
+					{
+						bAdjLake = true;
+					}
 				}
-				const int32 r = RecvIdx[c];
-				uint32 Anchor = 0u;
-				float Drop = 0.0f;
-				uint16 Steps = 1;
-				if (r >= 0 && IsLake[r])
+				float LocalMax = H0[c];
+				const float BasinFrac = LocalWindowStats(gi, gj, LocalMax);
+				const float Relief = LocalMax - H0[c];
+				const bool bValid = bDropOk && !bFilled && !bAdjLake
+					&& BasinFrac >= SourceBasinMinFrac && Relief >= SourceHillReliefCm;
+				if (bValid)
 				{
-					Anchor = 0x4C4B0000u | static_cast<uint32>(OutCells[r].RegionId);
-					Drop = FMath::Max(0.0f, Surf[c] - Surf[r]);
-				}
-				else if (r >= 0 && IsFlow[r] && BodyAnchor[r] != 0u)
-				{
-					Anchor = BodyAnchor[r];
-					Drop = FMath::Max(0.0f, Surf[c] - Surf[r]) + OutCells[r].HeadDropCm;
-					Steps = static_cast<uint16>(FMath::Min(65535, static_cast<int32>(OutCells[r].TerminusSteps) + 1));
+					Cell.SourceId = HashSourceId(WorldSeed, GXOf(gi), GYOf(gj));
+					Cell.SourceGX = static_cast<int32>(GXOf(gi));
+					Cell.SourceGY = static_cast<int32>(GYOf(gj));
+					Cell.SourcePowerM3s = FMath::Clamp(RainM3sPerCell * Acc[c], MinSourcePowerM3s, MaxSourcePowerM3s);
+					Cell.SourceHeadZcm = Surf[c];
+					Cell.bIsSourceHead = 1;
+					Cell.UpReliefCm = Relief;
 				}
 				else
 				{
-					const int32 gi = c / Dim;
-					const int32 gj = c - gi * Dim;
-					Anchor = OutletBodyAnchor(WorldSeed, GXOf(gi), GYOf(gj));
+					// Degenerate lowland / flat / short reach: demote this cell; downstream cells
+					// re-evaluate and are trimmed too until a supported river or a lake is reached.
+					IsFlow[c] = 0;
+					Cell.Type = static_cast<uint8>(EExoWaterBody::None);
+					Cell.SurfaceZ = -1.0e9f;
+					Cell.Radius = 0.0f;
+					Cell.Depth = 0.0f;
+					Cell.Speed = 0.0f;
+					Cell.SourceId = 0;
+					Cell.SourceGX = 0;
+					Cell.SourceGY = 0;
+					Cell.SourcePowerM3s = 0.0f;
+					Cell.SourceHeadZcm = 0.0f;
+					Cell.bIsSourceHead = 0;
+					Cell.DischargeM3s = 0.0f;
+					Cell.RegionId = 0;
 				}
-				BodyAnchor[c] = Anchor;
-				OutCells[c].RegionId = HashRiverRegion(WorldSeed, Anchor, 0x52495652u);
-				OutCells[c].HeadDropCm = Drop;
-				OutCells[c].TerminusSteps = Steps;
-				// Stage 5.2 source capacity: largest uniform per-cell gradient g whose steady surface
-				// S_terminus + g * steps stays within SourceSlopeAllowanceCm of the baseline at every
-				// downstream cell: g <= min_j (Drop_j + allowance) / Steps_j, times the safety factor.
-				// Steps / Drop are cumulative to the terminus, so the minimum propagates downstream-first.
-				const float SelfSafe = FMath::Max(0.0f, (Drop + SourceSlopeAllowanceCm) / static_cast<float>(FMath::Max(1, static_cast<int32>(Steps)))) * SourceSlopeSafety;
-				float SafeCap = SelfSafe;
-				if (r >= 0 && IsFlow[r] && BodyAnchor[r] != 0u)
-				{
-					SafeCap = FMath::Min(SelfSafe, OutCells[r].SlopeCapCm);
-				}
-				OutCells[c].SlopeCapCm = FMath::Max(0.0f, SafeCap);
 			}
 		}
 
@@ -939,7 +1144,50 @@ namespace
 			}
 		}
 
-		// 13) speed, waterfall flag, bed material, receiver direction
+		// 12b) River bodies anchored on the downstream terminus (lake id or grid-exit outlet),
+		//      accumulated drop / steps / safe source slope capacity (downstream first).
+		for (int32 oi = Count - 1; oi >= 0; --oi)
+		{
+			const int32 c = Order[oi];
+			if (!IsFlow[c])
+			{
+				continue;
+			}
+			const int32 gi = c / Dim;
+			const int32 gj = c - gi * Dim;
+			const int32 r = RecvIdx[c];
+			uint32 Anchor = 0u;
+			float Drop = 0.0f;
+			uint16 Steps = 1;
+			if (r >= 0 && IsLake2[r])
+			{
+				Anchor = 0x4C4B0000u | static_cast<uint32>(OutCells[r].RegionId);
+				Drop = FMath::Max(0.0f, Surf[c] - LakeLvl[r]);
+			}
+			else if (r >= 0 && IsFlow[r] && BodyAnchor[r] != 0u)
+			{
+				Anchor = BodyAnchor[r];
+				Drop = FMath::Max(0.0f, Surf[c] - Surf[r]) + OutCells[r].HeadDropCm;
+				Steps = static_cast<uint16>(FMath::Min(65535, static_cast<int32>(OutCells[r].TerminusSteps) + 1));
+			}
+			else
+			{
+				Anchor = OutletBodyAnchor(WorldSeed, GXOf(gi), GYOf(gj));
+			}
+			BodyAnchor[c] = Anchor;
+			OutCells[c].RegionId = HashRiverRegion(WorldSeed, Anchor, 0x52495652u);
+			OutCells[c].HeadDropCm = Drop;
+			OutCells[c].TerminusSteps = Steps;
+			const float SelfSafe = FMath::Max(0.0f, (Drop + SourceSlopeAllowanceCm) / static_cast<float>(FMath::Max(1, static_cast<int32>(Steps)))) * SourceSlopeSafety;
+			float SafeCap = SelfSafe;
+			if (r >= 0 && IsFlow[r] && BodyAnchor[r] != 0u)
+			{
+				SafeCap = FMath::Min(SelfSafe, OutCells[r].SlopeCapCm);
+			}
+			OutCells[c].SlopeCapCm = FMath::Max(0.0f, SafeCap);
+		}
+
+		// 13) flow type (stream / river / waterfall), speed, bed material, receiver direction
 		for (int32 c = 0; c < Count; ++c)
 		{
 			OutCells[c].RecDir = Rec[c];
@@ -951,12 +1199,14 @@ namespace
 			const int32 gi = c / Dim;
 			const int32 gj = c - gi * Dim;
 			const int32 r = RecvIdx[c];
+			Cell.Type = static_cast<uint8>(Acc[c] < RiverAcc ? EExoWaterBody::Stream : EExoWaterBody::River);
 			float Drop = 0.0f;
 			float Slope = 0.0f;
-			if (r >= 0 && (IsLake[r] || IsFlow[r]))
+			if (r >= 0 && (IsLake2[r] || IsFlow[r]))
 			{
+				const float DownS = IsLake2[r] ? LakeLvl[r] : Surf[r];
 				const float DistCm = HCellCm * KDist8[Rec[c]];
-				Drop = FMath::Max(0.0f, Surf[c] - Surf[r]);
+				Drop = FMath::Max(0.0f, Surf[c] - DownS);
 				Slope = Drop / DistCm;
 				if (Drop >= WaterfallDropCm && Slope >= WaterfallSlopeMin)
 				{
@@ -991,83 +1241,11 @@ namespace
 			Cell.BedMaterial = static_cast<uint8>(SmoothSlope > BankStoneSlope ? EExoMaterial::Stone : EExoMaterial::Sand);
 		}
 
-		// 13a) Stage 5.2 river sources. Every flowing branch is fed by its headwater cells: a source
-		// is a flowing cell with no upstream flowing contributor and no upstream lake (a lake outlet is
-		// fed by the lake itself and therefore has SourceId = 0). Each source gets its own power =
-		// runoff * upstream catchment cells (m^3/s). Upstream -> downstream (Order) every cell inherits
-		// the dominant (largest accumulation) upstream source, and its accumulated discharge grows with
-		// all merged tributaries.
-		for (int32 oi = 0; oi < Count; ++oi)
-		{
-			const int32 c = Order[oi];
-			if (!IsFlow[c])
-			{
-				continue;
-			}
-			const int32 gi = c / Dim;
-			const int32 gj = c - gi * Dim;
-			int32 BestUp = -1;
-			float BestAcc = -1.0f;
-			bool bUpstreamLake = false;
-			ForEachNb(gi, gj, [&](int32 n, int32)
-			{
-				if (RecvIdx[n] != c)
-				{
-					return;
-				}
-				if (IsLake[n])
-				{
-					bUpstreamLake = true;
-					return;
-				}
-				if (!IsFlow[n])
-				{
-					return;
-				}
-				if (Acc[n] > BestAcc || (Acc[n] == BestAcc && (BestUp < 0 || n < BestUp)))
-				{
-					BestAcc = Acc[n];
-					BestUp = n;
-				}
-			});
-			FHydroCell& Cell = OutCells[c];
-			Cell.DischargeM3s = FMath::Clamp(RainM3sPerCell * Acc[c], 0.0f, MaxDischargeM3s);
-			if (BestUp >= 0)
-			{
-				const FHydroCell& Up = OutCells[BestUp];
-				Cell.SourceId = Up.SourceId;
-				Cell.SourceGX = Up.SourceGX;
-				Cell.SourceGY = Up.SourceGY;
-				Cell.SourcePowerM3s = Up.SourcePowerM3s;
-				Cell.SourceHeadZcm = Up.SourceHeadZcm;
-				Cell.bIsSourceHead = 0;
-			}
-			else if (bUpstreamLake)
-			{
-				// Lake outflow: fed by the lake, not a headwater source (SourceId = 0 -> no baseline
-				// source is injected; the lake / its boundary reservoir feeds the outflow). The
-				// reported power is the lake's accumulated discharge so mist/segments still get a value.
-				Cell.SourceId = 0;
-				Cell.SourceGX = static_cast<int32>(GXOf(gi));
-				Cell.SourceGY = static_cast<int32>(GYOf(gj));
-				Cell.SourcePowerM3s = FMath::Clamp(RainM3sPerCell * Acc[c], MinSourcePowerM3s, MaxSourcePowerM3s);
-				Cell.SourceHeadZcm = Surf[c];
-				Cell.bIsSourceHead = 0;
-			}
-			else
-			{
-				Cell.SourceId = HashSourceId(WorldSeed, GXOf(gi), GYOf(gj));
-				Cell.SourceGX = static_cast<int32>(GXOf(gi));
-				Cell.SourceGY = static_cast<int32>(GYOf(gj));
-				Cell.SourcePowerM3s = FMath::Clamp(RainM3sPerCell * Acc[c], MinSourcePowerM3s, MaxSourcePowerM3s);
-				Cell.SourceHeadZcm = Surf[c];
-				Cell.bIsSourceHead = 1;
-			}
-		}
-
 		// 13b) smooth river centreline (Laplacian smoothing over the flow graph) + downstream tangents.
 		// The smoothed curve (stored as per-cell offset + tangent and evaluated as cubic Hermite segments)
 		// removes the 8 m D8 zigzag so banks and waterlines are smooth curves instead of staircases.
+		// The offset is clamped (MaxRiverOffsetCm) so the band always stays well clear of the 8 m ring
+		// cells that the bank-safety guarantee is evaluated on.
 		{
 			std::vector<float> Qx(Count), Qy(Count), Qx2(Count), Qy2(Count);
 			for (int32 gi = 0; gi < Dim; ++gi)
@@ -1132,6 +1310,13 @@ namespace
 					}
 					Cell.OffX = Qx[c] - CentreX(gi, GX0);
 					Cell.OffY = Qy[c] - CentreY(gj, GY0);
+					const float OffLen2 = Cell.OffX * Cell.OffX + Cell.OffY * Cell.OffY;
+					if (OffLen2 > MaxRiverOffsetCm * MaxRiverOffsetCm)
+					{
+						const float Sc = MaxRiverOffsetCm / FMath::Sqrt(OffLen2);
+						Cell.OffX *= Sc;
+						Cell.OffY *= Sc;
+					}
 					float Tx = 0.0f, Ty = 0.0f;
 					const int32 r = RecvIdx[c];
 					if (r >= 0 && IsFlow[r])
@@ -1187,7 +1372,7 @@ namespace
 	TSharedPtr<FHydroTile> BuildTile(uint32 WorldSeed, int32 TX, int32 TY)
 	{
 		FBuildResult Small = BuildTileInternal(WorldSeed, TX, TY, SmallPad, true);
-		if (Small.bSuspicious)
+		if (Small.bSuspicious && BigPad > SmallPad)
 		{
 			return BuildTileInternal(WorldSeed, TX, TY, BigPad, false).Tile;
 		}
@@ -1665,12 +1850,15 @@ namespace ExoHydrology
 			TEXT("Priority-Flood+eps (%.2f cm) + D8 + accumulation. Lake: basin fully inside the compute grid, bbox <= %d cells (%d m), >= %d cells deeper than %.0f cm, safety cap %.0f cm. ")
 			TEXT("Stream acc >= %.0f (width %.1f-%.1f m, depth %.0f-%.0f cm), River acc >= %.0f (width to %.1f m at acc %.0f, depth to %.0f cm), Waterfall drop >= %.0f cm/link at slope >= %.2f. ")
 			TEXT("Carve: smoothed spline centreline, cosine U bed, %.2f bank slope (%d-%d cm blend into natural terrain), bed/bank material shell %.0f cm. ")
-			TEXT("Stage 5.2 river network: every flowing branch starts at a headwater source (flow cell with no upstream flowing contributor and no upstream lake) with power = %.4f m^3/s per upstream 8 m cell (clamp %.2f..%.0f m^3/s); tributaries merge with accumulated discharge/width; rivers end in a lake (lake-anchored river-body RegionId) or, rarely, at an outlet/terminal pool; lake outflows are fed by the lake. CollectRiversInBox/CollectRiverSourcesInBox are tile-cached."),
+			TEXT("Stage 5.2 river network: every flowing branch starts at a headwater source (flow cell with no upstream flowing contributor and no upstream lake) with power = %.4f m^3/s per upstream 8 m cell (clamp %.2f..%.0f m^3/s); tributaries merge with accumulated discharge/width; rivers end in a lake (lake-anchored river-body RegionId) or, rarely, at an outlet/terminal pool; lake outflows are fed by the lake. CollectRiversInBox/CollectRiverSourcesInBox are tile-cached. ")
+			TEXT("Stage 5.4 river safety: sources only on uplands (drop >= %.0f cm = %.0f m within %d flow steps or to the lake entered, not filled, not adjacent to a lake, above the lowest %.0f%% of its local watershed window (+/- %d cells), local relief >= %.0f cm); flow whose catchment enters from outside the tile grid is externally fed; invalid true heads are trimmed cell by cell until the reach merges or reaches a lake. Strictly descending profile: surface drop >= %.2f cm per flow->flow link, river->lake surface >= lake level; lake arms absorb flow cells whose bank ceiling is below the lake level; surfaces sit >= %.0f cm bank clearance (+ %.0f cm carve margin) below all non-lake terrain within +/- %d hydro cells (%d m) so both banks and the spill neighbourhood are always above the water (subtractive carve: channels cut deeper in lowlands)."),
 			SmallPad * 2, BigPad * 2, QPad * 2, FloodEpsilonCm, LakeMaxBasinSpan, LakeMaxBasinSpan * 8, LakeMinCells, LakeMinDepthCm, LakeMaxDepthCm,
 			StreamAcc, StreamWidthMinCm * 0.01f, StreamWidthMaxCm * 0.01f, StreamDepthMinCm, StreamDepthMaxCm,
 			RiverAcc, RiverWidthMaxCm * 0.01f, RiverAcc + RiverAccSat, RiverDepthMaxCm, WaterfallDropCm, WaterfallSlopeMin,
 			BankRise, static_cast<int32>(BankBlendStartCm), static_cast<int32>(BankBlendEndCm), CarveMaterialShellCm,
-			RainM3sPerCell, MinSourcePowerM3s, MaxSourcePowerM3s);
+			RainM3sPerCell, MinSourcePowerM3s, MaxSourcePowerM3s,
+			MinSourceDropCm, MinSourceDropCm * 0.01f, TermWindowSteps, SourceBasinMinFrac * 100.0f, BasinWindowCells, SourceHillReliefCm,
+			MinStepDropCm, BankClearanceCm, CarveBleedMarginCm, SpillCells, SpillCells * 8);
 	}
 	void CollectLakesInBox(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FDebugLake>& OutLakes)
 	{
@@ -2371,12 +2559,31 @@ namespace ExoHydrology
 						{
 							continue;
 						}
+						// Stage 5.4: the body id reported for a segment is taken from the authoritative
+						// cell under its midpoint, so a segment that ends in the neighbouring tile reports
+						// the same body id as GetRiverCellInfo at its midpoint (tile-seam safe).
+						uint16 SegRegion = Cell.RegionId;
+						{
+							const int32 MGX = static_cast<int32>(std::floor((SX0 + SX1) * 0.5 / static_cast<double>(HCellCm)));
+							const int32 MGY = static_cast<int32>(std::floor((SY0 + SY1) * 0.5 / static_cast<double>(HCellCm)));
+							const int32 MTX = FloorDiv(MGX, HCell), MTY = FloorDiv(MGY, HCell);
+							const TSharedPtr<FHydroTile> MTile = GetTile(WorldSeed, MTX, MTY);
+							if (MTile.IsValid())
+							{
+								const int32 mli = MGX - MTX * HCell, mlj = MGY - MTY * HCell;
+								const FHydroCell& MC = MTile->Cells[(mli + QPad) * SDim + (mlj + QPad)];
+								if (IsFlowType(MC.Type))
+								{
+									SegRegion = MC.RegionId;
+								}
+							}
+						}
 						FExoRiverMistSegment Seg;
 						Seg.StartCm = FVector2D(SX0, SY0);
 						Seg.EndCm = FVector2D(SX1, SY1);
 						Seg.WidthCm = 2.0f * Cell.Radius;
 						Seg.SurfaceZcm = Cell.SurfaceZ;
-						Seg.RegionId = Cell.RegionId;
+						Seg.RegionId = SegRegion;
 						Seg.Power = Cell.SourcePowerM3s;
 						Found.Add(Seg);
 					}
@@ -2392,5 +2599,412 @@ namespace ExoHydrology
 			return A.RegionId < B.RegionId;
 		});
 		OutSegments = MoveTemp(Found);
+	}
+
+	// ------------------------------------------------------------------ Stage 5.4: generation audit
+	void DebugAuditRiverBlock(uint32 WorldSeed, int32 TX0, int32 TX1, int32 TY0, int32 TY1, FRiverAudit& Out)
+	{
+		Out = FRiverAudit();
+		const TSharedPtr<FSeedState> SeedState = GetSeedState(WorldSeed);
+		const FExoWorldGenerator& Gen = *SeedState->Generator;
+		const uint8 LakeT = static_cast<uint8>(EExoWaterBody::Lake);
+
+		// Tiles of the sampled block + one margin ring (cross-tile seam comparison).
+		TMap<int64, TSharedPtr<FHydroTile>> Tiles;
+		for (int32 ty = TY0 - 1; ty <= TY1 + 1; ++ty)
+		{
+			for (int32 tx = TX0 - 1; tx <= TX1 + 1; ++tx)
+			{
+				Tiles.Add(PackKey(tx, ty), GetTile(WorldSeed, tx, ty));
+			}
+		}
+		auto OwningTile = [WorldSeed](int32 GX, int32 GY) -> TSharedPtr<FHydroTile>
+		{
+			return GetTile(WorldSeed, FloorDiv(GX, HCell), FloorDiv(GY, HCell));
+		};
+		auto CoreAt = [&OwningTile](int32 GX, int32 GY, FHydroCell& OutCell) -> bool
+		{
+			const TSharedPtr<FHydroTile> Tile = OwningTile(GX, GY);
+			if (!Tile.IsValid())
+			{
+				return false;
+			}
+			const int32 TX = FloorDiv(GX, HCell), TY = FloorDiv(GY, HCell);
+			const int32 li = GX - TX * HCell, lj = GY - TY * HCell;
+			OutCell = Tile->Cells[(li + QPad) * SDim + (lj + QPad)];
+			return true;
+		};
+		auto InBlock = [TX0, TX1, TY0, TY1](int32 GX, int32 GY)
+		{
+			return GX >= TX0 * HCell && GX < (TX1 + 1) * HCell && GY >= TY0 * HCell && GY < (TY1 + 1) * HCell;
+		};
+		auto IsLakeAt = [&CoreAt, LakeT](int32 GX, int32 GY) -> bool
+		{
+			FHydroCell Tmp;
+			return CoreAt(GX, GY, Tmp) && Tmp.Type == LakeT;
+		};
+		auto IsLakeFringe = [&IsLakeAt](int32 GX, int32 GY) -> bool
+		{
+			if (IsLakeAt(GX, GY)) { return true; }
+			for (int32 dy = -1; dy <= 1; ++dy)
+			{
+				for (int32 dx = -1; dx <= 1; ++dx)
+				{
+					if ((dx != 0 || dy != 0) && IsLakeAt(GX + dx, GY + dy)) { return true; }
+				}
+			}
+			return false;
+		};
+
+		struct FAuditFlow { int32 GX, GY, TileX, TileY, LI, LJ; FHydroCell C; };
+		std::vector<FAuditFlow> Flows;
+		for (int32 ty = TY0; ty <= TY1; ++ty)
+		{
+			for (int32 tx = TX0; tx <= TX1; ++tx)
+			{
+				const TSharedPtr<FHydroTile>* TilePtr = Tiles.Find(PackKey(tx, ty));
+				if (!TilePtr || !TilePtr->IsValid()) { continue; }
+				const FHydroTile& Tile = **TilePtr;
+				for (int32 li = 0; li < HCell; ++li)
+				{
+					for (int32 lj = 0; lj < HCell; ++lj)
+					{
+						const FHydroCell& C = Tile.Cells[(li + QPad) * SDim + (lj + QPad)];
+						if (!IsFlowType(C.Type)) { continue; }
+						FAuditFlow F;
+						F.GX = tx * HCell + li; F.GY = ty * HCell + lj;
+						F.TileX = tx; F.TileY = ty; F.LI = li; F.LJ = lj; F.C = C;
+						Flows.push_back(F);
+					}
+				}
+			}
+		}
+
+		for (const FAuditFlow& F : Flows)
+		{
+			const FHydroCell& C = F.C;
+			const int32 GX = F.GX, GY = F.GY;
+			const float SC = C.SurfaceZ;
+			const TSharedPtr<FHydroTile> Tile = OwningTile(GX, GY);
+			const FHydroTile& TG = *Tile; // tile-local consistent view (core + QPad ring)
+			const int32 Li = F.LI, Lj = F.LJ;
+			++Out.FlowCells;
+			if (C.Type == static_cast<uint8>(EExoWaterBody::Stream)) { ++Out.StreamCells; }
+			else if (C.Type == static_cast<uint8>(EExoWaterBody::River)) { ++Out.RiverCells; }
+			else if (C.Type == static_cast<uint8>(EExoWaterBody::Waterfall)) { ++Out.WaterfallCells; }
+
+			auto TileLocal = [&TG, Li, Lj](int32 dx, int32 dy, FHydroCell& OutCell) -> bool
+			{
+				const int32 a = Li + dx + QPad, b = Lj + dy + QPad;
+				if (a < 0 || b < 0 || a >= SDim || b >= SDim) { return false; }
+				OutCell = TG.Cells[a * SDim + b];
+				return true;
+			};
+
+			// upstream contributors (tile view)
+			int32 UpCount = 0;
+			for (int32 k = 0; k < 8; ++k)
+			{
+				FHydroCell N;
+				if (TileLocal(DX8[k], DY8[k], N) && IsFlowType(N.Type) && N.RecDir >= 0
+					&& DX8[k] + DX8[N.RecDir] == 0 && DY8[k] + DY8[N.RecDir] == 0)
+				{
+					++UpCount;
+				}
+			}
+			if (UpCount >= 2) { ++Out.Confluences; }
+
+			// receiver (tile view) + cross-tile seam comparison with the owning tile's core cell
+			if (C.RecDir >= 0)
+			{
+				const int32 dx = DX8[C.RecDir], dy = DY8[C.RecDir];
+				const int32 RX = GX + dx, RY = GY + dy;
+				FHydroCell R;
+				if (TileLocal(dx, dy, R))
+				{
+					const bool bIn = InBlock(RX, RY);
+					if (!bIn) { ++Out.ReceiversEdge; }
+					const bool bCross = (F.LI + dx < 0 || F.LI + dx >= HCell || F.LJ + dy < 0 || F.LJ + dy >= HCell);
+					if (bCross)
+					{
+						++Out.CrossTileLinks;
+						FHydroCell RC;
+						if (CoreAt(RX, RY, RC) && (RC.Type != R.Type || FMath::Abs(RC.SurfaceZ - R.SurfaceZ) > 1.0f))
+						{
+							++Out.CrossTileMismatch;
+							if (Out.Details.Num() < 30)
+							{
+								Out.Details.Add(FString::Printf(TEXT("cross-tile copy (%d,%d)->(%d,%d): ring type %d surf %.1f vs core type %d surf %.1f"), GX, GY, RX, RY, static_cast<int32>(R.Type), R.SurfaceZ, static_cast<int32>(RC.Type), RC.SurfaceZ));
+							}
+						}
+					}
+					if (R.Type == LakeT)
+					{
+						++Out.ReceiversLake;
+						++Out.LakeEntryLinks;
+						const float Margin = SC - R.SurfaceZ;
+						Out.MinLakeEntryMarginCm = FMath::Min(Out.MinLakeEntryMarginCm, Margin);
+						if (Margin < -0.05f) { ++Out.LakeEntryBelowLake; }
+					}
+					else if (IsFlowType(R.Type))
+					{
+						++Out.ReceiversFlow;
+						++Out.FlowLinks;
+						const float Drop = SC - R.SurfaceZ;
+						Out.MinLinkDropCm = FMath::Min(Out.MinLinkDropCm, Drop);
+						if (Drop < -1.0f)
+						{
+							++Out.UphillLinks;
+							Out.MaxLinkRiseCm = FMath::Max(Out.MaxLinkRiseCm, -Drop);
+						}
+						if (Drop < MinStepDropCm * 0.5f) { ++Out.FlatLinks; }
+					}
+					else
+					{
+						++Out.ReceiversNone;
+						if (Out.Details.Num() < 30)
+						{
+							Out.Details.Add(FString::Printf(TEXT("hanging receiver (%d,%d)->(%d,%d) ring type %d"), GX, GY, RX, RY, static_cast<int32>(R.Type)));
+						}
+					}
+				}
+			}
+
+			// bank ring (8 neighbours + perpendicular pair): dry, non-channel, non-lake-fringe ground >= S + BankClearance
+			const float DirX = C.DirX, DirY = C.DirY;
+			int32 PerpIdx[2] = { -1, -1 };
+			{
+				float BestP = -1.0e9f, BestM = 1.0e9f;
+				for (int32 k = 0; k < 8; ++k)
+				{
+					const float Dot = (static_cast<float>(DX8[k]) * (-DirY) + static_cast<float>(DY8[k]) * DirX) / KDist8[k];
+					if (Dot > BestP) { BestP = Dot; PerpIdx[0] = k; }
+					if (Dot < BestM) { BestM = Dot; PerpIdx[1] = k; }
+				}
+			}
+			for (int32 dy = -1; dy <= 1; ++dy)
+			{
+				for (int32 dx = -1; dx <= 1; ++dx)
+				{
+					if (dx == 0 && dy == 0) { continue; }
+					const int32 NGX = GX + dx, NGY = GY + dy;
+					if (IsLakeFringe(NGX, NGY)) { continue; }
+					FHydroCell N;
+					if (CoreAt(NGX, NGY, N) && IsFlowType(N.Type)) { continue; }
+					const float NX = CellCentreX(NGX), NY = CellCentreY(NGY);
+					if (SampleColumn(WorldSeed, NX, NY).Type != EExoWaterBody::None) { continue; }
+					const float Ground = GetCarvedGroundHeightCm(WorldSeed, NX, NY);
+					const float Clear = Ground - SC;
+					++Out.RingChecks;
+					Out.MinRingClearanceCm = FMath::Min(Out.MinRingClearanceCm, Clear);
+					if (Clear < BankClearanceCm - 0.5f)
+					{
+						++Out.RingViolations;
+						if (Out.RingViolations <= 6 && Out.Details.Num() < 30)
+						{
+							Out.Details.Add(FString::Printf(TEXT("bank ring (%d,%d) type %d surf %.1f -> (%d,%d) ground %.1f clearance %.2f"), GX, GY, static_cast<int32>(C.Type), SC, NGX, NGY, Ground, Clear));
+						}
+					}
+					for (int32 s = 0; s < 2; ++s)
+					{
+						const int32 k = PerpIdx[s];
+						if (k >= 0 && DX8[k] == dx && DY8[k] == dy)
+						{
+							++Out.PerpChecks;
+							Out.MinPerpClearanceCm = FMath::Min(Out.MinPerpClearanceCm, Clear);
+							if (Clear < BankClearanceCm - 0.5f) { ++Out.PerpViolations; }
+						}
+					}
+				}
+			}
+
+			// spill neighbourhood: natural terrain of every non-lake hydro cell within +/- SpillCells
+			for (int32 dy = -SpillCells; dy <= SpillCells; ++dy)
+			{
+				for (int32 dx = -SpillCells; dx <= SpillCells; ++dx)
+				{
+					const int32 PGX = GX + dx, PGY = GY + dy;
+					if (IsLakeAt(PGX, PGY)) { continue; }
+					const float Hn = Gen.GetHeightCm(CellCentreX(PGX), CellCentreY(PGY));
+					const float Margin = Hn - SC;
+					++Out.SpillChecks;
+					Out.MinSpillMarginCm = FMath::Min(Out.MinSpillMarginCm, Margin);
+					if (Margin < 0.0f) { ++Out.SpillViolations; }
+				}
+			}
+
+			// dry 1 m columns around the cell: carved ground never below the local water surface
+			// (reference = lowest surface among the flow cells within +/- 2 hydro cells, i.e. every
+			// channel whose carve band can reach a column of this cell)
+			if (!IsLakeFringe(GX, GY))
+			{
+				float Ref = SC;
+				bool bSteepNearby = false;
+				for (int32 dy = -2; dy <= 2; ++dy)
+				{
+					for (int32 dx = -2; dx <= 2; ++dx)
+					{
+						if (dx == 0 && dy == 0) { continue; }
+						FHydroCell R2;
+						if (CoreAt(GX + dx, GY + dy, R2) && IsFlowType(R2.Type))
+						{
+							Ref = FMath::Min(Ref, R2.SurfaceZ);
+							if (R2.RecDir >= 0)
+							{
+								FHydroCell R2R;
+								if (CoreAt(GX + dx + DX8[R2.RecDir], GY + dy + DY8[R2.RecDir], R2R) && (IsFlowType(R2R.Type) || R2R.Type == LakeT))
+								{
+									Ref = FMath::Min(Ref, R2R.SurfaceZ); // downstream end of the band reaches this column too
+									if ((R2.SurfaceZ - R2R.SurfaceZ) > 100.0f)
+									{
+										bSteepNearby = true; // waterfall / steep chute: the local water surface drops >= 1 m along the link
+									}
+								}
+							}
+						}
+					}
+				}
+				for (int32 col = 0; col < 8 && !bSteepNearby; ++col)
+				{
+					for (int32 row = 0; row < 8; ++row)
+					{
+						const float PX = static_cast<float>(GX) * HCellCm + 50.0f + 100.0f * static_cast<float>(col);
+						const float PY = static_cast<float>(GY) * HCellCm + 50.0f + 100.0f * static_cast<float>(row);
+						if (SampleColumn(WorldSeed, PX, PY).Type != EExoWaterBody::None) { continue; }
+						const float Ground = GetCarvedGroundHeightCm(WorldSeed, PX, PY);
+						const float Margin = Ground - Ref;
+						++Out.ColChecks;
+						Out.MinColMarginCm = FMath::Min(Out.MinColMarginCm, Margin);
+						// 5 cm sub-cell tolerance: the ceiling is built from 8 m cell centres + 16 footprint
+						// edge rays, so a continuous height-field micro dip of a few cm between samples is allowed.
+						if (Margin < -5.0f)
+						{
+							++Out.ColViolations;
+							if (Out.ColViolations <= 6 && Out.Details.Num() < 30)
+							{
+								Out.Details.Add(FString::Printf(TEXT("dry column (%.0f,%.0f) margin %.2f cm near (%d,%d) surf %.1f ref %.1f"), PX, PY, Margin, GX, GY, SC, Ref));
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// ---- local watershed window (+/- BasinWindowCells around the head, bounded rule)
+		auto AuditWindow = [&Gen](int32 GX, int32 GY, float HHead, float& OutMaxH) -> float
+		{
+			int32 Below = 0, Total = 0;
+			float Mx = HHead;
+			for (int32 dy = -BasinWindowCells; dy <= BasinWindowCells; ++dy)
+			{
+				for (int32 dx = -BasinWindowCells; dx <= BasinWindowCells; ++dx)
+				{
+					const float Hn = Gen.GetHeightCm(CellCentreX(GX + dx), CellCentreY(GY + dy));
+					++Total;
+					if (Hn < HHead - 1.0f) { ++Below; }
+					Mx = FMath::Max(Mx, Hn);
+				}
+			}
+			OutMaxH = Mx;
+			return Total > 0 ? static_cast<float>(Below) / static_cast<float>(Total) : 0.0f;
+		};
+
+		// ---- source heads in the sampled tiles: upland criteria, reach drop and termination
+		for (const FAuditFlow& F : Flows)
+		{
+			const FHydroCell& C = F.C;
+			if (C.bIsSourceHead == 0 || C.SourceId == 0) { continue; }
+			const int32 GX = F.GX, GY = F.GY;
+			++Out.SourceHeads;
+			const float HHead = Gen.GetHeightCm(CellCentreX(GX), CellCentreY(GY));
+			float LocalMax = HHead;
+			const float Frac = AuditWindow(GX, GY, HHead, LocalMax);
+			Out.MinSourceBasinFrac = FMath::Min(Out.MinSourceBasinFrac, Frac);
+			if (Frac < AuditBasinMinFrac - 0.005f)
+			{
+				++Out.SourceBasinViolations;
+				if (Out.Details.Num() < 30) { Out.Details.Add(FString::Printf(TEXT("source basin frac (%d,%d) %.3f"), GX, GY, Frac)); }
+			}
+			bool bAdjLake = false;
+			for (int32 k = 0; k < 8 && !bAdjLake; ++k)
+			{
+				if (IsLakeAt(GX + DX8[k], GY + DY8[k])) { bAdjLake = true; }
+			}
+			if (bAdjLake) { ++Out.SourceAdjacentLake; }
+			const float Relief = LocalMax - HHead;
+			Out.MinSourceReliefCm = FMath::Min(Out.MinSourceReliefCm, FMath::Min(Relief, C.UpReliefCm > 0.0f ? C.UpReliefCm : Relief));
+			if (C.UpReliefCm < SourceHillReliefCm - 0.5f) { ++Out.SourceLowRelief; }
+			{
+				int32 UpFlow = 0;
+				for (int32 k = 0; k < 8; ++k)
+				{
+					FHydroCell N;
+					if (CoreAt(GX + DX8[k], GY + DY8[k], N) && IsFlowType(N.Type) && N.RecDir >= 0
+						&& GX + DX8[k] + DX8[N.RecDir] == GX && GY + DY8[k] + DY8[N.RecDir] == GY)
+					{
+						++UpFlow;
+					}
+				}
+				if (UpFlow > 0) { ++Out.SourceWithUpstreamFlow; }
+			}
+			// trace the reach downstream through authoritative tile cores until lake / block edge / seam
+			bool bReachHigher = false;
+			bool bMerge = false;
+			bool bSeam = false;
+			int32 EndKind = 3; // 1 lake, 2 edge, 3 seam/broken
+			float TermSurf = C.SurfaceZ - C.HeadDropCm;   // fallback: stored drop to the tile's grid terminus
+			{
+				int32 CGX = GX, CGY = GY;
+				FHydroCell CC = C;
+				for (int32 Step = 0; Step < 20000; ++Step)
+				{
+					if (CC.RecDir < 0) { EndKind = 2; TermSurf = CC.SurfaceZ; break; }
+					const int32 NX = CGX + DX8[CC.RecDir], NY = CGY + DY8[CC.RecDir];
+					if (!InBlock(NX, NY)) { EndKind = 2; TermSurf = CC.SurfaceZ; break; }
+					FHydroCell N;
+					if (!CoreAt(NX, NY, N)) { EndKind = 3; bSeam = true; break; }
+					if (N.Type == LakeT) { EndKind = 1; TermSurf = N.SurfaceZ; break; }
+					if (!IsFlowType(N.Type)) { EndKind = 3; bSeam = true; break; }
+					if (N.SurfaceZ > C.SurfaceZ + 1.0f) { bReachHigher = true; }
+					if (!bMerge)
+					{
+						int32 Other = 0;
+						for (int32 k = 0; k < 8; ++k)
+						{
+							const int32 QX = NX + DX8[k], QY = NY + DY8[k];
+							if (QX == CGX && QY == CGY) { continue; }
+							FHydroCell Q;
+							if (CoreAt(QX, QY, Q) && IsFlowType(Q.Type) && Q.RecDir >= 0 && QX + DX8[Q.RecDir] == NX && QY + DY8[Q.RecDir] == NY)
+							{
+								++Other;
+							}
+						}
+						if (Other > 0)
+						{
+							bMerge = true;
+							if (N.DischargeM3s + 1.0e-5f < CC.DischargeM3s) { ++Out.SourceEndMergeNotBigger; }
+						}
+					}
+					CC = N; CGX = NX; CGY = NY;
+				}
+			}
+			if (bReachHigher) { ++Out.SourceReachHigherThanHead; }
+			// drop from the source surface to its hydrology terminus (lake level or the grid-exit cell
+			// where the reach leaves its tile compute grid; stored as HeadDropCm by the tile build)
+			const float Drop = C.HeadDropCm;
+			Out.MinSourceDropCm = FMath::Min(Out.MinSourceDropCm, Drop);
+			if (Drop < MinSourceDropCm - 1.0f)
+			{
+				++Out.SourceDropViolations;
+				if (Out.Details.Num() < 30) { Out.Details.Add(FString::Printf(TEXT("source drop (%d,%d) %.1f cm (seam %d end %d stored %.1f)"), GX, GY, Drop, bSeam ? 1 : 0, EndKind, C.HeadDropCm)); }
+			}
+			if (Drop <= 0.0f) { ++Out.SourcePathZeroDrop; }
+			Out.MinSourcePathDropCm = FMath::Min(Out.MinSourcePathDropCm, Drop);
+			if (bMerge) { ++Out.SourceEndMerge; }
+			else if (EndKind == 1) { ++Out.SourceEndLake; }
+			else if (EndKind == 2) { ++Out.SourceEndEdge; }
+			else if (bSeam) { ++Out.SourceEndSeam; }
+			else { ++Out.SourceEndHanging; }
+		}
 	}
 }

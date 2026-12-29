@@ -360,3 +360,18 @@ the full description, formulas, commands, persistence and measurements. Summary:
 * No change to lake levels/ids, spawn avoidance, baseline fills, lake collection or waterfall
   counts (self-test hydrology numbers identical: 453 water cells / 1.77 % in the spawn 5×5 chunks,
   16 lakes / 2 km, 13 deep lakes, 522 waterfall cells).
+
+---
+
+## 10. Stage 5.4 addendum - safe river generation
+
+See `STAGE_5_4_RIVERS.md`. Rivers now start only on uplands (validated drop >= 12 m, local watershed
+percentile, relief, not filled/flat, not lake-adjacent; invalid branches trimmed), descend strictly
+(>= 0.25 cm per flow link, >= lake level at a lake inlet), end only by merging, entering a lake or
+leaving the tile block, and sit inside their banks: the water surface is >= 100 cm (+ 25 cm carve
+margin) below every non-lake terrain sample in the +/-2-cell (16 m) spill neighbourhood and on 16
+footprint/bank edge rays, purely by cutting the channel deeper (no terrain raises). Lake detection,
+levels and ids are unchanged; lake inlets gain absorbed flat arms with the same lake RegionId.
+519 water cells / 2.03 % in the 5x5 spawn chunks (unchanged), 11 lakes in the 2 km box
+(13 deep), 263 waterfall cells in 9x9 tiles; 628 flowing cells in the 5x5 spawn tile block (seed
+20261227) with 27 sources, 0 hanging receivers, 0 bank/ring/spill violations (min clearance 1.25 m).

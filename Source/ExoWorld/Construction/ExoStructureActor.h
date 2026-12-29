@@ -54,6 +54,16 @@ public:
 	/** Number of active rotor instances (0 for structures without wind turbines). */
 	int32 GetRotorInstanceCount() const { return Rotors.Num(); }
 
+	/**
+	 * Stage 5.4: motion target for a moving dynamic structure (StructureMotionSync on clients / authority follow).
+	 * Tick interpolates the actor transform toward the target (exponential ~12/s, snap when > 200 cm away) and keeps
+	 * ticking while interpolation is active. SyncFromStructure also feeds this target so a StructureSync never fights
+	 * the interpolation.
+	 */
+	void SetMotionTarget(const FVector& TargetOrigin, const FQuat& TargetRotation, float LinearSpeedCmS = 0.0f, float AngularSpeedDegS = 0.0f);
+	bool IsInterpolatingMotion() const { return bMotionActive; }
+	void SnapActorToTransform(const FVector& InOrigin, const FQuat& InRotation);
+
 	int32 GetStructureId() const { return StructureId; }
 	FBox GetWorldBounds() const { return CachedWorldBounds; }
 	int32 GetInstanceCount() const { return TotalInstances; }
@@ -95,6 +105,13 @@ private:
 		FVector Axis = FVector(1.0, 0.0, 0.0);
 	};
 	TArray<FExoRotorInstance> Rotors;
+	// ---- Stage 5.4 dynamic structure motion interpolation
+	FVector MotionTargetOrigin = FVector::ZeroVector;
+	FQuat MotionTargetRotation = FQuat::Identity;
+	bool bHasMotionTarget = false;
+	bool bMotionActive = false;
+	float MotionLinearSpeedCmS = 0.0f;
+	float MotionAngularSpeedDegS = 0.0f;
 	/** Per-block target angular speed (rad/s) refreshed on EVERY SyncFromStructure (even when the visual hash matches). */
 	TMap<int32, float> RotorTargetSpeedByBlock;
 	/** Smoothed current angular speed (rad/s) and accumulated spin angle (radians) per block index. */

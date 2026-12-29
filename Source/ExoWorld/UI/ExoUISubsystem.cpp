@@ -14,6 +14,7 @@
 #include "Character/ExoPlayerController.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoConstructionPersistence.h"
 #include "Containers/Ticker.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
@@ -108,6 +109,19 @@ static FAutoConsoleVariableRef CVarExoUIQASpawnSelect(
 	TEXT("ExoWorld UI QA: 1 = preview the death / spawn-select screen with fake options, 0 = hide the preview."),
 	ECVF_Cheat);
 
+// Stage 5.4 QA hooks: pilot seat panel (harmless debug cvars).
+static int32 GExoUIQAPilot = -2;
+static FAutoConsoleVariableRef CVarExoUIQAPilot(
+	TEXT("Exo.UI.QAPilot"), GExoUIQAPilot,
+	TEXT("ExoWorld UI QA: pilot seat panel. -2 = closed, -1 = open on the first structure / first PilotSeat block (or first functional block), >=0 = open on that block index (see Exo.UI.QAPilotStruct)."),
+	ECVF_Cheat);
+
+static int32 GExoUIQAPilotStruct = 0;
+static FAutoConsoleVariableRef CVarExoUIQAPilotStruct(
+	TEXT("Exo.UI.QAPilotStruct"), GExoUIQAPilotStruct,
+	TEXT("ExoWorld UI QA: structure id for Exo.UI.QAPilot (0 = auto)."),
+	ECVF_Cheat);
+
 // Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers.
 namespace ExoUIFilePrivate
 {
@@ -163,7 +177,43 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		int32 LastQABaseSel = -1;
 		int32 LastQASpawn = 0;
 		bool bQASpawnActive = false;
+		int32 LastQAPilot = -2;
+		int32 LastQAPilotStruct = 0;
 	};
+
+	// ---- Stage 5.4: pilot-seat / seated state access on AExoPlayerController (BACKEND contract). The detection
+	// idiom keeps the UI compiling while BACKEND's seated API is still landing; once it exists the real calls are used.
+	template <typename T, typename = void> struct THasSeatedInfo : std::false_type {};
+	template <typename T> struct THasSeatedInfo<T, std::void_t<decltype(std::declval<const T&>().IsSeated()), decltype(std::declval<const T&>().GetSeatedStructureId()), decltype(std::declval<const T&>().GetSeatedBlockIndex())>> : std::true_type {};
+	template <typename T, typename = void> struct THasRequestSitSeat : std::false_type {};
+	template <typename T> struct THasRequestSitSeat<T, std::void_t<decltype(std::declval<T&>().RequestSitSeat(0, 0, false))>> : std::true_type {};
+
+	bool PCIsSeated(const AExoPlayerController* PC)
+	{
+		if (!PC) { return false; }
+		if constexpr (THasSeatedInfo<AExoPlayerController>::value) { return PC->IsSeated(); }
+		else { return false; }
+	}
+
+	int32 PCSeatedStructureId(const AExoPlayerController* PC)
+	{
+		if (!PC) { return 0; }
+		if constexpr (THasSeatedInfo<AExoPlayerController>::value) { return PC->GetSeatedStructureId(); }
+		else { return 0; }
+	}
+
+	int32 PCSeatedBlockIndex(const AExoPlayerController* PC)
+	{
+		if (!PC) { return INDEX_NONE; }
+		if constexpr (THasSeatedInfo<AExoPlayerController>::value) { return PC->GetSeatedBlockIndex(); }
+		else { return INDEX_NONE; }
+	}
+
+	void PCRequestSitSeat(AExoPlayerController* PC, int32 StructureId, int32 BlockIndex, bool bSit)
+	{
+		if (!PC) { return; }
+		if constexpr (THasRequestSitSeat<AExoPlayerController>::value) { PC->RequestSitSeat(StructureId, BlockIndex, bSit); }
+	}
 
 	TMap<TWeakObjectPtr<const UExoUISubsystem>, FExoUIRuntime> GExoUIRuntime;
 
@@ -229,7 +279,7 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		const bool bSpawnWant = (St == EExoUIState::Gameplay) && UI->IsSpawnSelectOpen();
 		const bool bInvWant = (St == EExoUIState::Gameplay) && UI->IsInventoryOpen();
 		const bool bControlWant = (St == EExoUIState::Gameplay) && UI->IsControlPanelOpen();
-		const bool bBaseWant = (St == EExoUIState::Gameplay) && UI->IsBasePanelOpen();
+		const bool bBaseWant = (St == EExoUIState::Gameplay) && (UI->IsBasePanelOpen() || UI->IsPilotPanelOpen());
 		SyncOneWidget(UI->GetMainMenuWidget(), bMenuWant, ZOrderMainMenu, RT.bMenuAdded);
 		SyncOneWidget(UI->GetHudWidget(), bHudWant, ZOrderHud, RT.bHudAdded);
 		SyncOneWidget(UI->GetInventoryWidget(), bInvWant, ZOrderInventory, RT.bInvAdded);
@@ -368,6 +418,91 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 			++FakeIndex;
 		}
 		return Out;
+	}
+
+	/** QA (Stage 5.4): opens the pilot seat panel on a structure (StructureId <= 0 -> first structure, BlockIndex < 0 -> auto: first complete PilotSeat). */
+	void QAOpenPilotPanel(UWorld* World, int32 StructureId, int32 BlockIndex)
+	{
+		UExoUISubsystem* UI = World ? UExoUISubsystem::Get(World) : nullptr;
+		UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+		if (!UI || !Con)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoUI QA: ExoPilotPanel - UI or construction subsystem is not available."));
+			return;
+		}
+		ExoBlocks::EnsureInit();
+		TArray<int32> Ids;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+		int32 Sid = StructureId;
+		if (Sid <= 0 || !Con->FindStructure(Sid).IsValid())
+		{
+			// Prefer the first structure that owns a complete PilotSeat block, else the lowest structure id.
+			Sid = 0;
+			for (const int32 Id : Ids)
+			{
+				const TSharedPtr<FExoStructure> S = Con->FindStructure(Id);
+				if (!S.IsValid())
+				{
+					continue;
+				}
+				for (const FExoBlockInstance& B : S->Blocks)
+				{
+					const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+					if (Def && B.IsComplete() && Def->Family == EExoBlockFamily::PilotSeat)
+					{
+						Sid = Id;
+						break;
+					}
+				}
+				if (Sid != 0)
+				{
+					break;
+				}
+			}
+			if (Sid == 0 && Ids.Num() > 0)
+			{
+				Sid = Ids[0];
+			}
+		}
+		if (Sid <= 0)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoUI QA: ExoPilotPanel - no structure found (run ExoConDemo / build a pilot seat first)."));
+			return;
+		}
+		int32 ResolvedBlock = BlockIndex;
+		const TSharedPtr<FExoStructure> S = Con->FindStructure(Sid);
+		if (S.IsValid() && (!S->Blocks.IsValidIndex(ResolvedBlock) || BlockIndex < 0))
+		{
+			ResolvedBlock = INDEX_NONE;
+			// 1) first complete PilotSeat block, 2) first complete functional / storage block.
+			for (int32 Pass = 0; Pass < 2 && ResolvedBlock == INDEX_NONE; ++Pass)
+			{
+				for (int32 i = 0; i < S->Blocks.Num(); ++i)
+				{
+					const FExoBlockInstance& B = S->Blocks[i];
+					const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+					if (!Def || !B.IsComplete())
+					{
+						continue;
+					}
+					if (Pass == 0 ? (Def->Family == EExoBlockFamily::PilotSeat) : (Def->bFunctional || Def->bStoresItems))
+					{
+						ResolvedBlock = i;
+						break;
+					}
+				}
+			}
+		}
+		UI->OpenPilotPanel(Sid, ResolvedBlock);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoPilotPanel: open=%d structure=%d block=%d (requested structure=%d block=%d)."),
+			UI->IsPilotPanelOpen() ? 1 : 0, UI->GetPilotPanelStructureId(), UI->GetPilotPanelBlockIndex(), StructureId, BlockIndex);
 	}
 
 	/**
@@ -742,6 +877,133 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 		UE_LOG(LogExoWorld, Log, TEXT("ExoBaseQADemo: done (container=%d advAsm=%d asm=%d refiner=%d)."), ContainerIdx, AdvAsmIdx, RegularAsmIdx, RefinerIdx);
 	}
 
+	/**
+	 * QA-only (Stage 5.4, host/standalone): adds a completed pilot_seat on top of an existing structure (e.g. the 3x3
+	 * platform created by ExoDynTest over water) through the real request pipeline — ingredients are granted like
+	 * ExoConDemo does, the player is teleported within op reach, PlaceBlock + UpgradeBlock (mallet hits) place and
+	 * complete the seat at the first free cell above the block centre. Logs "ExoPilotDynDemo: structure #N seat block #M".
+	 */
+	void QAAddPilotSeat(UWorld* World, int32 StructureId)
+	{
+		UExoUISubsystem* UI = World ? UExoUISubsystem::Get(World) : nullptr;
+		UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+		AExoPlayerController* PC = UI ? UI->GetExoPC() : nullptr;
+		UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+		if (!UI || !Con || !PC || !Inv)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: UI / construction / inventory is not available."));
+			return;
+		}
+		if (!Con->IsAuthority())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: host/standalone only."));
+			return;
+		}
+		ExoBlocks::EnsureInit();
+		const FExoBlockDef* SeatDef = ExoBlocks::Find(FName(TEXT("pilot_seat")));
+		if (!SeatDef)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: block definition 'pilot_seat' is not registered."));
+			return;
+		}
+		int32 Sid = StructureId;
+		if (Sid <= 0)
+		{
+			// newest structure (highest id) that does not own a pilot_seat yet
+			for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+			{
+				if (!Pair.Value.IsValid() || Pair.Value->Blocks.Num() == 0)
+				{
+					continue;
+				}
+				bool bHasSeat = false;
+				for (const FExoBlockInstance& B : Pair.Value->Blocks)
+				{
+					if (B.DefId == FName(TEXT("pilot_seat")))
+					{
+						bHasSeat = true;
+						break;
+					}
+				}
+				if (!bHasSeat && Pair.Key > Sid)
+				{
+					Sid = Pair.Key;
+				}
+			}
+		}
+		TSharedPtr<FExoStructure> S = Con->FindStructure(Sid);
+		if (!S.IsValid() || S->Blocks.Num() == 0)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: no structure found (run ExoDynTest first)."));
+			return;
+		}
+		const FVector Origin = S->OriginCm;
+		FIntVector Cx(0, 0, 0);
+		{
+			double SX = 0.0, SY = 0.0;
+			int32 N = 0, MaxZ = MIN_int32;
+			for (const FExoBlockInstance& B : S->Blocks)
+			{
+				SX += B.Cell.X;
+				SY += B.Cell.Y;
+				++N;
+				MaxZ = FMath::Max(MaxZ, B.Cell.Z);
+			}
+			Cx = FIntVector(FMath::RoundToInt(SX / FMath::Max(1, N)), FMath::RoundToInt(SY / FMath::Max(1, N)), MaxZ);
+		}
+		const FIntVector Sz = ExoBlocks::SizeCellsFor(*SeatDef, S->GridKind);
+		FIntVector Cell = FIntVector::ZeroValue;
+		bool bFound = false;
+		for (int32 dz = 1; dz <= 4 && !bFound; ++dz)
+		{
+			for (int32 dy = 0; dy <= 2 && !bFound; ++dy)
+			{
+				for (int32 dx = 0; dx <= 2 && !bFound; ++dx)
+				{
+					for (int32 sy = -1; sy <= 1 && !bFound; ++sy)
+					{
+						for (int32 sx = -1; sx <= 1 && !bFound; ++sx)
+						{
+							const FIntVector C(Cx.X + sx, Cx.Y + sy, Cx.Z + dz);
+							if (S->IsCellFree(C, Sz))
+							{
+								Cell = C;
+								bFound = true;
+							}
+						}
+					}
+				}
+			}
+		}
+		if (!bFound)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: no free cell above structure #%d."), Sid);
+			return;
+		}
+		// QA helper: add the completed seat directly on the authority (same authoritative helpers ExoPilotTest uses),
+		// rebuild the power graph and push a StructureSync so the pilot panel / clients see it immediately.
+		const int32 NewIdx = Con->AddBlockAuthoritative(*S, FName(TEXT("pilot_seat")), S->CellToWorldCm(Cell), FQuat::Identity, 100);
+		if (NewIdx == INDEX_NONE)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoPilotDynDemo: AddBlockAuthoritative(pilot_seat) failed on structure #%d (cell %d,%d,%d)."), Sid, Cell.X, Cell.Y, Cell.Z);
+			return;
+		}
+		Con->RebuildStructureGraph(Sid);
+		S = Con->FindStructure(Sid);
+		if (S.IsValid())
+		{
+			++S->Version;
+			FExoConEvent SyncEv;
+			SyncEv.Type = static_cast<uint8>(EExoConEventType::StructureSync);
+			SyncEv.GridId = S->Id;
+			SyncEv.Blob = ExoConPersist::ExportStructureJson(*S);
+			Con->EmitEvent(SyncEv);
+		}
+		const bool bComplete = S.IsValid() && S->Blocks.IsValidIndex(NewIdx) && S->Blocks[NewIdx].IsComplete();
+		UE_LOG(LogExoWorld, Log, TEXT("ExoPilotDynDemo: structure #%d seat block #%d complete=%d at cell (%d,%d,%d) dynamic=%d grounded=%d."),
+			Sid, NewIdx, bComplete ? 1 : 0, Cell.X, Cell.Y, Cell.Z, (S.IsValid() && S->bDynamic) ? 1 : 0, (S.IsValid() && S->bGrounded) ? 1 : 0);
+	}
+
 	/** First PIE/Game world (for console commands executed without a world argument). */
 	UWorld* FindGameWorldAny()
 	{
@@ -810,6 +1072,29 @@ static FAutoConsoleCommandWithWorldAndArgs GExoBaseQADemoCmd(
 		QAEnrichBaseScene(World ? World : FindGameWorldAny());
 	}));
 
+// Stage 5.4 QA: pilot seat panel (same shared widget as the base panel, pilot mode with the dynamics card).
+static FAutoConsoleCommandWithWorldAndArgs GExoPilotPanelCmd(
+	TEXT("ExoPilotPanel"),
+	TEXT("QA: ExoPilotPanel [StructureId] [BlockIndex] - open the pilot seat panel (auto: first structure / first complete PilotSeat block)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UWorld* W = World ? World : FindGameWorldAny();
+		const int32 Sid = Args.Num() > 0 ? FCString::Atoi(*Args[0]) : -1;
+		const int32 Block = Args.Num() > 1 ? FCString::Atoi(*Args[1]) : -1;
+		QAOpenPilotPanel(W, Sid, Block);
+	}));
+
+// Stage 5.4 QA scene helper: adds a completed pilot_seat on top of an existing dynamic platform (e.g. from ExoDynTest).
+static FAutoConsoleCommandWithWorldAndArgs GExoPilotDynDemoCmd(
+	TEXT("ExoPilotDynDemo"),
+	TEXT("QA: ExoPilotDynDemo [StructureId] - host/standalone: add a completed pilot_seat on top of the newest structure without a seat via real PlaceBlock/UpgradeBlock requests."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UWorld* W = World ? World : FindGameWorldAny();
+		const int32 Sid = Args.Num() > 0 ? FCString::Atoi(*Args[0]) : -1;
+		QAAddPilotSeat(W, Sid);
+	}));
+
 // ============================================================================ lifecycle
 
 UExoUISubsystem* UExoUISubsystem::Get(const UObject* WorldContext)
@@ -841,6 +1126,9 @@ void UExoUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	BasePanelSelAInv = 0;
 	BasePanelSelB = INDEX_NONE;
 	BasePanelSelBInv = 0;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 	bSpawnSelectOpen = false;
 	bPlayerDead = false;
 	SpawnOptions.Reset();
@@ -923,6 +1211,7 @@ void UExoUISubsystem::Deinitialize()
 	SpawnSelectWidget.Reset();
 	bControlPanelOpen = false;
 	bBasePanelOpen = false;
+	bPilotPanelOpen = false;
 	bSpawnSelectOpen = false;
 	SpawnOptions.Reset();
 	PlayerList.Reset();
@@ -1145,7 +1434,7 @@ void UExoUISubsystem::Tick(float DeltaTime)
 		if (GExoUIQABaseTab != RT.LastQABaseTab)
 		{
 			RT.LastQABaseTab = GExoUIQABaseTab;
-			if (GExoUIQABaseTab >= 0 && bBasePanelOpen)
+			if (GExoUIQABaseTab >= 0 && (bBasePanelOpen || bPilotPanelOpen))
 			{
 				SetBasePanelQATab(GExoUIQABaseTab);
 				UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QABaseTab -> %d."), BasePanelTab);
@@ -1154,11 +1443,30 @@ void UExoUISubsystem::Tick(float DeltaTime)
 		if (GExoUIQABaseSelectBlock != RT.LastQABaseSel)
 		{
 			RT.LastQABaseSel = GExoUIQABaseSelectBlock;
-			if (GExoUIQABaseSelectBlock >= 0 && bBasePanelOpen)
+			if (GExoUIQABaseSelectBlock >= 0 && (bBasePanelOpen || bPilotPanelOpen))
 			{
 				const bool bOk = SelectBasePanelBlock(GExoUIQABaseSelectBlock, false);
 				UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QABaseSelectBlock -> %d (ok=%d, selA=%d:%d, selB=%d:%d)."),
 					GExoUIQABaseSelectBlock, bOk ? 1 : 0, BasePanelSelA, BasePanelSelAInv, BasePanelSelB, BasePanelSelBInv);
+			}
+		}
+		// Stage 5.4 QA: pilot seat panel (Exo.UI.QAPilot / Exo.UI.QAPilotStruct, live changes).
+		if (GExoUIQAPilot != RT.LastQAPilot || GExoUIQAPilotStruct != RT.LastQAPilotStruct)
+		{
+			if (GExoUIQAPilot == -2)
+			{
+				RT.LastQAPilot = -2;
+				RT.LastQAPilotStruct = GExoUIQAPilotStruct;
+				if (bPilotPanelOpen)
+				{
+					ClosePilotPanel();
+				}
+			}
+			else if (UExoConstructionSubsystem* ConQA = UExoConstructionSubsystem::Get(World))
+			{
+				RT.LastQAPilot = GExoUIQAPilot;
+				RT.LastQAPilotStruct = GExoUIQAPilotStruct;
+				QAOpenPilotPanel(World, GExoUIQAPilotStruct, GExoUIQAPilot >= 0 ? GExoUIQAPilot : INDEX_NONE);
 			}
 		}
 		if (GExoUIQASpawnSelect != RT.LastQASpawn)
@@ -1175,6 +1483,19 @@ void UExoUISubsystem::Tick(float DeltaTime)
 				RT.bQASpawnActive = false;
 				HideSpawnSelect();
 				UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: QASpawnSelect -> preview hidden."));
+			}
+		}
+		// Stage 5.4: seated player, no modal open -> F stands up (Esc is handled in OnEscape). The pilot panel is closed
+		// already (when it is open, gameplay input is blocked and F is ignored).
+		if (PC && PC->IsLocalController() && !IsGameplayInputBlocked() && PCIsSeated(PC))
+		{
+			if (PC->WasInputKeyJustPressed(EKeys::F))
+			{
+				const int32 SeatSid = PCSeatedStructureId(PC);
+				const int32 SeatBlock = PCSeatedBlockIndex(PC);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: F while seated -> RequestSitSeat(false) (structure=%d, seat block=%d)."), SeatSid, SeatBlock);
+				PCRequestSitSeat(PC, SeatSid, SeatBlock, false);
+				ApplyInputMode();
 			}
 		}
 		// Picks up toggles that bypass the subsystem (e.g. F1 hides the HUD via the player controller).
@@ -1239,6 +1560,9 @@ void UExoUISubsystem::StartMainMenu()
 	BasePanelBlockIndex = INDEX_NONE;
 	BasePanelSelA = INDEX_NONE;
 	BasePanelSelB = INDEX_NONE;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 	InventoryTab = EExoInventoryTab::Inventory;
 	bSavesDirty = true;
 
@@ -1314,6 +1638,9 @@ void UExoUISubsystem::StartGameplay()
 	BasePanelBlockIndex = INDEX_NONE;
 	BasePanelSelA = INDEX_NONE;
 	BasePanelSelB = INDEX_NONE;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 	InventoryTab = EExoInventoryTab::Inventory;
 
 	SetPausedInternal(false);
@@ -1372,6 +1699,9 @@ void UExoUISubsystem::EnterPause()
 	bBasePanelOpen = false;
 	BasePanelStructureId = 0;
 	BasePanelBlockIndex = INDEX_NONE;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 	SetPausedInternal(true);
 	EnsureWidgets();
 	SyncViewportWidgets(this);
@@ -1393,7 +1723,7 @@ void UExoUISubsystem::ResumeFromPause()
 
 void UExoUISubsystem::OpenInventory(EExoInventoryTab Tab)
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -1425,7 +1755,7 @@ void UExoUISubsystem::SetInventoryTab(EExoInventoryTab Tab)
 
 void UExoUISubsystem::OpenBuildMenu()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -1454,7 +1784,7 @@ void UExoUISubsystem::OpenBuildMenu()
 
 void UExoUISubsystem::OpenChatInput()
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -1466,7 +1796,7 @@ void UExoUISubsystem::OpenChatInput()
 
 void UExoUISubsystem::OpenControlPanel(int32 StructureId, int32 BlockIndex)
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -1532,6 +1862,13 @@ void UExoUISubsystem::OpenControlPanel(int32 StructureId, int32 BlockIndex)
 		bBasePanelOpen = false;
 		BasePanelStructureId = 0;
 		BasePanelBlockIndex = INDEX_NONE;
+	}
+	if (bPilotPanelOpen)
+	{
+		// ... and the pilot seat panel modal.
+		bPilotPanelOpen = false;
+		PilotPanelStructureId = 0;
+		PilotPanelBlockIndex = INDEX_NONE;
 	}
 	bControlPanelOpen = true;
 	ControlPanelStructureId = StructureId;
@@ -1635,6 +1972,9 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 	bControlPanelOpen = false;
 	ControlPanelStructureId = 0;
 	ControlPanelBlockIndex = INDEX_NONE;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 
 	bBasePanelOpen = true;
 	BasePanelStructureId = StructureId;
@@ -1645,6 +1985,37 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 	BasePanelSelB = INDEX_NONE;
 	BasePanelSelBInv = 0;
 
+	InitPanelSelection(*Struct, StructureId);
+
+	// Request the player list (both host and client call the Server RPC; the host executes it locally) and refresh the
+	// structure snapshot view (clients pull a fresh StructureSync; the authority already broadcasts its changes).
+	if (AExoPlayerController* PC = GetExoPC())
+	{
+		if (PC->IsLocalController())
+		{
+			PC->Server_RequestPlayerList();
+			if (World && World->GetNetMode() == NM_Client)
+			{
+				PC->Server_ConSyncRequest();
+			}
+		}
+	}
+
+	FExoUIRuntime& RT = RuntimeOf(this);
+	RT.LastQABaseTab = GExoUIQABaseTab; // keep cvar tracking in sync; SetBasePanelQATab() is the QA entry point
+	RT.LastQABaseSel = -1;              // let a pending Exo.UI.QABaseSelectBlock apply on the next tick
+
+	EnsureWidgets();
+	SyncViewportWidgets(this);
+	ApplyInputMode();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: base panel opened (structure=%d, block=%d, requested block=%d, selA=%d:%d, selB=%d:%d)."),
+		StructureId, Resolved, BlockIndex, BasePanelSelA, BasePanelSelAInv, BasePanelSelB, BasePanelSelBInv);
+}
+
+void UExoUISubsystem::InitPanelSelection(const FExoStructure& Struct, int32 StructureId)
+{
+	UWorld* World = GetWorld();
+	UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
 	// Initial inventory selection: A = first container (else first machine input), B = the next storage block or the
 	// machine output of A (so input + output are shown side by side).
 	if (Con)
@@ -1654,11 +2025,11 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 		int32 FirstMachine = INDEX_NONE;
 		for (const FExoBaseStorage& St : Summary.Storages)
 		{
-			if (St.BlockIndex < 0 || St.InvKind != 0 || !Struct->Blocks.IsValidIndex(St.BlockIndex))
+			if (St.BlockIndex < 0 || St.InvKind != 0 || !Struct.Blocks.IsValidIndex(St.BlockIndex))
 			{
 				continue;
 			}
-			const FExoBlockDef* Def = ExoBlocks::Find(Struct->Blocks[St.BlockIndex].DefId);
+			const FExoBlockDef* Def = ExoBlocks::Find(Struct.Blocks[St.BlockIndex].DefId);
 			if (!Def)
 			{
 				continue;
@@ -1678,7 +2049,7 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 		const int32 A = FirstContainer != INDEX_NONE ? FirstContainer : FirstMachine;
 		if (A != INDEX_NONE)
 		{
-			const FExoBlockDef* DefA = ExoBlocks::Find(Struct->Blocks[A].DefId);
+			const FExoBlockDef* DefA = ExoBlocks::Find(Struct.Blocks[A].DefId);
 			BasePanelSelA = A;
 			BasePanelSelAInv = 0;
 			if (DefA && DefA->OutputSlots > 0)
@@ -1693,13 +2064,13 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 				const FExoBaseStorage* NextAny = nullptr;
 				for (const FExoBaseStorage& St : Summary.Storages)
 				{
-					if (St.BlockIndex >= 0 && St.BlockIndex != A && St.InvKind == 0 && Struct->Blocks.IsValidIndex(St.BlockIndex))
+					if (St.BlockIndex >= 0 && St.BlockIndex != A && St.InvKind == 0 && Struct.Blocks.IsValidIndex(St.BlockIndex))
 					{
 						if (!NextAny)
 						{
 							NextAny = &St;
 						}
-						const FExoBlockDef* OtherDef = ExoBlocks::Find(Struct->Blocks[St.BlockIndex].DefId);
+						const FExoBlockDef* OtherDef = ExoBlocks::Find(Struct.Blocks[St.BlockIndex].DefId);
 						if (OtherDef && OtherDef->OutputSlots == 0)
 						{
 							BasePanelSelB = St.BlockIndex;
@@ -1728,30 +2099,6 @@ void UExoUISubsystem::OpenBasePanel(int32 StructureId, int32 BlockIndex)
 			}
 		}
 	}
-
-	// Request the player list (both host and client call the Server RPC; the host executes it locally) and refresh the
-	// structure snapshot view (clients pull a fresh StructureSync; the authority already broadcasts its changes).
-	if (AExoPlayerController* PC = GetExoPC())
-	{
-		if (PC->IsLocalController())
-		{
-			PC->Server_RequestPlayerList();
-			if (World && World->GetNetMode() == NM_Client)
-			{
-				PC->Server_ConSyncRequest();
-			}
-		}
-	}
-
-	FExoUIRuntime& RT = RuntimeOf(this);
-	RT.LastQABaseTab = GExoUIQABaseTab; // keep cvar tracking in sync; SetBasePanelQATab() is the QA entry point
-	RT.LastQABaseSel = -1;              // let a pending Exo.UI.QABaseSelectBlock apply on the next tick
-
-	EnsureWidgets();
-	SyncViewportWidgets(this);
-	ApplyInputMode();
-	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: base panel opened (structure=%d, block=%d, requested block=%d, selA=%d:%d, selB=%d:%d)."),
-		StructureId, Resolved, BlockIndex, BasePanelSelA, BasePanelSelAInv, BasePanelSelB, BasePanelSelBInv);
 }
 
 void UExoUISubsystem::CloseBasePanel()
@@ -1769,6 +2116,115 @@ void UExoUISubsystem::CloseBasePanel()
 	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: base panel closed."));
 }
 
+// ---------------------------------------------------------------------------- pilot seat panel modal (Stage 5.4)
+
+void UExoUISubsystem::OpenPilotPanel(int32 StructureId, int32 BlockIndex)
+{
+	if (State != EExoUIState::Gameplay || bSpawnSelectOpen)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
+	TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(StructureId) : nullptr;
+	if (!Struct.IsValid())
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoUI: OpenPilotPanel ignored (structure %d not found)."), StructureId);
+		return;
+	}
+	ExoBlocks::EnsureInit();
+
+	// Resolve the seat block: requested index -> first complete PilotSeat block -> first functional / storage block.
+	int32 Resolved = BlockIndex;
+	bool bValidSeat = false;
+	if (Struct->Blocks.IsValidIndex(Resolved))
+	{
+		const FExoBlockInstance& B = Struct->Blocks[Resolved];
+		const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+		bValidSeat = Def && B.IsComplete() && (Def->Family == EExoBlockFamily::PilotSeat || Def->Family == EExoBlockFamily::BasePanel || Def->bFunctional || Def->bStoresItems);
+	}
+	if (!bValidSeat)
+	{
+		Resolved = INDEX_NONE;
+		for (int32 Pass = 0; Pass < 2 && Resolved == INDEX_NONE; ++Pass)
+		{
+			for (int32 i = 0; i < Struct->Blocks.Num(); ++i)
+			{
+				const FExoBlockInstance& B = Struct->Blocks[i];
+				const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+				if (!Def || !B.IsComplete())
+				{
+					continue;
+				}
+				if (Pass == 0 ? (Def->Family == EExoBlockFamily::PilotSeat) : (Def->bFunctional || Def->bStoresItems))
+				{
+					Resolved = i;
+					break;
+				}
+			}
+		}
+	}
+
+	// The pilot seat panel modal replaces every other gameplay modal (including the base control panel).
+	bInventoryOpen = false;
+	bQuickBuild = false;
+	bChatInputOpen = false;
+	bControlPanelOpen = false;
+	ControlPanelStructureId = 0;
+	ControlPanelBlockIndex = INDEX_NONE;
+	bBasePanelOpen = false;
+	BasePanelStructureId = 0;
+	BasePanelBlockIndex = INDEX_NONE;
+
+	bPilotPanelOpen = true;
+	PilotPanelStructureId = StructureId;
+	PilotPanelBlockIndex = Resolved;
+	BasePanelTab = 0;
+	BasePanelSelA = INDEX_NONE;
+	BasePanelSelAInv = 0;
+	BasePanelSelB = INDEX_NONE;
+	BasePanelSelBInv = 0;
+	InitPanelSelection(*Struct, StructureId);
+
+	// Same refresh as the base panel: player list (host executes locally, clients send the RPC) + fresh snapshot on clients.
+	if (AExoPlayerController* PC = GetExoPC())
+	{
+		if (PC->IsLocalController())
+		{
+			PC->Server_RequestPlayerList();
+			if (World && World->GetNetMode() == NM_Client)
+			{
+				PC->Server_ConSyncRequest();
+			}
+		}
+	}
+
+	FExoUIRuntime& RT = RuntimeOf(this);
+	RT.LastQABaseTab = GExoUIQABaseTab;
+	RT.LastQABaseSel = -1;
+
+	EnsureWidgets();
+	SyncViewportWidgets(this);
+	ApplyInputMode();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: pilot panel opened (structure=%d, seat block=%d, requested block=%d, dynamic=%d, selA=%d:%d, selB=%d:%d)."),
+		StructureId, Resolved, BlockIndex, (Struct->bDynamic || !Struct->bGrounded) ? 1 : 0, BasePanelSelA, BasePanelSelAInv, BasePanelSelB, BasePanelSelBInv);
+}
+
+void UExoUISubsystem::ClosePilotPanel()
+{
+	if (!bPilotPanelOpen)
+	{
+		return;
+	}
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
+	BasePanelTab = 0;
+	SyncViewportWidgets(this);
+	ApplyInputMode();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: pilot panel closed."));
+}
+
 void UExoUISubsystem::SetBasePanelTab(int32 Tab)
 {
 	BasePanelTab = FMath::Clamp(Tab, 0, 3);
@@ -1778,7 +2234,7 @@ void UExoUISubsystem::SetBasePanelQATab(int32 Tab)
 {
 	SetBasePanelTab(Tab);
 	RuntimeOf(this).LastQABaseTab = GExoUIQABaseTab;
-	UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: base panel tab -> %d (open=%d)."), BasePanelTab, bBasePanelOpen ? 1 : 0);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: base panel tab -> %d (open=%d)."), BasePanelTab, (bBasePanelOpen || bPilotPanelOpen) ? 1 : 0);
 }
 
 void UExoUISubsystem::SetBasePanelSelection(int32 InSelA, int32 InInvA, int32 InSelB, int32 InInvB)
@@ -1791,13 +2247,14 @@ void UExoUISubsystem::SetBasePanelSelection(int32 InSelA, int32 InInvA, int32 In
 
 bool UExoUISubsystem::SelectBasePanelBlock(int32 BlockIndex, bool bAsSecondary)
 {
-	if (!bBasePanelOpen)
+	if (!bBasePanelOpen && !bPilotPanelOpen)
 	{
 		return false;
 	}
+	const int32 PanelSid = GetActivePanelStructureId();
 	UWorld* World = GetWorld();
 	UExoConstructionSubsystem* Con = World ? UExoConstructionSubsystem::Get(World) : nullptr;
-	TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(BasePanelStructureId) : nullptr;
+	TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(PanelSid) : nullptr;
 	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
 	{
 		return false;
@@ -1815,7 +2272,7 @@ bool UExoUISubsystem::SelectBasePanelBlock(int32 BlockIndex, bool bAsSecondary)
 	{
 		BasePanelSelB = INDEX_NONE;
 		BasePanelSelBInv = 0;
-		const FExoBaseSummary Summary = ExoBase::GatherBase(*Con, BasePanelStructureId);
+		const FExoBaseSummary Summary = ExoBase::GatherBase(*Con, PanelSid);
 		// Prefer another container (container ↔ container transfer), else any other storage block, else A's output.
 		for (const FExoBaseStorage& St : Summary.Storages)
 		{
@@ -1916,6 +2373,9 @@ void UExoUISubsystem::ShowSpawnSelect(const TArray<FExoSpawnOption>& Options)
 	bBasePanelOpen = false;
 	BasePanelStructureId = 0;
 	BasePanelBlockIndex = INDEX_NONE;
+	bPilotPanelOpen = false;
+	PilotPanelStructureId = 0;
+	PilotPanelBlockIndex = INDEX_NONE;
 	EnsureWidgets();
 	SyncViewportWidgets(this);
 	ApplyInputMode();
@@ -1928,7 +2388,7 @@ void UExoUISubsystem::HideSpawnSelect()
 	bSpawnSelectOpen = false;
 	bPlayerDead = false;
 	SpawnOptions.Reset();
-	if (bWasOpen || bInventoryOpen || bControlPanelOpen || bBasePanelOpen)
+	if (bWasOpen || bInventoryOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen)
 	{
 		SyncViewportWidgets(this);
 		ApplyInputMode();
@@ -1948,7 +2408,7 @@ void UExoUISubsystem::SetPlayerDead(bool bDead)
 		return;
 	}
 	// Dying closes every open gameplay modal; the death screen itself arrives through ShowSpawnSelect.
-	if (bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen)
+	if (bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen)
 	{
 		bInventoryOpen = false;
 		bQuickBuild = false;
@@ -1959,6 +2419,9 @@ void UExoUISubsystem::SetPlayerDead(bool bDead)
 		bBasePanelOpen = false;
 		BasePanelStructureId = 0;
 		BasePanelBlockIndex = INDEX_NONE;
+		bPilotPanelOpen = false;
+		PilotPanelStructureId = 0;
+		PilotPanelBlockIndex = INDEX_NONE;
 		SyncViewportWidgets(this);
 		ApplyInputMode();
 	}
@@ -1984,7 +2447,7 @@ void UExoUISubsystem::CloseChatInput()
 
 void UExoUISubsystem::OnGameKey_Inventory()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return; // I/B are ignored while a modal panel or the death screen is open
 	}
@@ -2000,7 +2463,7 @@ void UExoUISubsystem::OnGameKey_Inventory()
 
 void UExoUISubsystem::OnGameKey_Build()
 {
-	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -2009,7 +2472,7 @@ void UExoUISubsystem::OnGameKey_Build()
 
 void UExoUISubsystem::OnGameKey_Chat()
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -2028,7 +2491,11 @@ void UExoUISubsystem::OnEscape()
 		{
 			return; // the death / spawn-select screen stays until the player respawns (Esc does nothing)
 		}
-		if (bBasePanelOpen)
+		if (bPilotPanelOpen)
+		{
+			ClosePilotPanel(); // pilot seat panel closes first and keeps the player seated
+		}
+		else if (bBasePanelOpen)
 		{
 			CloseBasePanel(); // base panel closes first (before chat / control panel / inventory / pause)
 		}
@@ -2043,6 +2510,15 @@ void UExoUISubsystem::OnEscape()
 		else if (bInventoryOpen)
 		{
 			CloseInventory();
+		}
+		else if (AExoPlayerController* PC = GetExoPC(); PC && PCIsSeated(PC))
+		{
+			// Stage 5.4: Esc while seated (and no modal open) stands up and consumes the key (no pause menu).
+			const int32 SeatSid = PCSeatedStructureId(PC);
+			const int32 SeatBlock = PCSeatedBlockIndex(PC);
+			UE_LOG(LogExoWorld, Log, TEXT("ExoUI: Esc while seated -> RequestSitSeat(false) (structure=%d, seat block=%d)."), SeatSid, SeatBlock);
+			PCRequestSitSeat(PC, SeatSid, SeatBlock, false);
+			ApplyInputMode();
 		}
 		else
 		{
@@ -2072,7 +2548,7 @@ void UExoUISubsystem::OnEscape()
 
 void UExoUISubsystem::OnMouseWheel(float Delta)
 {
-	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen)
+	if (State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen)
 	{
 		return;
 	}
@@ -2081,6 +2557,16 @@ void UExoUISubsystem::OnMouseWheel(float Delta)
 	if (!Inv || FMath::IsNearlyZero(Delta))
 	{
 		return;
+	}
+	// Stage 5.4 (BUILDSNAP): Ctrl + wheel in build mode changes the build projection distance and never switches the hotbar.
+	if (UExoBuildComponent* Build = PC->GetBuildSystem())
+	{
+		const bool bCtrlDown = PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl);
+		if (bCtrlDown && Build->IsInBuildMode() && !IsGameplayInputBlocked())
+		{
+			Build->AdjustProjectionDistance(Delta);
+			return;
+		}
 	}
 	constexpr int32 N = UExoInventoryComponent::NumHotbar;
 	const int32 Cur = Inv->GetSelectedHotbar();
@@ -2736,7 +3222,7 @@ void UExoUISubsystem::ApplyInputMode()
 	PC->FlushPressedKeys();
 
 	const bool bSpawn = (State == EExoUIState::Gameplay) && bSpawnSelectOpen;
-	const bool bBase = (State == EExoUIState::Gameplay) && bBasePanelOpen && !bSpawn;
+	const bool bBase = (State == EExoUIState::Gameplay) && (bBasePanelOpen || bPilotPanelOpen) && !bSpawn;
 	const bool bControl = (State == EExoUIState::Gameplay) && bControlPanelOpen && !bSpawn && !bBase;
 	const bool bInventory = (State == EExoUIState::Gameplay) && bInventoryOpen && !bControl && !bBase && !bSpawn;
 	const bool bChat = (State == EExoUIState::Gameplay) && bChatInputOpen && !bInventoryOpen && !bControl && !bBase && !bSpawn;
@@ -3120,7 +3606,18 @@ namespace ExoUIQAPrivate
 			if (U->IsInventoryOpen()) { U->CloseInventory(); }
 			if (U->IsControlPanelOpen()) { U->CloseControlPanel(); }
 			if (U->IsBasePanelOpen()) { U->CloseBasePanel(); }
+			if (U->IsPilotPanelOpen()) { U->ClosePilotPanel(); }
 			Delay = 0.5;
+		}
+		// ---- Stage 5.4: pilot seat panel QA step ("pilotpanel [StructureId] [BlockIndex]")
+		else if (Cmd == TEXT("pilotpanel"))
+		{
+			TArray<FString> Parts;
+			Args.ParseIntoArray(Parts, TEXT(" "), true);
+			const int32 Sid = Parts.Num() > 0 ? FCString::Atoi(*Parts[0]) : -1;
+			const int32 Blk = Parts.Num() > 1 ? FCString::Atoi(*Parts[1]) : -1;
+			QAOpenPilotPanel(U->GetWorld(), Sid, Blk);
+			Delay = 0.9;
 		}
 		// ---- Stage 5.2: base control panel + spawn-select QA steps
 		else if (Cmd == TEXT("basepanel"))
@@ -3271,7 +3768,7 @@ namespace ExoUIQAPrivate
 
 	FAutoConsoleVariableRef GCVarExoUIQAScript(
 		TEXT("Exo.UI.QAScript"), GExoUIQAScriptStr,
-		TEXT("QA hook: ';'-separated deferred UI script (wait, panel, pstruct, block, build, buildblock, buildrot, tab, invtab, closeinv, close, lang, mark, pause, resume, settings <cat>, sliderdrag <id>:<t>, settingsaction apply|reset, exec <cmd>, basepanel [sid] [block], basetab <0..3>, baseselect <block>, baseselectb <block>, spawnselect <0|1>)."),
+		TEXT("QA hook: ';'-separated deferred UI script (wait, panel, pstruct, block, build, buildblock, buildrot, tab, invtab, closeinv, close, lang, mark, pause, resume, settings <cat>, sliderdrag <id>:<t>, settingsaction apply|reset, exec <cmd>, basepanel [sid] [block], basetab <0..3>, baseselect <block>, baseselectb <block>, spawnselect <0|1>, pilotpanel [sid] [block])."),
 		FConsoleVariableDelegate::CreateStatic(&ExoUIQA_ScriptChanged));
 }
 

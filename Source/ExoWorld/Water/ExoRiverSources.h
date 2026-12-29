@@ -203,4 +203,6 @@ namespace ExoRiver
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 	/** Stage 5.3: watertight construction self-tests (sub-voxel face/gap rules, masks, synthetic core simulation). */
 	void ConstructionSelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+	/** Stage 5.4: river generation self-tests (upland sources, strict descent, topology, bank safety; seeds 12346 / 20261227 / 777). */
+	void HydrologyGenerationSelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

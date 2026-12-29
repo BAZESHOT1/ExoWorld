@@ -346,6 +346,18 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	bool IsDeadState() const { return bDeadState; }
 
+	/**
+	 * Stage 5.4 pilot seat state: while seated the character ignores input (CanProcessInput() == false), Tick skips
+	 * gameplay updates and CharacterMovement is stopped / disabled (MOVE_None) so the controller can park the pawn at
+	 * the seat eye point. SetSeatedState(false) restores falling/walking.
+	 */
+	void SetSeatedState(bool bInSeated);
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
+	bool IsSeatedState() const { return bSeatedState; }
+	/** Camera local Z offset while crouched (cm); the pilot seat parks the pawn so the camera sits at the seat eye point. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Camera")
+	float GetCrouchedCameraZ() const { return CrouchedCameraZ; }
+
 	/** Client -> Server: request an authoritative respawn at the world spawn point (sent when falling out of the world). */
 	UFUNCTION(Server, Reliable)
 	void Server_Respawn();
@@ -524,6 +536,8 @@ protected:
 
 	/** Stage 5.2: true while waiting for a respawn choice (input gated, movement disabled, Tick gameplay skipped). */
 	bool bDeadState = false;
+	/** Stage 5.4: true while seated in a pilot seat (input gated, movement disabled, Tick gameplay skipped). */
+	bool bSeatedState = false;
 
 	/** How far into the surface the material probe reaches when the hit point itself reports Air. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Mining")

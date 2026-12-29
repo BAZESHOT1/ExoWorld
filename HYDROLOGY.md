@@ -272,3 +272,25 @@ tile pass (full description, formulas and tests: `STAGE_5_2_RIVERS.md`):
   (0.220–0.506 m³/s), segment power 0.220–4.048 m³/s; 5×5 tiles → 1 056 flowing cells, 98.7 % with a
   source, 56 heads merging into 30 bodies, 36 confluences, 0 outlet/terminal cells.
   `CollectRiversInBox` ≈ 150–200 ms first call (tile builds included), ≈ 0.6 ms cached.
+
+---
+
+## 10. Stage 5.4 addendum - upland sources, strictly descending profiles, bank-safe channels
+
+Full description, constants, measurements and limitations: `STAGE_5_4_RIVERS.md`. Summary:
+* Lake detection, lake levels/ids, Priority-Flood, D8, thresholds, carving rules, caches and the
+  baseline API are unchanged; Stage 5.4 post-processes flow cells inside each tile grid (steps 7-13b).
+* Surfaces are capped by a bank/spill ceiling: at least **100 cm** (plus 25 cm carve margin) below all
+  non-lake terrain in the +/-2 hydro-cell (16 m) spill neighbourhood and below 16 sub-cell edge rays at
+  R+130 / R+340 cm. Carving stays purely subtractive (channels cut deeper in flat/low terrain).
+* Strictly descending profile: every flow->flow link drops >= **0.25 cm**; river->lake links keep the
+  last river surface >= lake level; low inlet cells whose bank ceiling is below the lake level are
+  absorbed as flat lake arms (inherit the lake RegionId). `SmallPad` is 32 cells (was 20) for a wider
+  source drop window; big-pass pad stays 64.
+* Sources are validated: drop >= **12 m** to the lake entered / grid-exit cell, not filled, not adjacent
+  to a lake, >= 30 % of a +/-16-cell local watershed window lower than the head (audit threshold 25 %),
+  local relief >= 3 m; headless flow whose catchment touches the compute-grid border is externally fed
+  (not listed). Invalid true heads are trimmed cell by cell until a supported river or a lake.
+* Centreline smoothing offsets are clamped to 100 cm and the bank blend fades over 60-200 cm.
+* Self-test final totals: **468 checks, 0 failures** (18 new Stage 5.4 checks over seeds 12346 /
+  20261227 / 777; fresh tile build avg 14.5 ms, max 20.4 ms for 16 consecutive tiles, seed 12346).

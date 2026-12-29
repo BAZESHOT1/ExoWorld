@@ -3,6 +3,7 @@
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoGridMath.h"
 #include "Construction/ExoIndustryRegistry.h"
 #include "Construction/ExoStructureActor.h"
 #include "Construction/ExoStructureOps.h"
@@ -843,6 +844,787 @@ namespace ExoBase
 		return TotalLeftover;
 	}
 
+} // namespace ExoBase
+
+// ============================================================================ Stage 5.4: dynamic structures
+namespace ExoDyn
+{
+	bool GetBlockMassInfo(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, FBlockMassInfo& OutInfo)
+		{
+			OutInfo = FBlockMassInfo();
+			if (!Def)
+			{
+				return false;
+			}
+			const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
+			const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
+			const FVector SizeCm(SizeCells.X * CellCm, SizeCells.Y * CellCm, SizeCells.Z * CellCm);
+			OutInfo.SizeCm = SizeCm;
+			OutInfo.LocalCentreCm = S.CellToLocalCm(Block.Cell) + SizeCm * 0.5;
+			OutInfo.bPhysical = Block.Progress > 0;
+			const double VolumeCm3 = SizeCm.X * SizeCm.Y * SizeCm.Z;
+			OutInfo.MassKg = Def->MassKg > 0.0f ? Def->MassKg : static_cast<float>(VolumeCm3 * 1.0e-6 * FallbackBlockDensityKgM3);
+			OutInfo.BuoyancyVolumeCm3 = Def->BuoyancyVolumeCm3 > 0.0f ? Def->BuoyancyVolumeCm3 : static_cast<float>(VolumeCm3);
+			return true;
+		}
+
+		static double StackListMassKg(const TArray<FExoItemStack>& Stacks)
+		{
+			double Mass = 0.0;
+			for (const FExoItemStack& Stack : Stacks)
+			{
+				if (Stack.IsEmpty())
+				{
+					continue;
+				}
+				const FExoItemDef* Item = ExoItems::Find(Stack.ItemId);
+				if (Item && Item->MassKg > 0.0f)
+				{
+					Mass += static_cast<double>(Item->MassKg) * static_cast<double>(Stack.Count);
+				}
+			}
+			return Mass;
+		}
+
+		void RecomputeMassProperties(FExoStructure& S)
+		{
+			ExoBlocks::EnsureInit();
+			ExoItems::EnsureInit();
+			double BlockMass = 0.0;
+			double InvMass = 0.0;
+			double BuoyVol = 0.0;
+			FVector WeightedCentre = FVector::ZeroVector;
+			for (const FExoBlockInstance& Block : S.Blocks)
+			{
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				FBlockMassInfo Info;
+				if (!Def || !GetBlockMassInfo(S, Block, Def, Info) || !Info.bPhysical)
+				{
+					continue;
+				}
+				const double BlockInvMass = StackListMassKg(Block.InputItems) + StackListMassKg(Block.OutputItems);
+				BlockMass += static_cast<double>(Info.MassKg);
+				InvMass += BlockInvMass;
+				BuoyVol += static_cast<double>(Info.BuoyancyVolumeCm3);
+				WeightedCentre += Info.LocalCentreCm * (static_cast<double>(Info.MassKg) + BlockInvMass);
+			}
+			const double Total = BlockMass + InvMass;
+			S.BlockMassKg = static_cast<float>(BlockMass);
+			S.InventoryMassKg = static_cast<float>(InvMass);
+			S.TotalMassKg = static_cast<float>(Total);
+			S.BuoyancyVolumeCm3 = static_cast<float>(BuoyVol);
+			if (Total > 1.0e-6)
+			{
+				S.CenterOfMassLocalCm = WeightedCentre / Total;
+			}
+			else
+			{
+				// No mass: fall back to the local bounds centre.
+				FBox LocalBounds(ForceInit);
+				const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
+				for (const FExoBlockInstance& Block : S.Blocks)
+				{
+					const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+					const FIntVector Size = ExoStructureOps::BlockSizeCells(Def, S.GridKind);
+					const FVector Min = S.CellToLocalCm(Block.Cell);
+					LocalBounds += Min;
+					LocalBounds += Min + FVector(Size.X * CellCm, Size.Y * CellCm, Size.Z * CellCm);
+				}
+				S.CenterOfMassLocalCm = LocalBounds.IsValid ? LocalBounds.GetCenter() : FVector::ZeroVector;
+			}
+			S.GravityForceN = S.TotalMassKg * GravityMS2;
+		}
+
+		bool IsStructureGrounded(const FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, float ToleranceCm, bool& bOutTerrainKnown)
+		{
+			bOutTerrainKnown = false;
+			ExoBlocks::EnsureInit();
+			TArray<FBox, TInlineAllocator<32>> Boxes;
+			double LowestZ = TNumericLimits<double>::Max();
+			for (const FExoBlockInstance& Block : S.Blocks)
+			{
+				if (Block.Progress == 0)
+				{
+					continue; // frames are ghosts
+				}
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				if (!Def)
+				{
+					continue;
+				}
+				const FBox WB = ExoStructureOps::BlockWorldBounds(S, Block, Def);
+				if (!WB.IsValid)
+				{
+					continue;
+				}
+				Boxes.Add(WB);
+				LowestZ = FMath::Min(LowestZ, WB.Min.Z);
+			}
+			if (Boxes.Num() == 0)
+			{
+				bOutTerrainKnown = true;
+				return true;
+			}
+			const double FaceEps = static_cast<double>(FMath::Max(0.0f, ToleranceCm));
+			bool bAnyKnown = false;
+			double MaxTerrainZ = -TNumericLimits<double>::Max();
+			for (const FBox& Box : Boxes)
+			{
+				if (Box.Min.Z > LowestZ + FaceEps)
+				{
+					continue; // only the lowest face(s) touch the ground
+				}
+				const double CX = (Box.Min.X + Box.Max.X) * 0.5;
+				const double CY = (Box.Min.Y + Box.Max.Y) * 0.5;
+				const double Pts[5][2] = { {CX, CY}, {Box.Min.X, Box.Min.Y}, {Box.Max.X, Box.Min.Y}, {Box.Max.X, Box.Max.Y}, {Box.Min.X, Box.Max.Y} };
+				for (int32 p = 0; p < 5; ++p)
+				{
+					float H = 0.0f;
+					if (TerrainHeightAt(static_cast<float>(Pts[p][0]), static_cast<float>(Pts[p][1]), H) && FMath::IsFinite(H))
+					{
+						bAnyKnown = true;
+						MaxTerrainZ = FMath::Max(MaxTerrainZ, static_cast<double>(H));
+					}
+				}
+			}
+			bOutTerrainKnown = bAnyKnown;
+			if (!bAnyKnown)
+			{
+				return true; // unknown terrain: treat as grounded (no runaway physics without terrain)
+			}
+			return LowestZ <= MaxTerrainZ + static_cast<double>(ToleranceCm);
+		}
+
+		bool ComputeBuoyancy(FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutSurfaceZcm)> WaterSurfaceAt, FVector* OutCentreOfBuoyancyLocalCm)
+		{
+			ExoBlocks::EnsureInit();
+			double SubVol = 0.0;
+			FVector WeightedCentre = FVector::ZeroVector;
+			bool bAnyWater = false;
+			for (const FExoBlockInstance& Block : S.Blocks)
+			{
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				FBlockMassInfo Info;
+				if (!Def || !GetBlockMassInfo(S, Block, Def, Info) || !Info.bPhysical)
+				{
+					continue;
+				}
+				const FBox WB = ExoStructureOps::BlockWorldBounds(S, Block, Def);
+				if (!WB.IsValid)
+				{
+					continue;
+				}
+				const FVector CentreWorld = WB.GetCenter();
+				float SurfaceZ = 0.0f;
+				if (!WaterSurfaceAt(static_cast<float>(CentreWorld.X), static_cast<float>(CentreWorld.Y), SurfaceZ) || !FMath::IsFinite(SurfaceZ))
+				{
+					continue;
+				}
+				const double Height = FMath::Max(1.0, WB.Max.Z - WB.Min.Z);
+				const double Frac = FMath::Clamp((static_cast<double>(SurfaceZ) - WB.Min.Z) / Height, 0.0, 1.0);
+				if (Frac <= 0.0)
+				{
+					continue;
+				}
+				bAnyWater = true;
+				const double VSub = static_cast<double>(Info.BuoyancyVolumeCm3) * Frac;
+				SubVol += VSub;
+				WeightedCentre += Info.LocalCentreCm * VSub;
+			}
+			S.SubmergedVolumeCm3 = static_cast<float>(SubVol);
+			S.SubmergedFraction = FMath::Clamp(static_cast<float>(SubVol / FMath::Max(1.0, static_cast<double>(S.BuoyancyVolumeCm3))), 0.0f, 1.0f);
+			S.BuoyancyForceN = static_cast<float>(WaterDensityKgM3 * GravityMS2 * SubVol * 1.0e-6);
+			S.GravityForceN = S.TotalMassKg * GravityMS2;
+			S.NetForceN = S.BuoyancyForceN - S.GravityForceN;
+			if (OutCentreOfBuoyancyLocalCm)
+			{
+				*OutCentreOfBuoyancyLocalCm = SubVol > 1.0e-6 ? WeightedCentre / SubVol : S.CenterOfMassLocalCm;
+			}
+			return bAnyWater;
+		}
+
+		void ClearBuoyancy(FExoStructure& S)
+		{
+			S.SubmergedVolumeCm3 = 0.0f;
+			S.SubmergedFraction = 0.0f;
+			S.BuoyancyForceN = 0.0f;
+			S.GravityForceN = S.TotalMassKg * GravityMS2;
+			S.NetForceN = 0.0f;
+		}
+
+		bool StepDynamicPhysics(FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, TFunctionRef<bool(float XCm, float YCm, float& OutSurfaceZcm)> WaterSurfaceAt, float Dt)
+		{
+			if (Dt <= 0.0f || S.Blocks.Num() == 0)
+			{
+				return false;
+			}
+			ExoBlocks::EnsureInit();
+			RecomputeMassProperties(S);
+			if (S.TotalMassKg <= 0.0f)
+			{
+				return false;
+			}
+			const FVector WorldUp(0.0, 0.0, 1.0);
+			FVector CoBLocal = S.CenterOfMassLocalCm;
+			const bool bAnyWater = ComputeBuoyancy(S, WaterSurfaceAt, &CoBLocal);
+			const float Mass = FMath::Max(1.0f, S.TotalMassKg);
+			const float SubFrac = FMath::Clamp(S.SubmergedFraction, 0.0f, 1.0f);
+
+			// ---- linear: gravity + buoyancy along world Z, damping and quadratic water drag
+			FVector Vel = S.LinearVelocity;
+			Vel.Z += (S.NetForceN / Mass) * 100.0f * Dt; // N/kg = m/s^2 -> cm/s^2
+			const float DampRate = FMath::Lerp(AirLinearDamping, WaterLinearDamping, SubFrac);
+			Vel *= FMath::Exp(-DampRate * Dt);
+			if (bAnyWater && SubFrac > 0.0f)
+			{
+				const float SpeedCmS = static_cast<float>(Vel.Size());
+				if (SpeedCmS > 0.05f)
+				{
+					const float VSubM3 = FMath::Max(0.0f, S.SubmergedVolumeCm3) * 1.0e-6f;
+					const float FullM3 = FMath::Max(1.0e-6f, S.BuoyancyVolumeCm3 * 1.0e-6f);
+					// Bluff-body reference area ~ submerged volume^(2/3) (floored at 2 % of the full volume).
+					const float ARefM2 = FMath::Pow(FMath::Max(VSubM3, 0.02f * FullM3), 2.0f / 3.0f);
+					const float SpeedMs = SpeedCmS * 0.01f;
+					const float DragN = 0.5f * WaterDensityKgM3 * WaterDragCoefficient * ARefM2 * SpeedMs * SpeedMs;
+					const float DeltaSpeed = FMath::Min(SpeedCmS, (DragN / Mass) * 100.0f * Dt);
+					Vel -= (Vel / SpeedCmS) * DeltaSpeed;
+				}
+			}
+			if (Vel.ContainsNaN())
+			{
+				Vel = FVector::ZeroVector;
+			}
+			Vel = Vel.GetClampedToMaxSize(MaxLinearSpeedCmS);
+
+			// ---- angular: buoyancy torque about the centre of mass + waterplane (metacentric) restoring torque
+			FVector AngVelDeg = S.AngularVelocity; // world-space angular velocity vector, deg/s
+			const FVector CoMWorld = S.OriginCm + S.Rotation.RotateVector(S.CenterOfMassLocalCm);
+			if (bAnyWater && S.SubmergedVolumeCm3 > 0.0f && S.BuoyancyForceN > 0.0f)
+			{
+				float Inertia = 0.0f; // kg m^2
+				for (const FExoBlockInstance& Block : S.Blocks)
+				{
+					const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+					FBlockMassInfo Info;
+					if (Def && GetBlockMassInfo(S, Block, Def, Info) && Info.bPhysical)
+					{
+						const FVector Rm = (Info.LocalCentreCm - S.CenterOfMassLocalCm) * 0.01;
+						const float Dm = static_cast<float>(Info.SizeCm.Size()) * 0.01f;
+						Inertia += Info.MassKg * static_cast<float>(Rm.SizeSquared() + (Dm * Dm) / 6.0f);
+					}
+				}
+				Inertia = FMath::Max(Inertia, 0.01f);
+				const FVector CoBWorld = S.OriginCm + S.Rotation.RotateVector(CoBLocal);
+				const FVector RBuoyM = (CoBWorld - CoMWorld) * 0.01;
+				const FVector TorqueNm = FVector::CrossProduct(RBuoyM, FVector(0.0, 0.0, S.BuoyancyForceN));
+				const FVector AlphaRad = TorqueNm / Inertia;
+				AngVelDeg += AlphaRad * (180.0f / PI) * Dt;
+
+				// Restoring toward upright: rotating by +TiltRad about (Up x WorldUp) maps Up onto WorldUp.
+				const FVector Up = S.Rotation.RotateVector(WorldUp);
+				const FVector TiltAxisRaw = FVector::CrossProduct(Up, WorldUp);
+				const float SinTilt = static_cast<float>(TiltAxisRaw.Size());
+				if (SinTilt > 1.0e-4f)
+				{
+					const float TiltRad = FMath::Atan2(SinTilt, static_cast<float>(Up.Z));
+					const FVector AxisN = TiltAxisRaw / SinTilt;
+					AngVelDeg += AxisN * (FMath::DegreesToRadians(MetacentricStiffness * TiltRad * SubFrac) * (180.0f / PI)) * Dt;
+				}
+			}
+			const float AngDamp = FMath::Lerp(AirAngularDamping, WaterAngularDamping, SubFrac);
+			AngVelDeg *= FMath::Exp(-AngDamp * Dt);
+			if (AngVelDeg.ContainsNaN())
+			{
+				AngVelDeg = FVector::ZeroVector;
+			}
+			AngVelDeg = AngVelDeg.GetClampedToMaxSize(MaxAngularVelocityDegS);
+
+			// ---- sleep: floating at equilibrium -> keep the structure dynamic but skip integration until disturbed
+			const float SpeedCmS = static_cast<float>(Vel.Size());
+			const float AngSpeedDeg = static_cast<float>(AngVelDeg.Size());
+			if (bAnyWater && SubFrac > 0.02f && SpeedCmS < SleepLinearSpeedCmS && AngSpeedDeg < SleepAngularSpeedDegS && FMath::Abs(S.NetForceN) < SleepNetForceN)
+			{
+				S.LinearVelocity = FVector::ZeroVector;
+				S.AngularVelocity = FVector::ZeroVector;
+				return false;
+			}
+
+			// ---- integrate rotation about the centre of mass (world-space axis-angle), then translation
+			FQuat DQ = FQuat::Identity;
+			if (AngSpeedDeg > 1.0e-4f)
+			{
+				DQ = FQuat(AngVelDeg / AngSpeedDeg, FMath::DegreesToRadians(AngSpeedDeg) * Dt).GetNormalized();
+			}
+			const FVector CoMNow = S.OriginCm + S.Rotation.RotateVector(S.CenterOfMassLocalCm);
+			FVector NewOrigin = CoMNow + DQ.RotateVector(S.OriginCm - CoMNow) + Vel * Dt;
+			S.Rotation = (DQ * S.Rotation).GetNormalized();
+			S.OriginCm = NewOrigin;
+
+			// ---- tilt clamp relative to world up (rotate about the CoM back to MaxTiltDeg)
+			{
+				const FVector Up = S.Rotation.RotateVector(WorldUp);
+				const float SinTilt = FMath::Sqrt(FMath::Max(0.0f, 1.0f - static_cast<float>(Up.Z) * static_cast<float>(Up.Z)));
+				const float TiltRad = FMath::Atan2(SinTilt, static_cast<float>(Up.Z));
+				const float MaxRad = FMath::DegreesToRadians(MaxTiltDeg);
+				if (TiltRad > MaxRad)
+				{
+					const FVector Axis = FVector::CrossProduct(Up, WorldUp).GetSafeNormal();
+					if (!Axis.IsNearlyZero())
+					{
+						const FQuat Fix(Axis, TiltRad - MaxRad);
+						const FVector CoMFix = S.OriginCm + S.Rotation.RotateVector(S.CenterOfMassLocalCm);
+						const FVector OldOrigin = S.OriginCm;
+						S.Rotation = (Fix * S.Rotation).GetNormalized();
+						S.OriginCm = CoMFix + Fix.RotateVector(OldOrigin - CoMFix);
+						AngVelDeg *= 0.5f;
+					}
+				}
+			}
+
+			// ---- terrain collision: push the lowest block face up to the terrain, zero downward velocity, damp spin
+			bool bTouched = false;
+			{
+				bool bHaveLow = false;
+				double LowestZ = 0.0;
+				FBox LowBox(ForceInit);
+				for (const FExoBlockInstance& Block : S.Blocks)
+				{
+					if (Block.Progress == 0)
+					{
+						continue;
+					}
+					const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+					if (!Def)
+					{
+						continue;
+					}
+					const FBox WB = ExoStructureOps::BlockWorldBounds(S, Block, Def);
+					if (!WB.IsValid)
+					{
+						continue;
+					}
+					if (!bHaveLow || WB.Min.Z < LowestZ)
+					{
+						bHaveLow = true;
+						LowestZ = WB.Min.Z;
+						LowBox = WB;
+					}
+				}
+				if (bHaveLow)
+				{
+					const double CX = (LowBox.Min.X + LowBox.Max.X) * 0.5;
+					const double CY = (LowBox.Min.Y + LowBox.Max.Y) * 0.5;
+					const double Pts[5][2] = { {CX, CY}, {LowBox.Min.X, LowBox.Min.Y}, {LowBox.Max.X, LowBox.Min.Y}, {LowBox.Max.X, LowBox.Max.Y}, {LowBox.Min.X, LowBox.Max.Y} };
+					bool bAnyTerrain = false;
+					float MaxTerrainZ = -1.0e9f;
+					for (int32 p = 0; p < 5; ++p)
+					{
+						float H = 0.0f;
+						if (TerrainHeightAt(static_cast<float>(Pts[p][0]), static_cast<float>(Pts[p][1]), H) && FMath::IsFinite(H))
+						{
+							bAnyTerrain = true;
+							MaxTerrainZ = FMath::Max(MaxTerrainZ, H);
+						}
+					}
+					if (bAnyTerrain)
+					{
+						const double Penetration = static_cast<double>(MaxTerrainZ) - LowestZ;
+						if (Penetration > 0.0)
+						{
+							S.OriginCm.Z += Penetration;
+							if (Vel.Z < 0.0f)
+							{
+								Vel.Z = 0.0f;
+							}
+							AngVelDeg *= 0.25f;
+							bTouched = true;
+						}
+						if (Penetration > -static_cast<double>(GroundToleranceCm))
+						{
+							bTouched = true; // resting on the terrain within tolerance
+						}
+					}
+				}
+			}
+
+			if (S.OriginCm.ContainsNaN() || S.Rotation.ContainsNaN())
+			{
+				// Emergency guard (should never happen): drop velocities and stay put.
+				S.LinearVelocity = FVector::ZeroVector;
+				S.AngularVelocity = FVector::ZeroVector;
+				return false;
+			}
+			S.LinearVelocity = Vel;
+			S.AngularVelocity = AngVelDeg;
+			return bTouched;
+		}
+
+		FExoConEvent MakeMotionSyncEvent(const FExoStructure& S)
+		{
+			FExoConEvent Ev;
+			Ev.Type = static_cast<uint8>(EExoConEventType::StructureMotionSync);
+			Ev.GridId = S.Id;
+			Ev.IntA = static_cast<int32>(S.GridKind);
+			Ev.VecA = S.OriginCm;
+			Ev.RotA = S.Rotation.Rotator();
+			Ev.FloatA = S.LinearVelocity.X;
+			Ev.FloatB = S.LinearVelocity.Y;
+			Ev.FloatC = S.LinearVelocity.Z;
+			Ev.FloatD = static_cast<float>(S.AngularVelocity.Size());
+			return Ev;
+		}
+
+		void ApplyMotionSyncEvent(FExoStructure& S, const FExoConEvent& Event)
+		{
+			if (Event.VecA.ContainsNaN() || Event.RotA.ContainsNaN())
+			{
+				return;
+			}
+			S.OriginCm = Event.VecA;
+			FQuat NewRot = Event.RotA.Quaternion();
+			if (!(NewRot.SizeSquared() > 0.5) || NewRot.ContainsNaN())
+			{
+				NewRot = FQuat::Identity;
+			}
+			S.Rotation = NewRot.GetNormalized();
+			S.LinearVelocity = FVector(Event.FloatA, Event.FloatB, Event.FloatC);
+			if (S.LinearVelocity.ContainsNaN())
+			{
+				S.LinearVelocity = FVector::ZeroVector;
+			}
+		}
+
+		FVector ComputeSeatEyeWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def)
+		{
+			ExoBlocks::EnsureInit();
+			const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
+			const FBox WB = ExoStructureOps::BlockWorldBounds(S, Block, UseDef);
+			const FVector Centre = WB.IsValid ? WB.GetCenter() : (S.OriginCm + S.Rotation.RotateVector(S.CellToLocalCm(Block.Cell) + FVector(50.0, 50.0, 50.0)));
+			return Centre + FVector(0.0, 0.0, 20.0);
+		}
+
+		FVector ComputeSeatStandWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, float TerrainZ, float CapsuleHalfHeightCm)
+		{
+			ExoBlocks::EnsureInit();
+			const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
+			const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(UseDef, S.GridKind);
+			const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
+			const FVector LocalCentre = S.CellToLocalCm(Block.Cell) + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5);
+			const FVector LocalStand = LocalCentre + FVector(0.0, 90.0, 0.0);
+			const FVector WorldStand = S.OriginCm + S.Rotation.RotateVector(LocalStand);
+			return FVector(WorldStand.X, WorldStand.Y, static_cast<double>(TerrainZ) + static_cast<double>(CapsuleHalfHeightCm) + 2.0);
+		}
+
+	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+	{
+		ExoBlocks::EnsureInit();
+		ExoItems::EnsureInit();
+		auto Check = [&OutPass, &OutFail](bool bCondition, const TCHAR* Label)
+		{
+			(bCondition ? OutPass : OutFail).Add(FString(Label));
+		};
+		auto AddBlock = [](FExoStructure& S, FName DefId, const FIntVector& Cell, uint8 Progress)
+		{
+			FExoBlockInstance B;
+			B.Index = S.Blocks.Num();
+			B.DefId = DefId;
+			B.Cell = Cell;
+			B.Progress = Progress;
+			B.bEnabled = true;
+			if (const FExoBlockDef* D = ExoBlocks::Find(DefId))
+			{
+				B.InputItems.SetNum(FMath::Max(0, D->InputSlots));
+				B.OutputItems.SetNum(FMath::Max(0, D->OutputSlots));
+			}
+			S.Blocks.Add(B);
+		};
+		auto MakeStruct = [](int32 Id, const FVector& Origin) -> FExoStructure
+		{
+			FExoStructure S;
+			S.Id = Id;
+			S.OwnerPlayerId = 10;
+			S.GridKind = 0;
+			S.OriginCm = Origin;
+			S.Rotation = FQuat::Identity;
+			return S;
+		};
+
+		const FExoBlockDef* Wood = ExoBlocks::Find(FName(TEXT("wood_block")));
+		const FExoBlockDef* Stone = ExoBlocks::Find(FName(TEXT("stone_block")));
+		const FExoBlockDef* ContainerDef = ExoBlocks::Find(FName(TEXT("container")));
+		const FExoBlockDef* SeatDef = ExoBlocks::Find(FName(TEXT("pilot_seat")));
+		const FName WoodId(TEXT("wood_block"));
+		const FName StoneId(TEXT("stone_block"));
+		const FName ContainerId(TEXT("container"));
+		bool bDefsOk = Wood && Stone && ContainerDef && SeatDef;
+		bDefsOk &= bDefsOk && Wood->MassKg > 0.0f && Stone->MassKg > Wood->MassKg && Wood->BuoyancyVolumeCm3 > 0.0f && Stone->BuoyancyVolumeCm3 > 0.0f && SeatDef->Family == EExoBlockFamily::PilotSeat;
+		Check(bDefsOk, TEXT("Stage 5.4 dynamics data: wood_block/stone_block/container/pilot_seat defs resolve with MassKg + BuoyancyVolumeCm3 (wood floats, stone is heavier than its displacement volume)"));
+		if (bDefsOk)
+		{
+			// ---- 1) mass / CoM / buoyancy volume (blocks + inventory mass at the storage block centre; frames ignored)
+			{
+				FExoStructure S = MakeStruct(1, FVector::ZeroVector);
+				AddBlock(S, ContainerId, FIntVector(0, 0, 0), 100);
+				AddBlock(S, WoodId, FIntVector(1, 0, 0), 100);
+				AddBlock(S, WoodId, FIntVector(2, 0, 0), 0); // frame (Progress 0): ghost, no mass
+				const FExoItemDef* OreDef = ExoItems::Find(FName(TEXT("iron_ore")));
+				const FExoItemDef* PlankDef = ExoItems::Find(FName(TEXT("plank")));
+				bool bOk = OreDef && PlankDef;
+				if (bOk)
+				{
+					S.Blocks[0].InputItems[0].ItemId = FName(TEXT("iron_ore"));
+					S.Blocks[0].InputItems[0].Count = 10;
+					S.Blocks[0].InputItems[1].ItemId = FName(TEXT("plank"));
+					S.Blocks[0].InputItems[1].Count = 5;
+					RecomputeMassProperties(S);
+					const double InvMass = 10.0 * OreDef->MassKg + 5.0 * PlankDef->MassKg;
+					const double BlockMass = ContainerDef->MassKg + Wood->MassKg;
+					const double Total = InvMass + BlockMass;
+					const double ExpectComX = ((ContainerDef->MassKg + InvMass) * 50.0 + Wood->MassKg * 150.0) / Total;
+					bOk &= FMath::IsNearlyEqual(S.BlockMassKg, static_cast<float>(BlockMass), 0.01f);
+					bOk &= FMath::IsNearlyEqual(S.InventoryMassKg, static_cast<float>(InvMass), 0.01f);
+					bOk &= FMath::IsNearlyEqual(S.TotalMassKg, static_cast<float>(Total), 0.01f);
+					bOk &= FMath::IsNearlyEqual(static_cast<float>(S.CenterOfMassLocalCm.X), static_cast<float>(ExpectComX), 0.05f);
+					bOk &= FMath::IsNearlyEqual(static_cast<float>(S.CenterOfMassLocalCm.Y), 50.0f, 0.05f) && FMath::IsNearlyEqual(static_cast<float>(S.CenterOfMassLocalCm.Z), 50.0f, 0.05f);
+					bOk &= FMath::IsNearlyEqual(S.BuoyancyVolumeCm3, ContainerDef->BuoyancyVolumeCm3 + Wood->BuoyancyVolumeCm3, 1.0f);
+					bOk &= FMath::IsNearlyEqual(S.GravityForceN, S.TotalMassKg * GravityMS2, 0.05f);
+				}
+				Check(bOk, TEXT("Stage 5.4 dynamics: mass = block MassKg + item MassKg*count (inventory mass at the storage block centre), CoM weighted, frame (Progress 0) ignored, BuoyancyVolumeCm3 = sum of block volumes"));
+			}
+
+			// ---- 2) grounded classification (lowest face vs terrain at the footprint; tolerance; unknown terrain -> grounded)
+			{
+				auto TerrainZero = [](float, float, float& OutH) { OutH = 0.0f; return true; };
+				auto TerrainUnknown = [](float, float, float&) { return false; };
+				FExoStructure S = MakeStruct(2, FVector(0.0, 0.0, 0.0));
+				AddBlock(S, WoodId, FIntVector(0, 0, 0), 100);
+				bool bKnown = false, bOk = true;
+				bOk &= IsStructureGrounded(S, TerrainZero, GroundToleranceCm, bKnown) && bKnown;
+				S.OriginCm.Z = 10.0; // within 12 cm tolerance
+				bOk &= IsStructureGrounded(S, TerrainZero, GroundToleranceCm, bKnown) && bKnown;
+				S.OriginCm.Z = 15.0; // above tolerance -> dynamic
+				bOk &= !IsStructureGrounded(S, TerrainZero, GroundToleranceCm, bKnown) && bKnown;
+				bOk &= IsStructureGrounded(S, TerrainUnknown, GroundToleranceCm, bKnown) && !bKnown; // unknown terrain -> grounded
+				// Terrain raised under the lifted structure -> grounded again.
+				auto TerrainHigh = [](float, float, float& OutH) { OutH = 500.0f; return true; };
+				bOk &= IsStructureGrounded(S, TerrainHigh, GroundToleranceCm, bKnown) && bKnown;
+				// A frame-only structure (no physical blocks) is grounded.
+				FExoStructure FrameOnly = MakeStruct(3, FVector(0.0, 0.0, 500.0));
+				AddBlock(FrameOnly, WoodId, FIntVector(0, 0, 0), 0);
+				bOk &= IsStructureGrounded(FrameOnly, TerrainZero, GroundToleranceCm, bKnown) && bKnown;
+				Check(bOk, TEXT("Stage 5.4 dynamics: grounded when the lowest block face is within 12 cm of terrain at the lowest footprint; lifted structure is dynamic; unknown terrain and frame-only structures count as grounded"));
+			}
+
+			// ---- 3) submerged fraction + hydrostatic forces + centre of buoyancy
+			{
+				FExoStructure S = MakeStruct(4, FVector::ZeroVector);
+				AddBlock(S, WoodId, FIntVector(0, 0, 0), 100);
+				RecomputeMassProperties(S);
+				const float V = Wood->BuoyancyVolumeCm3;
+				const float G = Wood->MassKg * GravityMS2;
+				auto SurfaceAt = [](float SurfaceZ)
+				{
+					return [SurfaceZ](float, float, float& OutZ) { OutZ = SurfaceZ; return true; };
+				};
+				bool bOk = true;
+				// Surface at 30 cm over a 0..100 block -> 30 % submerged
+				ComputeBuoyancy(S, SurfaceAt(30.0f));
+				bOk &= FMath::IsNearlyEqual(S.SubmergedFraction, 0.3f, 0.001f) && FMath::IsNearlyEqual(S.SubmergedVolumeCm3, V * 0.3f, 1.0f);
+				bOk &= FMath::IsNearlyEqual(S.BuoyancyForceN, WaterDensityKgM3 * GravityMS2 * V * 0.3f * 1.0e-6f, 0.05f);
+				bOk &= FMath::IsNearlyEqual(S.GravityForceN, G, 0.01f) && FMath::IsNearlyEqual(S.NetForceN, S.BuoyancyForceN - G, 0.01f);
+				// Water below the block -> dry
+				ComputeBuoyancy(S, SurfaceAt(-50.0f));
+				bOk &= S.SubmergedFraction == 0.0f && S.SubmergedVolumeCm3 == 0.0f && S.BuoyancyForceN == 0.0f && FMath::IsNearlyEqual(S.NetForceN, -G, 0.01f);
+				// Water above the block -> fully submerged
+				ComputeBuoyancy(S, SurfaceAt(200.0f));
+				bOk &= FMath::IsNearlyEqual(S.SubmergedFraction, 1.0f, 0.0001f) && FMath::IsNearlyEqual(S.SubmergedVolumeCm3, V, 1.0f);
+				bOk &= FMath::IsNearlyEqual(S.BuoyancyForceN, WaterDensityKgM3 * GravityMS2 * V * 1.0e-6f, 0.05f);
+				// Centre of buoyancy: container (0..100) fully submerged + wood at cell z=2 (200..300) half submerged at surface 250
+				FExoStructure B = MakeStruct(5, FVector::ZeroVector);
+				AddBlock(B, ContainerId, FIntVector(0, 0, 0), 100);
+				AddBlock(B, WoodId, FIntVector(1, 0, 2), 100);
+				RecomputeMassProperties(B);
+				FVector CoB = FVector::ZeroVector;
+				ComputeBuoyancy(B, SurfaceAt(250.0f), &CoB);
+				const double V0 = 1.0 * ContainerDef->BuoyancyVolumeCm3;
+				const double V1 = 0.5 * Wood->BuoyancyVolumeCm3;
+				const double ExpectX = (V0 * 50.0 + V1 * 150.0) / (V0 + V1);
+				const double ExpectZ = (V0 * 50.0 + V1 * 250.0) / (V0 + V1);
+				bOk &= FMath::IsNearlyEqual(static_cast<float>(CoB.X), static_cast<float>(ExpectX), 0.5f) && FMath::IsNearlyEqual(static_cast<float>(CoB.Z), static_cast<float>(ExpectZ), 0.5f);
+				Check(bOk, TEXT("Stage 5.4 dynamics: submerged fraction = clamp((surfaceZ - zmin) / height) per block; buoyancy = 1000*9.81*V_sub; net = buoyancy - gravity; centre of buoyancy is volume-weighted"));
+			}
+
+			// ---- 4) physics: wood cube falls into water, floats at equilibrium (~18 % submerged) and sleeps
+			{
+				FExoStructure S = MakeStruct(6, FVector(0.0, 0.0, 300.0));
+				AddBlock(S, WoodId, FIntVector(0, 0, 0), 100);
+				RecomputeMassProperties(S);
+				auto Terrain = [](float, float, float& OutH) { OutH = -500.0f; return true; };
+				auto Water = [](float, float, float& OutZ) { OutZ = 0.0f; return true; };
+				bool bFinite = true;
+				bool bTouched = false;
+				for (int32 Step = 0; Step < 800; ++Step)
+				{
+					bTouched |= StepDynamicPhysics(S, Terrain, Water, 0.05f);
+					bFinite &= !S.OriginCm.ContainsNaN() && !S.Rotation.ContainsNaN() && FMath::IsFinite(S.LinearVelocity.Z) && S.OriginCm.Size() < 100000.0;
+				}
+				const float ExpectFrac = FMath::Clamp(Wood->MassKg / (WaterDensityKgM3 * Wood->BuoyancyVolumeCm3 * 1.0e-6f), 0.0f, 1.0f);
+				const FVector SettledOrigin = S.OriginCm;
+				// one more step must sleep (no movement at equilibrium)
+				StepDynamicPhysics(S, Terrain, Water, 0.05f);
+				bool bOk = bFinite && !bTouched;
+				bOk &= FMath::IsNearlyEqual(S.SubmergedFraction, ExpectFrac, 0.05f);
+				bOk &= FMath::Abs(S.NetForceN) < FMath::Max(SleepNetForceN, 0.03f * Wood->MassKg * GravityMS2);
+				bOk &= S.LinearVelocity.Size() < 5.0f && S.AngularVelocity.Size() < 3.0f;
+				bOk &= FMath::Abs(S.OriginCm.Z + ExpectFrac * 100.0) < 8.0; // draft: bottom at -expectedFrac * 100
+				bOk &= (S.OriginCm - SettledOrigin).Size() < 0.05; // slept: no drift
+				Check(bOk, TEXT("Stage 5.4 dynamics: wooden 1 m cube dropped into deep water converges to buoyancy equilibrium (submerged fraction = mass / (rho * volume)), net force ~ 0, no NaN/explosion, sleeps"));
+			}
+
+			// ---- 5) physics: stone cube sinks, lands on the bed and reports terrain contact
+			{
+				FExoStructure S = MakeStruct(7, FVector(0.0, 0.0, 300.0));
+				AddBlock(S, StoneId, FIntVector(0, 0, 0), 100);
+				RecomputeMassProperties(S);
+				auto Terrain = [](float, float, float& OutH) { OutH = -400.0f; return true; };
+				auto Water = [](float, float, float& OutZ) { OutZ = 0.0f; return true; };
+				bool bTouched = false;
+				bool bFinite = true;
+				for (int32 Step = 0; Step < 400; ++Step)
+				{
+					bTouched |= StepDynamicPhysics(S, Terrain, Water, 0.05f);
+					bFinite &= !S.OriginCm.ContainsNaN() && FMath::IsFinite(S.LinearVelocity.Z);
+				}
+				bool bKnown = false;
+				const bool bGrounded = IsStructureGrounded(S, Terrain, GroundToleranceCm, bKnown);
+				const bool bOk = bFinite && bTouched && bGrounded && bKnown
+					&& FMath::IsNearlyEqual(static_cast<float>(S.OriginCm.Z), -400.0f, 2.0f)
+					&& FMath::IsNearlyEqual(S.SubmergedFraction, 1.0f, 0.001f)
+					&& S.NetForceN < -100.0f; // stone is heavier than its displacement: net downward force at full submersion
+				Check(bOk, TEXT("Stage 5.4 dynamics: stone 1 m cube sinks (net force < 0 when submerged), lands on the terrain bed at zmin = terrain, is reported as grounded by the classification helper"));
+			}
+
+			// ---- 6) physics: angular — tilt restores toward upright, CoB offset produces torque, angular speed clamped
+			{
+				// Tilted floating platform: roll 20 deg -> restoring + water drag bring it back upright.
+				FExoStructure S = MakeStruct(8, FVector(0.0, 0.0, -15.0));
+				AddBlock(S, WoodId, FIntVector(0, 0, 0), 100);
+				AddBlock(S, WoodId, FIntVector(1, 0, 0), 100);
+				S.Rotation = FQuat(FVector(0.0, 1.0, 0.0), FMath::DegreesToRadians(20.0));
+				RecomputeMassProperties(S);
+				auto Terrain = [](float, float, float& OutH) { OutH = -500.0f; return true; };
+				auto Water = [](float, float, float& OutZ) { OutZ = 0.0f; return true; };
+				const float InitialTilt = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(S.Rotation.RotateVector(FVector(0, 0, 1)).Z), -1.0f, 1.0f)));
+				float MaxTilt = InitialTilt;
+				bool bFinite = true;
+				for (int32 Step = 0; Step < 600; ++Step)
+				{
+					StepDynamicPhysics(S, Terrain, Water, 0.05f);
+					const float Tilt = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(S.Rotation.RotateVector(FVector(0, 0, 1)).Z), -1.0f, 1.0f)));
+					MaxTilt = FMath::Max(MaxTilt, Tilt);
+					bFinite &= !S.Rotation.ContainsNaN() && !S.AngularVelocity.ContainsNaN() && S.AngularVelocity.Size() <= MaxAngularVelocityDegS + 0.01f;
+				}
+				const float FinalTilt = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(S.Rotation.RotateVector(FVector(0, 0, 1)).Z), -1.0f, 1.0f)));
+				bool bOk = bFinite && MaxTilt <= MaxTiltDeg + 0.5f && FinalTilt < InitialTilt - 3.0f && FinalTilt < 12.0f && S.AngularVelocity.Size() < 15.0f;
+
+				// CoB offset from CoM: lower-left block half submerged, upper-right block dry -> torque tips the raised side down.
+				FExoStructure T = MakeStruct(9, FVector(0.0, 0.0, 0.0));
+				AddBlock(T, WoodId, FIntVector(0, 0, 0), 100);
+				AddBlock(T, WoodId, FIntVector(1, 0, 1), 100); // z 100..200: dry with surface at 50
+				RecomputeMassProperties(T);
+				auto Water50 = [](float, float, float& OutZ) { OutZ = 50.0f; return true; };
+				StepDynamicPhysics(T, Terrain, Water50, 0.05f); // terrain far below, no contact
+				bOk &= T.AngularVelocity.Y > 0.0f && T.AngularVelocity.Size() <= MaxAngularVelocityDegS + 0.01f; // torque about +Y lowers the +X side
+				Check(bOk, TEXT("Stage 5.4 dynamics: tilt restoring torque + damping bring a rolled floating platform back upright (tilt clamped to 30 deg, |angular velocity| clamped to 75 deg/s); buoyancy-centre offset produces torque that lowers the lighter/raised side"));
+			}
+
+			// ---- 7) grounding transitions + motion sync payload + JSON round-trip of the dynamic fields
+			{
+				// Airborne wood cube with terrain at 0 lands and grounds; removing support (terrain lowered) makes it dynamic again.
+				FExoStructure S = MakeStruct(10, FVector(0.0, 0.0, 300.0));
+				AddBlock(S, WoodId, FIntVector(0, 0, 0), 100);
+				RecomputeMassProperties(S);
+				auto Terrain0 = [](float, float, float& OutH) { OutH = 0.0f; return true; };
+				auto Dry = [](float, float, float&) { return false; };
+				bool bTouched = false;
+				for (int32 Step = 0; Step < 120 && !bTouched; ++Step)
+				{
+					bTouched = StepDynamicPhysics(S, Terrain0, Dry, 0.05f);
+				}
+				bool bKnown = false;
+				bool bOk = bTouched && IsStructureGrounded(S, Terrain0, GroundToleranceCm, bKnown) && FMath::IsNearlyEqual(static_cast<float>(S.OriginCm.Z), 0.0f, 1.5f);
+				auto TerrainLow = [](float, float, float& OutH) { OutH = -1000.0f; return true; };
+				bOk &= !IsStructureGrounded(S, TerrainLow, GroundToleranceCm, bKnown);
+				// Free fall in air accelerates downward at ~g (981 cm/s^2).
+				FExoStructure F = MakeStruct(11, FVector(0.0, 0.0, 10000.0));
+				AddBlock(F, WoodId, FIntVector(0, 0, 0), 100);
+				RecomputeMassProperties(F);
+				StepDynamicPhysics(F, TerrainLow, Dry, 0.1f);
+				bOk &= FMath::IsNearlyEqual(static_cast<float>(F.LinearVelocity.Z), -98.1f, 12.0f) && F.OriginCm.Z < 10000.0;
+
+				// Motion sync payload
+				S.OriginCm = FVector(11.0, 22.0, 33.0);
+				S.Rotation = FRotator(0.0f, 30.0f, 0.0f).Quaternion();
+				S.LinearVelocity = FVector(10.0, -20.0, 30.0);
+				S.AngularVelocity = FVector(0.0, 5.0, 0.0);
+				const FExoConEvent Ev = MakeMotionSyncEvent(S);
+				bOk &= Ev.Type == static_cast<uint8>(EExoConEventType::StructureMotionSync) && Ev.GridId == S.Id && Ev.IntA == 0
+					&& Ev.VecA.Equals(S.OriginCm, 0.001) && Ev.RotA.Equals(S.Rotation.Rotator(), 0.05)
+					&& FMath::IsNearlyEqual(Ev.FloatA, 10.0f) && FMath::IsNearlyEqual(Ev.FloatB, -20.0f) && FMath::IsNearlyEqual(Ev.FloatC, 30.0f) && FMath::IsNearlyEqual(Ev.FloatD, 5.0f);
+				FExoStructure ClientCopy = MakeStruct(12, FVector::ZeroVector);
+				ApplyMotionSyncEvent(ClientCopy, Ev);
+				bOk &= ClientCopy.OriginCm.Equals(S.OriginCm, 0.001) && ClientCopy.Rotation.Equals(S.Rotation, 0.002) && ClientCopy.LinearVelocity.Equals(S.LinearVelocity, 0.001);
+
+				// JSON round-trip of the dynamic fields (and stable re-export)
+				S.bDynamic = true;
+				S.bGrounded = false;
+				S.TotalMassKg = 123.5f;
+				S.InventoryMassKg = 12.5f;
+				S.BlockMassKg = 111.0f;
+				S.CenterOfMassLocalCm = FVector(12.25, -3.5, 48.0);
+				S.BuoyancyVolumeCm3 = 1000000.0f;
+				S.SubmergedVolumeCm3 = 250000.0f;
+				S.SubmergedFraction = 0.25f;
+				S.BuoyancyForceN = 2452.5f;
+				S.GravityForceN = 1211.5f;
+				S.NetForceN = 1241.0f;
+				const FString Json = ExoConPersist::ExportStructureJson(S);
+				FExoStructure Imported;
+				const bool bImported = ExoConPersist::ImportStructureJson(Json, Imported);
+				bOk &= bImported && Imported.bDynamic && !Imported.bGrounded
+					&& FMath::IsNearlyEqual(Imported.BlockMassKg, 111.0f, 0.01f) && FMath::IsNearlyEqual(Imported.InventoryMassKg, 12.5f, 0.01f)
+					&& FMath::IsNearlyEqual(Imported.TotalMassKg, 123.5f, 0.01f) && Imported.CenterOfMassLocalCm.Equals(S.CenterOfMassLocalCm, 0.01)
+					&& FMath::IsNearlyEqual(Imported.BuoyancyVolumeCm3, 1000000.0f, 0.5f) && FMath::IsNearlyEqual(Imported.SubmergedVolumeCm3, 250000.0f, 0.5f)
+					&& FMath::IsNearlyEqual(Imported.SubmergedFraction, 0.25f, 0.0001f) && FMath::IsNearlyEqual(Imported.BuoyancyForceN, 2452.5f, 0.01f)
+					&& FMath::IsNearlyEqual(Imported.GravityForceN, 1211.5f, 0.01f) && FMath::IsNearlyEqual(Imported.NetForceN, 1241.0f, 0.01f)
+					&& Imported.LinearVelocity.Equals(S.LinearVelocity, 0.001) && Imported.OriginCm.Equals(S.OriginCm, 0.001) && Imported.Rotation.Equals(S.Rotation, 0.002);
+				bOk &= ExoConPersist::ExportStructureJson(Imported) == Json;
+				// Legacy JSON without dynamic fields -> defaults (grounded static, zero mass fields).
+				const FString Legacy = TEXT("{\"id\":13,\"owner\":3,\"access\":1,\"origin\":{\"x\":0,\"y\":0,\"z\":0},\"rotation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1},\"gridKind\":0,\"blocks\":[{\"def\":\"wood_block\",\"cell\":{\"x\":0,\"y\":0,\"z\":0},\"progress\":100}]}");
+				FExoStructure LegacyOut;
+				bOk &= ExoConPersist::ImportStructureJson(Legacy, LegacyOut) && !LegacyOut.bDynamic && LegacyOut.bGrounded && LegacyOut.TotalMassKg == 0.0f;
+				Check(bOk, TEXT("Stage 5.4 dynamics: airborne cube falls (~g), lands/grounds at the terrain, loses support -> dynamic again; StructureMotionSync payload carries origin/rotation/velocity and applies on the client; JSON round-trips dynamic fields (stable re-export), legacy JSON defaults to grounded"));
+			}
+
+			// ---- 8) pilot seat helpers: seat eye point and stand-up point (world-aligned + yaw-rotated structure)
+			{
+				FExoStructure S = MakeStruct(14, FVector(1000.0, 2000.0, 100.0));
+				AddBlock(S, SeatDef->Id, FIntVector(0, 0, 0), 100);
+				const FVector Eye = ComputeSeatEyeWorld(S, S.Blocks[0], SeatDef);
+				const FVector Stand = ComputeSeatStandWorld(S, S.Blocks[0], SeatDef, 50.0f, 90.0f);
+				bool bOk = Eye.Equals(FVector(1050.0, 2050.0, 170.0), 0.01) && Stand.Equals(FVector(1050.0, 2140.0, 142.0), 0.01);
+				// yaw 90 deg: local (50, 140, 50) maps to world (-140, +50, +50) around the origin -> stand at (1000-140, 2000+50)
+				S.Rotation = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+				const FVector StandRot = ComputeSeatStandWorld(S, S.Blocks[0], SeatDef, 50.0f, 90.0f);
+				bOk &= FMath::IsNearlyEqual(static_cast<float>(StandRot.X), 860.0f, 0.1f) && FMath::IsNearlyEqual(static_cast<float>(StandRot.Y), 2050.0f, 0.1f) && FMath::IsNearlyEqual(static_cast<float>(StandRot.Z), 142.0f, 0.1f);
+				Check(bOk, TEXT("Stage 5.4 pilot seat helpers: seat eye = block centre + 20 cm, stand point = block centre + structure-local +Y 90 cm at terrain + capsule half height (rotates with the structure)"));
+			}
+		}
+	}
+} // namespace ExoDyn
+
+namespace ExoBase
+{
 	// ============================================================================ selftests
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
 	{
@@ -1545,5 +2327,8 @@ namespace ExoBase
 		}
 
 		TestSub->RemoveFromRoot();
+
+		// Stage 5.4: dynamic structures (mass / CoM / buoyancy / physics / motion sync / seat helpers)
+		ExoDyn::SelfTests(OutPass, OutFail);
 	}
 }

@@ -62,6 +62,12 @@ public:
 	bool IsLocationProtectedFor(const AExoPlayerController* PC, const FVector& WorldLocCm) const;
 	bool IsLocationProtectedForPlayer(int32 PlayerId, const FVector& WorldLocCm) const;
 
+	// ------------------------------------------------------------------ Stage 5.4: pilot seat (server authoritative)
+	/** Forces every seated player whose seat block disappeared to stand up (called after removals / merges / loads / ~2 Hz). */
+	void ValidateSeatedPlayers();
+	/** Teleports the seated player's pawn with the moving dynamic structure it sits on (called after each physics step when moved). */
+	void UpdateSeatedRiders(const FExoStructure& S);
+
 	// ------------------------------------------------------------------ requests (UI / gameplay -> server)
 	/** Routes a request: applies locally on the authority, otherwise calls PC->Server_ConRequest. */
 	void SendRequest(AExoPlayerController* PC, const FExoConRequest& Req);
@@ -105,9 +111,13 @@ public:
 			}
 		}
 		NextStructureId = FMath::Max(1, MaxId + 1);
-		// Stage 5.3: structures installed from a save must be solid for the water simulation (no-op without a water world).
+		// Stage 5.4: installed structures get fresh mass/CoM/buoyancy + grounding classification on the next dynamics tick.
+		DynamicsDirtyStructures.Reset();
+		bDynamicsClassifyAll = true;
 		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 		{
+			DynamicsDirtyStructures.Add(Pair.Key);
+			// Stage 5.3: structures installed from a save must be solid for the water simulation (no-op without a water world).
 			if (Pair.Value.IsValid() && Pair.Value->Blocks.Num() > 0)
 			{
 				NotifyWaterConstructionChanged(Pair.Value->GetBoundsWorld());
@@ -158,6 +168,13 @@ private:
 	bool HandleAdjustQueue(AExoPlayerController* PC, const FExoConRequest& Req);
 	bool HandleMoveItemBetween(AExoPlayerController* PC, const FExoConRequest& Req);
 	bool HandleRequestPlayerList(AExoPlayerController* PC, const FExoConRequest& Req);
+	// Stage 5.4
+	bool HandleSitSeat(AExoPlayerController* PC, const FExoConRequest& Req);
+	/** Stands a seated player up beside the seat (falls back to the current pawn location when the seat is gone). */
+	void StandUpFromSeat(AExoPlayerController* PC);
+	/** Stage 5.4 dynamics: mass refresh, grounded/dynamic classification, buoyancy physics (10 Hz) + motion sync events. */
+	void TickDynamics(float Dt);
+	void MarkDynamicsDirty(int32 StructureId) { DynamicsDirtyStructures.Add(StructureId); }
 
 	TMap<int32, TSharedPtr<FExoStructure>> Structures;
 	TMap<int32, TWeakObjectPtr<AExoStructureActor>> StructureActors;
@@ -178,4 +195,15 @@ private:
 	uint32 CachedWorldKey = 0;
 	/** Stage 5.3: true once all existing structures were pushed into the initialized water world (reset on world change). */
 	bool bWaterInitNotified = false;
+	// ---- Stage 5.4 dynamic structures
+	/** Structures whose mass/CoM/buoyancy/grounding must be recomputed on the next dynamics tick (after mutations). */
+	TSet<int32> DynamicsDirtyStructures;
+	double DynamicsMassRefreshAccumulator = 0.0;
+	double DynamicsClassifyAccumulator = 0.0;
+	bool bDynamicsClassifyAll = true;
+	/** Last transform pushed to clients via StructureMotionSync (throttle: only emit when changed). */
+	TMap<int32, FVector> LastMotionSyncOrigin;
+	TMap<int32, FQuat> LastMotionSyncRotation;
+	/** Last origin at which a moving dynamic structure notified the water construction masks (throttle: every 25 cm). */
+	TMap<int32, FVector> LastDynamicWaterNotifyOrigin;
 };

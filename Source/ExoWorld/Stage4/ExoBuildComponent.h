@@ -42,6 +42,14 @@ public:
 	static constexpr float MaxPlaceDistanceCm = 700.0f;
 	static constexpr float MalletReachCm = 320.0f;
 
+	// Stage 5.4 (BUILDSNAP): build projection distance (Ctrl + mouse wheel in build mode).
+	static constexpr float MinProjectionDistanceCm = 150.0f;
+	static constexpr float MaxProjectionDistanceCm = 3000.0f;
+	static constexpr float DefaultProjectionDistanceCm = 600.0f;
+	static constexpr float ProjectionWheelStepCm = 50.0f;
+	/** PreviewSnapKind value written when the preview is an air projection (not snapped to any structure face). */
+	static constexpr int32 SnapKindAir = 20;
+
 	UExoBuildComponent();
 
 	virtual void BeginPlay() override;
@@ -95,6 +103,21 @@ public:
 	/** Legacy compat: cell size in cm of the current preview grid. */
 	float GetGridCm() const;
 
+	// ------------------------------------------------------------------ projection distance / air projection (Stage 5.4)
+	/** Current projection distance along the view ray in cm (clamped 150..3000, default 600). */
+	float GetProjectionDistanceCm() const { return ProjectionDistanceCm; }
+	/** Ctrl + mouse wheel: steps the projection distance (WheelDelta in notches, + = farther; 50 cm per notch) and refreshes the ghost. */
+	void AdjustProjectionDistance(float WheelDelta);
+	/** QA / console helper: sets the projection distance directly (clamped) and refreshes the ghost. */
+	void SetProjectionDistanceCm(float NewDistanceCm);
+	/** True when the current preview is an air projection (floating along the view ray at the projection distance, not on a surface/face). */
+	bool IsAirProjectionActive() const { return bBuildMode && bHasPreview && bPreviewAir; }
+	bool IsPreviewAirProjection() const { return bPreviewAir; }
+	int32 GetPreviewSnapKind() const { return PreviewSnapKind; }
+	/** Lattice face the current preview is attached to (0..2 local axis, sign ±1; -1 when not a structure-face snap). */
+	int32 GetPreviewFaceAxis() const { return PreviewFaceAxis; }
+	int32 GetPreviewFaceSign() const { return PreviewFaceSign; }
+
 	// ------------------------------------------------------------------ actions
 	/** Sends FExoConRequest{PlaceBlock} when the preview is valid; stays in build mode for repeated placement. */
 	void ConfirmPlacement();
@@ -141,6 +164,13 @@ private:
 	FIntVector PreviewCell = FIntVector::ZeroValue;
 	int32 TargetStructureId = 0;
 	int32 PreviewSnapKind = 0;
+	/** Stage 5.4: lattice face the preview is attached to (structure-local axis 0..2 / sign ±1), -1 when not a face snap. */
+	int32 PreviewFaceAxis = -1;
+	int32 PreviewFaceSign = 0;
+	/** Stage 5.4: true when the preview floats in the air at ProjectionDistanceCm along the view ray. */
+	bool bPreviewAir = false;
+	/** Stage 5.4: projection distance along the view ray in cm (Ctrl + mouse wheel, clamp 150..3000). */
+	float ProjectionDistanceCm = DefaultProjectionDistanceCm;
 	bool bPreviewValid = false;
 	bool bHasPreview = false;
 	FString InvalidReason;

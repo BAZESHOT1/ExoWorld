@@ -12,20 +12,24 @@
 #include "Construction/ExoPowerNetwork.h"
 #include "Construction/ExoStructureActor.h"
 #include "Construction/ExoStructureOps.h"
+#include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
 #include "Rendering/ExoWorldEnvironment.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "Stage4/ExoProfileComponent.h"
 #include "UI/ExoLocalization.h"
 #include "Vegetation/ExoWindSubsystem.h"
 #include "Water/ExoWaterSimulation.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/DirectionalLight.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -734,6 +738,7 @@ void UExoConstructionSubsystem::HandleRequestServer(AExoPlayerController* PC, co
 	case EExoConRequestType::AdjustQueue:     HandleAdjustQueue(PC, Req); break;
 	case EExoConRequestType::MoveItemBetween: HandleMoveItemBetween(PC, Req); break;
 	case EExoConRequestType::RequestPlayerList: HandleRequestPlayerList(PC, Req); break;
+	case EExoConRequestType::SitSeat:         HandleSitSeat(PC, Req); break;
 	default:
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: unknown request type %d from player %d."), static_cast<int32>(Req.Type), PlayerIdOf(PC));
 		break;
@@ -827,6 +832,33 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 		bClientGotState = true;
 		bClientSyncRequested = true;
 		NotifyWaterConstructionChanged(WaterOldBox);
+		break;
+	}
+	case EExoConEventType::StructureMotionSync:
+	{
+		// Stage 5.4: client applies the moving dynamic structure's transform (StructureSync carries masses/forces every ~0.5 s).
+		const int32 Sid = (Event.GridId != 0) ? Event.GridId : Event.IntA;
+		const TSharedPtr<FExoStructure>* Found = Structures.Find(Sid);
+		if (Found && Found->IsValid())
+		{
+			FExoStructure& S = **Found;
+			const FBox OldBounds = S.GetBoundsWorld();
+			ExoDyn::ApplyMotionSyncEvent(S, Event);
+			const FBox NewBounds = S.GetBoundsWorld();
+			// Actor: interpolate toward the new transform (no ISM rebuild; the visual hash doesn't change for pure motion here).
+			if (AExoStructureActor* Actor = StructureActors.FindRef(Sid).Get())
+			{
+				if (IsValid(Actor))
+				{
+					Actor->SetMotionTarget(S.OriginCm, S.Rotation, static_cast<float>(S.LinearVelocity.Size()), Event.FloatD);
+				}
+			}
+			// Stage 5.3: moving solids change the water occupancy masks (old + new footprint).
+			FBox Affected(ForceInit);
+			Affected += OldBounds;
+			Affected += NewBounds;
+			NotifyWaterConstructionChanged(Affected);
+		}
 		break;
 	}
 	case EExoConEventType::BlockChanged:
@@ -959,6 +991,7 @@ int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName D
 	// Stage 5.3: occupancy changed -> let the water simulation re-read the solids around the new block (a Progress 0 frame
 	// is still non-solid for water, but notify anyway: harmless and keeps upgrades/future solid rules consistent).
 	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(S, Block, Def));
+	MarkDynamicsDirty(S.Id); // Stage 5.4: mass / CoM / buoyancy / grounding may change
 	return Block.Index;
 }
 
@@ -1018,6 +1051,7 @@ bool UExoConstructionSubsystem::UpgradeBlockAuthoritative(int32 StructureId, int
 	// Stage 5.3: progress changes solidity (0 -> 25 frame becomes solid, 25..75 partial, -> 100 complete):
 	// notify the water simulation with the block's world bounds (computed before RebuildStructureGraph touches the graph).
 	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, *Block, Def));
+	MarkDynamicsDirty(StructureId); // Stage 5.4: progress changes mass/buoyancy/solidity
 
 	if (bCompleted)
 	{
@@ -1158,6 +1192,7 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		BroadcastStructureSync(StructureId);
 		// Stage 5.3: the removed block's footprint opened up for water.
 		NotifyWaterConstructionChanged(RemovedWorldBox);
+		MarkDynamicsDirty(StructureId); // Stage 5.4: mass / CoM / buoyancy / grounding changed
 		return true;
 	}
 
@@ -1211,8 +1246,10 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		SyncedActorVersions.Remove(NewId);
 		NewIds.Add(NewId);
 		BroadcastStructureSync(NewId);
+		MarkDynamicsDirty(NewId); // Stage 5.4
 	}
 	BroadcastStructureSync(StructureId);
+	MarkDynamicsDirty(StructureId); // Stage 5.4
 	// Stage 5.3: split components + kept component (ids changed, same solids) and the removed block are re-read by water.
 	NotifyWaterConstructionChanged(RemovedWorldBox);
 	NotifyWaterConstructionChanged(S->GetBoundsWorld());
@@ -1322,6 +1359,7 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		// Stage 5.3: new solid candidate in the world -> water re-reads the block box (MergeAdjacentStructures also notifies
 		// the final structure bounds, covering any structures merged into it).
 		NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, Block, Def));
+		MarkDynamicsDirty(S->Id); // Stage 5.4
 		MergeAdjacentStructures(S->Id);
 		return true;
 	}
@@ -1387,6 +1425,7 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	MarkDirty();
 	// Stage 5.3: watertight hook for the newly added block (then the merged structure bounds).
 	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, Block, Def));
+	MarkDynamicsDirty(S->Id); // Stage 5.4
 	MergeAdjacentStructures(S->Id);
 	return true;
 }
@@ -1398,7 +1437,13 @@ bool UExoConstructionSubsystem::HandleUpgradeBlock(AExoPlayerController* PC, con
 
 bool UExoConstructionSubsystem::HandleRemoveBlock(AExoPlayerController* PC, const FExoConRequest& Req)
 {
-	return RemoveBlockAuthoritative(Req.A, Req.B, PC);
+	const bool bRemoved = RemoveBlockAuthoritative(Req.A, Req.B, PC);
+	if (bRemoved)
+	{
+		// Stage 5.4: a seated player whose seat block/structure disappeared stands up automatically.
+		ValidateSeatedPlayers();
+	}
+	return bRemoved;
 }
 
 bool UExoConstructionSubsystem::HandleToggleBlock(AExoPlayerController* PC, const FExoConRequest& Req)
@@ -1723,6 +1768,7 @@ bool UExoConstructionSubsystem::HandleMoveItem(AExoPlayerController* PC, const F
 	if (Moved > 0)
 	{
 		MarkDirty();
+		MarkDynamicsDirty(S->Id); // Stage 5.4: inventory mass changed -> structure weight/CoM changed
 	}
 	UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItem structure=%d block=%d %d:%d -> %d:%d '%s' moved=%d leftover=%d (player %d)."),
 		S->Id, Req.B, FromInv, FromSlot, ToInv, ToSlot, *Taken.ItemId.ToString(), Moved, Leftover, PlayerIdOf(PC));
@@ -1913,6 +1959,7 @@ bool UExoConstructionSubsystem::HandleMoveItemBetween(AExoPlayerController* PC, 
 		return false;
 	}
 	MarkDirty();
+	MarkDynamicsDirty(S->Id); // Stage 5.4: inventory mass changed -> structure weight/CoM changed
 	UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItemBetween structure=%d block %d:%d:%d -> %d:%d:%d moved=%d (player %d)."),
 		S->Id, Req.B, Req.C, Req.D, Req.E, Req.F, Req.G, Moved, PlayerIdOf(PC));
 	BroadcastStructureSync(S->Id);
@@ -1929,6 +1976,432 @@ bool UExoConstructionSubsystem::HandleRequestPlayerList(AExoPlayerController* PC
 	PC->Client_ReceivePlayerList(Players);
 	UE_LOG(LogExoWorld, Log, TEXT("Con: RequestPlayerList -> %d player(s) sent to %s (requester %d)."), Players.Num(), *PC->GetName(), PlayerIdOf(PC));
 	return true;
+}
+
+// ============================================================================ Stage 5.4: pilot seat + dynamic structures
+
+bool UExoConstructionSubsystem::HandleSitSeat(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	ExoBlocks::EnsureInit();
+	const bool bSit = Req.C != 0;
+	if (!bSit)
+	{
+		// Standing up is always allowed while seated (even if the seat block/structure is already gone).
+		if (!PC->IsSeated())
+		{
+			return false;
+		}
+		StandUpFromSeat(PC);
+		return true;
+	}
+
+	// ---- sit down
+	if (PC->IsDead() || PC->IsSeated())
+	{
+		return false;
+	}
+	if (const UExoProfileComponent* Prof = PC->GetProfile())
+	{
+		if (Prof->IsDead())
+		{
+			return false;
+		}
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(Req.B))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat rejected: structure %d block %d not found (player %d)."), Req.A, Req.B, PlayerIdOf(PC));
+		return false;
+	}
+	FExoBlockInstance& Block = S->Blocks[Req.B];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || Def->Family != EExoBlockFamily::PilotSeat || !Block.IsComplete())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat rejected: block %d '%s' on structure %d is not a complete pilot seat."), Req.B, *Block.DefId.ToString(), Req.A);
+		return false;
+	}
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat rejected: use access denied (structure %d, player %d)."), Req.A, PlayerIdOf(PC));
+		return false;
+	}
+	const FBox SeatBox = ExoStructureOps::BlockWorldBounds(*S, Block, Def);
+	const FVector SeatCentre = SeatBox.IsValid ? SeatBox.GetCenter() : S->OriginCm;
+	const double Reach = FVector::Dist(PlayerEyePos(PC), SeatCentre);
+	if (Reach > 500.0 + GConReachSlackCm)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat rejected: seat too far (%.0f cm > 500 cm, structure %d block %d, player %d)."), Reach, Req.A, Req.B, PlayerIdOf(PC));
+		return false;
+	}
+	// Only one player per seat.
+	if (UWorld* World = GetWorld())
+	{
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* Other = Cast<AExoPlayerController>(It->Get());
+			if (Other && Other != PC && Other->IsSeated() && Other->GetSeatedStructureId() == Req.A && Other->GetSeatedBlockIndex() == Req.B)
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat rejected: seat structure=%d block=%d is occupied by player %d (requester %d)."), Req.A, Req.B, PlayerIdOf(Other), PlayerIdOf(PC));
+				return false;
+			}
+		}
+	}
+
+	// Reserve the seat and sync the owner client (Client_OnPilotSeatChanged executes locally on the host too -> opens the pilot panel).
+	PC->SetSeatedState_Server(true, Req.A, Req.B);
+	if (APawn* Pawn = PC->GetPawn())
+	{
+		if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(Pawn))
+		{
+			Char->NotifyTeleported();
+			Char->Crouch(); // before locking movement: crouched pose on remote bodies + lowered camera
+			Char->SetSeatedState(true);
+			const FVector SeatEye = ExoDyn::ComputeSeatEyeWorld(*S, Block, Def);
+			const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
+			Char->SetActorLocation(FVector(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ), false, nullptr, ETeleportType::TeleportPhysics);
+			if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
+			{
+				Move->StopMovementImmediately();
+			}
+		}
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat player %d sat in seat structure=%d block=%d '%s' (seat eye %.1f, %.1f, %.1f)."),
+		PlayerIdOf(PC), Req.A, Req.B, *Def->Id.ToString(), SeatCentre.X, SeatCentre.Y, SeatCentre.Z + 20.0);
+	return true;
+}
+
+void UExoConstructionSubsystem::StandUpFromSeat(AExoPlayerController* PC)
+{
+	if (!PC || !PC->IsSeated())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	const int32 Sid = PC->GetSeatedStructureId();
+	const int32 Bidx = PC->GetSeatedBlockIndex();
+	AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(PC->GetPawn());
+	FVector StandPos = Char ? Char->GetActorLocation() : FVector::ZeroVector;
+	const TSharedPtr<FExoStructure> S = FindStructure(Sid);
+	if (S.IsValid() && S->Blocks.IsValidIndex(Bidx))
+	{
+		const FExoBlockInstance& Block = S->Blocks[Bidx];
+		const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+		// Standing capsule half height (~90 cm) + margin; the seat side offset is 90 cm in structure-local +Y.
+		const float HalfHeight = 90.0f + 4.0f;
+		const FVector FlatStand = ExoDyn::ComputeSeatStandWorld(*S, Block, Def, 0.0f, HalfHeight);
+		float GroundZ = static_cast<float>(S->OriginCm.Z);
+		bool bTerrain = false;
+		if (UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr)
+		{
+			if (Chunks->IsWorldInitialized())
+			{
+				const float H = Chunks->GetTerrainHeightCm(static_cast<float>(FlatStand.X), static_cast<float>(FlatStand.Y));
+				if (FMath::IsFinite(H))
+				{
+					GroundZ = H;
+					bTerrain = true;
+				}
+			}
+		}
+		StandPos = bTerrain ? ExoDyn::ComputeSeatStandWorld(*S, Block, Def, GroundZ, HalfHeight)
+			: FVector(FlatStand.X, FlatStand.Y, FMath::Max(static_cast<double>(GroundZ), S->OriginCm.Z + 100.0));
+	}
+	if (Char)
+	{
+		Char->SetSeatedState(false);
+		if (Char->bIsCrouched)
+		{
+			Char->UnCrouch();
+		}
+		Char->NotifyTeleported();
+		if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+		Char->SetActorLocation(StandPos, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	PC->SetSeatedState_Server(false, 0, INDEX_NONE);
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SitSeat player %s stood up from seat structure=%d block=%d -> (%.0f, %.0f, %.0f)."),
+		*PC->GetName(), Sid, Bidx, StandPos.X, StandPos.Y, StandPos.Z);
+}
+
+void UExoConstructionSubsystem::ValidateSeatedPlayers()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (!PC || !PC->IsSeated())
+		{
+			continue;
+		}
+		bool bValid = false;
+		if (const TSharedPtr<FExoStructure> S = FindStructure(PC->GetSeatedStructureId()))
+		{
+			const int32 Bidx = PC->GetSeatedBlockIndex();
+			if (S->Blocks.IsValidIndex(Bidx))
+			{
+				const FExoBlockInstance& Block = S->Blocks[Bidx];
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				bValid = Def && Def->Family == EExoBlockFamily::PilotSeat && Block.IsComplete();
+			}
+		}
+		if (!bValid)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: seated player %s lost the pilot seat (structure %d block %d) -> standing up."),
+				*PC->GetName(), PC->GetSeatedStructureId(), PC->GetSeatedBlockIndex());
+			StandUpFromSeat(PC);
+		}
+	}
+}
+
+void UExoConstructionSubsystem::UpdateSeatedRiders(const FExoStructure& S)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (!PC || !PC->IsSeated() || PC->GetSeatedStructureId() != S.Id)
+		{
+			continue;
+		}
+		const int32 Bidx = PC->GetSeatedBlockIndex();
+		if (!S.Blocks.IsValidIndex(Bidx))
+		{
+			continue;
+		}
+		AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(PC->GetPawn());
+		if (!Char)
+		{
+			continue;
+		}
+		const FExoBlockDef* Def = ExoBlocks::Find(S.Blocks[Bidx].DefId);
+		const FVector SeatEye = ExoDyn::ComputeSeatEyeWorld(S, S.Blocks[Bidx], Def);
+		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
+		Char->SetActorLocation(FVector(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+}
+
+void UExoConstructionSubsystem::TickDynamics(float Dt)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+	const bool bTerrainReady = Chunks != nullptr && Chunks->IsWorldInitialized();
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	const bool bWaterReady = Water != nullptr && Water->IsWorldInitialized();
+	auto TerrainAt = [Chunks, bTerrainReady](float XCm, float YCm, float& OutHeightCm) -> bool
+	{
+		if (!bTerrainReady)
+		{
+			return false;
+		}
+		const float H = Chunks->GetTerrainHeightCm(XCm, YCm);
+		if (!FMath::IsFinite(H))
+		{
+			return false;
+		}
+		OutHeightCm = H;
+		return true;
+	};
+	auto WaterAt = [Water, bWaterReady](float XCm, float YCm, float& OutSurfaceZcm) -> bool
+	{
+		if (!bWaterReady)
+		{
+			return false;
+		}
+		uint8 BodyType = 0;
+		float SpeedCmS = 0.0f;
+		return Water->GetColumnSurface(XCm, YCm, OutSurfaceZcm, BodyType, SpeedCmS) && FMath::IsFinite(OutSurfaceZcm);
+	};
+
+	DynamicsMassRefreshAccumulator += static_cast<double>(Dt);
+	const bool bPeriodicMassRefresh = DynamicsMassRefreshAccumulator >= 0.5; // ~2 Hz (inventory changes from industry/item network)
+	if (bPeriodicMassRefresh)
+	{
+		DynamicsMassRefreshAccumulator = 0.0;
+	}
+	DynamicsClassifyAccumulator += static_cast<double>(Dt);
+	const bool bPeriodicClassify = DynamicsClassifyAccumulator >= 0.5;
+	if (bPeriodicClassify)
+	{
+		DynamicsClassifyAccumulator = 0.0;
+		// Stage 5.4: seated players periodically validated (~2 Hz) in case the seat block changed under them.
+		ValidateSeatedPlayers();
+	}
+	const bool bClassifyAll = bDynamicsClassifyAll || bPeriodicClassify;
+	bDynamicsClassifyAll = false;
+
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		FExoStructure* S = Pair.Value.Get();
+		if (!S || S->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		const bool bDirty = DynamicsDirtyStructures.Contains(Pair.Key);
+		if (bPeriodicMassRefresh || bDirty || S->TotalMassKg <= 0.0f)
+		{
+			ExoDyn::RecomputeMassProperties(*S);
+		}
+
+		// ---- grounded / dynamic classification
+		if (bDirty || bClassifyAll || S->bDynamic)
+		{
+			bool bTerrainKnown = false;
+			const bool bNowGrounded = ExoDyn::IsStructureGrounded(*S, TerrainAt, ExoDyn::GroundToleranceCm, bTerrainKnown);
+			if (bNowGrounded != S->bGrounded)
+			{
+				if (!bNowGrounded)
+				{
+					S->bGrounded = false;
+					S->bDynamic = true;
+					S->LinearVelocity = FVector::ZeroVector;
+					S->AngularVelocity = FVector::ZeroVector;
+					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d became DYNAMIC (mass %.1f kg, buoyancy %.0f cm3)"), S->Id, S->TotalMassKg, S->BuoyancyVolumeCm3);
+					BroadcastStructureSync(S->Id);
+				}
+				else
+				{
+					S->bGrounded = true;
+					S->bDynamic = false;
+					S->LinearVelocity = FVector::ZeroVector;
+					S->AngularVelocity = FVector::ZeroVector;
+					ExoDyn::ClearBuoyancy(*S);
+					UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d became GROUNDED (mass %.1f kg, origin %.1f, %.1f, %.1f)"), S->Id, S->TotalMassKg, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
+					NotifyWaterConstructionChanged(S->GetBoundsWorld());
+					BroadcastStructureSync(S->Id);
+				}
+			}
+		}
+
+		if (!S->bDynamic)
+		{
+			continue;
+		}
+
+		// ---- dynamic: 2 deterministic substeps of Dt/2, buoyancy + gravity + drag + torque
+		const FBox OldBounds = S->GetBoundsWorld();
+		const FVector OldOrigin = S->OriginCm;
+		const FQuat OldRotation = S->Rotation;
+		// Stage 5.4: the buoyancy water surface is sampled on a ring 2.5 m outside the structure bounds. RIVERS' watertight
+		// construction treats the structure's own cells as solid walls (their water is displaced), so sampling the
+		// structure's own columns would read dry cells once it enters the water. The ring sees the surrounding free surface.
+		auto WaterAtForStructure = [&WaterAt, &OldBounds](float, float, float& OutSurfaceZcm) -> bool
+		{
+			if (!OldBounds.IsValid)
+			{
+				return false;
+			}
+			const double CX = (OldBounds.Min.X + OldBounds.Max.X) * 0.5;
+			const double CY = (OldBounds.Min.Y + OldBounds.Max.Y) * 0.5;
+			const double M = 250.0;
+			const double X0 = OldBounds.Min.X - M;
+			const double X1 = OldBounds.Max.X + M;
+			const double Y0 = OldBounds.Min.Y - M;
+			const double Y1 = OldBounds.Max.Y + M;
+			const double Pts[8][2] = { {X0, CY}, {X1, CY}, {CX, Y0}, {CX, Y1}, {X0, Y0}, {X1, Y0}, {X0, Y1}, {X1, Y1} };
+			float Sum = 0.0f;
+			int32 Count = 0;
+			for (int32 p = 0; p < 8; ++p)
+			{
+				float Z = 0.0f;
+				if (WaterAt(static_cast<float>(Pts[p][0]), static_cast<float>(Pts[p][1]), Z))
+				{
+					Sum += Z;
+					++Count;
+				}
+			}
+			if (Count == 0)
+			{
+				return false;
+			}
+			OutSurfaceZcm = Sum / static_cast<float>(Count);
+			return true;
+		};
+		bool bTouchedTerrain = false;
+		const int32 Substeps = 2;
+		for (int32 Step = 0; Step < Substeps; ++Step)
+		{
+			bTouchedTerrain |= ExoDyn::StepDynamicPhysics(*S, TerrainAt, WaterAtForStructure, Dt / static_cast<float>(Substeps));
+		}
+
+		if (bTouchedTerrain)
+		{
+			bool bTerrainKnown = false;
+			if (ExoDyn::IsStructureGrounded(*S, TerrainAt, ExoDyn::GroundToleranceCm, bTerrainKnown) && bTerrainKnown)
+			{
+				// Landed: static again, keep the resting OriginCm/Rotation, zero velocities, resync + water masks.
+				S->bGrounded = true;
+				S->bDynamic = false;
+				S->LinearVelocity = FVector::ZeroVector;
+				S->AngularVelocity = FVector::ZeroVector;
+				ExoDyn::ClearBuoyancy(*S);
+				UE_LOG(LogExoWorld, Log, TEXT("Con: structure %d landed -> GROUNDED (mass %.1f kg, origin %.1f, %.1f, %.1f)"), S->Id, S->TotalMassKg, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
+				NotifyWaterConstructionChanged(S->GetBoundsWorld());
+				BroadcastStructureSync(S->Id);
+				LastMotionSyncOrigin.Remove(Pair.Key);
+				LastMotionSyncRotation.Remove(Pair.Key);
+				LastDynamicWaterNotifyOrigin.Remove(Pair.Key);
+				continue;
+			}
+		}
+
+		const bool bMoved = !S->OriginCm.Equals(OldOrigin, 0.02) || !S->Rotation.Equals(OldRotation, 1.0e-5f);
+		if (bMoved)
+		{
+			// Seated players ride the moving structure.
+			UpdateSeatedRiders(*S);
+			// Local authority actor follows the simulated transform (EmitEvent does not echo to the listen host / standalone).
+			if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
+			{
+				if (IsValid(LocalActor))
+				{
+					LocalActor->SetMotionTarget(S->OriginCm, S->Rotation, static_cast<float>(S->LinearVelocity.Size()), static_cast<float>(S->AngularVelocity.Size()));
+				}
+			}
+		}
+
+		// Motion sync ~10 Hz, only when the transform actually changed (or the body is still visibly moving).
+		const FVector LastOrigin = LastMotionSyncOrigin.FindRef(Pair.Key);
+		const FQuat LastRotation = LastMotionSyncRotation.FindRef(Pair.Key);
+		const bool bChangedEnough = !S->OriginCm.Equals(LastOrigin, 0.15) || !S->Rotation.Equals(LastRotation, 2.0e-4f) || S->LinearVelocity.Size() > 2.0f;
+		if (bChangedEnough)
+		{
+			LastMotionSyncOrigin.Add(Pair.Key, S->OriginCm);
+			LastMotionSyncRotation.Add(Pair.Key, S->Rotation);
+			EmitEvent(ExoDyn::MakeMotionSyncEvent(*S));
+		}
+		if (bMoved)
+		{
+			// Stage 5.3: moving solids change the water construction masks; throttled to every 25 cm of travel so a bobbing
+			// dynamic structure does not churn the water cells every tick (landing/grounding always notifies above).
+			const FVector LastNotify = LastDynamicWaterNotifyOrigin.FindRef(Pair.Key);
+			if ((S->OriginCm - LastNotify).SizeSquared() > FMath::Square(25.0))
+			{
+				LastDynamicWaterNotifyOrigin.Add(Pair.Key, S->OriginCm);
+				FBox Affected = OldBounds;
+				Affected += S->GetBoundsWorld();
+				NotifyWaterConstructionChanged(Affected);
+			}
+		}
+	}
+	DynamicsDirtyStructures.Reset();
 }
 
 // ============================================================================ merge / split helpers
@@ -1978,6 +2451,7 @@ int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 		if (const TSharedPtr<FExoStructure> Cur = FindStructure(StructureId))
 		{
 			NotifyWaterConstructionChanged(Cur->GetBoundsWorld());
+			MarkDynamicsDirty(StructureId); // Stage 5.4
 		}
 		return StructureId;
 	}
@@ -2047,6 +2521,9 @@ int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 	}
 	// Stage 5.3: the merged keeper footprint (keeper + absorbed blocks) is re-read by the water simulation.
 	NotifyWaterConstructionChanged(Keeper->GetBoundsWorld());
+	MarkDynamicsDirty(KeeperId); // Stage 5.4
+	// Stage 5.4: seated players whose seat structure was absorbed lose their seat (stand up automatically).
+	ValidateSeatedPlayers();
 	UE_LOG(LogExoWorld, Log, TEXT("Con: Merge structures [%s] -> keeper=%d blocks=%d."),
 		*FString::JoinBy(Absorbed, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }), KeeperId, Keeper->Blocks.Num());
 	BroadcastStructureSync(KeeperId);
@@ -2083,6 +2560,8 @@ void UExoConstructionSubsystem::SimTick(float Dt)
 		ExoIndustrySim::TickStructure(S, Dt);
 		ExoItemNetwork::TickStructure(S, Dt);
 	}
+	// Stage 5.4: dynamic structures (mass / CoM refresh, grounding classification, buoyancy physics, motion sync).
+	TickDynamics(Dt);
 }
 
 void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager* Manager)
@@ -2109,6 +2588,12 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 		SaveAccumulator = 0.0;
 		SimAccumulator = 0.0;
 		bWaterInitNotified = false; // Stage 5.3: new world -> re-push all structures to the water simulation once it is up
+		// Stage 5.4: forget per-structure dynamics caches of the old world.
+		DynamicsDirtyStructures.Reset();
+		LastMotionSyncOrigin.Reset();
+		LastMotionSyncRotation.Reset();
+		LastDynamicWaterNotifyOrigin.Reset();
+		bDynamicsClassifyAll = true;
 		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
 		LoadFromDisk();
 	}
@@ -2220,6 +2705,12 @@ void UExoConstructionSubsystem::TickClient(float DeltaTime, AExoWorldManager* Ma
 			ClientSyncStartTime = -1.0;
 			LastSyncRequestTime = -100.0;
 			bWaterInitNotified = false; // Stage 5.3: new world -> re-push all synced structures to the water simulation
+			// Stage 5.4: forget per-structure dynamics caches of the old world.
+			DynamicsDirtyStructures.Reset();
+			LastMotionSyncOrigin.Reset();
+			LastMotionSyncRotation.Reset();
+			LastDynamicWaterNotifyOrigin.Reset();
+			bDynamicsClassifyAll = true;
 		}
 	}
 	const double Now = FPlatformTime::Seconds();
@@ -2439,6 +2930,22 @@ bool UExoConstructionSubsystem::LoadFromDisk()
 			NotifyWaterConstructionChanged(Pair.Value->GetBoundsWorld());
 		}
 	}
+	// Stage 5.4: loaded dynamic fields (origin/rotation/masses/buoyancy) are refreshed + classified on the next dynamics
+	// tick (a structure saved floating resumes floating; one saved mid-air resumes falling until it lands).
+	DynamicsDirtyStructures.Reset();
+	LastMotionSyncOrigin.Reset();
+	LastMotionSyncRotation.Reset();
+	LastDynamicWaterNotifyOrigin.Reset();
+	bDynamicsClassifyAll = true;
+	bWaterInitNotified = false; // re-push all structures to the water simulation once it is initialized
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		if (Pair.Value.IsValid())
+		{
+			DynamicsDirtyStructures.Add(Pair.Key);
+		}
+	}
+	ValidateSeatedPlayers(); // stage 5.4: a seated player whose seat vanished with the old structures stands up
 	UE_LOG(LogExoWorld, Log, TEXT("Con: LoadFromDisk slot='%s' loaded=%d installed=%d nextId=%d."), *Slot, Loaded.Num(), Installed, NextStructureId);
 	return true;
 }

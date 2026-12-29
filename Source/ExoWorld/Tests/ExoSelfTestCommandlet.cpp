@@ -8,12 +8,14 @@
 #include "Mining/ExoStabilitySolver.h"
 #include "Networking/ExoDeltaBatcher.h"
 #include "Networking/ExoVegBatcher.h"
+#include "Stage4/ExoBuildComponent.h"
 #include "Stage4/ExoBuildingRegistry.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoGridMath.h"
+#include "Construction/ExoStructureOps.h"
 #include "Construction/ExoPowerNetwork.h"
 #include "Construction/ExoIndustry.h"
 #include "Construction/ExoIndustryRegistry.h"
@@ -3234,7 +3236,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 
 		// ---- blocks: 32 definitions (23 + 9 Stage 5.2 per plan table), new families/costs/ports/rotor
 		const TArray<FExoBlockDef>& AllBlocks52 = ExoBlocks::All();
-		Check(AllBlocks52.Num() == 32, FString::Printf(TEXT("Stage 5.2 data: block registry = 32 definitions (23 Stage 5 + 9 Stage 5.2 listed in plan §2; %d actual)"), AllBlocks52.Num()));
+		Check(AllBlocks52.Num() == 33, FString::Printf(TEXT("Stage 5.2/5.4 data: block registry = 33 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4; %d actual)"), AllBlocks52.Num()));
 
 		auto CostIs52 = [](const TCHAR* Id, int32 Grid, std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
 		{
@@ -3283,7 +3285,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& HasPorts52(TEXT("pipe_corner_t"), { PX52, PY52, PZ52 }, true, true);
 		Check(bNewDefs52, TEXT("Stage 5.2 data: iron blocks — iron_sheathing (Block, block_iron, Construction), iron_frame (Frame, frame_iron, Construction); conveyor ±X; pipe_corner +X/+Y, pipe_t -X/+X/+Y, pipe_x 4-way, pipe_corner_t +X/+Y/+Z (bidirectional, All filter)"));
 
-		// ---- Stage 5.3: build-menu role categories — every one of the 32 defs maps to the expected category
+		// ---- Stage 5.3: build-menu role categories — every one of the 33 defs maps to the expected category
 		struct FBlockCatSpec { const TCHAR* Id; EExoBlockCategory Cat; };
 		const FBlockCatSpec BlockCats53[] = {
 			// Construction (18): wood/stone 8 families + iron block/frame
@@ -3306,8 +3308,8 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			// Energy (4)
 			{ TEXT("solar_panel"), EExoBlockCategory::Energy }, { TEXT("battery_large"), EExoBlockCategory::Energy },
 			{ TEXT("battery_small"), EExoBlockCategory::Energy }, { TEXT("wind_turbine_small"), EExoBlockCategory::Energy },
-			// Control (1)
-			{ TEXT("base_panel"), EExoBlockCategory::Control },
+			// Control (2): base panel + pilot seat (Stage 5.4)
+			{ TEXT("base_panel"), EExoBlockCategory::Control }, { TEXT("pilot_seat"), EExoBlockCategory::Control },
 		};
 		int32 BadCat53 = 0;
 		int32 CatCount53[5] = { 0, 0, 0, 0, 0 };
@@ -3323,9 +3325,52 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++CatCount53[static_cast<int32>(D->Category)];
 			}
 		}
-		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 32 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 32
-			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 1,
-			FString::Printf(TEXT("Stage 5.3 categories: all 32 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 1 (base_panel) (%d bad)"), BadCat53));
+		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 33 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 33
+			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 2,
+			FString::Printf(TEXT("Stage 5.3 categories: all 33 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 2 (base_panel, pilot_seat) (%d bad)"), BadCat53));
+
+		// ---- Stage 5.4: pilot_seat definition + physical mass/buoyancy data for all 33 blocks
+		{
+			const FExoBlockDef* Seat54 = ExoBlocks::Find(FName(TEXT("pilot_seat")));
+			const bool bSeatDef54 = Seat54 && Seat54->Family == EExoBlockFamily::PilotSeat && Seat54->Category == EExoBlockCategory::Control
+				&& Seat54->NameRu == TEXT("Кресло пилота") && Seat54->NameEn == TEXT("Pilot Seat")
+				&& !Seat54->DescRu.IsEmpty() && !Seat54->DescEn.IsEmpty()
+				&& Seat54->SizeCellsBig == FIntVector(1, 1, 1) && Seat54->SizeCellsSmall == FIntVector(4, 4, 4)
+				&& Seat54->bFunctional && Seat54->bConductive && !Seat54->bStoresItems && !Seat54->bIsPipe
+				&& !Seat54->bGeneratesPower && !Seat54->bConsumesPower && !Seat54->bStoresPower
+				&& Seat54->PowerUseW == 0.0f && Seat54->InputSlots == 0 && Seat54->OutputSlots == 0 && Seat54->Ports.Num() == 0
+				&& Seat54->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_pilot_seat.SM_Con_pilot_seat")
+				&& Seat54->IconId == FName(TEXT("block_pilot_seat"))
+				&& FMath::IsNearlyEqual(Seat54->MassKg, 85.0f, 0.01f) && FMath::IsNearlyEqual(Seat54->BuoyancyVolumeCm3, 1000000.0f, 1.0f)
+				&& CostIs52(TEXT("pilot_seat"), 0, { {TEXT("steel_plate"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("metal_grid"), 1}, {TEXT("fasteners"), 2} })
+				&& CostIs52(TEXT("pilot_seat"), 1, { {TEXT("steel_plate"), 1}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("fasteners"), 1} });
+			Check(bSeatDef54, TEXT("Stage 5.4 data: pilot_seat — PilotSeat / Control, «Кресло пилота» / Pilot Seat, 1x1x1 / 4x4x4, functional conductive no storage/ports 0 W, mesh SM_Con_pilot_seat, icon block_pilot_seat, costs Big steel_plate x2+circuit+motor+metal_grid+fasteners x2 / Small steel_plate+circuit+motor+fasteners, 85 kg / 1,000,000 cm3"));
+
+			int32 BadPhys54 = 0;
+			for (const FExoBlockDef& D : ExoBlocks::All())
+			{
+				if (!(D.MassKg > 0.0f) || !(D.BuoyancyVolumeCm3 > 0.0f))
+				{
+					++BadPhys54;
+				}
+			}
+			const FExoBlockDef* WoodB54 = ExoBlocks::Find(FName(TEXT("wood_block")));
+			const FExoBlockDef* StoneB54 = ExoBlocks::Find(FName(TEXT("stone_block")));
+			const FExoBlockDef* BatSmall54 = ExoBlocks::Find(FName(TEXT("battery_small")));
+			const FExoBlockDef* Solar54 = ExoBlocks::Find(FName(TEXT("solar_panel")));
+			const FExoBlockDef* Conv54 = ExoBlocks::Find(FName(TEXT("conveyor")));
+			const FExoBlockDef* Wind54 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
+			const FExoBlockDef* FrameIron54 = ExoBlocks::Find(FName(TEXT("iron_frame")));
+			const bool bPhysOk54 = BadPhys54 == 0
+				&& WoodB54 && StoneB54 && WoodB54->MassKg * 1000.0f < WoodB54->BuoyancyVolumeCm3 && StoneB54->MassKg * 1000.0f > StoneB54->BuoyancyVolumeCm3
+				&& BatSmall54 && FMath::IsNearlyEqual(BatSmall54->MassKg, 22.0f, 0.01f) && FMath::IsNearlyEqual(BatSmall54->BuoyancyVolumeCm3, 31250.0f, 1.0f)
+				&& Solar54 && FMath::IsNearlyEqual(Solar54->MassKg, 45.0f, 0.01f) && FMath::IsNearlyEqual(Solar54->BuoyancyVolumeCm3, 500000.0f, 1.0f)
+				&& Conv54 && FMath::IsNearlyEqual(Conv54->MassKg, 26.0f, 0.01f) && FMath::IsNearlyEqual(Conv54->BuoyancyVolumeCm3, 38000.0f, 1.0f)
+				&& Wind54 && FMath::IsNearlyEqual(Wind54->MassKg, 170.0f, 0.01f) && FMath::IsNearlyEqual(Wind54->BuoyancyVolumeCm3, 2000000.0f, 1.0f)
+				&& FrameIron54 && FrameIron54->MassKg * 1000.0f < FrameIron54->BuoyancyVolumeCm3;
+			Check(bPhysOk54, FString::Printf(TEXT("Stage 5.4 data: all 33 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats (~18%% submerged), stone_block %.0f kg / %.0f cm3 sinks; battery_small 22 kg / 31,250 cm3, solar_panel 45 kg / 500,000 cm3, conveyor 26 kg / 38,000 cm3, wind_turbine_small 170 kg / 2,000,000 cm3, iron_frame 160 kg / 500,000 cm3 buoyant"),
+				BadPhys54, WoodB54 ? WoodB54->MassKg : 0.0f, WoodB54 ? WoodB54->BuoyancyVolumeCm3 : 0.0f, StoneB54 ? StoneB54->MassKg : 0.0f, StoneB54 ? StoneB54->BuoyancyVolumeCm3 : 0.0f));
+		}
 		const bool bCatLabels53 =
 			ExoBlocks::CategoryLabel(EExoBlockCategory::Construction) == ExoLoc::Tr(TEXT("Строительные блоки"), TEXT("Construction blocks"))
 			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Storage) == ExoLoc::Tr(TEXT("Хранение"), TEXT("Storage"))
@@ -3966,6 +4011,382 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(bRestExact && bZeroTiltExact && bTiltIsLocal && bTiltPushesAway && bShakeKeepsHeading && bShakeReturnsExactly && TurnBugDeg > 90.0f && TurnFixedDeg < 1e-4f,
 			FString::Printf(TEXT("Stage 5.3 tree pose: standing rest == spawn rotation (yaw only, pitch/roll 0), zero tilt returns the spawn transform exactly, hit-shake tilt is local (Q_yaw*Q_tilt, never spins about world Z: max heading drift %.4f deg over %d yaws x %d hit sides), tips the top away from the attacker, and the post-shake pose equals the spawn pose (old path turned a yaw 137.5 deg tree to yaw 0: %.1f deg error, fixed: %.4f deg)"),
 				MaxHeadingErrorDeg, static_cast<int32>(UE_ARRAY_COUNT(PoseYaws)), static_cast<int32>(UE_ARRAY_COUNT(PoseHitYaws)), TurnBugDeg, TurnFixedDeg));
+	}
+
+	// ================================================================ Stage 5.4 build snapping + air projection (Agent BUILDSNAP)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.4: build snapping (all faces, rotated lattices, magnetic assist) + air projection ---"));
+		ExoBlocks::EnsureInit();
+		const FName Wood(TEXT("wood_block"));
+		const FName RefinerId(TEXT("refiner")); // Big (2,1,1)
+		const FExoBlockDef* RefinerDef = ExoBlocks::Find(RefinerId);
+		const FIntVector RefinerBig = RefinerDef ? ExoBlocks::SizeCellsFor(*RefinerDef, 0) : FIntVector(1, 1, 1);
+
+		auto AddBlock = [&Wood](FExoStructure& S, const FName& DefId, const FIntVector& Cell)
+		{
+			FExoBlockInstance B;
+			B.Index = S.Blocks.Num();
+			B.DefId = DefId;
+			B.Cell = Cell;
+			S.Blocks.Add(B);
+		};
+		auto MakeMap = [](int32 Id, const FExoStructure& S)
+		{
+			TMap<int32, TSharedPtr<FExoStructure>> Map;
+			Map.Add(Id, MakeShared<FExoStructure>(S));
+			return Map;
+		};
+
+		// ---- 1) magnetic face snap on all 6 faces of a 1x1x1 block, world-aligned lattice
+		{
+			FExoStructure S;
+			S.Id = 1;
+			S.GridKind = 0;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(1, S);
+			const FVector Normals[6] = { FVector(1,0,0), FVector(-1,0,0), FVector(0,1,0), FVector(0,-1,0), FVector(0,0,1), FVector(0,0,-1) };
+			bool bOk = true;
+			FString Detail;
+			for (int32 F = 0; F < 6; ++F)
+			{
+				const FVector FaceN = Normals[F];
+				const FVector Hit = FVector(50.0, 50.0, 50.0) + FaceN * 50.0;
+				const FVector Origin = Hit + FaceN * 200.0;
+				ExoGrid::FMagneticBlockPick Pick;
+				const bool bPicked = ExoGrid::FindMagneticBlockPick(Map, Origin, -FaceN, 1000.0, 30.0, Pick);
+				FIntVector Cell = FIntVector::ZeroValue;
+				int32 Kind = -1, FaceAxis = -1, FaceSign = 0;
+				const bool bSnap = bPicked && Pick.bHit && Pick.BlockIndex == 0 && Pick.NormalCm.Equals(FaceN, 1e-3)
+					&& FVector::Dist(Pick.HitCm, Hit) < 0.5
+					&& ExoGrid::SnapMagneticFace(S, 0, Pick, FIntVector(1, 1, 1), false, 0, Cell, Kind, FaceAxis, FaceSign);
+				const FIntVector Expected(static_cast<int32>(FaceN.X), static_cast<int32>(FaceN.Y), static_cast<int32>(FaceN.Z));
+				const bool bFaceOk = bSnap && Cell == Expected && Kind == 0 && S.IsCellFree(Cell, FIntVector(1, 1, 1))
+					&& FaceAxis == (FaceN.Z != 0.0 ? 2 : (FaceN.X != 0.0 ? 0 : 1)) && FaceSign == static_cast<int32>(FaceN[FaceAxis]);
+				if (!bFaceOk)
+				{
+					bOk = false;
+					Detail += FString::Printf(TEXT(" [face %d -> cell (%d,%d,%d) axis %d sign %d]"), F, Cell.X, Cell.Y, Cell.Z, FaceAxis, FaceSign);
+				}
+			}
+			Check(bOk, FString::Printf(TEXT("Stage 5.4 build snap: 1x1x1 block snaps flush on ALL 6 faces (top/bottom/±X/±Y -> cell = face normal) in a world-aligned lattice%s"), *Detail));
+		}
+
+		// ---- 2) same 6 faces on a 45 deg yawed lattice + stacking above (structure-local up)
+		{
+			const FQuat Rot(FVector::UpVector, FMath::DegreesToRadians(45.0));
+			FExoStructure S;
+			S.Id = 2;
+			S.OriginCm = FVector(500.0, -300.0, 100.0);
+			S.Rotation = Rot;
+			S.GridKind = 0;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(2, S);
+			const FVector Normals[6] = { FVector(1,0,0), FVector(-1,0,0), FVector(0,1,0), FVector(0,-1,0), FVector(0,0,1), FVector(0,0,-1) };
+			bool bOk = true;
+			bool bStackOk = true;
+			FString Detail;
+			for (int32 F = 0; F < 6; ++F)
+			{
+				const FVector LocalN = Normals[F];
+				const FVector LocalHit = FVector(50.0, 50.0, 50.0) + LocalN * 50.0;
+				const FVector WorldHit = S.OriginCm + Rot.RotateVector(LocalHit);
+				const FVector WorldOrigin = S.OriginCm + Rot.RotateVector(LocalHit + LocalN * 200.0);
+				const FVector WorldDir = Rot.RotateVector(-LocalN);
+				ExoGrid::FMagneticBlockPick Pick;
+				const bool bPicked = ExoGrid::FindMagneticBlockPick(Map, WorldOrigin, WorldDir, 1000.0, 30.0, Pick);
+				FIntVector Cell;
+				int32 Kind = -1, FaceAxis = -1, FaceSign = 0;
+				const bool bSnap = bPicked && Pick.bHit && Pick.BlockIndex == 0 && Pick.NormalCm.Equals(Rot.RotateVector(LocalN), 1e-3)
+					&& ExoGrid::SnapMagneticFace(S, 0, Pick, FIntVector(1, 1, 1), false, 0, Cell, Kind, FaceAxis, FaceSign);
+				const FIntVector Expected(static_cast<int32>(LocalN.X), static_cast<int32>(LocalN.Y), static_cast<int32>(LocalN.Z));
+				const FVector GhostWorld = S.CellToWorldCm(Cell);
+				const FQuat GhostRot = S.Rotation.GetNormalized();
+				const FVector GhostTop = GhostWorld + Rot.RotateVector(FVector(50.0, 50.0, 50.0)); // centre of the cell above
+				const FVector ExpectedTop = S.OriginCm + Rot.RotateVector(FVector(50.0, 50.0, 150.0));
+				const bool bFaceOk = bSnap && Cell == Expected && S.IsCellFree(Cell, FIntVector(1, 1, 1))
+					&& FVector::Dist(GhostWorld, S.CellToWorldCm(Expected)) < 1e-3
+					&& FMath::Abs(FVector::DotProduct(GhostRot.GetAxisZ(), FVector::UpVector) - 1.0) < 1e-4;
+				if (!bFaceOk)
+				{
+					bOk = false;
+					Detail += FString::Printf(TEXT(" [face %d -> cell (%d,%d,%d)]"), F, Cell.X, Cell.Y, Cell.Z);
+				}
+				if (LocalN.Z > 0.5)
+				{
+					bStackOk = Cell == FIntVector(0, 0, 1) && FVector::Dist(GhostTop, ExpectedTop) < 1e-3
+						&& FVector::Dist(GhostWorld, S.OriginCm + Rot.RotateVector(FVector(0.0, 0.0, 100.0))) < 1e-3;
+				}
+			}
+			Check(bOk && bStackOk, FString::Printf(TEXT("Stage 5.4 build snap: 45 deg yawed lattice snaps on ALL 6 structure-local faces, ghost min corner = CellToWorldCm, top stacking cell (0,0,1) is exactly one cell above in the rotated lattice%s"), *Detail));
+		}
+
+		// ---- 3) small grid (25 cm cells) faces
+		{
+			FExoStructure S;
+			S.Id = 3;
+			S.OriginCm = FVector(-200.0, 300.0, 50.0);
+			S.Rotation = FQuat(FVector::UpVector, FMath::DegreesToRadians(30.0));
+			S.GridKind = 1;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(3, S);
+			const FVector Normals[6] = { FVector(1,0,0), FVector(-1,0,0), FVector(0,1,0), FVector(0,-1,0), FVector(0,0,1), FVector(0,0,-1) };
+			bool bOk = true;
+			for (int32 F = 0; F < 6; ++F)
+			{
+				const FVector LocalN = Normals[F];
+				const FVector LocalHit = FVector(12.5, 12.5, 12.5) + LocalN * 12.5;
+				const FVector WorldOrigin = S.OriginCm + S.Rotation.RotateVector(LocalHit + LocalN * 100.0);
+				ExoGrid::FMagneticBlockPick Pick;
+				const bool bPicked = ExoGrid::FindMagneticBlockPick(Map, WorldOrigin, S.Rotation.RotateVector(-LocalN), 1000.0, 30.0, Pick);
+				FIntVector Cell = FIntVector::ZeroValue;
+				int32 Kind = -1, FaceAxis = -1, FaceSign = 0;
+				const bool bSnap = bPicked && Pick.bHit && ExoGrid::SnapMagneticFace(S, 0, Pick, FIntVector(1, 1, 1), false, 0, Cell, Kind, FaceAxis, FaceSign);
+				const FIntVector Expected(static_cast<int32>(LocalN.X), static_cast<int32>(LocalN.Y), static_cast<int32>(LocalN.Z));
+				bOk &= bSnap && Cell == Expected && FVector::Dist(S.CellToWorldCm(Cell), S.CellToWorldCm(Expected)) < 1e-3;
+			}
+			Check(bOk, TEXT("Stage 5.4 build snap: Small grid (25 cm) 30 deg yawed lattice snaps on all 6 faces"));
+		}
+
+		// ---- 4) multi-cell footprint: 2x1x1 refiner as the aimed block and as the ghost
+		{
+			FExoStructure S;
+			S.Id = 4;
+			S.GridKind = 0;
+			AddBlock(S, RefinerId, FIntVector(0, 0, 0)); // occupies (0,0,0) and (1,0,0)
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(4, S);
+			auto AimAndSnap = [&S, &Map](const FVector& LocalHit, const FVector& LocalN, const FIntVector& GhostSize, FIntVector& OutCell, int32& OutKind, int32& OutAxis, int32& OutSign) -> bool
+			{
+				const FVector Origin = LocalHit + LocalN * 200.0;
+				ExoGrid::FMagneticBlockPick Pick;
+				if (!ExoGrid::FindMagneticBlockPick(Map, Origin, -LocalN, 1000.0, 30.0, Pick) || !Pick.bHit)
+				{
+					return false;
+				}
+				return ExoGrid::SnapMagneticFace(S, Pick.BlockIndex, Pick, GhostSize, false, 0, OutCell, OutKind, OutAxis, OutSign);
+			};
+			FIntVector C1, C2, C3, C4, C5, C6;
+			int32 K = -1, A = -1, Sg = 0;
+			const bool bTopSame = AimAndSnap(FVector(50, 50, 100), FVector(0, 0, 1), RefinerBig, C1, K, A, Sg) && C1 == FIntVector(0, 0, 1) && S.IsCellFree(C1, RefinerBig);
+			const bool bTopRight = AimAndSnap(FVector(150, 50, 100), FVector(0, 0, 1), FIntVector(1, 1, 1), C2, K, A, Sg) && C2 == FIntVector(1, 0, 1);
+			const bool bTopLeft = AimAndSnap(FVector(50, 50, 100), FVector(0, 0, 1), FIntVector(1, 1, 1), C3, K, A, Sg) && C3 == FIntVector(0, 0, 1);
+			const bool bBottom = AimAndSnap(FVector(150, 50, 0), FVector(0, 0, -1), FIntVector(1, 1, 1), C4, K, A, Sg) && C4 == FIntVector(1, 0, -1);
+			const bool bSide = AimAndSnap(FVector(150, 100, 50), FVector(0, 1, 0), FIntVector(1, 1, 1), C5, K, A, Sg) && C5 == FIntVector(1, 1, 0);
+			// 2x1x1 ghost on the +X face of a 1x1x1 block
+			FExoStructure W;
+			W.Id = 5;
+			W.GridKind = 0;
+			AddBlock(W, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(W);
+			const TMap<int32, TSharedPtr<FExoStructure>> WMap = MakeMap(5, W);
+			ExoGrid::FMagneticBlockPick PickW;
+			const bool bPickW = ExoGrid::FindMagneticBlockPick(WMap, FVector(300, 50, 50), FVector(-1, 0, 0), 1000.0, 30.0, PickW);
+			const bool bSideGhost = bPickW && ExoGrid::SnapMagneticFace(W, PickW.BlockIndex, PickW, RefinerBig, false, 0, C6, K, A, Sg) && C6 == FIntVector(1, 0, 0) && W.IsCellFree(C6, RefinerBig);
+			Check(bTopSame && bTopRight && bTopLeft && bBottom && bSide && bSideGhost,
+				FString::Printf(TEXT("Stage 5.4 build snap: multi-cell footprints (refiner %dx%dx%d) - 2x1x1 ghost above machine -> (0,0,1); 1x1 ghost lands over the aimed half (right -> (1,0,1), left -> (0,0,1)), bottom -> (1,0,-1), side -> (1,1,0); 2x1x1 ghost beside a 1x1 block -> (1,0,0)"),
+					RefinerBig.X, RefinerBig.Y, RefinerBig.Z));
+		}
+
+		// ---- 5) magnetic assist tolerance (crosshair slightly off the face)
+		{
+			FExoStructure S;
+			S.Id = 6;
+			S.GridKind = 0;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(6, S);
+			ExoGrid::FMagneticBlockPick PickNear, PickFar;
+			// Crosshair 25 cm above the top face: the ray passes 25 cm from the box (<= 30 cm tolerance) -> near miss, face = top (+Z)
+			const bool bNear = ExoGrid::FindMagneticBlockPick(Map, FVector(-250, 50, 125), FVector(1, 0, 0), 1000.0, ExoGrid::MagneticToleranceCm, PickNear);
+			FIntVector Cell = FIntVector::ZeroValue;
+			int32 Kind = -1, A = -1, Sg = 0;
+			const bool bNearSnap = bNear && !PickNear.bHit && FMath::IsNearlyEqual(PickNear.MissCm, 25.0, 0.5)
+				&& PickNear.NormalCm.Equals(FVector(0, 0, 1), 1e-3)
+				&& ExoGrid::SnapMagneticFace(S, PickNear.BlockIndex, PickNear, FIntVector(1, 1, 1), false, 0, Cell, Kind, A, Sg)
+				&& Cell == FIntVector(0, 0, 1);
+			// 45 cm above the top face: outside the tolerance -> nothing picked
+			const bool bFar = !ExoGrid::FindMagneticBlockPick(Map, FVector(-250, 50, 145), FVector(1, 0, 0), 1000.0, ExoGrid::MagneticToleranceCm, PickFar);
+			// Hitting real blocks always beats a near miss: ray at x=110 (10 cm from block 0) hits block (1,0,0)
+			FExoStructure S2;
+			S2.Id = 7;
+			S2.GridKind = 0;
+			AddBlock(S2, Wood, FIntVector(0, 0, 0));
+			AddBlock(S2, Wood, FIntVector(1, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S2);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map2 = MakeMap(7, S2);
+			ExoGrid::FMagneticBlockPick PickHit;
+			const bool bHitWins = ExoGrid::FindMagneticBlockPick(Map2, FVector(110, 50, 300), FVector(0, 0, -1), 1000.0, 30.0, PickHit)
+				&& PickHit.bHit && PickHit.BlockIndex == 1;
+			Check(bNearSnap && bFar && bHitWins,
+				TEXT("Stage 5.4 build snap: magnetic assist - crosshair 25 cm off the block still snaps to its top face (near miss, tolerance 30 cm), 45 cm off picks nothing, and a real hit on another block beats a near miss"));
+		}
+
+		// ---- 6) cap preference: aiming near the top edge while looking down stacks on top; near the bottom edge looking up stacks below
+		{
+			FExoStructure S;
+			S.Id = 8;
+			S.GridKind = 0;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(8, S);
+			auto SnapRay = [&S, &Map](const FVector& Origin, const FVector& Dir, FIntVector& OutCell, int32& OutAxis, int32& OutSign) -> bool
+			{
+				ExoGrid::FMagneticBlockPick Pick;
+				int32 Kind = -1;
+				return ExoGrid::FindMagneticBlockPick(Map, Origin, Dir, 1000.0, 30.0, Pick) && Pick.bHit
+					&& ExoGrid::SnapMagneticFace(S, Pick.BlockIndex, Pick, FIntVector(1, 1, 1), false, 0, OutCell, Kind, OutAxis, OutSign);
+			};
+			FIntVector CTop, CMid, CBottom;
+			int32 AT = -1, ST = 0, AM = -1, SM = 0, AB = -1, SB = 0;
+			// Hits the +X face 10 cm below the top edge while looking down -> prefers stacking on top (0,0,1)
+			const bool bTopEdge = SnapRay(FVector(300, 50, 120), FVector(-1, 0, -0.15).GetSafeNormal(), CTop, AT, ST) && CTop == FIntVector(0, 0, 1) && AT == 2 && ST == 1;
+			// Hits the +X face mid-height while looking down -> stays on the side (1,0,0)
+			const bool bMid = SnapRay(FVector(300, 50, 80), FVector(-1, 0, -0.15).GetSafeNormal(), CMid, AM, SM) && CMid == FIntVector(1, 0, 0) && AM == 0 && SM == 1;
+			// Hits the +X face 10 cm above the bottom edge while looking up -> prefers stacking underneath (0,0,-1)
+			const bool bBottomEdge = SnapRay(FVector(300, 50, -20), FVector(-1, 0, 0.15).GetSafeNormal(), CBottom, AB, SB) && CBottom == FIntVector(0, 0, -1) && AB == 2 && SB == -1;
+			Check(bTopEdge && bMid && bBottomEdge, TEXT("Stage 5.4 build snap: cap preference - side hit within 14 cm of the top edge while looking down stacks on top (0,0,1), mid-height stays on the side (1,0,0), bottom-edge hit while looking up stacks underneath (0,0,-1)"));
+		}
+
+		// ---- 7) horizontal snap (V) keeps grabbing the top face; rotated footprint + collision rejection
+		{
+			FExoStructure S;
+			S.Id = 9;
+			S.GridKind = 0;
+			AddBlock(S, Wood, FIntVector(0, 0, 0));
+			ExoStructureOps::RebuildOccupancy(S);
+			const TMap<int32, TSharedPtr<FExoStructure>> Map = MakeMap(9, S);
+			ExoGrid::FMagneticBlockPick PickSide, PickBottom;
+			FIntVector C1, C2;
+			int32 K = -1, A = -1, Sg = 0;
+			const bool bSide = ExoGrid::FindMagneticBlockPick(Map, FVector(300, 50, 50), FVector(-1, 0, 0), 1000.0, 30.0, PickSide)
+				&& ExoGrid::SnapMagneticFace(S, PickSide.BlockIndex, PickSide, FIntVector(1, 1, 1), true, 0, C1, K, A, Sg) && C1 == FIntVector(0, 0, 1);
+			const bool bBottom = ExoGrid::FindMagneticBlockPick(Map, FVector(50, 50, -200), FVector(0, 0, 1), 1000.0, 30.0, PickBottom)
+				&& ExoGrid::SnapMagneticFace(S, PickBottom.BlockIndex, PickBottom, FIntVector(1, 1, 1), true, 0, C2, K, A, Sg) && C2 == FIntVector(0, 0, 1);
+
+			// rotated footprint sizes
+			const FQuat Yaw90(FVector::UpVector, HALF_PI);
+			const FQuat Yaw45(FVector::UpVector, FMath::DegreesToRadians(45.0));
+			const FQuat Yaw180(FVector::UpVector, PI);
+			const FQuat Yaw5(FVector::UpVector, FMath::DegreesToRadians(5.0));
+			const bool bRotSize = ExoGrid::RotatedFootprintSize(FIntVector(2, 1, 1), FQuat::Identity) == FIntVector(2, 1, 1)
+				&& ExoGrid::RotatedFootprintSize(FIntVector(2, 1, 1), Yaw90) == FIntVector(1, 2, 1)
+				&& ExoGrid::RotatedFootprintSize(FIntVector(2, 1, 1), Yaw180) == FIntVector(2, 1, 1)
+				&& ExoGrid::RotatedFootprintSize(FIntVector(2, 1, 1), Yaw45) == FIntVector(2, 1, 1)
+				&& ExoGrid::RotatedFootprintSize(FIntVector(1, 1, 1), Yaw5) == FIntVector(1, 1, 1);
+
+			// occupied: aimed block (0,0,0) at +Y (ray at x=50, y from 300), 2x1x1 ghost needs (0,1,0)+(1,1,0); (1,1,0) and (-1,1,0) occupied
+			// -> FaceAligned, Center (0,1,0) and Edge/Corner (-1,1,0) all overlap -> the preview keeps (0,1,0) and reports Occupied.
+			FExoStructure O;
+			O.Id = 10;
+			O.GridKind = 0;
+			AddBlock(O, Wood, FIntVector(0, 0, 0));
+			AddBlock(O, Wood, FIntVector(1, 1, 0));
+			AddBlock(O, Wood, FIntVector(-1, 1, 0));
+			ExoStructureOps::RebuildOccupancy(O);
+			const TMap<int32, TSharedPtr<FExoStructure>> OMap = MakeMap(10, O);
+			ExoGrid::FMagneticBlockPick PickO;
+			FIntVector CO = FIntVector::ZeroValue;
+			int32 KO = -1;
+			const bool bPickO = ExoGrid::FindMagneticBlockPick(OMap, FVector(50, 300, 50), FVector(0, -1, 0), 1000.0, 30.0, PickO) && PickO.bHit && PickO.BlockIndex == 0;
+			const bool bOccSnap = bPickO && ExoGrid::SnapMagneticFace(O, 0, PickO, FIntVector(2, 1, 1), false, 0, CO, KO, A, Sg)
+				&& CO == FIntVector(0, 1, 0) && KO == 0 && !O.IsCellFree(CO, FIntVector(2, 1, 1));
+			// Without the (-1,1,0) blocker AutoFace slides the 2x1x1 ghost to the free Edge cell (-1,1,0).
+			FExoStructure O2 = O;
+			O2.Blocks.RemoveAt(2);
+			ExoStructureOps::RebuildOccupancy(O2);
+			FIntVector CFree = FIntVector::ZeroValue;
+			int32 KFree = -1;
+			const bool bFreeSlide = ExoGrid::SnapMagneticFace(O2, 0, PickO, FIntVector(2, 1, 1), false, 0, CFree, KFree, A, Sg)
+				&& CFree == FIntVector(-1, 1, 0) && KFree == 2 && O2.IsCellFree(CFree, FIntVector(2, 1, 1));
+			// rotated refiner footprint (1,2,1 after 90 deg yaw) above the aimed block (0,0,0) is blocked by (0,1,1) and (0,-1,1):
+			// FaceAligned/Center/Edge all overlap at (0,0,1), Corner slides to (0,-1,1) which is occupied too -> Occupied.
+			FExoStructure R;
+			R.Id = 11;
+			R.GridKind = 0;
+			AddBlock(R, Wood, FIntVector(0, 0, 0));
+			AddBlock(R, Wood, FIntVector(0, 1, 1));
+			AddBlock(R, Wood, FIntVector(0, -1, 1));
+			ExoStructureOps::RebuildOccupancy(R);
+			const TMap<int32, TSharedPtr<FExoStructure>> RMap = MakeMap(11, R);
+			ExoGrid::FMagneticBlockPick PickR;
+			FIntVector CR = FIntVector::ZeroValue;
+			int32 KR = -1;
+			const FIntVector RotSize = ExoGrid::RotatedFootprintSize(RefinerBig, Yaw90);
+			const bool bPickR = ExoGrid::FindMagneticBlockPick(RMap, FVector(50, 50, 300), FVector(0, 0, -1), 1000.0, 30.0, PickR) && PickR.bHit && PickR.BlockIndex == 0;
+			const bool bRotCollide = bPickR && ExoGrid::SnapMagneticFace(R, 0, PickR, RotSize, false, 0, CR, KR, A, Sg)
+				&& !R.IsCellFree(CR, RotSize) && !R.IsCellFree(FIntVector(0, 0, 1), RotSize) && R.IsCellFree(FIntVector(0, 0, 1), RefinerBig)
+				&& R.IsCellFree(FIntVector(1, 0, 1), FIntVector(1, 2, 1));
+			Check(bSide && bBottom && bRotSize && bOccSnap && bFreeSlide && bRotCollide,
+				TEXT("Stage 5.4 build snap: horizontal snap (V) forces the top face from side/bottom hits; rotated footprint 2x1 -> 1x2 at 90 deg; occupied rotated footprint rejected (FaceAligned reported Occupied), AutoFace Edge slides to a free cell"));
+		}
+
+		// ---- 8) projection distance math + surface/air decision + air point snapping
+		{
+			const bool bStep = FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(600.0f, 1.0f), 650.0f)
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(600.0f, -1.0f), 550.0f)
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(600.0f, 120.0f), 650.0f)   // raw wheel delta
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(600.0f, 240.0f), 700.0f)
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(600.0f, 0.0f), 600.0f)
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(2950.0f, 10.0f), 3000.0f)
+				&& FMath::IsNearlyEqual(ExoGrid::AdjustProjectionDistanceCm(200.0f, -10.0f), 150.0f)
+				&& ExoGrid::DefaultProjectionDistanceCm >= ExoGrid::MinProjectionDistanceCm && ExoGrid::DefaultProjectionDistanceCm <= ExoGrid::MaxProjectionDistanceCm;
+			Check(bStep, TEXT("Stage 5.4 air projection: distance steps 50 cm/notch (raw 120-based wheel delta normalised), clamps to 150..3000 cm, default 600 cm"));
+
+			const bool bDecision =
+				!ExoGrid::ShouldUseAirProjection(-20.0f, 400.0, 600.0f, true)   // aiming down, ground within projection -> surface
+				&& !ExoGrid::ShouldUseAirProjection(-20.5f, 600.0, 600.0f, true) // ground exactly at projection -> surface
+				&& ExoGrid::ShouldUseAirProjection(-20.0f, 800.0, 600.0f, true)  // ground farther than projection -> air
+				&& ExoGrid::ShouldUseAirProjection(-5.0f, 400.0, 600.0f, true)   // horizontal-ish aim -> air even if ground closer
+				&& ExoGrid::ShouldUseAirProjection(-20.0f, 1.0e9, 600.0f, false) // no ground hit -> air
+				&& ExoGrid::ShouldUseAirProjection(-9.5f, 200.0, 600.0f, true);  // above pitch threshold -> air
+			Check(bDecision, TEXT("Stage 5.4 air projection: ground hit within the projection distance + pitch <= -10 deg lands on the surface; horizontal/upward aim, farther ground or no hit projects in the air"));
+
+			const FVector ViewOrigin(0.0, 0.0, 170.0);
+			const FVector AirDir = FVector(1.0, 0.0, -0.05).GetSafeNormal();
+			const FVector AirPoint = ExoGrid::AirProjectionTarget(ViewOrigin, AirDir, 600.0f);
+			const bool bAirTarget = FMath::IsNearlyEqual(FVector::Dist(ViewOrigin, AirPoint), 600.0, 1e-2)
+				&& AirPoint.Equals(ViewOrigin + AirDir * 600.0, 1e-3)
+				&& ExoGrid::AirProjectionTarget(ViewOrigin, AirDir, 5000.0f).Equals(ViewOrigin + AirDir * 3000.0, 1e-2); // clamped
+			const ExoGrid::FBasis AirBasis = ExoGrid::ComputeFirstBasis(AirPoint, FVector::UpVector, FQuat::Identity, EExoBuildAlign::World, 0);
+			const FVector SnappedAir = ExoGrid::SnapPointToLattice(AirPoint, AirBasis, 0);
+			const bool bAirSnap = AirBasis.OriginCm.Equals(FVector(500.0, 0.0, 100.0), 1e-3) && SnappedAir.Equals(AirBasis.OriginCm, 1e-3);
+			// small grid 25 cm + yaw 90 lattice
+			const FVector P(37.0, 61.0, 12.0);
+			const ExoGrid::FBasis Yaw90Basis{ FVector::ZeroVector, FQuat(FVector::UpVector, HALF_PI) };
+			const bool bLattice = ExoGrid::SnapPointToLattice(FVector(250.0, -20.0, 430.0), ExoGrid::FBasis{ FVector::ZeroVector, FQuat::Identity }, 0).Equals(FVector(200.0, -100.0, 400.0), 1e-3)
+				&& ExoGrid::SnapPointToLattice(P, ExoGrid::FBasis{ FVector::ZeroVector, FQuat::Identity }, 1).Equals(FVector(25.0, 50.0, 0.0), 1e-3)
+				&& ExoGrid::SnapPointToLattice(P, Yaw90Basis, 0).Equals(FVector(100.0, 0.0, 0.0), 1e-3);
+			Check(bAirTarget && bAirSnap && bLattice, TEXT("Stage 5.4 air projection: target = view origin + dir * distance (clamped 3000), snapped to the lattice cell min corner (1 m world: (500,0,100); 25 cm small grid; yaw-90 axes)"));
+
+			// end to end: ground at 480 cm along a -20 deg view ray -> surface at projection 600; air at projection 300
+			const FVector GroundOrigin(0.0, 0.0, 170.0);
+			const FVector DownDir = FRotator(-20.0f, 0.0f, 0.0f).Vector();
+			const double GroundDist = 170.0 / FMath::Sin(FMath::DegreesToRadians(20.0));
+			const bool bSurfacePath = !ExoGrid::ShouldUseAirProjection(-20.0f, GroundDist, 600.0f, true);
+			const FVector GroundContact = GroundOrigin + DownDir * GroundDist;
+			const ExoGrid::FBasis GroundBasis = ExoGrid::ComputeFirstBasis(GroundContact, FVector::UpVector, FRotator(-20.0f, 0.0f, 0.0f).Quaternion(), EExoBuildAlign::Surface, 0);
+			const bool bAirPath = ExoGrid::ShouldUseAirProjection(-20.0f, GroundDist, 300.0f, true);
+			const FVector AirPoint300 = ExoGrid::AirProjectionTarget(GroundOrigin, DownDir, 300.0f);
+			const ExoGrid::FBasis AirBasis300 = ExoGrid::ComputeFirstBasis(AirPoint300, FVector::UpVector, FRotator(-20.0f, 0.0f, 0.0f).Quaternion(), EExoBuildAlign::World, 0);
+			const bool bSwitch = bSurfacePath && GroundBasis.OriginCm.Equals(FVector(400.0, 0.0, 0.0), 1e-3) && FMath::IsNearlyEqual(GroundBasis.Rotation.GetAxisZ().Z, 1.0, 1e-4)
+				&& bAirPath && AirBasis300.OriginCm.Equals(FVector(200.0, 0.0, 0.0), 1e-3)
+				&& FVector::Dist(AirBasis300.OriginCm, AirPoint300) < 175.0 && AirBasis300.OriginCm.Z < 100.0 && GroundBasis.OriginCm.Z > AirBasis300.OriginCm.Z - 1.0;
+			Check(bSwitch, TEXT("Stage 5.4 air projection: same -20 deg view lands on the ground when the ground is within the projection distance (surface basis, +Z up) and switches to a floating snapped air cell when the projection distance is shorter than the ground distance"));
+		}
+
+		// ---- 9) build component static contract
+		{
+			const bool bConsts = FMath::IsNearlyEqual(UExoBuildComponent::DefaultProjectionDistanceCm, 600.0f)
+				&& FMath::IsNearlyEqual(UExoBuildComponent::MinProjectionDistanceCm, 150.0f)
+				&& FMath::IsNearlyEqual(UExoBuildComponent::MaxProjectionDistanceCm, 3000.0f)
+				&& FMath::IsNearlyEqual(UExoBuildComponent::ProjectionWheelStepCm, 50.0f)
+				&& UExoBuildComponent::SnapKindAir != 0 && UExoBuildComponent::SnapKindAir != 1 && UExoBuildComponent::SnapKindAir != 2
+				&& UExoBuildComponent::SnapKindAir != 3 && UExoBuildComponent::SnapKindAir != 4;
+			Check(bConsts, TEXT("Stage 5.4 build component: projection constants (600 default, 150..3000 clamp, 50 cm step) and air snap-kind exposed for HUD/QA"));
+		}
 	}
 
 	UE_LOG(LogExoWorld, Display, TEXT("=== Self-test finished: %d checks, %d failures ==="), GChecks, GFailures);

@@ -389,3 +389,21 @@ tests and QA in **`STAGE_5_3_RIVER_NET.md`**. Summary of what changed relative t
   round-trip/guards/classification/payload change; client mirror: suppressed head excluded + masked,
   custom source fed, idempotent re-apply, foreign seed rejected, newer revision supersedes).
 * Final totals after Stage 5.3: build Succeeded; `ExoSelfTest` **425 checks, 0 failures**.
+
+---
+
+## 11. Stage 5.4 addendum - safe generation of the river network
+
+See `STAGE_5_4_RIVERS.md`. The Stage 5.2 source/network API (`CollectRiverSourcesInBox`,
+`CollectRiversInBox`, `GetRiverCellInfo`, powers, lake anchoring, `rivers.exost` and the Stage
+5.3 snapshot replication) is preserved. Changes: sources are validated upland heads (drop >= 12 m to
+the lake/grid-exit terminus, local watershed percentile >= 0.30, local relief >= 3 m, not filled, not
+lake-adjacent); flows entering a tile grid from outside are externally fed and never trimmed; invalid
+branches are trimmed cell by cell. Surfaces are strictly descending (>= 0.25 cm per link) and capped
+at 100 cm (+ 25 cm margin) below the non-lake terrain in the +/-2-cell spill neighbourhood and on 16
+footprint/bank rays (subtractive deeper carve); lake inlet cells below the lake level's bank ceiling
+become absorbed lake arms. `SmallPad` is 32; centreline offsets are clamped to 100 cm and the bank
+blend ends at 200 cm. Mist segments report the body id of the authoritative cell under their midpoint.
+Final self-test: 468 checks, 0 failures; 5x5 spawn block (seed 20261227): 628 flowing cells, 27
+sources, min source drop 14.8 m, min link drop 0.25 cm, 0 hanging receivers, 0 bank/ring/spill
+violations (min ring clearance 128.8 cm, min spill margin 125.1 cm).

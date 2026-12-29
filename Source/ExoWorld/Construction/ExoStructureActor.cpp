@@ -197,15 +197,85 @@ FTransform AExoStructureActor::ComputeRotorInstanceTransform(const FTransform& H
 	return FTransform(FQuat(UseAxis, AngleRad), FVector::ZeroVector, FVector::OneVector) * HubBaseXf;
 }
 
+void AExoStructureActor::SetMotionTarget(const FVector& TargetOrigin, const FQuat& TargetRotation, float LinearSpeedCmS, float AngularSpeedDegS)
+{
+	MotionTargetOrigin = TargetOrigin;
+	MotionTargetRotation = TargetRotation.GetNormalized();
+	bHasMotionTarget = true;
+	MotionLinearSpeedCmS = FMath::Max(0.0f, LinearSpeedCmS);
+	MotionAngularSpeedDegS = FMath::Max(0.0f, AngularSpeedDegS);
+	const FVector CurrentLoc = GetActorLocation();
+	const FQuat CurrentRot = GetActorQuat();
+	// Snap when the target is far away (teleport / first sync / huge correction) instead of sliding across the map.
+	if (FVector::DistSquared(CurrentLoc, MotionTargetOrigin) > FMath::Square(200.0))
+	{
+		SnapActorToTransform(MotionTargetOrigin, MotionTargetRotation);
+		return;
+	}
+	const bool bDiffers = !CurrentLoc.Equals(MotionTargetOrigin, 0.05) || !CurrentRot.Equals(MotionTargetRotation, 1.0e-4f);
+	if (bDiffers)
+	{
+		bMotionActive = true;
+		SetActorTickEnabled(true);
+	}
+}
+
+void AExoStructureActor::SnapActorToTransform(const FVector& InOrigin, const FQuat& InRotation)
+{
+	MotionTargetOrigin = InOrigin;
+	MotionTargetRotation = InRotation.GetNormalized();
+	bHasMotionTarget = true;
+	bMotionActive = false;
+	if (CachedWorldBounds.IsValid)
+	{
+		CachedWorldBounds += (MotionTargetOrigin - GetActorLocation());
+	}
+	SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
+	SetActorTickEnabled(Rotors.Num() > 0);
+}
+
 void AExoStructureActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (Rotors.Num() == 0)
+	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+	if (Dt <= 0.0f)
 	{
 		return;
 	}
-	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
-	if (Dt <= 0.0f)
+	// Stage 5.4: interpolate toward the motion target of a moving dynamic structure (exponential ~12/s, snap > 200 cm).
+	if (bMotionActive && bHasMotionTarget)
+	{
+		const FVector CurrentLoc = GetActorLocation();
+		const FQuat CurrentRot = GetActorQuat();
+		if (FVector::DistSquared(CurrentLoc, MotionTargetOrigin) > FMath::Square(200.0))
+		{
+			SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
+			bMotionActive = false;
+		}
+		else
+		{
+			const float Alpha = 1.0f - FMath::Exp(-12.0f * Dt);
+			const FVector NewLoc = FMath::Lerp(CurrentLoc, MotionTargetOrigin, Alpha);
+			const FQuat NewRot = FQuat::Slerp(CurrentRot, MotionTargetRotation, Alpha).GetNormalized();
+			SetActorTransform(FTransform(NewRot, NewLoc, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
+			if (CachedWorldBounds.IsValid)
+			{
+				CachedWorldBounds += (NewLoc - CurrentLoc);
+			}
+			const bool bLocDone = NewLoc.Equals(MotionTargetOrigin, 0.15);
+			const bool bRotDone = NewRot.Equals(MotionTargetRotation, 1.5e-4f);
+			if (bLocDone && bRotDone)
+			{
+				SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
+				bMotionActive = false;
+			}
+		}
+		if (!bMotionActive && Rotors.Num() == 0)
+		{
+			SetActorTickEnabled(false);
+		}
+	}
+	if (Rotors.Num() == 0)
 	{
 		return;
 	}
@@ -359,6 +429,8 @@ void AExoStructureActor::ClearAllInstances()
 	RotorTargetSpeedByBlock.Reset();
 	RotorCurrentSpeedByBlock.Reset();
 	RotorAngleByBlock.Reset();
+	bHasMotionTarget = false;
+	bMotionActive = false;
 	SetActorTickEnabled(false);
 }
 
@@ -366,6 +438,18 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 {
 	ExoBlocks::EnsureInit();
 	StructureId = S.Id;
+	const FQuat StructureRot = S.Rotation.GetNormalized();
+
+	// Stage 5.4: always refresh the motion target from the snapshot (dynamic structures move between StructureSyncs; the
+	// actor interpolates toward it in Tick instead of snapping). The first sync / a far teleport snaps.
+	if (!bHasSyncedOnce || !bHasMotionTarget)
+	{
+		SnapActorToTransform(S.OriginCm, StructureRot);
+	}
+	else
+	{
+		SetMotionTarget(S.OriginCm, StructureRot);
+	}
 
 	// Stage 5.2: cached rotor target speeds refresh on EVERY sync (OutPowerW changes at 2 Hz while the visual hash stays equal).
 	RotorTargetSpeedByBlock.Reset();
@@ -386,9 +470,8 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 		return;
 	}
 
-	// Actor transform = structure lattice origin + axes. ISM instances live in actor-local space.
-	SetActorTransform(FTransform(S.Rotation.GetNormalized(), S.OriginCm, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
-
+	// Stage 5.4: the actor transform follows the motion target (SnapActorToTransform / SetMotionTarget above); ISM
+	// instances live in actor-local space, so rebuilding them here stays correct while the actor is interpolating.
 	for (UInstancedStaticMeshComponent* Ism : OwnedIsms)
 	{
 		if (IsValid(Ism))
@@ -536,7 +619,8 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 			RotorCurrentSpeedByBlock.Remove(Key);
 		}
 	}
-	SetActorTickEnabled(Rotors.Num() > 0);
+	// Tick while rotors spin and/or the actor is still interpolating toward its motion target.
+	SetActorTickEnabled(Rotors.Num() > 0 || bMotionActive);
 
 	CachedWorldBounds = WorldBounds.IsValid ? WorldBounds : FBox(S.OriginCm, S.OriginCm);
 	LastVisualHash = VisualHash;

@@ -13,17 +13,30 @@
 #include "World/ExoChunkSubsystem.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 
 namespace
 {
-	constexpr float GBuildFallbackAheadCm = 400.0f;
 	constexpr float GBuildEyeFallbackCm = 68.0f;
-	constexpr float GBuildStartupGraceCm = 60.0f;
+	// Stage 5.4 (BUILDSNAP): mirrors the server placement reach (ExoConstructionSubsystem GConBlockOpReachCm + GConReachSlackCm:
+	// the block centre must be within 900 + half diagonal + 100 cm of the player's eye).
+	constexpr float GServerBuildReachCm = 900.0f;
+	constexpr float GServerReachSlackCm = 100.0f;
+	// Structure blocks are picked along the view ray within this range (server reach + margin).
+	constexpr float GBlockAimRangeCm = 1000.0f;
+
+	double BuildReachLimit(const FIntVector& SizeCells, double CellCm)
+	{
+		return static_cast<double>(GServerBuildReachCm)
+			+ FVector(SizeCells.X, SizeCells.Y, SizeCells.Z).Size() * CellCm * 0.5
+			+ static_cast<double>(GServerReachSlackCm);
+	}
 
 	FIntVector SafeSize(const FIntVector& Size)
 	{
@@ -559,6 +572,44 @@ void UExoBuildComponent::ResetPreviewRotation()
 	BroadcastStateChanged();
 }
 
+void UExoBuildComponent::AdjustProjectionDistance(float WheelDelta)
+{
+	if (!FMath::IsFinite(WheelDelta) || FMath::IsNearlyZero(WheelDelta))
+	{
+		return;
+	}
+	const float Old = ProjectionDistanceCm;
+	ProjectionDistanceCm = ExoGrid::AdjustProjectionDistanceCm(ProjectionDistanceCm, WheelDelta);
+	if (!FMath::IsNearlyEqual(Old, ProjectionDistanceCm, 0.01f))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: projection distance %.0f cm (was %.0f, wheel %.2f)."), ProjectionDistanceCm, Old, WheelDelta);
+		if (bBuildMode)
+		{
+			RefreshPreview();
+		}
+		BroadcastStateChanged();
+	}
+}
+
+void UExoBuildComponent::SetProjectionDistanceCm(float NewDistanceCm)
+{
+	if (!FMath::IsFinite(NewDistanceCm))
+	{
+		return;
+	}
+	const float Old = ProjectionDistanceCm;
+	ProjectionDistanceCm = FMath::Clamp(NewDistanceCm, MinProjectionDistanceCm, MaxProjectionDistanceCm);
+	if (!FMath::IsNearlyEqual(Old, ProjectionDistanceCm, 0.01f))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: projection distance %.0f cm (was %.0f, set)."), ProjectionDistanceCm, Old);
+		if (bBuildMode)
+		{
+			RefreshPreview();
+		}
+		BroadcastStateChanged();
+	}
+}
+
 void UExoBuildComponent::SetInvalidReasonIfEmpty(const FString& Reason)
 {
 	if (InvalidReason.IsEmpty())
@@ -585,25 +636,35 @@ void UExoBuildComponent::RefreshPreview()
 	const FQuat PrevRot = PreviewRotation;
 	const int32 PrevSnap = PreviewSnapKind;
 	const int32 PrevGrid = PreviewGridKind;
+	const bool bPrevAir = bPreviewAir;
+	const int32 PrevFaceAxis = PreviewFaceAxis;
+	const int32 PrevFaceSign = PreviewFaceSign;
+	const float PrevDist = ProjectionDistanceCm;
 
 	bPreviewValid = false;
 	bHasPreview = false;
+	bPreviewAir = false;
 	InvalidReason.Reset();
 	TargetStructureId = 0;
 	PreviewGridKind = GridKind;
 	PreviewCell = FIntVector::ZeroValue;
+	PreviewFaceAxis = -1;
+	PreviewFaceSign = 0;
 
-	auto Finish = [this, bWasValid, &PrevReason, PrevTarget, &PrevCell, &PrevLoc, &PrevRot, PrevSnap, PrevGrid]()
+	auto Finish = [this, bWasValid, &PrevReason, PrevTarget, &PrevCell, &PrevLoc, &PrevRot, PrevSnap, PrevGrid, bPrevAir, PrevFaceAxis, PrevFaceSign, PrevDist]()
 	{
 		UpdateGhostTransform();
 		const bool bChanged = (bWasValid != bPreviewValid) || (PrevReason != InvalidReason) || (PrevTarget != TargetStructureId)
 			|| (PrevCell != PreviewCell) || (PrevGrid != PreviewGridKind) || (PrevSnap != PreviewSnapKind)
+			|| (bPrevAir != bPreviewAir) || (PrevFaceAxis != PreviewFaceAxis) || (PrevFaceSign != PreviewFaceSign)
+			|| !FMath::IsNearlyEqual(PrevDist, ProjectionDistanceCm, 0.01f)
 			|| !PrevLoc.Equals(PreviewLocation, 0.05) || !PrevRot.Equals(PreviewRotation, 1e-4);
 		if (bChanged)
 		{
-			UE_LOG(LogExoWorld, Log, TEXT("Con: preview block='%s' target=%d cell=(%d,%d,%d) snap=%d grid=%d valid=%d reason='%s' loc=(%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f)."),
-				*SelectedBlockId.ToString(), TargetStructureId, PreviewCell.X, PreviewCell.Y, PreviewCell.Z, PreviewSnapKind, PreviewGridKind,
-				bPreviewValid ? 1 : 0, *InvalidReason, PreviewLocation.X, PreviewLocation.Y, PreviewLocation.Z,
+			const int32 FaceCode = (PreviewFaceAxis >= 0) ? (PreviewFaceAxis * 2 + (PreviewFaceSign > 0 ? 1 : 0)) : -1;
+			UE_LOG(LogExoWorld, Log, TEXT("Con: preview block='%s' target=%d cell=(%d,%d,%d) snap=%d face=%d grid=%d valid=%d air=%d dist=%.0f reason='%s' loc=(%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f)."),
+				*SelectedBlockId.ToString(), TargetStructureId, PreviewCell.X, PreviewCell.Y, PreviewCell.Z, PreviewSnapKind, FaceCode, PreviewGridKind,
+				bPreviewValid ? 1 : 0, bPreviewAir ? 1 : 0, ProjectionDistanceCm, *InvalidReason, PreviewLocation.X, PreviewLocation.Y, PreviewLocation.Z,
 				FRotator(PreviewRotation).Pitch, FRotator(PreviewRotation).Yaw, FRotator(PreviewRotation).Roll);
 			BroadcastStateChanged();
 		}
@@ -630,11 +691,15 @@ void UExoBuildComponent::RefreshPreview()
 		return;
 	}
 	const FQuat ViewQ = PC->GetControlRotation().Quaternion();
+	const float ViewPitchDeg = PC->GetControlRotation().GetNormalized().Pitch;
+	const double ProjDist = static_cast<double>(FMath::Clamp(FMath::IsFinite(ProjectionDistanceCm) ? ProjectionDistanceCm : DefaultProjectionDistanceCm,
+		MinProjectionDistanceCm, MaxProjectionDistanceCm));
 
-	// ---- 1) terrain / world-static trace within 700 cm
+	// ---- 1) terrain / world-static trace up to max(block aim range, projection distance + 1)
+	const double TraceLen = FMath::Max(static_cast<double>(GBlockAimRangeCm), ProjDist + 1.0);
 	FHitResult Hit;
 	FCollisionQueryParams QueryParams(FName(TEXT("ExoBuildAim")), false, Pawn);
-	const bool bWorldHit = World->LineTraceSingleByObjectType(Hit, ViewLoc, ViewLoc + Dir * MaxPlaceDistanceCm,
+	const bool bWorldHit = World->LineTraceSingleByObjectType(Hit, ViewLoc, ViewLoc + Dir * TraceLen,
 		FCollisionObjectQueryParams(ECC_WorldStatic), QueryParams);
 	FVector TerrainLoc = FVector::ZeroVector;
 	FVector TerrainNormal = FVector::UpVector;
@@ -650,44 +715,74 @@ void UExoBuildComponent::RefreshPreview()
 		TerrainDist = Hit.Distance;
 	}
 
-	// ---- 2) block ray (subsystem lattice trace, any stage) within 700 cm
-	int32 HitSid = 0;
-	int32 HitBid = INDEX_NONE;
-	FVector BlockHit = FVector::ZeroVector;
-	const bool bBlockRayHit = Sub->TraceBlock(ViewLoc, Dir, MaxPlaceDistanceCm, HitSid, HitBid, BlockHit);
-	const double BlockDist = bBlockRayHit ? FVector::Dist(ViewLoc, BlockHit) : TNumericLimits<double>::Max();
+	// ---- 2) Stage 5.4 magnetic block pick: ray vs structure block cell boxes (any rotation, Big/Small grid, multi-cell
+	//         footprints) with a near-miss tolerance so the crosshair slightly off a face still snaps to that block.
+	ExoGrid::FMagneticBlockPick BlockPick;
+	const bool bBlockPicked = ExoGrid::FindMagneticBlockPick(Sub->GetStructures(), ViewLoc, Dir, static_cast<double>(GBlockAimRangeCm),
+		static_cast<double>(ExoGrid::MagneticToleranceCm), BlockPick);
 
 	const FExoBlockInstance* TargetBlock = nullptr;
-	const FExoBlockDef* TargetDef = nullptr;
 	TSharedPtr<FExoStructure> TargetStructure;
-	if (bBlockRayHit && HitBid != INDEX_NONE)
+	bool bUseStructureSnap = false;
+	if (bBlockPicked)
 	{
-		const bool bNearerThanTerrain = !bWorldHit || BlockDist <= TerrainDist + 2.0;
-		if (bNearerThanTerrain && Sub->GetBlock(HitSid, HitBid, TargetBlock, TargetDef) && TargetBlock)
+		// A real ray hit must be at least as near as the terrain/world hit; a near miss (magnetic assist) only counts
+		// while the aim point is not clearly in front of the block along the ray.
+		const double Slack = BlockPick.bHit ? 2.0 : 10.0;
+		if (!bWorldHit || BlockPick.RayDistCm <= TerrainDist + Slack)
 		{
-			TargetStructure = Sub->FindStructure(HitSid);
+			bUseStructureSnap = true;
+		}
+	}
+	if (bUseStructureSnap)
+	{
+		TargetStructure = Sub->FindStructure(BlockPick.StructureId);
+		if (TargetStructure.IsValid() && TargetStructure->Blocks.IsValidIndex(BlockPick.BlockIndex))
+		{
+			TargetBlock = &TargetStructure->Blocks[BlockPick.BlockIndex];
+		}
+		else
+		{
+			bUseStructureSnap = false;
+			TargetStructure.Reset();
 		}
 	}
 
-	const double ReachLimit = static_cast<double>(MaxPlaceDistanceCm) + 0.5 * FVector(Def->SizeCellsBig).Size() * ExoGrid::CellCm(GridKind) + GBuildStartupGraceCm;
-
 	if (TargetStructure.IsValid() && TargetBlock)
 	{
-		// ================================================================ snap to target structure
+		// ================================================================ snap to target structure (magnetic, all faces)
 		const int32 TSid = TargetStructure->Id;
-		const FIntVector SizeCells = SafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind));
+		PreviewGridKind = TargetStructure->GridKind;
+		const FExoBlockDef* AimedDef = ExoBlocks::Find(TargetBlock->DefId);
+		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(SafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind)), UserRot);
 		const double CellCm = ExoGrid::CellCm(TargetStructure->GridKind);
-		const FVector AimNormal = ExoGrid::EstimateBlockFaceNormalWorld(*TargetStructure, *TargetBlock, BlockHit, TargetDef);
 
 		FIntVector SnapCell = FIntVector::ZeroValue;
 		int32 SnapKind = 0;
-		ExoGrid::SnapPreviewToStructureMode(*TargetStructure, BlockHit, AimNormal, SizeCells, UserRot, bHorizontalSnap,
-			static_cast<int32>(SnapMode), SnapCell, SnapKind);
+		int32 FaceAxis = -1;
+		int32 FaceSign = 0;
+		bool bSnapped = false;
+		if (SnapMode != EExoBuildSnap::Free)
+		{
+			bSnapped = ExoGrid::SnapMagneticFace(*TargetStructure, BlockPick.BlockIndex, BlockPick, SizeCells, bHorizontalSnap,
+				static_cast<int32>(SnapMode), SnapCell, SnapKind, FaceAxis, FaceSign);
+		}
+		if (!bSnapped)
+		{
+			// Free snap mode / fallback: legacy lattice projection around the hit point.
+			const FVector AimNormal = BlockPick.NormalCm.IsNearlyZero()
+				? ExoGrid::EstimateBlockFaceNormalWorld(*TargetStructure, *TargetBlock, BlockPick.HitCm, AimedDef) : BlockPick.NormalCm;
+			ExoGrid::SnapPreviewToStructureMode(*TargetStructure, BlockPick.HitCm, AimNormal, SizeCells, UserRot, bHorizontalSnap,
+				static_cast<int32>(SnapMode), SnapCell, SnapKind);
+			FaceAxis = -1;
+			FaceSign = 0;
+		}
 
 		TargetStructureId = TSid;
-		PreviewGridKind = TargetStructure->GridKind;
 		PreviewCell = SnapCell;
 		PreviewSnapKind = SnapKind;
+		PreviewFaceAxis = FaceAxis;
+		PreviewFaceSign = FaceSign;
 		PreviewLocation = TargetStructure->CellToWorldCm(SnapCell);
 		PreviewRotation = (TargetStructure->Rotation * UserRot).GetNormalized();
 		bHasPreview = true;
@@ -695,13 +790,14 @@ void UExoBuildComponent::RefreshPreview()
 		const FVector LocalCenter = FVector(SnapCell.X + SizeCells.X * 0.5, SnapCell.Y + SizeCells.Y * 0.5, SnapCell.Z + SizeCells.Z * 0.5) * CellCm;
 		const FVector WorldCenter = TargetStructure->OriginCm + TargetStructure->Rotation.RotateVector(LocalCenter);
 		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+		const double ReachLimit = BuildReachLimit(SizeCells, CellCm);
 
 		// Server enforces access; the local preview only warns when the PlayerState is already known.
 		if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
 		{
 			SetInvalidReasonIfEmpty(EXOLOC("Нет доступа", "Access denied"));
 		}
-		if (CenterDist > ReachLimit || BlockDist > MaxPlaceDistanceCm + 1.0)
+		if (CenterDist > ReachLimit)
 		{
 			SetInvalidReasonIfEmpty(EXOLOC("Слишком далеко", "Too far"));
 		}
@@ -712,58 +808,7 @@ void UExoBuildComponent::RefreshPreview()
 	}
 	else
 	{
-		// ================================================================ new structure candidate on terrain
-		FVector Contact = FVector::ZeroVector;
-		FVector Normal = FVector::UpVector;
-		if (bWorldHit && Hit.bBlockingHit)
-		{
-			Contact = TerrainLoc;
-			Normal = TerrainNormal;
-		}
-		else
-		{
-			// No physics hit within 700 cm (aiming above the horizon / far terrain): march the view ray against the
-			// terrain height field so the first-block ghost lands under the crosshair; otherwise 400 cm ahead.
-			bool bTerrainMarchHit = false;
-			if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
-			{
-				if (Chunks->IsWorldInitialized())
-				{
-					for (double T = 80.0; T <= static_cast<double>(MaxPlaceDistanceCm); T += 25.0)
-					{
-						const FVector P = ViewLoc + Dir * T;
-						const double GroundZ = static_cast<double>(Chunks->GetTerrainHeightCm(static_cast<float>(P.X), static_cast<float>(P.Y)));
-						if (P.Z <= GroundZ + 2.0)
-						{
-							Contact = FVector(P.X, P.Y, GroundZ);
-							bTerrainMarchHit = true;
-							break;
-						}
-					}
-				}
-			}
-			if (!bTerrainMarchHit)
-			{
-				FVector Flat(Dir.X, Dir.Y, 0.0);
-				if (!Flat.Normalize())
-				{
-					Flat = FVector::ForwardVector;
-				}
-				const double AheadX = ViewLoc.X + Flat.X * GBuildFallbackAheadCm;
-				const double AheadY = ViewLoc.Y + Flat.Y * GBuildFallbackAheadCm;
-				double GroundZ = ViewLoc.Z - 150.0;
-				if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
-				{
-					if (Chunks->IsWorldInitialized())
-					{
-						GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(AheadX), static_cast<float>(AheadY));
-					}
-				}
-				Contact = FVector(AheadX, AheadY, GroundZ);
-			}
-			Normal = FVector::UpVector;
-		}
-
+		// ================================================================ new structure: surface placement vs air projection
 		// Effective alignment for a new structure: "Structure" needs a target -> World. Horizontal snap ON keeps the
 		// lattice world-horizontal even in Surface mode.
 		EExoBuildAlign EffectiveAlign = AlignMode;
@@ -776,20 +821,42 @@ void UExoBuildComponent::RefreshPreview()
 			EffectiveAlign = EExoBuildAlign::World;
 		}
 
-		const ExoGrid::FBasis Basis = ExoGrid::ComputeFirstBasis(Contact, Normal, ViewQ, EffectiveAlign, GridKind);
+		// Surface placement only when the player explicitly aims down toward the ground (view pitch <= -10 deg) AND the
+		// ground hit lies within the current projection distance; otherwise the block is projected in the air along the
+		// view ray at ProjectionDistanceCm (Ctrl + wheel changes it; reaching the ground lands on the surface).
+		const bool bGroundWithinProjection = bWorldHit && Hit.bBlockingHit && TerrainDist <= ProjDist + 0.5;
+		const bool bUseAir = ExoGrid::ShouldUseAirProjection(ViewPitchDeg, TerrainDist, ProjectionDistanceCm, bGroundWithinProjection);
+
+		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(SafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind)), UserRot);
+		const double CellCm = ExoGrid::CellCm(GridKind);
+
+		ExoGrid::FBasis Basis;
+		if (bUseAir)
+		{
+			// ---- air projection: camera origin + view direction * projection distance, snapped to the current grid/lattice
+			bPreviewAir = true;
+			PreviewSnapKind = SnapKindAir;
+			const FVector AirPoint = ExoGrid::AirProjectionTarget(ViewLoc, Dir, ProjectionDistanceCm);
+			Basis = ExoGrid::ComputeFirstBasis(AirPoint, FVector::UpVector, ViewQ, EffectiveAlign, GridKind);
+			Basis.OriginCm = ExoGrid::SnapPointToLattice(AirPoint, Basis, GridKind);
+		}
+		else
+		{
+			// ---- surface placement on the ground hit within the projection distance
+			Basis = ExoGrid::ComputeFirstBasis(TerrainLoc, TerrainNormal, ViewQ, EffectiveAlign, GridKind);
+		}
+
 		TargetStructureId = 0;
 		PreviewGridKind = GridKind;
 		PreviewCell = FIntVector::ZeroValue;
-		PreviewSnapKind = 0;
 		PreviewLocation = Basis.OriginCm;
 		PreviewRotation = (Basis.Rotation * UserRot).GetNormalized();
 		bHasPreview = true;
 
-		const FIntVector SizeCells = SafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind));
-		const double CellCm = ExoGrid::CellCm(GridKind);
 		const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
 		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
 		const FBox BlockBox = MakeBlockWorldBox(PreviewLocation, PreviewRotation, SizeCells, CellCm);
+		const double ReachLimit = BuildReachLimit(SizeCells, CellCm);
 
 		if (CenterDist > ReachLimit)
 		{
@@ -798,6 +865,27 @@ void UExoBuildComponent::RefreshPreview()
 		if (!ExoStructureOps::IsWorldBoxFreeOfStructures(Sub->GetStructures(), BlockBox, 0, 1.0f))
 		{
 			SetInvalidReasonIfEmpty(EXOLOC("Занято", "Occupied"));
+		}
+		if (bUseAir)
+		{
+			// The projected block must not be buried in terrain: the ray has to reach the projection point and the box
+			// bottom has to stay above the terrain height field.
+			if (bWorldHit && Hit.bBlockingHit && TerrainDist <= ProjDist + 1.0)
+			{
+				SetInvalidReasonIfEmpty(EXOLOC("Мешает рельеф", "Terrain in the way"));
+			}
+			else if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
+			{
+				if (Chunks->IsWorldInitialized())
+				{
+					const FVector BoxCenter = BlockBox.GetCenter();
+					const double GroundZ = static_cast<double>(Chunks->GetTerrainHeightCm(static_cast<float>(BoxCenter.X), static_cast<float>(BoxCenter.Y)));
+					if (BlockBox.Min.Z < GroundZ + 2.0)
+					{
+						SetInvalidReasonIfEmpty(EXOLOC("Мешает рельеф", "Terrain in the way"));
+					}
+				}
+			}
 		}
 	}
 
@@ -978,3 +1066,104 @@ bool UExoBuildComponent::TryMalletDismantle(AExoPlayerController* PC)
 		Sid, Bid, *Def->Id.ToString(), static_cast<int32>(Block->Progress), *PC->GetName());
 	return true;
 }
+
+// ============================================================================ Stage 5.4 QA console hooks (BUILDSNAP)
+namespace
+{
+	UExoBuildComponent* FindLocalBuildSystem(UWorld* World)
+	{
+		auto FromWorld = [](UWorld* W) -> UExoBuildComponent*
+		{
+			if (!W)
+			{
+				return nullptr;
+			}
+			AExoPlayerController* PC = Cast<AExoPlayerController>(W->GetFirstPlayerController());
+			return PC ? PC->GetBuildSystem() : nullptr;
+		};
+		if (UExoBuildComponent* Found = FromWorld(World))
+		{
+			return Found;
+		}
+		// Console-typed / PC->ConsoleCommand invocations may not pass a world: fall back to the active game/PIE world.
+		if (GEngine)
+		{
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+			{
+				if (Ctx.WorldType == EWorldType::Game || Ctx.WorldType == EWorldType::PIE)
+				{
+					if (UExoBuildComponent* Found = FromWorld(Ctx.World()))
+					{
+						return Found;
+					}
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	void LogBuildQaState(const TCHAR* Tag, const UExoBuildComponent* Build)
+	{
+		if (!Build)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("%s: build system not available."), Tag);
+			return;
+		}
+		const FVector Loc = Build->GetPreviewLocationCm();
+		const FIntVector Cell = Build->GetPreviewCell();
+		UE_LOG(LogExoWorld, Log, TEXT("%s: build=%d block='%s' projection=%.0f cm air=%d target=%d cell=(%d,%d,%d) snap=%d faceAxis=%d faceSign=%d grid=%d valid=%d loc=(%.0f,%.0f,%.0f) reason='%s'."),
+			Tag, Build->IsInBuildMode() ? 1 : 0, *Build->GetSelectedBlockId().ToString(), Build->GetProjectionDistanceCm(),
+			Build->IsAirProjectionActive() ? 1 : 0, Build->GetTargetStructureId(), Cell.X, Cell.Y, Cell.Z, Build->GetPreviewSnapKind(),
+			Build->GetPreviewFaceAxis(), Build->GetPreviewFaceSign(), Build->GetGridKind(), Build->IsPreviewValid() ? 1 : 0,
+			Loc.X, Loc.Y, Loc.Z, *Build->GetPreviewInvalidReason());
+	}
+
+	void ExoBuildDistCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoBuildComponent* Build = FindLocalBuildSystem(World);
+		if (!Build)
+		{
+			LogBuildQaState(TEXT("ExoBuildDist"), nullptr);
+			return;
+		}
+		if (Args.Num() > 0)
+		{
+			Build->SetProjectionDistanceCm(FCString::Atof(*Args[0]));
+		}
+		else
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: projection distance %.0f cm (query)."), Build->GetProjectionDistanceCm());
+		}
+		LogBuildQaState(TEXT("ExoBuildDist"), Build);
+	}
+
+	void ExoBuildSnapInfoCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		LogBuildQaState(TEXT("ExoBuildSnapInfo"), FindLocalBuildSystem(World));
+	}
+
+	void ExoBuildPlaceCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoBuildComponent* Build = FindLocalBuildSystem(World);
+		if (!Build)
+		{
+			LogBuildQaState(TEXT("ExoBuildPlace"), nullptr);
+			return;
+		}
+		LogBuildQaState(TEXT("ExoBuildPlace"), Build);
+		Build->ConfirmPlacement();
+	}
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GExoBuildDistCmd(
+	TEXT("ExoBuildDist"),
+	TEXT("Stage 5.4 QA: ExoBuildDist [cm] — query or set the build projection distance (clamped 150..3000 cm)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoBuildDistCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoBuildSnapInfoCmd(
+	TEXT("ExoBuildSnapInfo"),
+	TEXT("Stage 5.4 QA: logs the current build preview (target structure, cell, face, air flag, projection distance, validity)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoBuildSnapInfoCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoBuildPlaceCmd(
+	TEXT("ExoBuildPlace"),
+	TEXT("Stage 5.4 QA: confirms the current valid build preview (same as LMB in build mode)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoBuildPlaceCommand));

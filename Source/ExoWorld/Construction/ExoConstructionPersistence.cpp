@@ -412,6 +412,23 @@ namespace
 		O->SetArrayField(TEXT("allowedUse"), PlayerIdsToJsonArray(S.AllowedUsePlayers));
 		O->SetArrayField(TEXT("allowedBuild"), PlayerIdsToJsonArray(S.AllowedBuildPlayers));
 
+		// Stage 5.4 additive fields: dynamic structure state (grounding, masses, centre of mass, buoyancy, velocities).
+		// The current OriginCm / Rotation are already saved above, so a dynamic structure persists at its live transform.
+		O->SetBoolField(TEXT("dynamic"), S.bDynamic);
+		O->SetBoolField(TEXT("grounded"), S.bGrounded);
+		O->SetNumberField(TEXT("blockMassKg"), S.BlockMassKg);
+		O->SetNumberField(TEXT("inventoryMassKg"), S.InventoryMassKg);
+		O->SetNumberField(TEXT("totalMassKg"), S.TotalMassKg);
+		O->SetObjectField(TEXT("com"), Vec3ToJson(S.CenterOfMassLocalCm));
+		O->SetNumberField(TEXT("buoyancyVolumeCm3"), S.BuoyancyVolumeCm3);
+		O->SetNumberField(TEXT("submergedVolumeCm3"), S.SubmergedVolumeCm3);
+		O->SetNumberField(TEXT("submergedFraction"), S.SubmergedFraction);
+		O->SetNumberField(TEXT("buoyancyForceN"), S.BuoyancyForceN);
+		O->SetNumberField(TEXT("gravityForceN"), S.GravityForceN);
+		O->SetNumberField(TEXT("netForceN"), S.NetForceN);
+		O->SetObjectField(TEXT("linearVelocity"), Vec3ToJson(S.LinearVelocity));
+		O->SetObjectField(TEXT("angularVelocity"), Vec3ToJson(S.AngularVelocity));
+
 		TArray<TSharedPtr<FJsonValue>> BlockArr;
 		BlockArr.Reserve(S.Blocks.Num());
 		for (const FExoBlockInstance& B : S.Blocks)
@@ -491,6 +508,49 @@ namespace
 		}
 		ReadPlayerIdsArray(O, TEXT("allowedUse"), Tmp.AllowedUsePlayers);
 		ReadPlayerIdsArray(O, TEXT("allowedBuild"), Tmp.AllowedBuildPlayers);
+		// Stage 5.4 additive dynamic fields (missing in older saves -> grounded static structure, zero mass fields).
+		Tmp.bDynamic = ReadBool(O, TEXT("dynamic"), false);
+		Tmp.bGrounded = ReadBool(O, TEXT("grounded"), true);
+		if (Tmp.bDynamic && Tmp.bGrounded)
+		{
+			Tmp.bDynamic = false; // grounded wins over a stale dynamic flag
+		}
+		Tmp.BlockMassKg = FMath::Max(0.0f, ReadFloat(O, TEXT("blockMassKg"), 0.0f));
+		Tmp.InventoryMassKg = FMath::Max(0.0f, ReadFloat(O, TEXT("inventoryMassKg"), 0.0f));
+		Tmp.TotalMassKg = FMath::Max(0.0f, ReadFloat(O, TEXT("totalMassKg"), 0.0f));
+		const TSharedPtr<FJsonObject>* ComPtr = nullptr;
+		if (O->TryGetObjectField(TEXT("com"), ComPtr) && ComPtr)
+		{
+			FVector Com = FVector::ZeroVector;
+			if (JsonToVec3(*ComPtr, Com))
+			{
+				Tmp.CenterOfMassLocalCm = Com;
+			}
+		}
+		Tmp.BuoyancyVolumeCm3 = FMath::Max(0.0f, ReadFloat(O, TEXT("buoyancyVolumeCm3"), 0.0f));
+		Tmp.SubmergedVolumeCm3 = FMath::Max(0.0f, ReadFloat(O, TEXT("submergedVolumeCm3"), 0.0f));
+		Tmp.SubmergedFraction = FMath::Clamp(ReadFloat(O, TEXT("submergedFraction"), 0.0f), 0.0f, 1.0f);
+		Tmp.BuoyancyForceN = ReadFloat(O, TEXT("buoyancyForceN"), 0.0f);
+		Tmp.GravityForceN = ReadFloat(O, TEXT("gravityForceN"), 0.0f);
+		Tmp.NetForceN = ReadFloat(O, TEXT("netForceN"), 0.0f);
+		const TSharedPtr<FJsonObject>* LinVelPtr = nullptr;
+		if (O->TryGetObjectField(TEXT("linearVelocity"), LinVelPtr) && LinVelPtr)
+		{
+			FVector Vel = FVector::ZeroVector;
+			if (JsonToVec3(*LinVelPtr, Vel))
+			{
+				Tmp.LinearVelocity = Vel;
+			}
+		}
+		const TSharedPtr<FJsonObject>* AngVelPtr = nullptr;
+		if (O->TryGetObjectField(TEXT("angularVelocity"), AngVelPtr) && AngVelPtr)
+		{
+			FVector AngVel = FVector::ZeroVector;
+			if (JsonToVec3(*AngVelPtr, AngVel))
+			{
+				Tmp.AngularVelocity = AngVel;
+			}
+		}
 
 		int32 SkippedUnknown = 0;
 		int32 SkippedOverlap = 0;

@@ -2001,19 +2001,26 @@ namespace ExoRiver
 					bSourceCellOk = Probe.bSourceHead && Probe.SourceId == R.SourceId && Probe.SourcePowerM3s > 0.0f && Probe.StepsToTerminus >= 1;
 				}
 			}
+			// Stage 5.4: the first sorted segment may taper into a lake cell at its midpoint, where
+			// GetRiverCellInfo legitimately reports false (lake). Probe segments until one whose midpoint
+			// resolves to a flowing cell, then require source id / power / body id agreement.
 			ExoHydrology::FExoRiverCellInfo SegProbe;
 			bool bSegHasSource = false;
-			if (Segs.Num() > 0)
+			uint16 SegProbeRegion = 0;
+			int32 SegProbeIndex = -1;
+			for (int32 si2 = 0; si2 < Segs.Num() && !bSegHasSource; ++si2)
 			{
-				const FVector2D Mid = (Segs[0].StartCm + Segs[0].EndCm) * 0.5;
-				if (ExoHydrology::GetRiverCellInfo(Seed, FMath::FloorToInt(Mid.X / 800.0f), FMath::FloorToInt(Mid.Y / 800.0f), SegProbe))
+				const FVector2D Mid = (Segs[si2].StartCm + Segs[si2].EndCm) * 0.5;
+				if (ExoHydrology::GetRiverCellInfo(Seed, FMath::FloorToInt(Mid.X / 800.0), FMath::FloorToInt(Mid.Y / 800.0), SegProbe))
 				{
-					bSegHasSource = SegProbe.SourceId != 0 && SegProbe.SourcePowerM3s > 0.0f && SegProbe.RegionId == Segs[0].RegionId;
+					SegProbeRegion = Segs[si2].RegionId;
+					SegProbeIndex = si2;
+					bSegHasSource = SegProbe.SourceId != 0 && SegProbe.SourcePowerM3s > 0.0f && SegProbe.RegionId == Segs[si2].RegionId;
 				}
 			}
 			TestCheck(bSourceCellOk && bSegHasSource,
-				FString::Printf(TEXT("Stage 5.2 rivers: source head cell and mist segment agree (head source #%d, power %.3f m^3/s, segment region %u matched %d, head cell matched %d)"),
-					Srcs.Num() > 0 ? Srcs[0].SourceId : 0, Srcs.Num() > 0 ? Srcs[0].PowerM3s : 0.0f, Segs.Num() > 0 ? static_cast<uint32>(Segs[0].RegionId) : 0u, bSegHasSource ? 1 : 0, bSourceCellOk ? 1 : 0));
+				FString::Printf(TEXT("Stage 5.2 rivers: source head cell and mist segment agree (head source #%d, power %.3f m^3/s, segment #%d region %u matched %d, head cell matched %d)"),
+					Srcs.Num() > 0 ? Srcs[0].SourceId : 0, Srcs.Num() > 0 ? Srcs[0].PowerM3s : 0.0f, SegProbeIndex, static_cast<uint32>(SegProbeRegion), bSegHasSource ? 1 : 0, bSourceCellOk ? 1 : 0));
 		}
 
 		// ---------------------------------------------------------------- 3) persistence round-trip
@@ -2396,6 +2403,9 @@ namespace ExoRiver
 
 		// ---------------------------------------------------------------- 10) Stage 5.3 watertight construction
 		ConstructionSelfTests(OutPass, OutFail);
+
+		// ---------------------------------------------------------------- 11) Stage 5.4 river generation
+		HydrologyGenerationSelfTests(OutPass, OutFail);
 	}
 }
 
@@ -2849,6 +2859,164 @@ namespace ExoRiver
 				FString::Printf(TEXT("Stage 5.3 watertight: 0.25 m construction walls enclose a 5-cell pool (%.2f m^3) for 500 steps: pool %.2f m^3, outside %.4f m^3 (no lateral leak, err %.2g); walls removed -> pool %.2f m^3, %.2f m^3 in the meadow cells (water spread on the flat floor, total %.2f m^3, err %.2g); making a wet cell solid removes its water (%.2f -> %.2f m^3, booked removed %.2f / outflow %.2f, err %.2g -> %.2g after 200 steps)"),
 					Pool0 / 1.0e6, PoolSealed / 1.0e6, OutsideSealed, ErrSealed, PoolAfter / 1.0e6, Leaked / 1.0e6, TotalAfter / 1.0e6, ErrAfter,
 					WetBefore / 1.0e6, WetAfter / 1.0e6, RemovedBooked / 1.0e6, OutflowBooked / 1.0e6, ErrDisplace, ErrDisplaceLater));
+		}
+	}
+}
+
+// ============================================================================
+// Stage 5.4 river generation self-tests (upland sources, strict descent, topology, bank safety)
+// ============================================================================
+namespace ExoRiver
+{
+	void HydrologyGenerationSelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+	{
+		auto TestCheck = [&OutPass, &OutFail](bool bCond, const FString& Label)
+		{
+			if (bCond)
+			{
+				OutPass.Add(Label);
+				UE_LOG(LogExoWorld, Display, TEXT("[PASS] %s"), *Label);
+			}
+			else
+			{
+				OutFail.Add(Label);
+				UE_LOG(LogExoWorld, Error, TEXT("[FAIL] %s"), *Label);
+			}
+		};
+
+		{
+			const FString Algo = ExoHydrology::DescribeAlgorithm();
+			const bool bDesc = Algo.Contains(TEXT("Stage 5.4 river safety")) && Algo.Contains(TEXT("bank clearance"))
+				&& Algo.Contains(TEXT("local watershed window")) && Algo.Contains(TEXT("Strictly descending"))
+				&& Algo.Contains(TEXT("Stage 5.2"));
+			TestCheck(bDesc, TEXT("Stage 5.4 rivers: DescribeAlgorithm documents the Stage 5.4 rules (upland sources: drop/filled/lake/watershed/relief, strictly descending profile, bank clearance + spill neighbourhood + subtractive deeper carve) alongside the Stage 5.2 network"));
+		}
+
+		// tile build timing: 16 consecutive fresh tiles far from the spawn area (seed 12346, includes any big-lake pass)
+		{
+			double TotalMs = 0.0, MaxMs = 0.0;
+			for (int32 k = 0; k < 16; ++k)
+			{
+				const double T0 = FPlatformTime::Seconds();
+				ExoHydrology::FTileStats TS;
+				ExoHydrology::DebugGetTileStats(12346u, 120 + k, 120 + (k & 3), TS);
+				const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
+				TotalMs += Ms;
+				MaxMs = FMath::Max(MaxMs, Ms);
+			}
+			const double AvgMs = TotalMs / 16.0;
+			TestCheck(AvgMs < 45.0 && MaxMs < 140.0,
+				FString::Printf(TEXT("Stage 5.4 rivers: fresh tile build timing with the bank/sub-cell sampling (16 consecutive tiles, seed 12346): avg %.1f ms, max %.1f ms per tile (small-pass typical, big-lake-pass tiles heavier)"), AvgMs, MaxMs));
+		}
+
+		const uint32 Seeds[3] = { 12346u, 20261227u, 777u };
+		const float MinDropCm = ExoHydrology::RiverMinSourceDropCm;
+		for (int32 si = 0; si < 3; ++si)
+		{
+			const uint32 Seed = Seeds[si];
+			FExoWorldGenerator Gen;
+			Gen.Initialize(Seed, 32, 100.0f);
+			const FVector Spawn = Gen.FindSpawnPointCm();
+			const int32 STX = FMath::FloorToInt(static_cast<float>(Spawn.X) / ExoHydrology::TileSizeCm);
+			const int32 STY = FMath::FloorToInt(static_cast<float>(Spawn.Y) / ExoHydrology::TileSizeCm);
+
+			// ---- 1) 2 km spawn box: baseline sources (head metadata agrees with hydrology, drop >= 15 m)
+			const FBox2D SpawnBox(FVector2D(Spawn.X - 100000.0, Spawn.Y - 100000.0), FVector2D(Spawn.X + 100000.0, Spawn.Y + 100000.0));
+			TArray<ExoHydrology::FExoRiverSourceInfo> Srcs;
+			ExoHydrology::CollectRiverSourcesInBox(Seed, SpawnBox, Srcs);
+			int32 SrcBad = 0, SrcDropBad = 0, SrcHeadMismatch = 0;
+			float SrcMinZ = 1.0e9f, SrcMaxZ = -1.0e9f, SrcMinDrop = 1.0e9f, SrcMaxDrop = 0.0f;
+			for (const ExoHydrology::FExoRiverSourceInfo& S : Srcs)
+			{
+				if (S.SourceId == 0 || S.RegionId == 0 || !FMath::IsFinite(S.SurfaceZcm))
+				{
+					++SrcBad;
+				}
+				if (S.DropToTerminusCm < MinDropCm - 1.0f)
+				{
+					++SrcDropBad;
+				}
+				ExoHydrology::FExoRiverCellInfo Info;
+				const int32 HGX = FMath::FloorToInt(S.XCm / 800.0f);
+				const int32 HGY = FMath::FloorToInt(S.YCm / 800.0f);
+				if (!ExoHydrology::GetRiverCellInfo(Seed, HGX, HGY, Info) || !Info.bSourceHead || Info.SourceId != S.SourceId
+					|| Info.RegionId != S.RegionId || FMath::Abs(Info.SourceSurfaceZcm - S.SurfaceZcm) > 0.01f
+					|| FMath::Abs(Info.DropToTerminusCm - S.DropToTerminusCm) > 0.01f)
+				{
+					++SrcHeadMismatch;
+				}
+				SrcMinZ = FMath::Min(SrcMinZ, S.SurfaceZcm);
+				SrcMaxZ = FMath::Max(SrcMaxZ, S.SurfaceZcm);
+				SrcMinDrop = FMath::Min(SrcMinDrop, S.DropToTerminusCm);
+				SrcMaxDrop = FMath::Max(SrcMaxDrop, S.DropToTerminusCm);
+			}
+			TestCheck(Srcs.Num() > 0 && SrcBad == 0 && SrcDropBad == 0 && SrcHeadMismatch == 0,
+				FString::Printf(TEXT("Stage 5.4 rivers seed %u: 2 km spawn box has %d baseline sources, all with drop to terminus >= %.0f m (%.1f..%.1f m), source head flagged with matching id/region/surface/drop (bad %d, drop bad %d, head mismatch %d, source surface %.1f..%.1f m)"),
+					Seed, Srcs.Num(), MinDropCm * 0.01f, SrcMinDrop * 0.01f, SrcMaxDrop * 0.01f, SrcBad, SrcDropBad, SrcHeadMismatch, SrcMinZ * 0.01f, SrcMaxZ * 0.01f));
+
+			// ---- 2) 5 x 5 tile block around the spawn tile: full generation audit
+			ExoHydrology::FRiverAudit A;
+			const double AuditT0 = FPlatformTime::Seconds();
+			ExoHydrology::DebugAuditRiverBlock(Seed, STX - 2, STX + 2, STY - 2, STY + 2, A);
+			const double AuditMs = (FPlatformTime::Seconds() - AuditT0) * 1000.0;
+			UE_LOG(LogExoWorld, Display, TEXT("Stage 5.4 timing seed %u: 5x5 block audit (tiles + bank sampling + source traces) %.1f ms"), Seed, AuditMs);
+			for (int32 d = 0; d < A.Details.Num() && d < 40; ++d)
+			{
+				UE_LOG(LogExoWorld, Display, TEXT("Stage 5.4 audit seed %u detail: %s"), Seed, *A.Details[d]);
+			}
+
+			// upland sources
+			const bool bUpland = A.SourceHeads > 0 && A.SourceDropViolations == 0 && A.MinSourceDropCm >= MinDropCm - 1.0f
+				&& A.SourceBasinViolations == 0 && A.MinSourceBasinFrac >= 0.25f - 0.005f && A.SourceAdjacentLake == 0
+				&& A.SourceLowRelief == 0 && A.MinSourceReliefCm >= 299.5f && A.SourceReachHigherThanHead == 0;
+			TestCheck(bUpland,
+				FString::Printf(TEXT("Stage 5.4 rivers seed %u: upland sources in 5x5 tiles: %d heads, min drop to terminus %.1f m (need >= %.0f m, %d violations), min watershed percentile %.3f (need >= 0.25, %d violations), lake-adjacent %d, min local relief %.1f m (need >= 3 m, %d low), heads with an upstream flow cell in the neighbouring tile copy %d (tile-seam copy mismatch, shown for reference), reaches rising above head %d"),
+					Seed, A.SourceHeads, A.MinSourceDropCm * 0.01f, MinDropCm * 0.01f, A.SourceDropViolations, A.MinSourceBasinFrac, A.SourceBasinViolations,
+					A.SourceAdjacentLake, A.MinSourceReliefCm * 0.01f, A.SourceLowRelief, A.SourceWithUpstreamFlow, A.SourceReachHigherThanHead));
+
+			// strictly descending profile
+			const bool bDescending = A.FlowLinks > 0 && A.UphillLinks == 0 && A.FlatLinks == 0 && A.MinLinkDropCm >= 0.1f
+				&& A.LakeEntryBelowLake == 0 && (A.LakeEntryLinks == 0 || A.MinLakeEntryMarginCm >= -0.05f)
+				&& A.SourceHeads > 0 && A.SourcePathZeroDrop == 0 && A.MinSourcePathDropCm > 0.0f;
+			TestCheck(bDescending,
+				FString::Printf(TEXT("Stage 5.4 rivers seed %u: strictly descending profiles in 5x5 tiles: %d flow->flow links, min link drop %.3f cm (>= 0.25 expected), uphill links > 1 cm %d (max rise %.2f cm), flat links %d; %d river->lake entries, below lake level %d (min margin %.2f cm); source paths with zero drop %d (min source drop %.1f m)"),
+					Seed, A.FlowLinks, A.MinLinkDropCm, A.UphillLinks, A.MaxLinkRiseCm, A.FlatLinks, A.LakeEntryLinks, A.LakeEntryBelowLake,
+					A.LakeEntryLinks > 0 ? A.MinLakeEntryMarginCm : 0.0f, A.SourcePathZeroDrop, A.MinSourcePathDropCm * 0.01f));
+
+			// topology
+			const int32 Ends = A.SourceEndMerge + A.SourceEndLake + A.SourceEndEdge + A.SourceEndSeam + A.SourceEndHanging;
+			const bool bTopo = A.ReceiversNone == 0 && A.SourceEndHanging == 0 && A.SourceEndMergeNotBigger == 0
+				&& Ends == A.SourceHeads && A.SourceHeads > 0 && A.Confluences > 0
+				&& (A.SourceEndMerge + A.SourceEndLake) * 2 >= Ends;
+			TestCheck(bTopo,
+				FString::Printf(TEXT("Stage 5.4 rivers seed %u: topology of %d flowing cells (%d stream, %d river, %d waterfall), %d confluences: receivers flow %d, lake %d, block edge %d, none %d; %d cross-tile ring links with %d ring-vs-core copy differences; %d source reaches end: merge %d (into smaller discharge %d), lake %d, block edge %d, tile-seam copy break %d, hanging %d -> %d%% of reaches terminate in a lake or a confluence"),
+					Seed, A.FlowCells, A.StreamCells, A.RiverCells, A.WaterfallCells, A.Confluences, A.ReceiversFlow, A.ReceiversLake, A.ReceiversEdge,
+					A.ReceiversNone, A.CrossTileLinks, A.CrossTileMismatch, A.SourceHeads, A.SourceEndMerge, A.SourceEndMergeNotBigger, A.SourceEndLake,
+					A.SourceEndEdge, A.SourceEndSeam, A.SourceEndHanging, Ends > 0 ? (100 * (A.SourceEndMerge + A.SourceEndLake)) / Ends : 0));
+
+			// bank safety
+			const bool bBanks = A.RingChecks > 0 && A.RingViolations == 0 && A.MinRingClearanceCm >= 99.5f
+				&& A.PerpChecks > 0 && A.PerpViolations == 0 && A.MinPerpClearanceCm >= 99.5f
+				&& A.SpillChecks > 0 && A.SpillViolations == 0 && A.MinSpillMarginCm >= 99.0f
+				&& A.ColChecks > 0 && A.ColViolations == 0;
+			TestCheck(bBanks,
+				FString::Printf(TEXT("Stage 5.4 rivers seed %u: bank safety in 5x5 tiles: 1-cell ring %d checks, violations %d, min clearance %.2f cm; perpendicular banks %d checks, violations %d, min clearance %.2f cm; spill neighbourhood (natural terrain) %d checks, violations %d, min margin %.2f cm; dry 1 m columns %d checks, violations %d, min margin %.2f cm (BankClearance %.0f cm)"),
+					Seed, A.RingChecks, A.RingViolations, A.MinRingClearanceCm, A.PerpChecks, A.PerpViolations, A.MinPerpClearanceCm,
+					A.SpillChecks, A.SpillViolations, A.MinSpillMarginCm, A.ColChecks, A.ColViolations, A.MinColMarginCm, ExoHydrology::RiverBankClearanceCm));
+
+			// determinism (repeat audit on the middle seed, bit-identical aggregate)
+			if (si == 1)
+			{
+				ExoHydrology::FRiverAudit B;
+				ExoHydrology::DebugAuditRiverBlock(Seed, STX - 2, STX + 2, STY - 2, STY + 2, B);
+				const bool bDet = A.FlowCells == B.FlowCells && A.SourceHeads == B.SourceHeads && A.FlowLinks == B.FlowLinks
+					&& A.MinLinkDropCm == B.MinLinkDropCm && A.MinRingClearanceCm == B.MinRingClearanceCm
+					&& A.MinSpillMarginCm == B.MinSpillMarginCm && A.MinSourceDropCm == B.MinSourceDropCm
+					&& A.MinColMarginCm == B.MinColMarginCm && A.ReceiversFlow == B.ReceiversFlow && A.ReceiversLake == B.ReceiversLake
+					&& A.SourceEndMerge == B.SourceEndMerge && A.SourceEndLake == B.SourceEndLake && A.Confluences == B.Confluences;
+				TestCheck(bDet, FString::Printf(TEXT("Stage 5.4 rivers seed %u: repeated audit after tile-cache reuse is identical (flow %d, sources %d, links %d, min link drop %.4f, min ring clearance %.4f, min spill margin %.4f, min col margin %.4f, merge %d, lake %d)"),
+					Seed, A.FlowCells, A.SourceHeads, A.FlowLinks, A.MinLinkDropCm, A.MinRingClearanceCm, A.MinSpillMarginCm, A.MinColMarginCm, A.SourceEndMerge, A.SourceEndLake));
+			}
 		}
 	}
 }

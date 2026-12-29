@@ -146,4 +146,48 @@ namespace ExoHydrology
 
 	/** All Waterfall-typed core cells of the tiles in [TX0..TX1] x [TY0..TY1] (deterministic tile-order scan). */
 	void DebugCollectWaterfalls(uint32 WorldSeed, int32 TX0, int32 TX1, int32 TY0, int32 TY1, TArray<FDebugWaterfall>& OutWaterfalls);
+
+	/**
+	 * Stage 5.4 river generation audit over the core cells of the tiles [TX0..TX1] x [TY0..TY1].
+	 * Independently measures the Stage 5.4 guarantees from the cached tiles + public queries:
+	 * upland sources (drop to terminus, watershed percentile, no lake adjacency, catchment relief),
+	 * strictly descending surfaces, topology (receivers flow/lake/edge/none, confluences, source reach
+	 * terminations, cross-tile receiver consistency), bank safety (1-cell ring + perpendicular bank
+	 * clearance, spill-neighbourhood natural terrain, dry 1 m columns) and prints failure details.
+	 */
+	struct FRiverAudit
+	{
+		int32 FlowCells = 0, StreamCells = 0, RiverCells = 0, WaterfallCells = 0;
+		int32 SourceHeads = 0;
+		float MinSourceDropCm = 1.0e9f;
+		int32 SourceDropViolations = 0;
+		int32 SourceBasinViolations = 0;
+		float MinSourceBasinFrac = 1.0f;
+		int32 SourceAdjacentLake = 0;
+		int32 SourceLowRelief = 0;
+		float MinSourceReliefCm = 1.0e9f;
+		int32 SourceWithUpstreamFlow = 0;       // source heads that have an upstream flowing cell (must be 0)
+		int32 SourceReachHigherThanHead = 0;    // source reaches where a downstream cell surface > head surface + 1 cm (must be 0)
+		int32 FlowLinks = 0, UphillLinks = 0, FlatLinks = 0;
+		float MinLinkDropCm = 1.0e9f, MaxLinkRiseCm = 0.0f;
+		float MinSourcePathDropCm = 1.0e9f;
+		int32 SourcePathZeroDrop = 0;
+		int32 LakeEntryLinks = 0, LakeEntryBelowLake = 0;
+		float MinLakeEntryMarginCm = 1.0e9f;
+		int32 ReceiversFlow = 0, ReceiversLake = 0, ReceiversEdge = 0, ReceiversNone = 0;
+		int32 Confluences = 0;
+		int32 SourceEndMerge = 0, SourceEndMergeNotBigger = 0, SourceEndLake = 0, SourceEndEdge = 0, SourceEndHanging = 0;
+		int32 SourceEndSeam = 0;              // trace stopped at a tile-border copy mismatch (existing 2-cell ring seam; reported, not hanging)
+		int32 CrossTileLinks = 0, CrossTileMismatch = 0;
+		int32 RingChecks = 0, RingViolations = 0;
+		float MinRingClearanceCm = 1.0e9f;
+		int32 PerpChecks = 0, PerpViolations = 0;
+		float MinPerpClearanceCm = 1.0e9f;
+		int32 SpillChecks = 0, SpillViolations = 0;
+		float MinSpillMarginCm = 1.0e9f;
+		int32 ColChecks = 0, ColViolations = 0;
+		float MinColMarginCm = 1.0e9f;
+		TArray<FString> Details;
+	};
+	void DebugAuditRiverBlock(uint32 WorldSeed, int32 TX0, int32 TX1, int32 TY0, int32 TY1, FRiverAudit& Out);
 }

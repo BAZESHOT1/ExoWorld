@@ -398,7 +398,7 @@ void AExoPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 
 bool AExoPlayerCharacter::CanProcessInput() const
 {
-	if (!IsLocallyControlled() || bDeadState)
+	if (!IsLocallyControlled() || bDeadState || bSeatedState)
 	{
 		return false;
 	}
@@ -408,6 +408,48 @@ bool AExoPlayerCharacter::CanProcessInput() const
 		return false;
 	}
 	return true;
+}
+
+void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
+{
+	// Stage 5.4: seated in a pilot seat — like the dead state: input gated, movement disabled (MOVE_None), zero velocity,
+	// Tick skips gameplay updates (axe / mining / mallet / build). The controller teleports the pawn to the seat.
+	if (bSeatedState == bInSeated)
+	{
+		if (bInSeated)
+		{
+			if (UCharacterMovementComponent* Move = GetCharacterMovement())
+			{
+				Move->StopMovementImmediately();
+			}
+		}
+		return;
+	}
+	bSeatedState = bInSeated;
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bInSeated)
+	{
+		bMiningHeld = false;
+		bSprintHeld = false;
+		bRespawnPending = false;
+		ResetMiningState(false);
+		ResetAxeState();
+		ResetWaterState(false);
+		if (Move)
+		{
+			Move->StopMovementImmediately();
+			Move->DisableMovement(); // MOVE_None + zero velocity (no gravity while sitting)
+		}
+	}
+	else
+	{
+		bRespawnPending = false;
+		ResetWaterState(true);
+		if (Move && !bMovementFrozen && !bDeadState)
+		{
+			Move->SetMovementMode(MOVE_Falling); // walks on the next ground contact
+		}
+	}
 }
 
 void AExoPlayerCharacter::SetDeadState(bool bInDead)
@@ -1365,8 +1407,9 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	// Stage 5.2: dead state — no input, no movement, no mining/axe/mallet updates; only the camera settles.
-	if (bDeadState)
+	// Stage 5.2/5.4: dead or seated (pilot seat) state - no input, no movement, no mining/axe/mallet updates; only the
+	// camera settles (seated: down to the crouched eye height at the seat).
+	if (bDeadState || bSeatedState)
 	{
 		if (UCharacterMovementComponent* Move = GetCharacterMovement())
 		{

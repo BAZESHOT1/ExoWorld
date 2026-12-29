@@ -86,6 +86,95 @@ struct FExoBaseSummary
 	TArray<FExoBaseStorage> Storages;
 };
 
+/**
+ * Stage 5.4: dynamic structures (not connected to the ground) — mass / centre of mass / buoyancy / deterministic physics.
+ * Pure logic on FExoStructure so the subsystem simulation and the selftests share the exact same code.
+ */
+namespace ExoDyn
+{
+	constexpr float WaterDensityKgM3 = 1000.0f;
+	constexpr float GravityMS2 = 9.81f;
+	/** Fallback dry density (kg/m^3) for block defs with MassKg <= 0 (auto mass from the occupied cell bbox volume). */
+	constexpr float FallbackBlockDensityKgM3 = 600.0f;
+	/** Resting tolerance (cm): lowest block face within this distance of the terrain counts as grounded. */
+	constexpr float GroundToleranceCm = 12.0f;
+	/** Maximum tilt from world up for dynamic structures (deg). */
+	constexpr float MaxTiltDeg = 30.0f;
+	/** Angular speed clamp for dynamic structures (deg/s). */
+	constexpr float MaxAngularVelocityDegS = 75.0f;
+	/** Quadratic drag coefficient of a bluff body in water. */
+	constexpr float WaterDragCoefficient = 1.1f;
+	/** Linear damping rates (1/s): in water vs in air. */
+	constexpr float WaterLinearDamping = 1.2f;
+	constexpr float AirLinearDamping = 0.15f;
+	constexpr float WaterAngularDamping = 4.0f; // 3..6 /s in water per plan
+	constexpr float AirAngularDamping = 0.8f;
+	/** Waterplane (metacentric) restoring angular stiffness (1/s^2 per rad of tilt at full submersion). */
+	constexpr float MetacentricStiffness = 22.0f;
+	/** Sleep thresholds: floating at equilibrium -> no integration until disturbed (force/level/mass change). */
+	constexpr float SleepLinearSpeedCmS = 1.0f;
+	constexpr float SleepAngularSpeedDegS = 0.4f;
+	constexpr float SleepNetForceN = 3.0f;
+	/** Maximum speed clamp (cm/s) guarding the integrator against explosions / NaN. */
+	constexpr float MaxLinearSpeedCmS = 3000.0f;
+
+	/** Per-block physical properties derived from the block def + occupied cell bbox. */
+	struct FBlockMassInfo
+	{
+		/** Progress > 0 (frames at Progress 0 are ghosts: no mass, no buoyancy). */
+		bool bPhysical = false;
+		/** Block centre in structure-local cm. */
+		FVector LocalCentreCm = FVector::ZeroVector;
+		/** Occupied cell box size in cm. */
+		FVector SizeCm = FVector::ZeroVector;
+		float MassKg = 0.0f;
+		float BuoyancyVolumeCm3 = 0.0f;
+	};
+
+	EXOWORLD_API bool GetBlockMassInfo(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, FBlockMassInfo& OutInfo);
+	/**
+	 * Recomputes BlockMassKg (Σ Def.MassKg, fallback bbox volume * 600 kg/m^3), InventoryMassKg (Σ item MassKg * count in
+	 * every block's InputItems/OutputItems), TotalMassKg, CenterOfMassLocalCm (block centres weighted by block + inventory
+	 * mass; falls back to the block bounds centre when mass is 0) and BuoyancyVolumeCm3 (Σ Def.BuoyancyVolumeCm3, fallback
+	 * occupied cell box volume). Also refreshes GravityForceN = TotalMassKg * g.
+	 */
+	EXOWORLD_API void RecomputeMassProperties(FExoStructure& S);
+	/**
+	 * Grounded test: the lowest physical block face (world AABB) is within ToleranceCm of the terrain height sampled at the
+	 * lowest blocks' footprint (centre + 4 XY corners of every block within GroundToleranceCm of the lowest face).
+	 * When the terrain is unknown at every sample (bOutTerrainKnown = false) the structure is treated as grounded (no
+	 * runaway physics without terrain). A structure with no physical blocks is grounded.
+	 */
+	EXOWORLD_API bool IsStructureGrounded(const FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, float ToleranceCm, bool& bOutTerrainKnown);
+	/**
+	 * Submerged state + hydrostatic forces: per physical block world AABB [zmin, zmax], water surface sampled at the block's
+	 * world XY centre: frac = clamp((surfaceZ - zmin) / max(1, zmax - zmin), 0, 1); V_sub = DefVolume * frac.
+	 * Fills SubmergedVolumeCm3, SubmergedFraction, BuoyancyForceN (= 1000 * 9.81 * V_sub * 1e-6), GravityForceN, NetForceN;
+	 * writes the volume-weighted centre of buoyancy (structure-local cm) to OutCentreOfBuoyancyLocalCm when given.
+	 * Returns true when any block has a water surface above its bottom.
+	 */
+	EXOWORLD_API bool ComputeBuoyancy(FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutSurfaceZcm)> WaterSurfaceAt, FVector* OutCentreOfBuoyancyLocalCm = nullptr);
+	/** Clears the underwater state of a grounded structure: submerged 0, buoyancy 0, net 0, gravity = TotalMass * g. */
+	EXOWORLD_API void ClearBuoyancy(FExoStructure& S);
+	/**
+	 * One deterministic physics substep for a DYNAMIC structure: gravity/buoyancy along Z, quadratic water drag + linear
+	 * damping, buoyancy torque about the centre of mass (CoB offset) + waterplane restoring torque, rotation about the CoM,
+	 * tilt clamp (MaxTiltDeg), terrain collision (push the lowest face to the terrain, zero downward velocity, damp spin).
+	 * Returns true when the structure touched/rests on the terrain this step (the caller then flips it to grounded).
+	 */
+	EXOWORLD_API bool StepDynamicPhysics(FExoStructure& S, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, TFunctionRef<bool(float XCm, float YCm, float& OutSurfaceZcm)> WaterSurfaceAt, float Dt);
+	/** Motion sync event: Type = StructureMotionSync (12), GridId = Id, IntA = GridKind, VecA = OriginCm, RotA = Rotation, FloatA..C = LinearVelocity, FloatD = |AngularVelocity| deg/s. */
+	EXOWORLD_API FExoConEvent MakeMotionSyncEvent(const FExoStructure& S);
+	/** Client apply: updates OriginCm/Rotation (and velocity snapshot) from a StructureMotionSync event. */
+	EXOWORLD_API void ApplyMotionSyncEvent(FExoStructure& S, const FExoConEvent& Event);
+	/** Pilot seat world eye point: block world AABB centre + 20 cm up. */
+	EXOWORLD_API FVector ComputeSeatEyeWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def);
+	/** Stand-up point beside the seat: block centre + structure-local +Y * 90 cm at the given terrain height + capsule half height. */
+	EXOWORLD_API FVector ComputeSeatStandWorld(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, float TerrainZ, float CapsuleHalfHeightCm);
+	/** Stage 5.4 dynamic-structure selftests (called from ExoBase::SelfTests so the ExoSelfTest commandlet picks them up). */
+	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+}
+
 namespace ExoBase
 {
 	/** Distance from a structure's block bounds inside which non-permitted players may not build or dig (cm). */

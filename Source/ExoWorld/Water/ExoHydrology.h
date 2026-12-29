@@ -25,6 +25,12 @@ namespace ExoHydrology
 	/** Size of one cached hydrology tile in cm (256 m). */
 	constexpr float TileSizeCm = 25600.0f;
 
+	// Stage 5.4 river containment constants (public for docs / tests / diagnostics).
+	constexpr float RiverBankClearanceCm = 100.0f;      // bank crests and spill zone sit >= surface + 1.0 m
+	constexpr int32 RiverSpillCells = 2;                // spill neighbourhood: +/- 2 hydro cells (16 m)
+	constexpr float RiverMinSourceDropCm = 1200.0f;     // source surface >= terminus surface + 12 m
+	constexpr float RiverMinStepDropCm = 0.25f;         // minimum surface drop per flow -> flow D8 link (strictly descending)
+
 	/**
 	 * Baseline hydrology sample for one 100 cm water cell (cell centre / column at its XY).
 	 * Returns Type=None when the cell is not inside a baseline water body. SurfaceZ/BedZ are world cm.

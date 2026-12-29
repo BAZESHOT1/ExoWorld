@@ -1177,6 +1177,22 @@ namespace ExoUI
 			P.L(0.56f, -0.82f, 0.74f, -1.0f, 0.85f);
 			P.Circ(0.76f, -1.0f, 0.08f, true);
 		}
+		else if (Id == TEXT("block_pilot_seat"))
+		{
+			// Stage 5.4 pilot seat (side view, facing right): high backrest with ribs + headrest, armrest bar,
+			// cushion, pedestal and base, plus a joystick with a round knob on the right.
+			P.StrokeRect(-0.50f, -0.64f, 0.02f, 0.10f, 0.10f);   // backrest
+			P.L(-0.42f, -0.46f, -0.06f, -0.46f, 0.75f);          // backrest ribs
+			P.L(-0.42f, -0.26f, -0.06f, -0.26f, 0.75f);
+			P.StrokeRect(-0.38f, -0.90f, -0.10f, -0.64f, 0.07f); // headrest
+			P.L(-0.16f, -0.90f, -0.16f, -0.64f, 0.9f);           // headrest post
+			P.L(-0.44f, -0.06f, 0.30f, -0.06f, 1.9f);            // armrest bar
+			P.FillRound(-0.50f, 0.08f, 0.42f, 0.30f, 0.09f);     // cushion
+			P.L(-0.08f, 0.30f, -0.08f, 0.78f, 1.5f);             // pedestal
+			P.L(-0.48f, 0.84f, 0.44f, 0.84f, 1.9f);              // base
+			P.L(0.38f, -0.06f, 0.52f, -0.42f, 1.1f);             // joystick shaft
+			P.Circ(0.54f, -0.50f, 0.12f, true);                  // joystick knob
+		}
 		// ---- Stage 5.2 component icons (monochrome vector fallback for "comp_*"; the atlas carries the colour versions)
 		else if (Id == TEXT("comp_metal_pipe"))
 		{

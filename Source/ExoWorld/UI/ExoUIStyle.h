@@ -102,6 +102,7 @@ namespace ExoUI
 	 *  Stage 5.2 block icons (vector glyphs drawn on the rounded tile fallback of DrawItemIcon): "block_iron",
 	 *         "frame_iron", "pipe_corner", "pipe_t", "pipe_x", "pipe_corner_t", "block_turbine",
 	 *         "block_advanced_assembler", "block_base_panel".
+	 *  Stage 5.4 block icon: "block_pilot_seat" (pilot chair with backrest, headrest, armrest, pedestal and joystick).
 	 */
 	void DrawIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Color, float Thickness = 1.6f);
 	/** Coloured "item" icon (procedural cached texture or layered primitives). Tint recolours the base colour. */

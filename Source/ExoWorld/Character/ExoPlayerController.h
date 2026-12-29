@@ -244,6 +244,20 @@ public:
 	/** Last spawn options received from the server (death screen). */
 	const TArray<FExoSpawnOption>& GetCachedSpawnOptions() const { return CachedSpawnOptions; }
 
+	// ==================================================================== Pilot seat RPC contract (Stage 5.4)
+	/** Requests sitting in / standing up from a pilot seat (routes through UExoConstructionSubsystem::SendRequest, Type = SitSeat). */
+	void RequestSitSeat(int32 StructureId, int32 BlockIndex, bool bSit);
+	/** True while this player is seated in a pilot seat (server authoritative; mirrored on the owner by Client_OnPilotSeatChanged). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Pilot")
+	bool IsSeated() const { return bSeated; }
+	int32 GetSeatedStructureId() const { return SeatedStructureId; }
+	int32 GetSeatedBlockIndex() const { return SeatedBlockIndex; }
+	/** Server: stores the seated state and notifies the owner (Client_OnPilotSeatChanged executes locally on the listen host too). */
+	void SetSeatedState_Server(bool bInSeated, int32 InStructureId, int32 InBlockIndex);
+	/** Server -> owner: sat down in / stood up from a pilot seat; the UI opens / closes the pilot panel. */
+	UFUNCTION(Client, Reliable)
+	void Client_OnPilotSeatChanged(bool bInSeated, int32 InStructureId, int32 InBlockIndex);
+
 	// ==================================================================== Loose rock RPC contract (Stage 5.1, Agent ROCKS)
 	/** Client -> Server: pick the loose rock RockId (validated by UExoLooseRockSubsystem: loaded, unpicked, distance <= 350 cm). */
 	UFUNCTION(Server, Reliable, WithValidation)
@@ -496,6 +510,30 @@ public:
 	/** QA: send a RemoveBlock request (RMB mallet dismantle path) for BlockIndex of the lowest structure (default: last block) and log the refund. */
 	UFUNCTION(Exec)
 	void ExoBaseDismantle(int32 BlockIndex = -1);
+
+	// ---------------------------------------------------------------- Stage 5.4: dynamic structures + pilot seat QA
+	/** QA: log every structure's dynamic state (grounded/dynamic, masses, CoM, buoyancy volume, submerged fraction, forces, velocities, origin, tilt). */
+	UFUNCTION(Exec)
+	void ExoDynInfo();
+
+	/**
+	 * QA: spawn a 3x3 test platform (Material: 0 wood, 1 stone, 2 mixed) 3 m above the ground near the player, or above the
+	 * nearest water column within ~90 m when bOverWater=1. The platform becomes dynamic and floats (wood) or sinks (stone).
+	 */
+	UFUNCTION(Exec)
+	void ExoDynTest(int32 Material = 0, int32 bOverWater = 0);
+
+	/** QA: spawn a 3x3 wooden platform with a completed pilot_seat block on top, 3 m above the ground near the player. */
+	UFUNCTION(Exec)
+	void ExoPilotTest();
+
+	/** QA: sit down in a pilot seat (StructureId/BlockIndex <= 0 -> first complete pilot seat in the lowest structure). */
+	UFUNCTION(Exec)
+	void ExoSitSeat(int32 StructureId = -1, int32 BlockIndex = -1);
+
+	/** QA: stand up from the pilot seat (same as pressing F / Esc while seated). */
+	UFUNCTION(Exec)
+	void ExoStandUp();
 
 	// ---------------------------------------------------------------- Stage 5.1 loose rock debug command (Agent ROCKS)
 	/** Log loose rock statistics (chunks, loaded rocks, HISM instances, picked ids, highlight, sync state) and the nearest rocks around the local player. */
@@ -796,6 +834,10 @@ protected:
 	int32 BaseUsePanelBlockIndex = INDEX_NONE;
 	/** Server-authoritative dead flag (owner client mirrors it from Client_ShowSpawnSelect / Client_OnRespawned). */
 	bool bDead = false;
+	/** Stage 5.4: pilot seat state (server authoritative; owner client mirrors it from Client_OnPilotSeatChanged). */
+	bool bSeated = false;
+	int32 SeatedStructureId = 0;
+	int32 SeatedBlockIndex = INDEX_NONE;
 	TArray<FExoPlayerInfo> CachedPlayerList;
 	TArray<FExoSpawnOption> CachedSpawnOptions;
 	double LastProtectDenyLogTime = -100.0;

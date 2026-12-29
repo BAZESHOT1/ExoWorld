@@ -362,6 +362,620 @@ namespace ExoGrid
 			static_cast<int32>(ESnapMode::AutoFace), OutCell, OutSnapKind);
 	}
 
+	// ==================================================================================================== Stage 5.4 (BUILDSNAP)
+
+	FIntVector RotatedFootprintSize(const FIntVector& BaseSize, const FQuat& LocalRot)
+	{
+		const FIntVector Base = MaxSize(BaseSize);
+		const FQuat Q = LocalRot.GetNormalized();
+		if (Q.IsIdentity(1e-4))
+		{
+			return Base;
+		}
+		double M[3][3];
+		for (int32 B = 0; B < 3; ++B)
+		{
+			FVector Axis = FVector::ZeroVector;
+			Axis[B] = 1.0;
+			const FVector V = Q.RotateVector(Axis);
+			M[0][B] = V.X;
+			M[1][B] = V.Y;
+			M[2][B] = V.Z;
+		}
+		// Near a multiple of 90 deg: every |entry| is ~0 or ~1 (<= ~7 deg tilt); use rounded rotated extents.
+		bool bAxisAligned = true;
+		for (int32 I = 0; I < 3 && bAxisAligned; ++I)
+		{
+			for (int32 B = 0; B < 3; ++B)
+			{
+				const double A = FMath::Abs(M[I][B]);
+				if (A > 0.12 && A < 0.88)
+				{
+					bAxisAligned = false;
+					break;
+				}
+			}
+		}
+		if (!bAxisAligned)
+		{
+			// Arbitrary tilt: the server validates occupancy with the unrotated footprint; keep the same cells here.
+			return Base;
+		}
+		FIntVector Out = Base;
+		for (int32 I = 0; I < 3; ++I)
+		{
+			double Extent = 0.0;
+			for (int32 B = 0; B < 3; ++B)
+			{
+				Extent += FMath::Abs(M[I][B]) * static_cast<double>(Base[B]);
+			}
+			Out[I] = FMath::Max(1, FMath::RoundToInt(Extent));
+		}
+		return Out;
+	}
+
+	namespace
+	{
+		struct FBlockBoxCandidate
+		{
+			int32 StructureId = 0;
+			int32 BlockIndex = INDEX_NONE;
+			FVector LocalHit = FVector::ZeroVector;
+			FVector LocalNormal = FVector::UpVector;
+			double RayDist = 0.0;
+			double Miss = 0.0;
+			bool bHit = false;
+		};
+
+		/** Clips the local-space ray (O + D*t) against the box [Min, Max]; returns the entry t, entry face axis/sign and exit t. */
+		bool ClipRayBoxLocal(const FVector& O, const FVector& D, const FVector& Min, const FVector& Max, double MaxDist,
+			double& OutTEntry, double& OutTExit, int32& OutAxis, int32& OutSign)
+		{
+			double TMin = 0.0;
+			double TMax = MaxDist;
+			int32 Axis = -1;
+			int32 Sign = 0;
+			for (int32 I = 0; I < 3; ++I)
+			{
+				const double Oi = O[I];
+				const double Di = D[I];
+				if (FMath::Abs(Di) < 1e-9)
+				{
+					if (Oi < Min[I] || Oi > Max[I])
+					{
+						return false;
+					}
+					continue;
+				}
+				double T1 = (Min[I] - Oi) / Di;
+				double T2 = (Max[I] - Oi) / Di;
+				if (T1 > T2)
+				{
+					Swap(T1, T2);
+				}
+				if (T1 > TMin)
+				{
+					TMin = T1;
+					// Entering the slab: with Di > 0 the ray enters at Min (outward normal -axis), else at Max (+axis).
+					Axis = I;
+					Sign = (Di > 0.0) ? -1 : 1;
+				}
+				if (T2 < TMax)
+				{
+					TMax = T2;
+				}
+				if (TMin > TMax)
+				{
+					return false;
+				}
+			}
+			if (TMin > MaxDist || TMax < 0.0)
+			{
+				return false;
+			}
+			if (Axis < 0)
+			{
+				// Origin is inside the box: exit face is the opposite of the dominant ray axis.
+				int32 Dom = 0;
+				if (FMath::Abs(D.Y) > FMath::Abs(D.X) && FMath::Abs(D.Y) >= FMath::Abs(D.Z)) { Dom = 1; }
+				else if (FMath::Abs(D.Z) > FMath::Abs(D.X) && FMath::Abs(D.Z) > FMath::Abs(D.Y)) { Dom = 2; }
+				Axis = Dom;
+				Sign = (D[Dom] > 0.0) ? -1 : 1;
+			}
+			OutTEntry = TMin;
+			OutTExit = TMax;
+			OutAxis = Axis;
+			OutSign = Sign;
+			return true;
+		}
+
+		/** Closest approach between the local-space ray segment and the box: alternating projection (converges for convex sets). */
+		double RayBoxClosestLocal(const FVector& O, const FVector& D, const FVector& Min, const FVector& Max, double MaxDist,
+			double& OutT, FVector& OutQ)
+		{
+			const FVector Center = (Min + Max) * 0.5;
+			double T = FMath::Clamp(FVector::DotProduct(Center - O, D), 0.0, MaxDist);
+			FVector P = O + D * T;
+			FVector Q = FVector(FMath::Clamp(P.X, Min.X, Max.X), FMath::Clamp(P.Y, Min.Y, Max.Y), FMath::Clamp(P.Z, Min.Z, Max.Z));
+			double BestDist = FVector::Dist(P, Q);
+			double BestT = T;
+			FVector BestQ = Q;
+			for (int32 It = 0; It < 16; ++It)
+			{
+				const double NewT = FMath::Clamp(FVector::DotProduct(Q - O, D), 0.0, MaxDist);
+				P = O + D * NewT;
+				Q = FVector(FMath::Clamp(P.X, Min.X, Max.X), FMath::Clamp(P.Y, Min.Y, Max.Y), FMath::Clamp(P.Z, Min.Z, Max.Z));
+				const double Dist = FVector::Dist(P, Q);
+				if (Dist < BestDist - 1e-6)
+				{
+					BestDist = Dist;
+					BestT = NewT;
+					BestQ = Q;
+				}
+				if (FMath::Abs(NewT - T) < 1e-5)
+				{
+					T = NewT;
+					break;
+				}
+				T = NewT;
+			}
+			// Final sample at the converged T.
+			P = O + D * T;
+			Q = FVector(FMath::Clamp(P.X, Min.X, Max.X), FMath::Clamp(P.Y, Min.Y, Max.Y), FMath::Clamp(P.Z, Min.Z, Max.Z));
+			{
+				const double Dist = FVector::Dist(P, Q);
+				if (Dist < BestDist)
+				{
+					BestDist = Dist;
+					BestT = T;
+					BestQ = Q;
+				}
+			}
+			OutT = BestT;
+			OutQ = BestQ;
+			return BestDist;
+		}
+
+		/** Outward local normal of the box face nearest to the local point Q (dominant offset from the box centre). */
+		FVector BoxFaceNormalLocal(const FVector& Center, const FVector& Half, const FVector& Q)
+		{
+			const FVector D(
+				Half.X > KINDA_SMALL_NUMBER ? (Q.X - Center.X) / Half.X : 0.0,
+				Half.Y > KINDA_SMALL_NUMBER ? (Q.Y - Center.Y) / Half.Y : 0.0,
+				Half.Z > KINDA_SMALL_NUMBER ? (Q.Z - Center.Z) / Half.Z : 0.0);
+			int32 Axis = 2;
+			if (FMath::Abs(D.X) >= FMath::Abs(D.Y) && FMath::Abs(D.X) >= FMath::Abs(D.Z))
+			{
+				Axis = 0;
+			}
+			else if (FMath::Abs(D.Y) >= FMath::Abs(D.X) && FMath::Abs(D.Y) >= FMath::Abs(D.Z))
+			{
+				Axis = 1;
+			}
+			FVector Out = FVector::UpVector;
+			Out[Axis] = (D[Axis] >= 0.0) ? 1.0 : -1.0;
+			return Out;
+		}
+	}
+
+	bool FindMagneticBlockPick(const TMap<int32, TSharedPtr<FExoStructure>>& Structures, const FVector& RayOriginCm, const FVector& RayDirCm,
+		double MaxDistCm, double ToleranceCm, FMagneticBlockPick& OutPick)
+	{
+		OutPick = FMagneticBlockPick();
+		FVector D = RayDirCm;
+		if (!D.Normalize() || MaxDistCm <= 0.0 || !FMath::IsFinite(RayOriginCm.X) || !FMath::IsFinite(RayOriginCm.Y) || !FMath::IsFinite(RayOriginCm.Z))
+		{
+			return false;
+		}
+		ExoBlocks::EnsureInit();
+
+		bool bFound = false;
+		FBlockBoxCandidate Best;
+		int32 BestStructureId = 0;
+
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+		{
+			const FExoStructure* S = Pair.Value.Get();
+			if (!S || S->Blocks.Num() == 0)
+			{
+				continue;
+			}
+			const FQuat Q = S->Rotation.GetNormalized();
+			const FVector LocalO = Q.UnrotateVector(RayOriginCm - S->OriginCm);
+			const FVector LocalD = Q.UnrotateVector(D);
+			const double Cell = static_cast<double>(CellCm(S->GridKind));
+			for (int32 i = 0; i < S->Blocks.Num(); ++i)
+			{
+				const FExoBlockInstance& Block = S->Blocks[i];
+				const FIntVector Size = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Block.DefId), S->GridKind);
+				const FVector Min(Block.Cell.X * Cell, Block.Cell.Y * Cell, Block.Cell.Z * Cell);
+				const FVector Max(Min.X + Size.X * Cell, Min.Y + Size.Y * Cell, Min.Z + Size.Z * Cell);
+				const FVector Center = (Min + Max) * 0.5;
+				const FVector Half = (Max - Min) * 0.5;
+
+				FBlockBoxCandidate Cand;
+				Cand.StructureId = Pair.Key;
+				Cand.BlockIndex = i;
+				double TEntry = 0.0;
+				double TExit = 0.0;
+				int32 Axis = 0;
+				int32 Sign = 1;
+				if (ClipRayBoxLocal(LocalO, LocalD, Min, Max, MaxDistCm, TEntry, TExit, Axis, Sign) && TExit >= 0.0)
+				{
+					Cand.bHit = true;
+					Cand.RayDist = FMath::Max(0.0, TEntry);
+					Cand.Miss = 0.0;
+					Cand.LocalHit = LocalO + LocalD * Cand.RayDist;
+					Cand.LocalNormal = FVector::ZeroVector;
+					Cand.LocalNormal[Axis] = static_cast<double>(Sign);
+				}
+				else if (ToleranceCm > 0.0)
+				{
+					double TClosest = 0.0;
+					FVector QPoint = FVector::ZeroVector;
+					const double Miss = RayBoxClosestLocal(LocalO, LocalD, Min, Max, MaxDistCm, TClosest, QPoint);
+					if (Miss > ToleranceCm)
+					{
+						continue;
+					}
+					Cand.bHit = false;
+					Cand.RayDist = TClosest;
+					Cand.Miss = Miss;
+					Cand.LocalHit = QPoint;
+					Cand.LocalNormal = BoxFaceNormalLocal(Center, Half, QPoint);
+				}
+				else
+				{
+					continue;
+				}
+
+				bool bBetter = false;
+				if (!bFound)
+				{
+					bBetter = true;
+				}
+				else if (Cand.bHit != Best.bHit)
+				{
+					bBetter = Cand.bHit; // real hits always beat near misses
+				}
+				else if (FMath::Abs(Cand.Miss - Best.Miss) > 0.5)
+				{
+					bBetter = Cand.Miss < Best.Miss;
+				}
+				else
+				{
+					bBetter = Cand.RayDist < Best.RayDist - 0.01;
+				}
+				if (bBetter)
+				{
+					bFound = true;
+					Best = Cand;
+					BestStructureId = Pair.Key;
+				}
+			}
+		}
+
+		if (!bFound)
+		{
+			return false;
+		}
+		// Local -> world (the local fields stay in the picked structure's lattice so face snapping can use them directly).
+		OutPick.StructureId = BestStructureId;
+		OutPick.BlockIndex = Best.BlockIndex;
+		OutPick.bHit = Best.bHit;
+		OutPick.MissCm = Best.Miss;
+		OutPick.RayDistCm = Best.RayDist;
+		OutPick.LocalHitCm = Best.LocalHit;
+		OutPick.LocalNormal = Best.LocalNormal;
+		OutPick.LocalRayDir = D; // replaced below with the structure-local direction
+		OutPick.HitCm = RayOriginCm + D * Best.RayDist;
+		OutPick.NormalCm = Best.LocalNormal;
+		if (const TSharedPtr<FExoStructure>* Found = Structures.Find(BestStructureId))
+		{
+			if (Found && Found->IsValid())
+			{
+				const FExoStructure& S = **Found;
+				OutPick.LocalRayDir = S.Rotation.UnrotateVector(D);
+				OutPick.HitCm = S.OriginCm + S.Rotation.RotateVector(Best.LocalHit);
+				OutPick.NormalCm = S.Rotation.RotateVector(Best.LocalNormal);
+			}
+		}
+		return true;
+	}
+
+	bool SnapMagneticFace(const FExoStructure& S, int32 AimedBlockIndex, const FMagneticBlockPick& Pick, const FIntVector& InSizeCells,
+		bool bHorizontalSnap, int32 SnapMode, FIntVector& OutCell, int32& OutSnapKind, int32& OutFaceAxis, int32& OutFaceSign)
+	{
+		OutCell = FIntVector::ZeroValue;
+		OutSnapKind = static_cast<int32>(ESnapKind::FaceAligned);
+		OutFaceAxis = 2;
+		OutFaceSign = 1;
+		if (!S.Blocks.IsValidIndex(AimedBlockIndex))
+		{
+			return false;
+		}
+		ExoBlocks::EnsureInit();
+		const FIntVector Size = MaxSize(InSizeCells);
+		const double Cell = static_cast<double>(CellCm(S.GridKind));
+		const FExoBlockInstance& Aimed = S.Blocks[AimedBlockIndex];
+		const FIntVector AimedSize = ExoStructureOps::BlockSizeCells(ExoBlocks::Find(Aimed.DefId), S.GridKind);
+		const FIntVector Base = Aimed.Cell;
+
+		const FVector LocalHit = Pick.LocalHitCm;
+		FVector LocalNormal = Pick.LocalNormal.GetSafeNormal();
+		FVector LocalDir = Pick.LocalRayDir.GetSafeNormal();
+		if (LocalNormal.IsNearlyZero())
+		{
+			LocalNormal = FVector::UpVector;
+		}
+		if (LocalDir.IsNearlyZero())
+		{
+			LocalDir = FVector::ForwardVector;
+		}
+
+		const int32 AimCellT[3] = {
+			FMath::FloorToInt(LocalHit.X / Cell),
+			FMath::FloorToInt(LocalHit.Y / Cell),
+			FMath::FloorToInt(LocalHit.Z / Cell)
+		};
+
+		// ---- rank the 6 faces by how well their outward normal matches the hit normal and opposes the aim ray.
+		struct FFaceScore { int32 Axis; int32 Sign; double Score; bool bFree; };
+		FFaceScore Faces[6];
+		int32 NumFaces = 0;
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			for (int32 Sign = -1; Sign <= 1; Sign += 2)
+			{
+				if (bHorizontalSnap && !(Axis == 2 && Sign == 1))
+				{
+					continue;
+				}
+				FVector N = FVector::ZeroVector;
+				N[Axis] = static_cast<double>(Sign);
+				Faces[NumFaces].Axis = Axis;
+				Faces[NumFaces].Sign = Sign;
+				Faces[NumFaces].Score = 2.0 * FVector::DotProduct(N, LocalNormal) - FVector::DotProduct(N, LocalDir);
+				Faces[NumFaces].bFree = false;
+				++NumFaces;
+			}
+		}
+		// insertion sort: descending score (stable, 6 entries)
+		for (int32 I = 1; I < NumFaces; ++I)
+		{
+			const FFaceScore Key = Faces[I];
+			int32 J = I - 1;
+			while (J >= 0 && Faces[J].Score < Key.Score)
+			{
+				Faces[J + 1] = Faces[J];
+				--J;
+			}
+			Faces[J + 1] = Key;
+		}
+
+		enum class EKind : int32 { Aligned = 0, Center = 1, Edge = 2, Corner = 3 };
+		auto MakeFaceCell = [&](int32 Axis, int32 Sign, EKind Kind, FIntVector& OutC)
+		{
+			FIntVector C = Base;
+			C[Axis] = (Sign > 0) ? (Base[Axis] + AimedSize[Axis]) : (Base[Axis] - Size[Axis]);
+			int32 T0 = 1;
+			int32 T1 = 2;
+			if (Axis == 0) { T0 = 1; T1 = 2; }
+			else if (Axis == 1) { T0 = 0; T1 = 2; }
+			else { T0 = 0; T1 = 1; }
+			const int32 Tang[2] = { T0, T1 };
+			for (const int32 T : Tang)
+			{
+				if (Size[T] <= AimedSize[T])
+				{
+					// 1x1 (or smaller) ghost on a multi-cell face lands over the aimed cell; same size -> aligned to Base.
+					C[T] = FMath::Clamp(AimCellT[T], Base[T], Base[T] + AimedSize[T] - Size[T]);
+				}
+				else
+				{
+					C[T] = Base[T];
+				}
+			}
+			if (Kind == EKind::Aligned)
+			{
+				OutC = C;
+				return;
+			}
+			if (Kind == EKind::Center)
+			{
+				for (const int32 T : Tang)
+				{
+					C[T] = FMath::RoundToInt(static_cast<double>(Base[T]) + AimedSize[T] * 0.5 - Size[T] * 0.5);
+				}
+				OutC = C;
+				return;
+			}
+			int32 CenterT[3] = { C.X, C.Y, C.Z };
+			for (const int32 T : Tang)
+			{
+				CenterT[T] = FMath::RoundToInt(static_cast<double>(Base[T]) + AimedSize[T] * 0.5 - Size[T] * 0.5);
+			}
+			int32 EndPick[3] = { C.X, C.Y, C.Z };
+			double Dev[3] = { 0.0, 0.0, 0.0 };
+			for (const int32 T : Tang)
+			{
+				const double BlockCenter = static_cast<double>(Base[T]) + AimedSize[T] * 0.5;
+				const double AimCoord = LocalHit[T] / Cell;
+				const bool bHigh = AimCoord >= BlockCenter;
+				EndPick[T] = bHigh ? (Base[T] + AimedSize[T] - Size[T]) : Base[T];
+				Dev[T] = FMath::Abs(AimCoord - BlockCenter) / FMath::Max(0.5, static_cast<double>(AimedSize[T]) * 0.5);
+			}
+			if (Kind == EKind::Corner)
+			{
+				C[T0] = EndPick[T0];
+				C[T1] = EndPick[T1];
+			}
+			else
+			{
+				const int32 EdgeAxis = (Dev[T0] >= Dev[T1]) ? T0 : T1;
+				const int32 OtherAxis = (EdgeAxis == T0) ? T1 : T0;
+				C[EdgeAxis] = EndPick[EdgeAxis];
+				C[OtherAxis] = CenterT[OtherAxis];
+			}
+			OutC = C;
+		};
+
+		auto IsFaceCandidateFree = [&](int32 Axis, int32 Sign, EKind Kind, FIntVector& OutC) -> bool
+		{
+			MakeFaceCell(Axis, Sign, Kind, OutC);
+			return S.IsCellFree(OutC, Size);
+		};
+
+		// ---- cap preference: a hit near the top face while looking down (or near the bottom face while looking up)
+		//      prefers stacking on that cap face when its cell is free.
+		if (!bHorizontalSnap && NumFaces > 0)
+		{
+			const double TopZ = (Base.Z + AimedSize.Z) * Cell;
+			const double BottomZ = Base.Z * Cell;
+			int32 PrefSign = 0;
+			if (LocalDir.Z < -0.1 && LocalHit.Z >= TopZ - CapFacePreferenceCm && LocalHit.Z <= TopZ + 0.5 * Cell)
+			{
+				PrefSign = 1;
+			}
+			else if (LocalDir.Z > 0.1 && LocalHit.Z <= BottomZ + CapFacePreferenceCm && LocalHit.Z >= BottomZ - 0.5 * Cell)
+			{
+				PrefSign = -1;
+			}
+			if (PrefSign != 0)
+			{
+				int32 PrefIndex = INDEX_NONE;
+				for (int32 I = 0; I < NumFaces; ++I)
+				{
+					if (Faces[I].Axis == 2 && Faces[I].Sign == PrefSign)
+					{
+						PrefIndex = I;
+						break;
+					}
+				}
+				if (PrefIndex > 0)
+				{
+					FIntVector PrefCell = FIntVector::ZeroValue;
+					if (IsFaceCandidateFree(2, PrefSign, EKind::Aligned, PrefCell))
+					{
+						// Move the preferred cap face to the front.
+						const FFaceScore Pref = Faces[PrefIndex];
+						for (int32 I = PrefIndex; I > 0; --I)
+						{
+							Faces[I] = Faces[I - 1];
+						}
+						Faces[0] = Pref;
+					}
+				}
+			}
+		}
+
+		int32 PrimaryKind = static_cast<int32>(EKind::Aligned);
+		if (SnapMode == static_cast<int32>(ESnapMode::Center))
+		{
+			PrimaryKind = static_cast<int32>(EKind::Center);
+		}
+		else if (SnapMode == static_cast<int32>(ESnapMode::Edge))
+		{
+			PrimaryKind = static_cast<int32>(EKind::Edge);
+		}
+		else if (SnapMode == static_cast<int32>(ESnapMode::Corner))
+		{
+			PrimaryKind = static_cast<int32>(EKind::Corner);
+		}
+
+		FIntVector BestCell = FIntVector::ZeroValue;
+		int32 BestKind = static_cast<int32>(ESnapKind::FaceAligned);
+		MakeFaceCell(Faces[0].Axis, Faces[0].Sign, static_cast<EKind>(PrimaryKind), BestCell);
+		switch (PrimaryKind)
+		{
+		case 0: BestKind = static_cast<int32>(ESnapKind::FaceAligned); break;
+		case 1: BestKind = static_cast<int32>(ESnapKind::FaceCenter); break;
+		case 2: BestKind = static_cast<int32>(ESnapKind::FaceEdge); break;
+		default: BestKind = static_cast<int32>(ESnapKind::FaceCorner); break;
+		}
+
+		if (SnapMode != static_cast<int32>(ESnapMode::AutoFace))
+		{
+			OutCell = BestCell;
+			OutSnapKind = BestKind;
+			OutFaceAxis = Faces[0].Axis;
+			OutFaceSign = Faces[0].Sign;
+			return true;
+		}
+
+		// AutoFace: probe FaceAligned -> Center -> Edge -> Corner on the chosen face; first free wins.
+		const EKind Order[4] = { EKind::Aligned, EKind::Center, EKind::Edge, EKind::Corner };
+		for (const EKind Kind : Order)
+		{
+			FIntVector C = FIntVector::ZeroValue;
+			if (IsFaceCandidateFree(Faces[0].Axis, Faces[0].Sign, Kind, C))
+			{
+				OutCell = C;
+				OutSnapKind = (Kind == EKind::Aligned) ? static_cast<int32>(ESnapKind::FaceAligned)
+					: (Kind == EKind::Center ? static_cast<int32>(ESnapKind::FaceCenter)
+						: (Kind == EKind::Edge ? static_cast<int32>(ESnapKind::FaceEdge) : static_cast<int32>(ESnapKind::FaceCorner)));
+				OutFaceAxis = Faces[0].Axis;
+				OutFaceSign = Faces[0].Sign;
+				return true;
+			}
+		}
+		// All candidates overlap: keep the FaceAligned cell so the caller can report "Occupied".
+		OutCell = BestCell;
+		OutSnapKind = BestKind;
+		OutFaceAxis = Faces[0].Axis;
+		OutFaceSign = Faces[0].Sign;
+		return true;
+	}
+
+	float AdjustProjectionDistanceCm(float CurrentCm, float WheelDelta)
+	{
+		if (!FMath::IsFinite(CurrentCm))
+		{
+			CurrentCm = DefaultProjectionDistanceCm;
+		}
+		float Notches = FMath::IsFinite(WheelDelta) ? WheelDelta : 0.0f;
+		if (FMath::Abs(Notches) >= 60.0f)
+		{
+			Notches /= 120.0f; // raw wheel delta (WHEEL_DELTA = 120)
+		}
+		const float Target = CurrentCm + Notches * ProjectionWheelStepCm;
+		return FMath::Clamp(Target, MinProjectionDistanceCm, MaxProjectionDistanceCm);
+	}
+
+	bool ShouldUseAirProjection(float ViewPitchDeg, double GroundDistCm, float ProjectionDistanceCm, bool bHasGroundHit)
+	{
+		if (!bHasGroundHit)
+		{
+			return true;
+		}
+		if (ViewPitchDeg > GroundAimPitchDeg)
+		{
+			return true; // not explicitly aiming down at the ground
+		}
+		const double Proj = static_cast<double>(FMath::Clamp(ProjectionDistanceCm, MinProjectionDistanceCm, MaxProjectionDistanceCm));
+		return GroundDistCm > Proj;
+	}
+
+	FVector AirProjectionTarget(const FVector& ViewOriginCm, const FVector& ViewDirCm, float ProjectionDistanceCm)
+	{
+		const FVector Dir = ViewDirCm.GetSafeNormal();
+		const double Proj = static_cast<double>(FMath::Clamp(FMath::IsFinite(ProjectionDistanceCm) ? ProjectionDistanceCm : DefaultProjectionDistanceCm,
+			MinProjectionDistanceCm, MaxProjectionDistanceCm));
+		return ViewOriginCm + Dir * Proj;
+	}
+
+	FVector SnapPointToLattice(const FVector& WorldPointCm, const FBasis& Basis, int32 GridKind)
+	{
+		const double Cell = static_cast<double>(CellCm(GridKind));
+		const FQuat Q = Basis.Rotation.GetNormalized();
+		const FVector Local = Q.UnrotateVector(WorldPointCm - Basis.OriginCm);
+		const FVector Snapped(
+			FMath::FloorToDouble(Local.X / Cell) * Cell,
+			FMath::FloorToDouble(Local.Y / Cell) * Cell,
+			FMath::FloorToDouble(Local.Z / Cell) * Cell);
+		return Basis.OriginCm + Q.RotateVector(Snapped);
+	}
+
 	// ==================================================================================================== selftests
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
 	{

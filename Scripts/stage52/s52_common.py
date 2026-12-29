@@ -449,7 +449,7 @@ def mirror_x_builder(B):
 
 
 def digest_slots(B):
-    return {slot: int(len(np.concatenate(d["T"])) // 3) for slot, d in B.data.items() if d["P"]}
+    return {slot: int(sum(len(t) for t in d["T"])) for slot, d in B.data.items() if d["P"]}
 
 
 # =============================================================================================

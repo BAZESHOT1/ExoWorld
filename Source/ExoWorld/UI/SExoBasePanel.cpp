@@ -293,6 +293,10 @@ namespace ExoBasePanelPrivate
 	/** Functional / storage blocks listed individually in the sidebar (pipes and plain construction go to the groups). */
 	bool IsListedFunctional(const FExoBlockDef& Def)
 	{
+		if (Def.Family == EExoBlockFamily::PilotSeat)
+		{
+			return true; // Stage 5.4: the pilot seat is always listed individually in the sidebar
+		}
 		if (!Def.bFunctional && !Def.bStoresItems)
 		{
 			return false;
@@ -401,6 +405,12 @@ namespace ExoBasePanelPrivate
 			for (const FExoItemStack& It : B.OutputItems) { if (!It.IsEmpty()) { Count += It.Count; } }
 			Out.Metric = FString::Printf(TEXT("%d %s"), Count, *EXOLOC("шт", "pcs"));
 		}
+		else if (Def->Family == EExoBlockFamily::PilotSeat)
+		{
+			Out.Color = ExoUI::ColAccent;
+			Out.Label = EXOLOC("Кресло пилота", "Pilot seat");
+			Out.Metric = (S.bDynamic || !S.bGrounded) ? EXOLOC("Дин.", "Dyn.") : FString();
+		}
 		else if (Def->Family == EExoBlockFamily::BasePanel)
 		{
 			Out.Color = ExoUI::ColCyan;
@@ -495,6 +505,9 @@ namespace ExoBasePanelPrivate
 		// overview
 		FBPRect Card[5];
 		float CardH1 = 148.f, CardH2 = 122.f;
+		// Stage 5.4 pilot seat mode: «Динамика и плавучесть» card block above the summary cards on the Overview tab
+		bool bPilot = false;
+		FBPRect DynCard;
 		FBPRect RespawnPanel;
 		FBPRect RespawnBtn;
 		FBPRect InfoPanel;
@@ -568,18 +581,18 @@ namespace ExoBasePanelPrivate
 		virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override
 		{
 			UExoUISubsystem* U = UI.Get();
-			if (!U || !U->IsBasePanelOpen())
+			if (!U || !IsPanelOpen())
 			{
 				bWasOpen = false;
 				return;
 			}
 			UExoConstructionSubsystem* Con = GetCon();
-			TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(U->GetBasePanelStructureId()) : nullptr;
+			TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(PanelStructureId()) : nullptr;
 			if (!S.IsValid())
 			{
-				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: base panel auto-closed (structure %d no longer exists)."), U->GetBasePanelStructureId());
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: base/pilot panel auto-closed (structure %d no longer exists)."), PanelStructureId());
 				ResetDrag();
-				U->CloseBasePanel();
+				ClosePanel();
 				return;
 			}
 			if (!bWasOpen)
@@ -608,12 +621,12 @@ namespace ExoBasePanelPrivate
 		{
 			const FVector2D LocalSize = AllottedGeometry.GetLocalSize();
 			UExoUISubsystem* U = UI.Get();
-			if (!U || !U->IsBasePanelOpen() || LocalSize.X < 8.f || LocalSize.Y < 8.f)
+			if (!U || !IsPanelOpen() || LocalSize.X < 8.f || LocalSize.Y < 8.f)
 			{
 				return LayerId;
 			}
 			UExoConstructionSubsystem* Con = GetCon();
-			TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(U->GetBasePanelStructureId()) : nullptr;
+			TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(PanelStructureId()) : nullptr;
 			if (!Struct.IsValid())
 			{
 				return LayerId;
@@ -637,11 +650,29 @@ namespace ExoBasePanelPrivate
 
 			// ---- header -------------------------------------------------------------------------------------------
 			ExoUI::DrawRounded(OutDrawElements, L0 + 2, AllottedGeometry, FVector2D(L.HeaderIcon.X - 19.f * S, L.HeaderIcon.Y - 19.f * S), FVector2D(38.f * S, 38.f * S), 10.f * S, FLinearColor(0.14f, 0.105f, 0.07f, 0.95f), ExoUI::ColAccentLine, 1.f * S);
-			ExoUI::DrawIcon(OutDrawElements, L0 + 3, AllottedGeometry, L.HeaderIcon, 24.f * S, FName(TEXT("gear")), ExoUI::ColAccent, 2.0f * S);
+			const bool bPilotHeader = IsPilotMode();
+			if (bPilotHeader)
+			{
+				// Pilot seat mode: seat glyph in the header tile (orange) instead of the gear.
+				ExoUI::DrawIcon(OutDrawElements, L0 + 3, AllottedGeometry, L.HeaderIcon, 25.f * S, FName(TEXT("block_pilot_seat")), ExoUI::ColAccent, 1.9f * S);
+			}
+			else
+			{
+				ExoUI::DrawIcon(OutDrawElements, L0 + 3, AllottedGeometry, L.HeaderIcon, 24.f * S, FName(TEXT("gear")), ExoUI::ColAccent, 2.0f * S);
+			}
 			const float HeaderCY = L.HeaderIcon.Y;
 			const float TitleX = L.HeaderIcon.X + 30.f * S;
-			const FString Title = EXOLOC("Панель управления базой", "Base Control Panel");
-			const float TitleW = DrawTextC(OutDrawElements, L0 + 3, AllottedGeometry, TitleX, HeaderCY, Title, 20.f * S, TextMain, true);
+			const FString Title = bPilotHeader ? EXOLOC("Кресло пилота", "Pilot Seat") : EXOLOC("Панель управления базой", "Base Control Panel");
+			float TitleW = 0.f;
+			if (bPilotHeader)
+			{
+				TitleW = DrawTextC(OutDrawElements, L0 + 3, AllottedGeometry, TitleX, HeaderCY - 8.f * S, Title, 19.f * S, TextMain, true);
+				DrawTextC(OutDrawElements, L0 + 3, AllottedGeometry, TitleX + 1.f * S, HeaderCY + 12.f * S, EXOLOC("Панель управления подвижной базой", "Mobile base control panel"), 10.f * S, ExoUI::ColAccentHi, false);
+			}
+			else
+			{
+				TitleW = DrawTextC(OutDrawElements, L0 + 3, AllottedGeometry, TitleX, HeaderCY, Title, 20.f * S, TextMain, true);
+			}
 			// structure id + owner badge
 			{
 				float BX = TitleX + TitleW + 16.f * S;
@@ -832,12 +863,12 @@ namespace ExoBasePanelPrivate
 
 			if (!L.Panel.Contains(LastMousePos))
 			{
-				U->CloseBasePanel(); // click outside closes the panel (same as Esc)
+				ClosePanel(); // click outside closes the panel (same as Esc)
 				return FReply::Handled();
 			}
 			if (L.CloseBtn.Contains(LastMousePos))
 			{
-				U->CloseBasePanel();
+				ClosePanel();
 				return FReply::Handled();
 			}
 
@@ -880,7 +911,7 @@ namespace ExoBasePanelPrivate
 			}
 
 			// ---- tab-specific clicks ----
-			const int32 Sid = U->GetBasePanelStructureId();
+			const int32 Sid = PanelStructureId();
 			if (L.Tab == 0)
 			{
 				if (L.RespawnBtn.Contains(LastMousePos))
@@ -1074,7 +1105,7 @@ namespace ExoBasePanelPrivate
 		virtual FReply OnMouseWheel(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override
 		{
 			UExoUISubsystem* U = UI.Get();
-			if (!U || !U->IsBasePanelOpen())
+			if (!U || !IsPanelOpen())
 			{
 				return FReply::Unhandled();
 			}
@@ -1142,6 +1173,45 @@ namespace ExoBasePanelPrivate
 
 	private:
 		// ------------------------------------------------------------------------------------------------------------
+		// Shared base / pilot seat panel state (this widget serves both modals; pilot mode = pilot seat panel open).
+		// ------------------------------------------------------------------------------------------------------------
+		bool IsPanelOpen() const
+		{
+			const UExoUISubsystem* U = UI.Get();
+			return U && (U->IsBasePanelOpen() || U->IsPilotPanelOpen());
+		}
+
+		bool IsPilotMode() const
+		{
+			const UExoUISubsystem* U = UI.Get();
+			return U && U->IsPilotPanelOpen();
+		}
+
+		int32 PanelStructureId() const
+		{
+			const UExoUISubsystem* U = UI.Get();
+			return U ? U->GetActivePanelStructureId() : 0;
+		}
+
+		void ClosePanel() const
+		{
+			UExoUISubsystem* U = UI.Get();
+			if (!U)
+			{
+				return;
+			}
+			if (U->IsPilotPanelOpen())
+			{
+				U->ClosePilotPanel();
+			}
+			else
+			{
+				U->CloseBasePanel();
+			}
+		}
+
+
+		// ------------------------------------------------------------------------------------------------------------
 		// Accessors
 		// ------------------------------------------------------------------------------------------------------------
 		AExoPlayerController* GetPC() const
@@ -1198,7 +1268,7 @@ namespace ExoBasePanelPrivate
 				{
 					PC->Server_ConSyncRequest();
 				}
-				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: player list requested for base panel (structure=%d)."), U->GetBasePanelStructureId());
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: player list requested for base panel (structure=%d)."), PanelStructureId());
 			}
 		}
 
@@ -1252,7 +1322,7 @@ namespace ExoBasePanelPrivate
 			}
 			FExoConRequest Req;
 			Req.Type = (uint8)EExoConRequestType::AdjustQueue;
-			Req.A = U->GetBasePanelStructureId();
+			Req.A = PanelStructureId();
 			Req.B = -1;
 			Req.C = Delta;
 			Req.Key = RecipeId;
@@ -1308,7 +1378,7 @@ namespace ExoBasePanelPrivate
 			const UExoUISubsystem* U = UI.Get();
 			const FExoBlockInstance* B = nullptr;
 			const FExoBlockDef* D = nullptr;
-			if (Con && U && Con->GetBlock(U->GetBasePanelStructureId(), V.Block, B, D) && B && V.Slot >= 0)
+			if (Con && U && Con->GetBlock(PanelStructureId(), V.Block, B, D) && B && V.Slot >= 0)
 			{
 				const TArray<FExoItemStack>& Arr = (V.Inv == 1) ? B->OutputItems : B->InputItems;
 				if (Arr.IsValidIndex(V.Slot))
@@ -1349,7 +1419,7 @@ namespace ExoBasePanelPrivate
 			{
 				return false;
 			}
-			const TSharedPtr<FExoStructure> S = Con->FindStructure(U->GetBasePanelStructureId());
+			const TSharedPtr<FExoStructure> S = Con->FindStructure(PanelStructureId());
 			if (!S.IsValid())
 			{
 				return false;
@@ -1392,7 +1462,7 @@ namespace ExoBasePanelPrivate
 			{
 				return;
 			}
-			const int32 Sid = U->GetBasePanelStructureId();
+			const int32 Sid = PanelStructureId();
 			int32 Count = 0;
 			if (DragSplit && DragCount >= 2)
 			{
@@ -1513,7 +1583,7 @@ namespace ExoBasePanelPrivate
 			L.S = S;
 			UExoUISubsystem* U = UI.Get();
 			UExoConstructionSubsystem* Con = GetCon();
-			TSharedPtr<FExoStructure> StructPtr = (U && Con) ? Con->FindStructure(U->GetBasePanelStructureId()) : nullptr;
+			TSharedPtr<FExoStructure> StructPtr = (U && Con) ? Con->FindStructure(PanelStructureId()) : nullptr;
 			if (!U || !StructPtr.IsValid())
 			{
 				return;
@@ -1810,15 +1880,27 @@ namespace ExoBasePanelPrivate
 			// ========================================================================================================
 			if (L.Tab == 0)
 			{
+				L.bPilot = IsPilotMode();
+				float TopY = C.Y;
+				if (L.bPilot)
+				{
+					// Pilot seat mode: the dynamics & buoyancy card block comes first; the summary cards tighten up so the
+					// respawn / info panels still fit underneath.
+					L.CardH1 = 132.f * S;
+					L.CardH2 = 104.f * S;
+					L.DynCard = FBPRect(C.X, C.Y, C.W, 196.f * S);
+					TopY = L.DynCard.B() + 10.f * S;
+				}
+				const float TopGap = L.bPilot ? 10.f * S : Gap;
 				const float CW3 = (C.W - Gap * 2.f) / 3.f;
-				L.Card[0] = FBPRect(C.X, C.Y, CW3, L.CardH1);
-				L.Card[1] = FBPRect(C.X + CW3 + Gap, C.Y, CW3, L.CardH1);
-				L.Card[2] = FBPRect(C.X + (CW3 + Gap) * 2.f, C.Y, CW3, L.CardH1);
+				L.Card[0] = FBPRect(C.X, TopY, CW3, L.CardH1);
+				L.Card[1] = FBPRect(C.X + CW3 + Gap, TopY, CW3, L.CardH1);
+				L.Card[2] = FBPRect(C.X + (CW3 + Gap) * 2.f, TopY, CW3, L.CardH1);
 				const float CW2 = (C.W - Gap) * 0.5f;
-				const float Y2 = C.Y + L.CardH1 + Gap;
+				const float Y2 = TopY + L.CardH1 + TopGap;
 				L.Card[3] = FBPRect(C.X, Y2, CW2, L.CardH2);
 				L.Card[4] = FBPRect(C.X + CW2 + Gap, Y2, CW2, L.CardH2);
-				const float Y3 = Y2 + L.CardH2 + Gap;
+				const float Y3 = Y2 + L.CardH2 + TopGap;
 				const float H3 = FMath::Max(96.f * S, C.B() - Y3);
 				const float RespW = (C.W - Gap) * 0.56f;
 				L.RespawnPanel = FBPRect(C.X, Y3, RespW, H3);
@@ -2381,12 +2463,147 @@ namespace ExoBasePanelPrivate
 			ExoUI::DrawIcon(Out, Layer + 2, Geo, FVector2D(R.R() - 34.f * S, R.Y + 30.f * S), 18.f * S, IconId, IconCol, 1.8f * S);
 		}
 
+		// ------------------------------------------------------------------------------------------------------------
+		// Stage 5.4: «Динамика и плавучесть» (pilot seat / mobile bases) — reads the dynamic snapshot fields of the structure
+		// ------------------------------------------------------------------------------------------------------------
+		FString FmtKN(float Newtons) const
+		{
+			const float KN = Newtons / 1000.f;
+			const float AbsKN = FMath::Abs(KN);
+			const int32 Dec = AbsKN >= 100.f ? 0 : (AbsKN >= 10.f ? 1 : 2);
+			return FString::Printf(TEXT("%s %s"), *FmtNum(KN, Dec), *EXOLOC("кН", "kN"));
+		}
+
+		FString FmtM3(float Cm3) const
+		{
+			return FString::Printf(TEXT("%s %s"), *FmtNum(Cm3 / 1000000.f, 2), *EXOLOC("м³", "m³"));
+		}
+
+		void PaintDynamicsCard(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FExoStructure& S, const FBPRect& R) const
+		{
+			const FBPLayout& L = Layout;
+			const float Sc = L.S;
+			const bool bDynamic = S.bDynamic || !S.bGrounded;
+			const FLinearColor Fill = bDynamic ? FLinearColor(0.085f, 0.070f, 0.055f, 0.92f) : FLinearColor(0.066f, 0.078f, 0.096f, 0.90f);
+			const FLinearColor BorderCol = bDynamic ? WithA(ExoUI::ColAccent, 0.62f) : WithA(ExoUI::ColBorderHi, 1.15f);
+			ExoUI::DrawRounded(Out, Layer, Geo, FVector2D(R.X, R.Y), FVector2D(R.W, R.H), 12.f * Sc, Fill, BorderCol, 1.2f * Sc);
+			// title + status chip
+			ExoUI::DrawText(Out, Layer + 1, Geo, FVector2D(R.X + 18.f * Sc, R.Y + 14.f * Sc), EXOLOC("ДИНАМИКА И ПЛАВУЧЕСТЬ", "DYNAMICS & BUOYANCY"), 10.5f * Sc, ExoUI::ColTextFaint, true);
+			{
+				const FString ChipTxt = bDynamic
+					? EXOLOC("Динамическая структура (не связана с землёй)", "Dynamic structure (not connected to ground)")
+					: EXOLOC("Статическая структура (на земле)", "Static structure (grounded)");
+				const float ChipW = static_cast<float>(ExoUI::MeasureText(ChipTxt, 11.f * Sc, true).X) + 40.f * Sc;
+				const float ChipH = 26.f * Sc;
+				const float ChipX = R.R() - 18.f * Sc - ChipW;
+				const float ChipY = R.Y + 8.f * Sc;
+				const FLinearColor ChipFill = bDynamic ? WithA(ExoUI::ColAccent, 0.22f) : WithA(ExoUI::ColGreen, 0.14f);
+				const FLinearColor ChipBorder = bDynamic ? ExoUI::ColAccentLine : WithA(ExoUI::ColGreen, 0.55f);
+				const FLinearColor ChipText = bDynamic ? ExoUI::ColAccentHi : ExoUI::ColGreen;
+				ExoUI::DrawRounded(Out, Layer + 1, Geo, FVector2D(ChipX, ChipY), FVector2D(ChipW, ChipH), ChipH * 0.5f, ChipFill, ChipBorder, 1.2f * Sc);
+				ExoUI::DrawCircle(Out, Layer + 2, Geo, FVector2D(ChipX + 15.f * Sc, ChipY + ChipH * 0.5f), 4.f * Sc, ChipText);
+				DrawTextC(Out, Layer + 2, Geo, ChipX + 26.f * Sc, ChipY + ChipH * 0.5f, ChipTxt, 11.f * Sc, ChipText, true);
+			}
+			// four columns
+			const float PadX = 18.f * Sc;
+			const float ColGap = 16.f * Sc;
+			const float ColW = (R.W - PadX * 2.f - ColGap * 3.f) / 4.f;
+			const float ColTop = R.Y + 42.f * Sc;
+			auto ColX = [&](int32 i) { return R.X + PadX + static_cast<float>(i) * (ColW + ColGap); };
+			for (int32 i = 1; i < 4; ++i)
+			{
+				ExoUI::DrawRect(Out, Layer + 1, Geo, FVector2D(ColX(i) - ColGap * 0.5f - 0.5f * Sc, ColTop + 2.f * Sc), FVector2D(1.f * Sc, 104.f * Sc), WithA(ExoUI::ColBorder, 0.9f));
+			}
+
+			// ---- column 0: weight ----
+			{
+				const float X = ColX(0);
+				ExoUI::DrawText(Out, Layer + 2, Geo, FVector2D(X, ColTop), EXOLOC("ВЕС", "WEIGHT"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 30.f * Sc, FmtKg(FMath::Max(0.f, S.TotalMassKg)), 25.f * Sc, S.TotalMassKg > 0.05f ? ExoUI::ColText : ExoUI::ColTextFaint, true);
+				const FString Break = FString::Printf(TEXT("%s %s + %s %s"), *EXOLOC("блоки", "blocks"), *FmtKg(FMath::Max(0.f, S.BlockMassKg)), *EXOLOC("инвентари", "inventories"), *FmtKg(FMath::Max(0.f, S.InventoryMassKg)));
+				ExoUI::DrawText(Out, Layer + 2, Geo, FVector2D(X, ColTop + 54.f * Sc), ExoUI::Ellipsize(Break, 11.f * Sc, false, ColW), 11.f * Sc, ExoUI::ColTextDim, false);
+				// tiny stacked bar: blocks (orange) vs inventories (cyan)
+				const FBPRect Bar(X, ColTop + 76.f * Sc, ColW, 7.f * Sc);
+				const float BarRad = 3.5f * Sc;
+				ExoUI::DrawRounded(Out, Layer + 2, Geo, FVector2D(Bar.X, Bar.Y), FVector2D(Bar.W, Bar.H), BarRad, FLinearColor(0.03f, 0.035f, 0.045f, 0.85f), WithA(ExoUI::ColBorder, 0.9f), 1.f * Sc);
+				const float TotKg = FMath::Max(0.01f, FMath::Max(0.f, S.BlockMassKg) + FMath::Max(0.f, S.InventoryMassKg));
+				const float BlkFrac = FMath::Clamp(FMath::Max(0.f, S.BlockMassKg) / TotKg, 0.f, 1.f);
+				if (BlkFrac > 0.002f)
+				{
+					ExoUI::DrawRounded(Out, Layer + 3, Geo, FVector2D(Bar.X + 1.f * Sc, Bar.Y + 1.f * Sc), FVector2D(FMath::Max(4.f * Sc, (Bar.W - 2.f * Sc) * BlkFrac), Bar.H - 2.f * Sc), FMath::Max(1.f, BarRad - 1.f * Sc), ExoUI::ColStatOrange);
+				}
+				if (BlkFrac < 0.998f && S.InventoryMassKg > 0.005f)
+				{
+					const float InvX = Bar.X + 1.f * Sc + (Bar.W - 2.f * Sc) * BlkFrac;
+					ExoUI::DrawRounded(Out, Layer + 3, Geo, FVector2D(InvX, Bar.Y + 1.f * Sc), FVector2D(FMath::Max(2.f * Sc, Bar.X + Bar.W - 1.f * Sc - InvX), Bar.H - 2.f * Sc), FMath::Max(1.f, BarRad - 1.f * Sc), ExoUI::ColCyan);
+				}
+				ExoUI::DrawCircle(Out, Layer + 3, Geo, FVector2D(X + 4.f * Sc, ColTop + 96.f * Sc), 3.f * Sc, ExoUI::ColStatOrange);
+				DrawTextC(Out, Layer + 3, Geo, X + 12.f * Sc, ColTop + 96.f * Sc, EXOLOC("блоки", "blocks"), 9.5f * Sc, ExoUI::ColTextFaint, false);
+				ExoUI::DrawCircle(Out, Layer + 3, Geo, FVector2D(X + 72.f * Sc, ColTop + 96.f * Sc), 3.f * Sc, ExoUI::ColCyan);
+				DrawTextC(Out, Layer + 3, Geo, X + 80.f * Sc, ColTop + 96.f * Sc, EXOLOC("инвентари", "inventories"), 9.5f * Sc, ExoUI::ColTextFaint, false);
+			}
+			// ---- column 1: buoyancy ----
+			{
+				const float X = ColX(1);
+				const float Frac = FMath::Clamp(S.SubmergedFraction, 0.f, 1.f);
+				ExoUI::DrawText(Out, Layer + 2, Geo, FVector2D(X, ColTop), EXOLOC("ПЛАВУЧЕСТЬ", "BUOYANCY"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				const bool bAnyVol = S.BuoyancyVolumeCm3 > 1.f;
+				const FLinearColor BigCol = Frac > 0.001f ? ExoUI::ColCyan : ExoUI::ColTextFaint;
+				const float BigW = DrawTextC(Out, Layer + 2, Geo, X, ColTop + 30.f * Sc, bAnyVol ? FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Frac * 100.f)) : FString(TEXT("—")), 25.f * Sc, BigCol, true);
+				DrawTextC(Out, Layer + 2, Geo, X + (bAnyVol ? BigW + 12.f * Sc : 0.f), ColTop + 34.f * Sc, FString::Printf(TEXT("%s / %s"), *FmtM3(FMath::Max(0.f, S.SubmergedVolumeCm3)), *FmtM3(FMath::Max(0.f, S.BuoyancyVolumeCm3))), 11.5f * Sc, ExoUI::ColText, true);
+				const FBPRect Bar(X, ColTop + 62.f * Sc, ColW, 10.f * Sc);
+				ExoUI::DrawRounded(Out, Layer + 2, Geo, FVector2D(Bar.X, Bar.Y), FVector2D(Bar.W, Bar.H), 5.f * Sc, FLinearColor(0.03f, 0.035f, 0.045f, 0.85f), WithA(ExoUI::ColBorder, 0.9f), 1.f * Sc);
+				const float FW = (Bar.W - 2.f * Sc) * Frac;
+				if (FW > 0.5f)
+				{
+					ExoUI::DrawRounded(Out, Layer + 3, Geo, FVector2D(Bar.X + 1.f * Sc, Bar.Y + 1.f * Sc), FVector2D(FMath::Max(FW, Bar.H - 2.f * Sc), Bar.H - 2.f * Sc), FMath::Max(1.f, 4.f * Sc), ExoUI::ColCyan);
+				}
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 88.f * Sc, EXOLOC("Погружённый объём / полный объём корпуса", "Submerged volume / full hull volume"), 9.5f * Sc, ExoUI::ColTextFaint, false);
+			}
+			// ---- column 2: forces ----
+			{
+				const float X = ColX(2);
+				ExoUI::DrawText(Out, Layer + 2, Geo, FVector2D(X, ColTop), EXOLOC("СИЛЫ", "FORCES"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 24.f * Sc, FString::Printf(TEXT("%s: %s"), *EXOLOC("Архимед", "Buoyancy"), *FmtKN(FMath::Max(0.f, S.BuoyancyForceN))), 12.f * Sc, ExoUI::ColCyan, true);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 44.f * Sc, FString::Printf(TEXT("%s: %s"), *EXOLOC("Тяжесть", "Gravity"), *FmtKN(FMath::Max(0.f, S.GravityForceN))), 12.f * Sc, ExoUI::ColTextDim, true);
+				// balance (net force): + up (green) / - down (red), with arrow and wording
+				const float Net = S.NetForceN;
+				const FLinearColor NetCol = Net > 50.f ? ExoUI::ColGreen : (Net < -50.f ? ExoUI::ColRed : ExoUI::ColTextDim);
+				const FString Dir = Net > 50.f ? EXOLOC("вверх", "up") : (Net < -50.f ? EXOLOC("вниз", "down") : EXOLOC("равновесие", "balanced"));
+				const FString Arrow = Net > 50.f ? FString(TEXT("↑")) : (Net < -50.f ? FString(TEXT("↓")) : FString(TEXT("↔")));
+				const FString Signed = FString::Printf(TEXT("%s%s %s"), Net > 50.f ? TEXT("+") : (Net < -50.f ? TEXT("-") : TEXT("")), *FmtKN(FMath::Abs(Net)), *Arrow);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 68.f * Sc, FString::Printf(TEXT("%s: %s"), *EXOLOC("Баланс", "Balance"), *Signed), 14.f * Sc, NetCol, true);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 88.f * Sc, Dir, 10.f * Sc, NetCol, false);
+			}
+			// ---- column 3: center of mass / counts ----
+			{
+				const float X = ColX(3);
+				ExoUI::DrawText(Out, Layer + 2, Geo, FVector2D(X, ColTop), EXOLOC("ЦЕНТР МАСС", "CENTER OF MASS"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				const FVector& Com = S.CenterOfMassLocalCm;
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 27.f * Sc, FString::Printf(TEXT("X %s · Y %s · Z %s %s"), *FmtNum(static_cast<float>(Com.X), 1), *FmtNum(static_cast<float>(Com.Y), 1), *FmtNum(static_cast<float>(Com.Z), 1), *EXOLOC("см", "cm")), 12.5f * Sc, ExoUI::ColText, true);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 48.f * Sc, EXOLOC("Локальные координаты структуры", "Structure-local coordinates"), 9.5f * Sc, ExoUI::ColTextFaint, false);
+				DrawTextC(Out, Layer + 2, Geo, X, ColTop + 70.f * Sc, FString::Printf(TEXT("%s: %d · %s: %d"), *EXOLOC("Блоков", "Blocks"), L.Summary.BlockCount, *EXOLOC("Машин", "Machines"), L.Summary.MachineCount), 11.5f * Sc, ExoUI::ColTextDim, true);
+			}
+
+			// ---- hints line ----
+			ExoUI::DrawRect(Out, Layer + 1, Geo, FVector2D(R.X + 18.f * Sc, R.Y + 156.f * Sc), FVector2D(R.W - 36.f * Sc, 1.f * Sc), WithA(ExoUI::ColBorder, 0.8f));
+			DrawTextC(Out, Layer + 2, Geo, R.X + 18.f * Sc, R.Y + 174.f * Sc,
+				ExoUI::Ellipsize(EXOLOC("Плавучесть считается по каждому блоку и центру масс; движители (колёса, гусеницы, ноги) — в следующих обновлениях", "Buoyancy is computed per block and centre of mass; movers (wheels, tracks, legs) arrive in upcoming updates"), 10.5f * Sc, false, R.W - 36.f * Sc),
+				10.5f * Sc, ExoUI::ColTextFaint, false);
+		}
+
 		void PaintOverview(FSlateWindowElementList& Out, int32 Base, const FGeometry& Geo, const FExoStructure& S) const
 		{
 			const FBPLayout& L = Layout;
 			const float Sc = L.S;
 			const FExoBaseSummary& Sum = L.Summary;
 			const int32 L0 = Base;
+
+			// ---- Stage 5.4 pilot seat mode: «Динамика и плавучесть» card block first (top of the Overview tab) ----
+			if (L.bPilot)
+			{
+				PaintDynamicsCard(Out, L0 + 2, Geo, S, L.DynCard);
+			}
 
 			// ---- card 0: inventory weight ----
 			{
@@ -2506,7 +2723,9 @@ namespace ExoBasePanelPrivate
 				}
 				if (!L.bCanUse)
 				{
-					DrawTextC(Out, L0 + 5, Geo, R.Center().X, R.B() - 32.f * Sc, EXOLOC("Только просмотр — нет доступа к использованию базы", "Read-only — no access to use this base"), 11.f * Sc, ExoUI::ColStatOrange, false, 0.5f);
+					// Read-only marker on the panel's caption row (kept clear of the respawn button even when the pilot-mode
+					// layout compresses the respawn panel).
+					DrawTextC(Out, L0 + 5, Geo, R.R() - 18.f * Sc, R.Y + 20.f * Sc, EXOLOC("Только просмотр", "Read-only"), 10.f * Sc, ExoUI::ColStatOrange, true, 1.0f);
 				}
 			}
 
@@ -2765,9 +2984,13 @@ namespace ExoBasePanelPrivate
 							IX += ChipW + 12.f * Sc;
 						}
 
-						// queue block: "В очереди" + "×N"
-						DrawTextC(Out, L0 + 5, Geo, QueueBlockR, RowR.Y + 20.f * Sc, EXOLOC("В очереди", "Queued"), 9.5f * Sc, ExoUI::ColTextFaint, true, 1.0f);
-						DrawTextC(Out, L0 + 5, Geo, QueueBlockR, RowR.Y + 41.f * Sc, QCount > 0 ? FString::Printf(TEXT("×%d"), QCount) : FString(TEXT("×0")), 17.f * Sc, QCount > 0 ? ExoUI::ColAccentHi : ExoUI::ColTextFaint, true, 1.0f);
+						// queue block: "В очереди" + "×N" (only when a capable assembler exists; otherwise the «Нет сборщика»
+						// hint below uses the same column)
+						if (bCapable)
+						{
+							DrawTextC(Out, L0 + 5, Geo, QueueBlockR, RowR.Y + 20.f * Sc, EXOLOC("В очереди", "Queued"), 9.5f * Sc, ExoUI::ColTextFaint, true, 1.0f);
+							DrawTextC(Out, L0 + 5, Geo, QueueBlockR, RowR.Y + 41.f * Sc, QCount > 0 ? FString::Printf(TEXT("×%d"), QCount) : FString(TEXT("×0")), 17.f * Sc, QCount > 0 ? ExoUI::ColAccentHi : ExoUI::ColTextFaint, true, 1.0f);
+						}
 
 						// [−] [+] buttons (or «Нет сборщика»)
 						if (bCapable)

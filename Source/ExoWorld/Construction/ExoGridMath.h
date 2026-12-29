@@ -40,6 +40,85 @@ namespace ExoGrid
 	/** Computes the frame transform (world) of a preview block from structure + cell + local rot. */
 	EXOWORLD_API FTransform PreviewWorldTransform(const FExoStructure& S, const FIntVector& Cell, const FQuat& LocalRot, const FIntVector& SizeCells, int32 GridKind);
 
+	// ============================================================================================ Stage 5.4 (Agent BUILDSNAP)
+	// ---- build projection distance (Ctrl + mouse wheel in build mode)
+	constexpr float MinProjectionDistanceCm = 150.0f;
+	constexpr float MaxProjectionDistanceCm = 3000.0f;
+	constexpr float DefaultProjectionDistanceCm = 600.0f;
+	constexpr float ProjectionWheelStepCm = 50.0f;
+	/** View pitch (degrees, negative = looking down) at or below which a ground hit within the projection distance is placed on the surface. */
+	constexpr float GroundAimPitchDeg = -10.0f;
+	/** Magnetic assist: a ray that passes this close (cm) to a structure block cell box still snaps to that block's face. */
+	constexpr float MagneticToleranceCm = 30.0f;
+	/** A hit within this distance (cm) of the top/bottom cap of the aimed block prefers stacking on that cap when looking down/up. */
+	constexpr float CapFacePreferenceCm = 14.0f;
+
+	/** Result of the magnetic block pick: ray vs structure block cell boxes, with a tolerance for near misses. */
+	struct FMagneticBlockPick
+	{
+		int32 StructureId = 0;
+		int32 BlockIndex = INDEX_NONE;
+		FVector HitCm = FVector::ZeroVector;          // world cm: ray entry point (hit) or closest point on the block box (near miss)
+		FVector NormalCm = FVector::UpVector;         // world outward face normal of the picked face
+		FVector LocalHitCm = FVector::ZeroVector;     // HitCm in the picked structure's local lattice space
+		FVector LocalNormal = FVector::UpVector;      // outward face normal in structure-local axes
+		FVector LocalRayDir = FVector::ForwardVector; // aim direction in structure-local axes (unit)
+		double RayDistCm = 0.0;                       // distance along the ray to the hit / closest approach
+		double MissCm = 0.0;                          // 0 = the ray intersects the block cell box; > 0 = near-miss distance
+		bool bHit = false;
+	};
+
+	/**
+	 * Stage 5.4 magnetic block pick: scans every structure's block cell boxes (any rotation, Big/Small grid, multi-cell
+	 * footprints). A ray that intersects a box picks the nearest entry point (bHit = true, normal = entry face). When the
+	 * ray hits nothing, the box whose closest approach to the ray is within ToleranceCm is picked (bHit = false, normal =
+	 * box face nearest to the closest point). Hits always win over misses; misses rank by MissCm then RayDistCm.
+	 */
+	EXOWORLD_API bool FindMagneticBlockPick(const TMap<int32, TSharedPtr<FExoStructure>>& Structures, const FVector& RayOriginCm, const FVector& RayDirCm,
+		double MaxDistCm, double ToleranceCm, FMagneticBlockPick& OutPick);
+
+	/**
+	 * Preview footprint (lattice cells) after a local preview rotation (R/T/Y): rotations within ~7 deg of a multiple of
+	 * 90 deg use the rotated extents (2x1 -> 1x2 for a 90 deg yaw); arbitrary tilts keep the unrotated footprint
+	 * (the server validates occupancy with the unrotated footprint).
+	 */
+	EXOWORLD_API FIntVector RotatedFootprintSize(const FIntVector& BaseSize, const FQuat& LocalRot);
+
+	/**
+	 * Stage 5.4 magnetic face snap: picks the cell adjacent to the aimed block on the face that best matches the aim
+	 * (hit normal + ray direction). All 6 faces are supported in structure-local axes: top (+Z), bottom (-Z) and the
+	 * four side faces (±X, ±Y), so rotated lattices (e.g. 45 deg yaw) and Big/Small grids work identically.
+	 *  - The minimum corner on the face axis is placed flush against the aimed block's cell box.
+	 *  - Tangential axes: FaceAligned = min-aligned to the aimed block when the preview is >= the aimed block's size on
+	 *    that axis, otherwise aligned to the aimed cell under the hit point (1x1 ghost on a 2x1 machine lands on the aimed
+	 *    half). Center / Edge / Corner follow the SnapMode enum.
+	 *  - Cap preference: when the hit lands within CapFacePreferenceCm of the top face while looking down (or the bottom
+	 *    face while looking up), that cap face is chosen when its adjacent candidate is free.
+	 *  - bHorizontalSnap (V): only the top (+Z) face is considered.
+	 *  - SnapMode: 0 AutoFace (FaceAligned -> Center -> Edge -> Corner on the chosen face, first free wins; the FaceAligned
+	 *    cell is returned when all overlap so the caller reports "Occupied"), 1 Face, 2 Edge, 3 Corner, 4 Center.
+	 * Returns false only when AimedBlockIndex is invalid (Free mode / fallback is handled by the legacy snap).
+	 */
+	EXOWORLD_API bool SnapMagneticFace(const FExoStructure& S, int32 AimedBlockIndex, const FMagneticBlockPick& Pick, const FIntVector& SizeCells,
+		bool bHorizontalSnap, int32 SnapMode, FIntVector& OutCell, int32& OutSnapKind, int32& OutFaceAxis, int32& OutFaceSign);
+
+	/** Projection distance step: clamps to [MinProjectionDistanceCm, MaxProjectionDistanceCm]. WheelDelta is in notches (+ = farther);
+	 *  raw 120-based wheel deltas (|Delta| >= 60, e.g. 120 per notch) are normalised to notches. */
+	EXOWORLD_API float AdjustProjectionDistanceCm(float CurrentCm, float WheelDelta);
+
+	/**
+	 * Surface vs air projection decision for a new structure: surface placement only when the player explicitly aims down
+	 * toward the ground (ViewPitchDeg <= GroundAimPitchDeg) AND the ground hit lies within ProjectionDistanceCm. Otherwise
+	 * the block is projected in the air along the view ray at ProjectionDistanceCm.
+	 */
+	EXOWORLD_API bool ShouldUseAirProjection(float ViewPitchDeg, double GroundDistCm, float ProjectionDistanceCm, bool bHasGroundHit);
+
+	/** Air projection target point = ViewOriginCm + ViewDirCm * clamp(ProjectionDistanceCm). */
+	EXOWORLD_API FVector AirProjectionTarget(const FVector& ViewOriginCm, const FVector& ViewDirCm, float ProjectionDistanceCm);
+
+	/** Snaps a world point into the cell lattice of Basis (floor per local axis, CellCm(GridKind) step) -> cell min corner. */
+	EXOWORLD_API FVector SnapPointToLattice(const FVector& WorldPointCm, const FBasis& Basis, int32 GridKind);
+
 	/** Selftest helper: fills Pass/Fail lines. */
 	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

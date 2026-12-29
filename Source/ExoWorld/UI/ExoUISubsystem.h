@@ -97,7 +97,7 @@ public:
 	/** HUD is drawn in Gameplay and Paused (hidden in MainMenu; inventory / control panel overlay it). */
 	bool IsHudVisible() const { return State == EExoUIState::Gameplay || State == EExoUIState::Paused; }
 	/** True while a UI surface owns the mouse/keyboard (main menu, pause, inventory, chat input, control panel, base panel, spawn select). */
-	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen; }
+	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bPilotPanelOpen || bSpawnSelectOpen; }
 	/** True while the build-mode HUD hints should be visible. */
 	bool IsBuildModeActive() const;
 
@@ -157,6 +157,21 @@ public:
 	 * to the Inventories tab for primary clicks). Non-storage functional blocks are ignored (returns false).
 	 */
 	bool SelectBasePanelBlock(int32 BlockIndex, bool bAsSecondary);
+
+	// ------------------------------------------------------------------ pilot seat panel modal (Stage 5.4)
+	/**
+	 * Opens the pilot-seat control panel on a completed PilotSeat block (Client_OnPilotSeatChanged → here). It shares the
+	 * base control panel widget, tabs and sidebar (Overview / Component crafting / Inventories / Access) and adds the
+	 * «Динамика и плавучесть» card block on top of the Overview tab for mobile bases. Invalid / missing BlockIndex falls
+	 * back to the first complete PilotSeat block, then the first functional block.
+	 */
+	void OpenPilotPanel(int32 StructureId, int32 BlockIndex);
+	void ClosePilotPanel();
+	bool IsPilotPanelOpen() const { return bPilotPanelOpen; }
+	int32 GetPilotPanelStructureId() const { return PilotPanelStructureId; }
+	int32 GetPilotPanelBlockIndex() const { return PilotPanelBlockIndex; }
+	/** Structure id of whichever shared panel (base control panel or pilot seat panel) is open right now (0 = none). */
+	int32 GetActivePanelStructureId() const { return bPilotPanelOpen ? PilotPanelStructureId : BasePanelStructureId; }
 
 	// ------------------------------------------------------------------ death / spawn select modal (Stage 5.2)
 	/** Shows the full-screen respawn point selection screen (Client_ShowSpawnSelect → here). */
@@ -234,6 +249,8 @@ public:
 private:
 	void EnsureWidgets();
 	void ApplyInputMode();
+	/** Picks the initial storage A / target B for the shared base/pilot panel on StructureId. */
+	void InitPanelSelection(const FExoStructure& Struct, int32 StructureId);
 	void SetPausedInternal(bool bPaused);
 	void UpdateMenuCamera(float DeltaSeconds);
 	void DestroyMenuCamera();
@@ -259,6 +276,10 @@ private:
 	int32 BasePanelSelAInv = 0;
 	int32 BasePanelSelB = INDEX_NONE;
 	int32 BasePanelSelBInv = 0;
+	// Stage 5.4: pilot seat panel (shares the base panel widget / tab / selection state — only one is open at a time)
+	bool bPilotPanelOpen = false;
+	int32 PilotPanelStructureId = 0;
+	int32 PilotPanelBlockIndex = INDEX_NONE;
 	bool bSpawnSelectOpen = false;
 	bool bPlayerDead = false;
 	TArray<FExoSpawnOption> SpawnOptions;

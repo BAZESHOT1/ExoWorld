@@ -129,6 +129,12 @@ namespace
 			int32 WoodSmallStick;
 			int32 StoneBig;
 			int32 StoneSmall;
+			// Stage 5.4 physical properties: dry mass kg and displacement volume cm^3 (real outer bbox / envelope).
+			// Wood densities ~0.15-0.25 g/cm^3 (floats); stone >= ~1.2-1.8 g/cm^3 (block/wall/floor/ceiling/corner sink).
+			float WoodMassKg;
+			float WoodVolCm3;
+			float StoneMassKg;
+			float StoneVolCm3;
 		};
 		static const FStructSpec Structs[] = {
 			{ TEXT("block"), EExoBlockFamily::Block, TEXT("block_wood"), TEXT("block_stone"),
@@ -138,7 +144,7 @@ namespace
 				TEXT("Каменный блок"), TEXT("Stone Block"),
 				TEXT("Куб 1×1 м из каменной кладки на растворе с перевязкой швов и железными связями."),
 				TEXT("1×1 m cube of mortared masonry with staggered joints and iron ties."),
-				4, 0, 2, 0, 12, 4 },
+				4, 0, 2, 0, 12, 4, 180.0f, 1000000.0f, 1100.0f, 1000000.0f },
 			{ TEXT("wall"), EExoBlockFamily::Wall, TEXT("wall_wood"), TEXT("wall_stone"),
 				TEXT("Деревянная стена"), TEXT("Wooden Wall"),
 				TEXT("Тонкая стена 18 см: вертикальные доски, стойки и диагональные укосы."),
@@ -146,7 +152,7 @@ namespace
 				TEXT("Каменная стена"), TEXT("Stone Wall"),
 				TEXT("Тонкая каменная стена 18 см: кладка на растворе с металлическими анкерами."),
 				TEXT("18 cm thin masonry wall with mortar joints and metal anchors."),
-				4, 0, 2, 0, 12, 4 },
+				4, 0, 2, 0, 12, 4, 45.0f, 180000.0f, 330.0f, 180000.0f },
 			{ TEXT("floor"), EExoBlockFamily::Floor, TEXT("floor_wood"), TEXT("floor_stone"),
 				TEXT("Деревянный пол"), TEXT("Wooden Floor"),
 				TEXT("Плита пола 16 см: доски на лагах в венцовой обвязке."),
@@ -154,7 +160,7 @@ namespace
 				TEXT("Каменная плита пола"), TEXT("Stone Floor"),
 				TEXT("Плита пола 16 см: каменные плиты в металлическом обрамлении."),
 				TEXT("16 cm stone slab floor in a metal edge frame."),
-				4, 0, 2, 0, 12, 4 },
+				4, 0, 2, 0, 12, 4, 35.0f, 160000.0f, 280.0f, 160000.0f },
 			{ TEXT("ceiling"), EExoBlockFamily::Ceiling, TEXT("ceiling_wood"), TEXT("ceiling_stone"),
 				TEXT("Деревянный потолок"), TEXT("Wooden Ceiling"),
 				TEXT("Потолочная плита 16 см с выступающими балками."),
@@ -162,7 +168,7 @@ namespace
 				TEXT("Каменный потолок"), TEXT("Stone Ceiling"),
 				TEXT("Потолочная плита 16 см: каменная кладка с выступающими балками."),
 				TEXT("16 cm stone ceiling slab with exposed beams."),
-				4, 0, 2, 0, 12, 4 },
+				4, 0, 2, 0, 12, 4, 35.0f, 160000.0f, 280.0f, 160000.0f },
 			{ TEXT("corner"), EExoBlockFamily::Corner, TEXT("corner_wood"), TEXT("corner_stone"),
 				TEXT("Деревянная стойка"), TEXT("Wooden Corner Post"),
 				TEXT("Угловая стойка 25×25×100 см с железными бандажами и болтами."),
@@ -170,7 +176,7 @@ namespace
 				TEXT("Каменная угловая стойка"), TEXT("Stone Corner Post"),
 				TEXT("Угловая каменная стойка 25×25×100 см с железными бандажами."),
 				TEXT("25×25×100 cm stone corner post with iron bands."),
-				3, 1, 1, 1, 8, 4 },
+				3, 1, 1, 1, 8, 4, 25.0f, 62500.0f, 120.0f, 62500.0f },
 			{ TEXT("stairs"), EExoBlockFamily::Stairs, TEXT("stairs_wood"), TEXT("stairs_stone"),
 				TEXT("Деревянные ступени"), TEXT("Wooden Stairs"),
 				TEXT("Четыре ступени 25 см с противоскользящими накладками."),
@@ -178,7 +184,7 @@ namespace
 				TEXT("Каменные ступени"), TEXT("Stone Stairs"),
 				TEXT("Четыре каменные ступени 25 см с металлическими кромками."),
 				TEXT("Four 25 cm stone steps with metal edges."),
-				3, 1, 1, 1, 10, 4 },
+				3, 1, 1, 1, 10, 4, 110.0f, 500000.0f, 420.0f, 500000.0f },
 			{ TEXT("slope"), EExoBlockFamily::Slope, TEXT("slope_wood"), TEXT("slope_stone"),
 				TEXT("Деревянный пандус"), TEXT("Wooden Slope"),
 				TEXT("Наклонный трап-пандус: подъём по оси +X от 2 до 98 см."),
@@ -186,7 +192,7 @@ namespace
 				TEXT("Каменный пандус"), TEXT("Stone Slope"),
 				TEXT("Наклонный каменный пандус: подъём по оси +X от 2 до 98 см."),
 				TEXT("Stone ramp wedge rising along +X from 2 to 98 cm."),
-				3, 1, 1, 1, 10, 4 },
+				3, 1, 1, 1, 10, 4, 100.0f, 500000.0f, 380.0f, 500000.0f },
 			{ TEXT("frame"), EExoBlockFamily::Frame, TEXT("frame"), TEXT("frame"),
 				TEXT("Деревянный каркас"), TEXT("Wooden Frame"),
 				TEXT("Лёгкий каркас из 12 брусьев с железными угловыми башмаками."),
@@ -194,7 +200,7 @@ namespace
 				TEXT("Каменный каркас"), TEXT("Stone Frame"),
 				TEXT("Жёсткий каркас из 12 каменных балок с железными угловыми башмаками."),
 				TEXT("Sturdy frame of 12 stone beams with iron corner castings."),
-				3, 1, 1, 1, 8, 4 },
+				3, 1, 1, 1, 8, 4, 70.0f, 450000.0f, 160.0f, 450000.0f },
 		};
 		for (const FStructSpec& S : Structs)
 		{
@@ -206,6 +212,8 @@ namespace
 					*MeshName, S.WoodIcon, WoodTint);
 				Def.SizeCellsBig = FIntVector(1, 1, 1);
 				Def.SizeCellsSmall = FIntVector(1, 1, 1);
+				Def.MassKg = S.WoodMassKg;
+				Def.BuoyancyVolumeCm3 = S.WoodVolCm3;
 				SetCost(Def.CostBig, { { TEXT("plank"), S.WoodBigPlank }, { TEXT("stick"), S.WoodBigStick } });
 				SetCost(Def.CostSmall, { { TEXT("plank"), S.WoodSmallPlank }, { TEXT("stick"), S.WoodSmallStick } });
 				AddDef(MoveTemp(Def));
@@ -218,6 +226,8 @@ namespace
 					*MeshName, S.StoneIcon, StoneTint);
 				Def.SizeCellsBig = FIntVector(1, 1, 1);
 				Def.SizeCellsSmall = FIntVector(1, 1, 1);
+				Def.MassKg = S.StoneMassKg;
+				Def.BuoyancyVolumeCm3 = S.StoneVolCm3;
 				SetCost(Def.CostBig, { { TEXT("stone"), S.StoneBig } });
 				SetCost(Def.CostSmall, { { TEXT("stone"), S.StoneSmall } });
 				AddDef(MoveTemp(Def));
@@ -234,6 +244,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe"), TEXT("pipe"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 26.0f;                 // 1 m steel pipe, r=0.11 m (displacement ~0.038 m^3, sealed pipe floats)
+			Def.BuoyancyVolumeCm3 = 38000.0f;
 			SetCost(Def.CostBig, { { TEXT("frame"), 2 }, { TEXT("iron_ingot"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("frame"), 1 } });
 			Def.bFunctional = true;
@@ -252,6 +264,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Container, TEXT("SM_Con_container"), TEXT("container"), ContainerTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 85.0f;                 // 1 m steel cargo box (displacement 1 m^3 bbox -> floats even loaded lightly)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("plank"), 4 }, { TEXT("iron_ingot"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("frame"), 4 }, { TEXT("plank"), 4 }, { TEXT("iron_ingot"), 2 } });
 			Def.bFunctional = true;
@@ -270,6 +284,8 @@ namespace
 				EExoBlockCategory::Energy, EExoBlockFamily::Battery, TEXT("SM_Con_battery_large"), TEXT("battery_large"), BatteryTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 190.0f;                // 1 m industrial battery cabinet (1 m^3 bbox)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
 			SetCost(Def.CostBig, { { TEXT("iron_ingot"), 4 }, { TEXT("copper_ingot"), 4 }, { TEXT("wire"), 2 }, { TEXT("frame"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("iron_ingot"), 4 }, { TEXT("copper_ingot"), 4 }, { TEXT("wire"), 2 }, { TEXT("frame"), 2 } });
 			Def.bFunctional = true;
@@ -288,6 +304,8 @@ namespace
 				EExoBlockCategory::Energy, EExoBlockFamily::Battery, TEXT("SM_Con_battery_small"), TEXT("battery_small"), BatteryTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 2);
+			Def.MassKg = 22.0f;                 // 0.25 x 0.25 x 0.5 m pack -> 31,250 cm^3
+			Def.BuoyancyVolumeCm3 = 31250.0f;
 			SetCost(Def.CostBig, { { TEXT("iron_ingot"), 1 }, { TEXT("copper_ingot"), 2 }, { TEXT("wire"), 1 }, { TEXT("frame"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("iron_ingot"), 1 }, { TEXT("copper_ingot"), 2 }, { TEXT("wire"), 1 }, { TEXT("frame"), 1 } });
 			Def.bFunctional = true;
@@ -306,6 +324,8 @@ namespace
 				EExoBlockCategory::Energy, EExoBlockFamily::Solar, TEXT("SM_Con_solar_panel"), TEXT("solar"), SolarTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 1);
+			Def.MassKg = 45.0f;                 // 2 x 1 x 0.25 m panel -> 500,000 cm^3 (thin raft that floats)
+			Def.BuoyancyVolumeCm3 = 500000.0f;
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("copper_ingot"), 6 }, { TEXT("circuit"), 2 }, { TEXT("wire"), 4 } });
 			SetCost(Def.CostSmall, { { TEXT("frame"), 4 }, { TEXT("copper_ingot"), 6 }, { TEXT("circuit"), 2 }, { TEXT("wire"), 4 } });
 			Def.bFunctional = true;
@@ -323,6 +343,8 @@ namespace
 				EExoBlockCategory::Production, EExoBlockFamily::Refiner, TEXT("SM_Con_refiner"), TEXT("refiner"), RefinerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
+			Def.MassKg = 420.0f;                // 2 x 1 x 1 m machine (2 m^3 displacement)
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 6 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 6 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 } });
 			Def.bFunctional = true;
@@ -348,6 +370,8 @@ namespace
 				EExoBlockCategory::Production, EExoBlockFamily::Assembler, TEXT("SM_Con_assembler"), TEXT("assembler"), AssemblerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
+			Def.MassKg = 520.0f;                // 2 x 1 x 1 m machine (2 m^3 displacement)
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 8 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 8 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 2 } });
 			Def.bFunctional = true;
@@ -375,6 +399,8 @@ namespace
 				EExoBlockCategory::Construction, EExoBlockFamily::Block, TEXT("SM_Con_iron_sheathing"), TEXT("block_iron"), IronTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 520.0f;                // heavy steel cladding cube (1 m^3)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("fasteners"), 2 } });
 			AddDef(MoveTemp(Def));
@@ -387,6 +413,8 @@ namespace
 				EExoBlockCategory::Construction, EExoBlockFamily::Frame, TEXT("SM_Con_iron_frame"), TEXT("frame_iron"), IronTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 160.0f;                // steel I-beam skeleton; 0.5 m^3 effective envelope -> buoyant raft (~0.32 g/cm^3)
+			Def.BuoyancyVolumeCm3 = 500000.0f;
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("steel_plate"), 1 }, { TEXT("fasteners"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
 			AddDef(MoveTemp(Def));
@@ -408,6 +436,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner"), TEXT("pipe_corner"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 28.0f;                 // 1 m elbow pipe (~0.04 m^3 sealed)
+			Def.BuoyancyVolumeCm3 = 40000.0f;
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("metal_pipe"), 1 } });
 			Def.bFunctional = true;
@@ -425,6 +455,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_t"), TEXT("pipe_t"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 32.0f;                 // 1 m tee pipe (~0.046 m^3 sealed)
+			Def.BuoyancyVolumeCm3 = 46000.0f;
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
 			Def.bFunctional = true;
@@ -442,6 +474,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_x"), TEXT("pipe_x"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 38.0f;                 // 1 m cross pipe (~0.054 m^3 sealed)
+			Def.BuoyancyVolumeCm3 = 54000.0f;
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
 			Def.bFunctional = true;
@@ -459,6 +493,8 @@ namespace
 				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner_t"), TEXT("pipe_corner_t"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.MassKg = 30.0f;                 // 1 m 3-way corner pipe (~0.042 m^3 sealed)
+			Def.BuoyancyVolumeCm3 = 42000.0f;
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
 			Def.bFunctional = true;
@@ -478,6 +514,8 @@ namespace
 				EExoBlockCategory::Energy, EExoBlockFamily::WindTurbine, TEXT("SM_Con_wind_turbine"), TEXT("block_turbine"), TurbineTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 2);
 			Def.SizeCellsSmall = FIntVector(4, 4, 8);
+			Def.MassKg = 170.0f;                // 1 x 1 x 2 m tower (2 m^3 displacement)
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 2 }, { TEXT("wire"), 1 }, { TEXT("fasteners"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 1 } });
 			Def.bFunctional = true;
@@ -498,6 +536,8 @@ namespace
 				EExoBlockCategory::Production, EExoBlockFamily::AssemblerAdvanced, TEXT("SM_Con_assembler_advanced"), TEXT("block_assembler_advanced"), AssemblerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
+			Def.MassKg = 640.0f;                // 2 x 1 x 1 m machine (2 m^3 displacement)
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 3 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("metal_grid"), 2 }, { TEXT("energy_cell"), 1 } });
 			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 3 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("metal_grid"), 1 } });
 			Def.bFunctional = true;
@@ -522,8 +562,28 @@ namespace
 				EExoBlockCategory::Control, EExoBlockFamily::BasePanel, TEXT("SM_Con_base_panel"), TEXT("block_base_panel"), FLinearColor(0.20f, 0.34f, 0.42f));
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 95.0f;                 // 1 m console cabinet (1 m^3 bbox)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
 			SetCost(Def.CostBig, { { TEXT("circuit"), 2 }, { TEXT("steel_plate"), 2 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 2 } });
 			SetCost(Def.CostSmall, { { TEXT("circuit"), 1 }, { TEXT("steel_plate"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 1 } });
+			Def.bFunctional = true;
+			Def.bConductive = true;
+			Def.bStoresItems = false;
+			Def.PowerUseW = 0.0f;
+			AddDef(MoveTemp(Def));
+		}
+		// pilot_seat (Stage 5.4): 1 m control seat (1x1x1 / 4x4x4 cells); sit with F, opens the pilot panel. No storage, 0 W.
+		{
+			FExoBlockDef Def = MakeBase(TEXT("pilot_seat"), TEXT("Кресло пилота"), TEXT("Pilot Seat"),
+				TEXT("Кресло управления для подвижных баз, роверов и роботов. [F] — сесть и открыть панель пилота: сводка базы, вес, плавучесть и центр масс. Движители (колёса, гусеницы, ноги) — в следующих обновлениях."),
+				TEXT("Control seat for mobile bases, rovers and robots. [F] to sit down and open the pilot panel: base summary, weight, buoyancy and centre of mass. Thrusters (wheels, tracks, legs) are coming in future updates."),
+				EExoBlockCategory::Control, EExoBlockFamily::PilotSeat, TEXT("SM_Con_pilot_seat"), TEXT("block_pilot_seat"), FLinearColor(0.72f, 0.30f, 0.10f));
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 85.0f;                 // reinforced seat + pedestal (1 m^3 bbox -> floats)
+			Def.BuoyancyVolumeCm3 = 1000000.0f;
+			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
+			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
 			Def.bFunctional = true;
 			Def.bConductive = true;
 			Def.bStoresItems = false;
@@ -664,7 +724,7 @@ namespace ExoBlocks
 		EnsureInit();
 		const TArray<FExoBlockDef>& List = All();
 
-		// ---- 1) ids: 32 unique definitions (23 Stage 5 + 9 Stage 5.2), Find() resolves each + rejects unknown
+		// ---- 1) ids: 33 unique definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4), Find() resolves each + rejects unknown
 		{
 			int32 Unique = 0;
 			int32 FindOk = 0;
@@ -688,10 +748,9 @@ namespace ExoBlocks
 				}
 			}
 			const bool bUnknown = Find(FName(TEXT("does_not_exist_block"))) == nullptr && Find(NAME_None) == nullptr;
-			// Stage 5.2 adds the 9 defs listed in plan §2 (iron_sheathing, iron_frame, 4 curved pipes, wind_turbine_small,
-			// assembler_advanced, base_panel): 23 + 9 = 32 definitions.
-			Report(List.Num() == 32 && Unique == 32 && FindOk == 32 && bUnknown,
-				FString::Printf(TEXT("blocks: 32 unique block definitions (23 + 9 Stage 5.2) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
+			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat: 23 + 9 + 1 = 33 definitions.
+			Report(List.Num() == 33 && Unique == 33 && FindOk == 33 && bUnknown,
+				FString::Printf(TEXT("blocks: 33 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
 			Report(EmptyNames == 0, FString::Printf(TEXT("blocks: every definition has non-empty RU/EN names and descriptions (%d bad)"), EmptyNames));
 		}
 
@@ -792,6 +851,8 @@ namespace ExoBlocks
 			Expect(TEXT("assembler_advanced"), 1, { { TEXT("steel_plate"), 3 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("metal_grid"), 1 } });
 			Expect(TEXT("base_panel"), 0, { { TEXT("circuit"), 2 }, { TEXT("steel_plate"), 2 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 2 } });
 			Expect(TEXT("base_panel"), 1, { { TEXT("circuit"), 1 }, { TEXT("steel_plate"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 1 } });
+			Expect(TEXT("pilot_seat"), 0, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
+			Expect(TEXT("pilot_seat"), 1, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
 			// every ingredient of every def (both grids) resolves to an item, counts positive, TotalCostUnits matches the sum
 			for (const FExoBlockDef& D : List)
 			{
@@ -839,7 +900,7 @@ namespace ExoBlocks
 					return EExoBlockCategory::Production;
 				case EExoBlockFamily::Battery: case EExoBlockFamily::Solar: case EExoBlockFamily::WindTurbine:
 					return EExoBlockCategory::Energy;
-				case EExoBlockFamily::BasePanel:
+				case EExoBlockFamily::BasePanel: case EExoBlockFamily::PilotSeat:
 				default:
 					return EExoBlockCategory::Control;
 				}
@@ -862,6 +923,7 @@ namespace ExoBlocks
 				{ TEXT("wind_turbine_small"), EExoBlockFamily::WindTurbine, FIntVector(1, 1, 2), FIntVector(4, 4, 8), false, false, true, false, false, 450, 0, 0, 0, 0, 0, 0, false },
 				{ TEXT("assembler_advanced"), EExoBlockFamily::AssemblerAdvanced, FIntVector(2, 1, 1), FIntVector(8, 4, 4), true, false, false, true, false, 0, 120, 0, 0, 0, 12, 6, true },
 				{ TEXT("base_panel"), EExoBlockFamily::BasePanel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("pilot_seat"), EExoBlockFamily::PilotSeat, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, false },
 			};
 			int32 BadFunc = 0;
 			int32 FunctionalCount = 0;
@@ -950,9 +1012,9 @@ namespace ExoBlocks
 			}
 			const FExoBlockDef* Cont = Find(FName(TEXT("container")));
 			const bool bContainerFilterDefault = Cont && Cont->DefaultFilter == EExoItemFilter::All && Cont->InputSlots == 27 && Cont->OutputSlots == 0;
-			Report(FunctionalCount == 14 && BadFunc == 0 && bContainerFilterDefault
-				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 1,
-				FString::Printf(TEXT("blocks: role categories cover all 32 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel) and 14 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6; %d bad)"),
+			Report(FunctionalCount == 15 && BadFunc == 0 && bContainerFilterDefault
+				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 2,
+				FString::Printf(TEXT("blocks: role categories cover all 33 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel + pilot seat) and 15 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6; %d bad)"),
 					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], BadFunc));
 		}
 
@@ -1115,6 +1177,38 @@ namespace ExoBlocks
 				FString::Printf(TEXT("blocks: wind_turbine_small rotor (SM_Con_wind_turbine_rotor, offset 85/50/185, axis +X, max 9 rad/s, 450 W, 1x1x2 / 4x4x8, Energy), base_panel (BasePanel, Control, 1x1x1 / 4x4x4, no storage, 0 W) and iron construction blocks (Block/Frame family, Construction category, mesh contracts)")));
 		}
 
+		// ---- 5c) Stage 5.4: physical mass/buoyancy for all 33 blocks + pilot_seat definition
+		{
+			int32 BadPhysical = 0;
+			for (const FExoBlockDef& D : List)
+			{
+				if (!(D.MassKg > 0.0f) || !(D.BuoyancyVolumeCm3 > 0.0f))
+				{
+					++BadPhysical;
+				}
+			}
+			const FExoBlockDef* WoodBlock = Find(FName(TEXT("wood_block")));
+			const FExoBlockDef* StoneBlock = Find(FName(TEXT("stone_block")));
+			const bool bWoodFloats = WoodBlock && (WoodBlock->MassKg * 1000.0f < WoodBlock->BuoyancyVolumeCm3);
+			const bool bStoneSinks = StoneBlock && (StoneBlock->MassKg * 1000.0f > StoneBlock->BuoyancyVolumeCm3);
+			const FExoBlockDef* Seat = Find(FName(TEXT("pilot_seat")));
+			const bool bSeat = Seat && Seat->Family == EExoBlockFamily::PilotSeat && Seat->Category == EExoBlockCategory::Control
+				&& Seat->NameRu == TEXT("Кресло пилота") && Seat->NameEn == TEXT("Pilot Seat")
+				&& Seat->DescRu.Contains(TEXT("[F]")) && Seat->DescEn.Contains(TEXT("[F]"))
+				&& Seat->SizeCellsBig == FIntVector(1, 1, 1) && Seat->SizeCellsSmall == FIntVector(4, 4, 4)
+				&& Seat->bFunctional && Seat->bConductive && !Seat->bStoresItems && !Seat->bIsPipe && !Seat->bGeneratesPower && !Seat->bConsumesPower && !Seat->bStoresPower
+				&& Seat->PowerUseW == 0.0f && Seat->PowerPeakW == 0.0f && Seat->InputSlots == 0 && Seat->OutputSlots == 0 && Seat->Ports.Num() == 0
+				&& Seat->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_pilot_seat.SM_Con_pilot_seat")
+				&& Seat->IconId == FName(TEXT("block_pilot_seat"))
+				&& FMath::IsNearlyEqual(Seat->MassKg, 85.0f, 0.01f) && FMath::IsNearlyEqual(Seat->BuoyancyVolumeCm3, 1000000.0f, 1.0f)
+				&& CostEquals(Seat->CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } })
+				&& CostEquals(Seat->CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
+			Report(BadPhysical == 0 && bWoodFloats && bStoneSinks,
+				FString::Printf(TEXT("blocks: all 33 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
+					BadPhysical, WoodBlock ? WoodBlock->MassKg : 0.0f, WoodBlock ? WoodBlock->BuoyancyVolumeCm3 : 0.0f, StoneBlock ? StoneBlock->MassKg : 0.0f, StoneBlock ? StoneBlock->BuoyancyVolumeCm3 : 0.0f));
+			Report(bSeat, TEXT("blocks: pilot_seat — PilotSeat / Control, 1x1x1 / 4x4x4, functional conductive 0 W no storage/ports, mesh SM_Con_pilot_seat, icon block_pilot_seat, costs steel_plate+circuit+motor+metal_grid+fasteners, 85 kg / 1,000,000 cm3"));
+		}
+
 		// ---- 6) icon ids exact + material/mesh path contracts
 		{
 			struct FIconSpec { const TCHAR* Id; const TCHAR* Icon; };
@@ -1133,6 +1227,8 @@ namespace ExoBlocks
 				{ TEXT("pipe_corner"), TEXT("pipe_corner") }, { TEXT("pipe_t"), TEXT("pipe_t") }, { TEXT("pipe_x"), TEXT("pipe_x") },
 				{ TEXT("pipe_corner_t"), TEXT("pipe_corner_t") }, { TEXT("wind_turbine_small"), TEXT("block_turbine") },
 				{ TEXT("assembler_advanced"), TEXT("block_assembler_advanced") }, { TEXT("base_panel"), TEXT("block_base_panel") },
+				// Stage 5.4
+				{ TEXT("pilot_seat"), TEXT("block_pilot_seat") },
 			};
 			int32 BadIcons = 0;
 			int32 BadPaths = 0;
@@ -1171,8 +1267,8 @@ namespace ExoBlocks
 					++BadPaths;
 				}
 			}
-			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 32,
-				FString::Printf(TEXT("blocks: exact icon ids for all 32 blocks, FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
+			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 33,
+				FString::Printf(TEXT("blocks: exact icon ids for all 33 blocks, FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
 		}
 
 		// ---- 7) lookup helpers: DisplayName / Description / CategoryLabel, grid-kind dispatch

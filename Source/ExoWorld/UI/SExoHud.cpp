@@ -99,6 +99,35 @@ namespace ExoHudPrivate
 		return FMath::Clamp(V, 0.0f, 1.0f);
 	}
 
+	// ---- Stage 5.4: pilot seat / seated state + build projection access. The detection idiom keeps the HUD compiling
+	// while BACKEND's seated API and BUILDSNAP's projection getters are still landing; once they exist the real calls
+	// are compiled in and used automatically (same pattern as BACKEND's THasShowSpawnSelect).
+	template <typename T, typename = void> struct THudHasSeated : std::false_type {};
+	template <typename T> struct THudHasSeated<T, std::void_t<decltype(std::declval<const T&>().IsSeated()), decltype(std::declval<const T&>().GetSeatedStructureId()), decltype(std::declval<const T&>().GetSeatedBlockIndex())>> : std::true_type {};
+	template <typename T, typename = void> struct THudHasProjection : std::false_type {};
+	template <typename T> struct THudHasProjection<T, std::void_t<decltype(std::declval<const T&>().GetProjectionDistanceCm()), decltype(std::declval<const T&>().IsAirProjectionActive())>> : std::true_type {};
+
+	bool HudPCIsSeated(const AExoPlayerController* PC)
+	{
+		if (!PC) { return false; }
+		if constexpr (THudHasSeated<AExoPlayerController>::value) { return PC->IsSeated(); }
+		else { return false; }
+	}
+
+	float HudProjectionDistanceCm(const UExoBuildComponent* Build)
+	{
+		if (!Build) { return 0.0f; }
+		if constexpr (THudHasProjection<UExoBuildComponent>::value) { return Build->GetProjectionDistanceCm(); }
+		else { return 0.0f; }
+	}
+
+	bool HudAirProjectionActive(const UExoBuildComponent* Build)
+	{
+		if (!Build) { return false; }
+		if constexpr (THudHasProjection<UExoBuildComponent>::value) { return Build->IsAirProjectionActive(); }
+		else { return false; }
+	}
+
 	/** Draws single-line text vertically centered on CenterY (DrawText takes the top of the line). */
 	void DrawTextCenteredY(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, float X, float CenterY, const FString& Text,
 		float SizePx, const FLinearColor& Color, bool bBold, float AlignX, bool bShadow)
@@ -384,6 +413,8 @@ private:
 	void PaintProgressBar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const;
 	void PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const;
 	void PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const;
+	/** Stage 5.4: centred-bottom pill «[F] / [Esc] — покинуть кресло» while the player sits in a pilot seat (no modal open). */
+	void PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC, UExoUISubsystem* U) const;
 	void PaintChat(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC, UExoUISubsystem* U, bool bChatOpen) const;
 	void EnsureChatCache(const TArray<FExoChatMessage>& History, float S, float PanelW) const;
 
@@ -707,7 +738,12 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 	bool bValid = false;
 	FString Key, Action, Target, Sub;
 
-	const FExoInteractionInfo Info = ExoInteraction::Compute(PC);
+	FExoInteractionInfo Info = ExoInteraction::Compute(PC);
+	if (HudPCIsSeated(PC))
+	{
+		// Stage 5.4: a seated player never sees gameplay prompts (no [F] Управление / build hints while sitting).
+		Info = FExoInteractionInfo();
+	}
 	PromptInfo = Info; // reused by UpdateProgressState (UpgradeBlock Progress01)
 	if (Info.bValid)
 	{
@@ -720,6 +756,8 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 		// Stage 5: Info.Action is already localized by ExoInteraction (mallet hint / control panel prompt).
 		case EExoInteractKind::UpgradeBlock: Action = Info.Action.IsEmpty() ? EXOLOC("Построить", "Build") : Info.Action; break;
 		case EExoInteractKind::UseBlock:     Action = Info.Action.IsEmpty() ? EXOLOC("Управление", "Controls") : Info.Action; break;
+		// Stage 5.4: pilot seat [F] "Сесть" / "Sit" (Info.Action / Info.Target "Кресло пилота" filled by ExoInteraction).
+		case EExoInteractKind::SitSeat:      Action = Info.Action.IsEmpty() ? EXOLOC("Сесть", "Sit") : Info.Action; break;
 		// Stage 5.1: loose rock [F] "Подобрать" / "Pick up" (Info.Action / Info.Target / Info.SubTarget filled by
 		// ExoInteraction → UExoLooseRockSubsystem::FindRockTarget; key badge comes from Info.KeyLabel "F").
 		case EExoInteractKind::PickRock:     Action = Info.Action.IsEmpty() ? EXOLOC("Подобрать", "Pick up") : Info.Action; break;
@@ -1056,6 +1094,7 @@ int32 SExoHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry
 	PaintNetworkPill(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC, U);
 	PaintStats(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC);
 	PaintHotbar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
+	PaintSeatedHint(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC, U);
 	PaintInteractionPrompt(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
 	PaintProgressBar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
 	PaintBuildPanel(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
@@ -1504,6 +1543,51 @@ void SExoHud::PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB,
 }
 
 // ---------------------------------------------------------------------------- build HUD (Stage 5: UExoBuildComponent API)
+// ---------------------------------------------------------------------------- Stage 5.4: seated hint
+void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC, UExoUISubsystem* U) const
+{
+	if (!HudPCIsSeated(PC) || !U || U->IsGameplayInputBlocked() || U->IsPilotPanelOpen())
+	{
+		return; // free seated gameplay only: the pilot panel covers the HUD, other modals hide the hint
+	}
+	const FString Text = EXOLOC("покинуть кресло", "leave seat");
+	const float FontPx = 12.5f * S;
+	const float KeyFont = 10.5f * S;
+	const float TextW = static_cast<float>(ExoUI::MeasureText(Text, FontPx, true).X);
+	const float KeyH = 20.f * S;
+	const float KeyFW = FMath::Max(22.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("F"), KeyFont, true).X) + 12.f * S);
+	const float KeyEscW = FMath::Max(32.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("Esc"), KeyFont, true).X) + 12.f * S);
+	const FString SepTxt(TEXT(" / "));
+	const FString DashTxt(TEXT(" — "));
+	const float SepW = static_cast<float>(ExoUI::MeasureText(SepTxt, FontPx, true).X);
+	const float DashW = static_cast<float>(ExoUI::MeasureText(DashTxt, FontPx, true).X);
+	const float PadX = 16.f * S;
+	const float PillW = PadX * 2.f + KeyFW + SepW + KeyEscW + DashW + TextW;
+	const float PillH = 38.f * S;
+	const float X = (W - PillW) * 0.5f;
+	// Sits 14*S above the hotbar (hotbar cells are 56*S with a 22*S bottom margin).
+	const float HotbarTop = H - 22.f * S - 56.f * S;
+	const float Y = HotbarTop - 14.f * S - PillH;
+	const float CY = Y + PillH * 0.5f;
+	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), PillH * 0.5f, 9.f * S, 0.34f);
+	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), PillH * 0.5f, FLinearColor(0.045f, 0.050f, 0.062f, 0.86f), ExoUI::ColAccentLine, 1.2f * S);
+	auto DrawKey = [&](float KX, float KW, const TCHAR* Key)
+	{
+		ExoUI::DrawRounded(Out, LT, Geo, FVector2D(KX, CY - KeyH * 0.5f), FVector2D(KW, KeyH), 5.f * S, ExoUI::ColSlotHi, ExoUI::ColBorderHi, 1.f * S);
+		DrawTextCenteredY(Out, LT + 1, Geo, KX + KW * 0.5f, CY, Key, KeyFont, ExoUI::ColText, true, 0.5f, false);
+	};
+	float CX = X + PadX;
+	DrawKey(CX, KeyFW, TEXT("F"));
+	CX += KeyFW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, SepTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
+	CX += SepW;
+	DrawKey(CX, KeyEscW, TEXT("Esc"));
+	CX += KeyEscW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
+	CX += DashW;
+	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, Text, FontPx, ExoUI::ColText, true, 0.0f, false);
+}
+
 void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const
 {
 	const UExoBuildComponent* Build = PC->GetBuildSystem();
@@ -1513,7 +1597,7 @@ void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32
 	}
 
 	const float Pad = 14.0f * S;
-	const float PanelW = 344.0f * S;
+	const float PanelW = 376.0f * S;
 	const float TitleH = 24.0f * S;
 	const float RowH = 20.0f * S;
 	const float StatusH = 18.0f * S;
@@ -1557,6 +1641,15 @@ void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32
 
 	const bool bHoriz = Build->IsHorizontalSnapEnabled();
 	InfoRows.Add({ EXOLOC("Гориз. привязка", "Horizontal snap"), bHoriz ? EXOLOC("Вкл", "On") : EXOLOC("Выкл", "Off"), bHoriz ? ExoUI::ColGreen : ExoUI::ColTextDim });
+	// Stage 5.4: build projection distance & mode (Surface / Air) from the build component (Ctrl+wheel changes it).
+	{
+		const float ProjDistM = HudProjectionDistanceCm(Build) / 100.0f;
+		const bool bAirProj = HudAirProjectionActive(Build);
+		const FString ModeTxt = bAirProj ? EXOLOC("Воздух", "Air") : EXOLOC("Поверхность", "Surface");
+		const FString ProjTxt = FString::Printf(TEXT("%.1f %s · %s · Ctrl+%s"), ProjDistM, *EXOLOC("м", "m"), *ModeTxt, *EXOLOC("колесо", "wheel"));
+		InfoRows.Add({ EXOLOC("Дистанция", "Distance"), ProjTxt, bAirProj ? ExoUI::ColCyan : ExoUI::ColText });
+	}
+
 
 	const FRotator PR = Build->GetPreviewRotation().Rotator();
 	const int32 YawDeg = FMath::RoundToInt(FRotator::NormalizeAxis(PR.Yaw));

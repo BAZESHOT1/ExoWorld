@@ -17,7 +17,8 @@ enum class EExoBlockFamily : uint8
 	Pipe, Container, Battery, Solar, Refiner, Assembler,
 	AssemblerAdvanced, // Stage 5.2: crafts normal + rare components
 	WindTurbine,       // Stage 5.2: wind generator (output from wind + height, animated rotor)
-	BasePanel          // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
+	BasePanel,         // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
+	PilotSeat          // Stage 5.4: pilot seat block (sit down with F, opens the base/pilot panel; mobile bases, rovers, robots)
 };
 
 /** Stage 5.3: build-menu categories by block role (replaces the old material-based Wood/Stone/Functional/Metal split). */
@@ -60,7 +61,8 @@ enum class EExoConRequestType : uint8
 	SetRespawnPoint = 15, // A=StructureId, B=1 add / 0 remove respawn point (server computes safe ground at the structure)
 	AdjustQueue = 16,     // A=StructureId, B=BlockIndex (-1 = auto: any capable assembler in the structure), Key=RecipeId, C=delta (positive queue more, negative remove up to |C|)
 	MoveItemBetween = 17, // base transfer between two blocks of one structure: A=StructureId, B=FromBlock, C=FromInv, D=FromSlot, E=ToBlock, F=ToInv, G=ToSlot, FloatA=count (<=0 whole stack)
-	RequestPlayerList = 18 // server answers with Client_ReceivePlayerList (online players for the base access page)
+	RequestPlayerList = 18, // server answers with Client_ReceivePlayerList (online players for the base access page)
+	SitSeat = 19          // Stage 5.4 pilot seat: A=StructureId, B=BlockIndex, C=1 sit down / 0 stand up (server validates access/reach)
 };
 
 UENUM()
@@ -74,7 +76,8 @@ enum class EExoConEventType : uint8
 	PowerSync = 6,          // A=StructureId: Power fields synced via FloatA..F, Int arrays
 	MachineSync = 7,        // A=StructureId, B=BlockIndex: machine state + inventories
 	StructureMerged = 8,    // A=old, B=new (snapshot)
-	ItemMoved = 9           // sync of inventories (A=StructureId, B=BlockIndex; Items)
+	ItemMoved = 9,          // sync of inventories (A=StructureId, B=BlockIndex; Items)
+	StructureMotionSync = 12 // Stage 5.4 dynamic structure transform (GridId=StructureId, IntA=GridKind, VecA=OriginCm, RotA=Rotation, FloatA..D=linear velocity + angular speed for client extrapolation)
 };
 
 // ------------------------------------------------------------------------------------------------ definitions
@@ -141,6 +144,10 @@ struct FExoBlockDef
 	FVector RotorAxis = FVector(1.0, 0.0, 0.0);
 	/** Rotor angular speed at rated output (rad/s); 0 = no rotor. */
 	float RotorMaxRadPerSec = 0.0f;
+	/** Stage 5.4: block dry mass kg (0 = auto from occupied bbox volume and material density fallback) — included in structure weight. */
+	float MassKg = 0.0f;
+	/** Stage 5.4: displacement volume cm^3 when fully submerged (0 = auto from occupied bbox volume). Buoyancy uses per-block volume and centre of mass. */
+	float BuoyancyVolumeCm3 = 0.0f;
 };
 
 /** Crafting machine recipe (ExoIndustry registry). */
@@ -233,6 +240,21 @@ struct FExoStructure
 	float BalanceW = 0.0f;
 	uint32 Version = 0;
 	uint8 bDirtyPower : 1;
+	// ---- Stage 5.4: dynamic structures (not connected to the ground) — weight & buoyancy physics
+	bool bDynamic = false;               // true = no block touches the ground/world (simulated: gravity + buoyancy)
+	bool bGrounded = true;               // true = at least one block rests on terrain/world (static structure)
+	float BlockMassKg = 0.0f;            // sum of block masses (Def.MassKg / auto)
+	float InventoryMassKg = 0.0f;        // sum of items in all storage blocks (item MassKg * count)
+	float TotalMassKg = 0.0f;            // BlockMassKg + InventoryMassKg
+	FVector CenterOfMassLocalCm = FVector::ZeroVector; // structure-local cm (mass-weighted: blocks + inventory contents at their block centre)
+	float BuoyancyVolumeCm3 = 0.0f;      // total displacement volume of all blocks (full submersion)
+	float SubmergedVolumeCm3 = 0.0f;     // currently submerged displacement volume (from the water surface per block)
+	float SubmergedFraction = 0.0f;      // SubmergedVolumeCm3 / max(1, BuoyancyVolumeCm3), 0..1
+	float BuoyancyForceN = 0.0f;         // rho(1000 kg/m^3) * g * V_sub
+	float GravityForceN = 0.0f;          // TotalMassKg * g
+	float NetForceN = 0.0f;              // BuoyancyForceN - GravityForceN (+N up)
+	FVector LinearVelocity = FVector::ZeroVector; // cm/s world (dynamic structures)
+	FVector AngularVelocity = FVector::ZeroVector; // deg/s world pitch/yaw/roll rates (dynamic structures)
 	// Stage 5.2: respawn point + per-player permissions (owner always has full access)
 	bool bHasRespawnPoint = false;
 	FVector RespawnLocationCm = FVector::ZeroVector;
