@@ -23,7 +23,7 @@ __pycache__/
 *.pyc
 
 # Local / temporary downloads
-Release/
+/Release/
 SourceArt/Downloads/
 *.iso
 *.tmp
