@@ -14,6 +14,9 @@
 #include "Water/ExoWaterSimCore.h"
 #include "Water/ExoHydrologyInternal.h"
 #include "Water/ExoRiverSources.h"
+#include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoStructureOps.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 #include "Persistence/ExoWorldPersistence.h"
@@ -80,6 +83,14 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 	TArray<FExoRiverInflowSource> RiverSources;
 	TSet<int32> SuppressedSourceIds;
 	int32 CachedSuppressedCount = 0;
+
+	// Stage 5.3: watertight construction. 25 cm sub-voxel occupancy mask (4x4x4 bits) per 1 m water
+	// cell; only cells with non-zero occupancy are stored. Rebuilt from UExoConstructionSubsystem's
+	// structures on NotifyConstructionChanged / RebuildConstructionMasks and at world init.
+	TMap<FIntVector, uint64> ConstructionMasks;
+	uint32 ConstructionSerial = 0;
+	mutable int32 CachedConstructionSolidCells = 0;
+	mutable uint32 CachedConstructionSerial = 0;
 
 	FVector FocusCm = FVector(0.0, 0.0, 300.0);
 	bool bHasExplicitFocus = false;
@@ -206,6 +217,13 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			// Stage 5.2: load river source overrides for this slot (rivers.exost) and mark the feed dirty.
 			ExoRiver::OnWorldInitialized(*Owner, Seed, bAuthoritative, FString());
 		}
+		// Stage 5.3: pick up construction blocks that already exist (loaded save / client structures);
+		// later changes arrive through NotifyConstructionChanged (called by the construction subsystem).
+		ConstructionMasks.Reset();
+		ConstructionSerial = 0;
+		CachedConstructionSerial = 0;
+		CachedConstructionSolidCells = 0;
+		RebuildConstructionMasksInternal();
 	}
 
 	void ShutdownWorld()
@@ -218,6 +236,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		RiverSources.Reset();
 		SuppressedSourceIds.Reset();
 		CachedSuppressedCount = 0;
+		ConstructionMasks.Reset();
+		ConstructionSerial = 0;
+		CachedConstructionSerial = 0;
+		CachedConstructionSolidCells = 0;
 		Sim.Reset();
 		PendingEvents.Reset();
 		LastEmittedVolumes.Reset();
@@ -348,6 +370,217 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 
 	mutable FHydroColumnCache HydroCache;
 
+	// ========================================================================
+	// Stage 5.3 watertight construction: occupancy cache + host query
+	// ========================================================================
+	/**
+	 * Stage 5.3 host query: 4x4x4 construction sub-voxel mask of the 1 m water cell (0 = no construction).
+	 * Solid blocks (Progress > 0) are stamped with ExoWaterCore::AddBoxToConstructionMask; a cell is
+	 * construction-solid when >= 32 of its 64 sub-voxels are occupied.
+	 */
+	uint64 QueryConstructionMask(int32_t X, int32_t Y, int32_t Z) const override
+	{
+		const uint64* M = ConstructionMasks.Find(FIntVector(X, Y, Z));
+		return M ? *M : 0ull;
+	}
+
+	/** True when the water cell is construction-solid (>= 50 % of its 25 cm sub-voxels covered by blocks). */
+	bool IsConstructionSolidCell(const FIntVector& Cell) const
+	{
+		const uint64* M = ConstructionMasks.Find(Cell);
+		return M != nullptr && ExoWaterCore::IsConstructionSolidMask(*M);
+	}
+
+	/** Collects the world AABBs of all solid construction blocks (Progress > 0) overlapping QueryBox. */
+	void CollectConstructionBlockBoxes(const FBox& QueryBox, TArray<FBox, TInlineAllocator<64>>& OutBoxes) const
+	{
+		OutBoxes.Reset();
+		const UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+		const UExoConstructionSubsystem* Con = World ? World->GetSubsystem<UExoConstructionSubsystem>() : nullptr;
+		if (!Con)
+		{
+			return;
+		}
+		const TMap<int32, TSharedPtr<FExoStructure>>& Structures = Con->GetStructures();
+		if (Structures.Num() == 0)
+		{
+			return;
+		}
+		ExoBlocks::EnsureInit();
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+		{
+			const FExoStructure* S = Pair.Value.Get();
+			if (!S || S->Blocks.Num() == 0)
+			{
+				continue;
+			}
+			if (S->GetBoundsWorld().Intersect(QueryBox) == false)
+			{
+				continue;
+			}
+			for (const FExoBlockInstance& Block : S->Blocks)
+			{
+				// Solid occupancy: grey partial (1..99) and complete (100) blocks are solid; a frame at
+				// Progress 0 is a walk-through ghost. Disabled blocks (bEnabled == false) are still
+				// physically present -> solid.
+				if (Block.Progress == 0)
+				{
+					continue;
+				}
+				const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+				const FBox WB = ExoStructureOps::BlockWorldBounds(*S, Block, Def);
+				if (WB.IsValid && WB.Intersect(QueryBox))
+				{
+					OutBoxes.Add(WB);
+				}
+			}
+		}
+	}
+
+	/** Recomputes the construction masks of all 1 m cells in [CellMin, CellMax] from the current structures. */
+	void RecomputeConstructionCells(const FIntVector& CellMin, const FIntVector& CellMax)
+	{
+		const FBox QueryBox(FVector(CellMin.X * 100.0 - 1.0, CellMin.Y * 100.0 - 1.0, CellMin.Z * 100.0 - 1.0),
+			FVector((CellMax.X + 1) * 100.0 + 1.0, (CellMax.Y + 1) * 100.0 + 1.0, (CellMax.Z + 1) * 100.0 + 1.0));
+		TArray<FBox, TInlineAllocator<64>> BlockBoxes;
+		CollectConstructionBlockBoxes(QueryBox, BlockBoxes);
+		for (int32 Z = CellMin.Z; Z <= CellMax.Z; ++Z)
+		{
+			for (int32 Y = CellMin.Y; Y <= CellMax.Y; ++Y)
+			{
+				for (int32 X = CellMin.X; X <= CellMax.X; ++X)
+				{
+					uint64 Mask = 0ull;
+					if (BlockBoxes.Num() > 0)
+					{
+						const double CX0 = X * 100.0, CY0 = Y * 100.0, CZ0 = Z * 100.0;
+						for (const FBox& B : BlockBoxes)
+						{
+							// Sub-voxel centres span [cell + 12.5, cell + 87.5]; 0.5 cm tolerance.
+							if (B.Max.X < CX0 + 12.0 || B.Min.X > CX0 + 88.0 || B.Max.Y < CY0 + 12.0 || B.Min.Y > CY0 + 88.0 || B.Max.Z < CZ0 + 12.0 || B.Min.Z > CZ0 + 88.0)
+							{
+								continue;
+							}
+							Mask = ExoWaterCore::AddBoxToConstructionMask(X, Y, Z, B.Min.X, B.Min.Y, B.Min.Z, B.Max.X, B.Max.Y, B.Max.Z, Mask);
+						}
+					}
+					const FIntVector Key(X, Y, Z);
+					if (Mask != 0ull)
+					{
+						ConstructionMasks.Add(Key, Mask);
+					}
+					else
+					{
+						ConstructionMasks.Remove(Key);
+					}
+				}
+			}
+		}
+	}
+
+	/** Recomputes + invalidates [CellMin, CellMax] in chunks of at most 64 cells per axis (each chunk + 1 cell ring). */
+	void ApplyConstructionCellRange(const FIntVector& CellMin, const FIntVector& CellMax)
+	{
+		if (CellMin.X > CellMax.X || CellMin.Y > CellMax.Y || CellMin.Z > CellMax.Z)
+		{
+			return;
+		}
+		const int32 Chunk = 64;
+		for (int32 Z0 = CellMin.Z; Z0 <= CellMax.Z; Z0 += Chunk)
+		{
+			for (int32 Y0 = CellMin.Y; Y0 <= CellMax.Y; Y0 += Chunk)
+			{
+				for (int32 X0 = CellMin.X; X0 <= CellMax.X; X0 += Chunk)
+				{
+					const FIntVector Lo(X0, Y0, Z0);
+					const FIntVector Hi(FMath::Min(CellMax.X, X0 + Chunk - 1), FMath::Min(CellMax.Y, Y0 + Chunk - 1), FMath::Min(CellMax.Z, Z0 + Chunk - 1));
+					RecomputeConstructionCells(Lo, Hi);
+					Sim.OnConstructionChanged(Lo.X - 1, Lo.Y - 1, Lo.Z - 1, Hi.X + 1, Hi.Y + 1, Hi.Z + 1);
+				}
+			}
+		}
+		CachedMutation = ~0ull;
+	}
+
+	/** Full rebuild of the occupancy cache from all current construction structures + core invalidation. */
+	void RebuildConstructionMasksInternal()
+	{
+		FIntVector OldMin(0, 0, 0), OldMax(0, 0, 0);
+		bool bHadOld = false;
+		for (const TPair<FIntVector, uint64>& Pair : ConstructionMasks)
+		{
+			if (!bHadOld)
+			{
+				OldMin = OldMax = Pair.Key;
+				bHadOld = true;
+			}
+			else
+			{
+				OldMin.X = FMath::Min(OldMin.X, Pair.Key.X); OldMin.Y = FMath::Min(OldMin.Y, Pair.Key.Y); OldMin.Z = FMath::Min(OldMin.Z, Pair.Key.Z);
+				OldMax.X = FMath::Max(OldMax.X, Pair.Key.X); OldMax.Y = FMath::Max(OldMax.Y, Pair.Key.Y); OldMax.Z = FMath::Max(OldMax.Z, Pair.Key.Z);
+			}
+		}
+		ConstructionMasks.Reset();
+		++ConstructionSerial;
+		const UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
+		const UExoConstructionSubsystem* Con = World ? World->GetSubsystem<UExoConstructionSubsystem>() : nullptr;
+		if (Con)
+		{
+			// Per-structure extents (not one global union) so scattered structures do not force a
+			// huge sweep; overlapping structure boxes are simply recomputed (the per-cell mask is the
+			// union of all blocks overlapping that cell, so recomputation is idempotent).
+			for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+			{
+				const FExoStructure* S = Pair.Value.Get();
+				if (!S || S->Blocks.Num() == 0)
+				{
+					continue;
+				}
+				const FBox Bounds = S->GetBoundsWorld();
+				if (!Bounds.IsValid)
+				{
+					continue;
+				}
+				const FIntVector CellMin(
+					FMath::FloorToInt((Bounds.Min.X - 1.0) / 100.0), FMath::FloorToInt((Bounds.Min.Y - 1.0) / 100.0), FMath::FloorToInt((Bounds.Min.Z - 1.0) / 100.0));
+				const FIntVector CellMax(
+					FMath::FloorToInt((Bounds.Max.X + 1.0) / 100.0), FMath::FloorToInt((Bounds.Max.Y + 1.0) / 100.0), FMath::FloorToInt((Bounds.Max.Z + 1.0) / 100.0));
+				ApplyConstructionCellRange(CellMin, CellMax);
+			}
+		}
+		if (bHadOld)
+		{
+			// Cells that had masks before but are outside the new range (structures removed) must be re-read too.
+			Sim.OnConstructionChanged(OldMin.X - 1, OldMin.Y - 1, OldMin.Z - 1, OldMax.X + 1, OldMax.Y + 1, OldMax.Z + 1);
+		}
+		CachedMutation = ~0ull;
+	}
+
+	/** Stage 5.3: NotifyConstructionChanged(WorldBoxCm) implementation (chunked, cheap for single blocks). */
+	void NotifyConstructionChangedImpl(const FBox& WorldBoxCm)
+	{
+		if (!bWorldInitialized)
+		{
+			return;
+		}
+		if (!WorldBoxCm.IsValid)
+		{
+			RebuildConstructionMasksInternal();
+			return;
+		}
+		// 2 m margin around the reported box: catches blocks on cell borders and covers the 1-cell ring
+		// whose faces can change.
+		const FBox QueryBox = WorldBoxCm.ExpandBy(200.0);
+		const FIntVector CellMin(FMath::FloorToInt((QueryBox.Min.X - 0.5) / 100.0), FMath::FloorToInt((QueryBox.Min.Y - 0.5) / 100.0), FMath::FloorToInt((QueryBox.Min.Z - 0.5) / 100.0));
+		const FIntVector CellMax(FMath::FloorToInt((QueryBox.Max.X + 0.5) / 100.0), FMath::FloorToInt((QueryBox.Max.Y + 0.5) / 100.0), FMath::FloorToInt((QueryBox.Max.Z + 0.5) / 100.0));
+		const int32 OldMaskCells = ConstructionMasks.Num();
+		++ConstructionSerial;
+		ApplyConstructionCellRange(CellMin, CellMax);
+		UE_LOG(LogExoWorld, Verbose, TEXT("Water: construction changed in box (%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f) -> cells (%d,%d,%d)-(%d,%d,%d); mask cells %d -> %d, serial %u."),
+			WorldBoxCm.Min.X, WorldBoxCm.Min.Y, WorldBoxCm.Min.Z, WorldBoxCm.Max.X, WorldBoxCm.Max.Y, WorldBoxCm.Max.Z,
+			CellMin.X, CellMin.Y, CellMin.Z, CellMax.X, CellMax.Y, CellMax.Z, OldMaskCells, ConstructionMasks.Num(), ConstructionSerial);
+	}
+
 	/** Stage 5.2: true when the cell belongs to a flowing body whose dominant headwater source is suppressed. */
 	bool IsFlowSourceSuppressed(uint8 BodyType, int32 SourceId) const
 	{
@@ -406,12 +639,22 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 					T.BaselineVolCm3 = 0.0;
 				}
 			}
+			// Stage 5.3: watertight construction. A construction-solid cell (>= 50 % covered by placed
+			// blocks) holds no baseline water; partial blocks (< 50 %) leave the cell's water capacity.
+			if (T.BaselineVolCm3 > 0.0 && IsConstructionSolidCell(Cell))
+			{
+				T.BaselineVolCm3 = 0.0;
+			}
 		}
 		return T;
 	}
 
 	double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const override
 	{
+		if (IsConstructionSolidCell(FIntVector(X, Y, Z)))
+		{
+			return 0.0; // construction wall: no reservoir water inside / behind it
+		}
 		const int32_t CX = ExoWaterCore::FloorDiv32(X);
 		const int32_t CY = ExoWaterCore::FloorDiv32(Y);
 		if (HydroCache.Col.X == CX && HydroCache.Col.Y == CY && HydroCache.Samples.Num() == 1024)
@@ -591,8 +834,9 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			UpdateRegionFocus(false);
 		}
 
-		// Stage 5.2: refresh the active river source feed when the focus chunk changed (cheap when unchanged).
-		if (bAuthoritative && Owner.IsValid())
+		// Stage 5.2/5.3: refresh the active river source feed when the focus chunk changed (cheap when
+		// unchanged). Runs on the authority and on clients (replicated source mirror).
+		if (Owner.IsValid())
 		{
 			ExoRiver::OnWaterTick(*Owner);
 		}
@@ -664,7 +908,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		{
 			UpdateRegionFocus(true);
 		}
-		if (bAuthoritative && Owner.IsValid())
+		if (Owner.IsValid())
 		{
 			ExoRiver::OnForceSimulate(*Owner);
 		}
@@ -1775,6 +2019,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		}
 		CachedMutation = Sim.MutationCounter;
 		Sim.ComputeCounts(CachedActiveCells, CachedWaterCells, CachedWaterfalls, CachedSleepingCols, CachedActiveCols);
+		CachedConstructionSolidCells = Sim.CountConstructionSolidCells();
 		TSet<FIntVector> Chunks;
 		CollectDeltaChunkCoords(Chunks);
 		CachedSavedChunks = Chunks.Num();
@@ -1807,8 +2052,32 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		S.MassErrorCells = MassErrorSteps;
 		S.RiverSources = RiverSources.Num();
 		S.SuppressedRivers = CachedSuppressedCount;
+		S.ConstructionMaskCells = ConstructionMasks.Num();
+		S.ConstructionSolidCells = CachedConstructionSolidCells;
+		S.ConstructionSerial = ConstructionSerial;
 		S.Mass = GetMassLedger();
 		return S;
+	}
+
+	// ---- Stage 5.3 watertight construction entry points (called through UExoWaterSubsystem)
+	void NotifyConstructionChangedCall(const FBox& WorldBoxCm)
+	{
+		NotifyConstructionChangedImpl(WorldBoxCm);
+	}
+
+	void RebuildConstructionMasksCall()
+	{
+		if (bWorldInitialized)
+		{
+			RebuildConstructionMasksInternal();
+		}
+	}
+
+	void GetConstructionStatsCall(int32& OutMaskCells, int32& OutSolidCells, uint32& OutSerial) const
+	{
+		OutMaskCells = ConstructionMasks.Num();
+		OutSolidCells = bWorldInitialized ? Sim.CountConstructionSolidCells() : 0;
+		OutSerial = ConstructionSerial;
 	}
 
 	FExoWaterMassLedger GetMassLedger() const
@@ -2325,6 +2594,46 @@ int32 UExoWaterSubsystem::GetActiveRiverSourceCount() const
 int32 UExoWaterSubsystem::GetSuppressedRiverSourceCount() const
 {
 	return Impl ? Impl->SuppressedSourceIds.Num() : 0;
+}
+
+bool UExoWaterSubsystem::ApplyRiverSourceSnapshot(const FString& Snapshot, int32* OutRevision)
+{
+	if (OutRevision)
+	{
+		*OutRevision = 0;
+	}
+	if (!Impl || !Impl->bWorldInitialized)
+	{
+		return false;
+	}
+	const ExoRiver::EExoRiverSnapshotResult Result = ExoRiver::ApplyClientSnapshot(*this, Snapshot, OutRevision, nullptr);
+	return Result == ExoRiver::EExoRiverSnapshotResult::Applied || Result == ExoRiver::EExoRiverSnapshotResult::AlreadyCurrent;
+}
+
+void UExoWaterSubsystem::NotifyConstructionChanged(const FBox& WorldBoxCm)
+{
+	if (Impl != nullptr)
+	{
+		Impl->NotifyConstructionChangedCall(WorldBoxCm);
+	}
+}
+
+void UExoWaterSubsystem::RebuildConstructionMasks()
+{
+	if (Impl != nullptr)
+	{
+		Impl->RebuildConstructionMasksCall();
+	}
+}
+
+void UExoWaterSubsystem::GetConstructionStats(int32& OutMaskCells, int32& OutSolidCells, uint32& OutSerial) const
+{
+	OutMaskCells = OutSolidCells = 0;
+	OutSerial = 0;
+	if (Impl != nullptr)
+	{
+		Impl->GetConstructionStatsCall(OutMaskCells, OutSolidCells, OutSerial);
+	}
 }
 
 bool UExoWaterSubsystem::WasCellDrainedByRiverRefresh(const FIntVector& Cell) const

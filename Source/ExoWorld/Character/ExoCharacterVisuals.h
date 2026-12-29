@@ -1,8 +1,9 @@
-// ExoWorld Stage 5.1/5.2 (Agent CHAR) — character visuals:
+// ExoWorld Stage 5.1/5.2/5.3 (Agent CHAR) — character visuals:
 //   * Stage 5.2: third-person remote body = Survival Character (Fab "Survival Character" by Arberry, user-supplied asset
 //     under /Game/Survival_Character) with its own animation set, plus a procedural crouch (the asset has no crouch clip);
-//   * Stage 5.2: first-person arm = the Survival Character's right arm/hand (USkeletalMeshComponent on the camera, all
-//     non-arm bones collapsed through UExoFpArmComponent) holding the selected item/block/tool in the hand bone frame;
+//   * Stage 5.3: first-person arm = the Survival Character's right arm/hand (USkeletalMeshComponent on the camera) with
+//     PROCEDURAL FINGER POSING (closed hammer grip around tool handles, open palm presenting blocks/blueprints, cupped
+//     fingers around small items, relaxed empty hand) and hand-crafted keyframe swing tracks for axe / mallet / pickaxe;
 //   * first-person held-item viewmodel: build-mode block > pinned hotbar block > selected hotbar stack item > empty hand.
 //
 //  UExoRemoteBodyComponent : USkeletalMeshComponent
@@ -11,19 +12,25 @@
 //      feet stay planted) in the component-space pose to produce a clearly crouched stance (alpha-blended).
 //
 //  UExoFpArmComponent : USkeletalMeshComponent
-//      Reference-pose right arm (upperarm_r + descendants visible; every other bone's component-space transform is
-//      scaled to ~0 so only the sleeve/glove/hand of the right arm render). Attached to the camera, owner-only.
+//      Reference-pose right arm attached to the camera, owner-only. Every frame it rebuilds the pose deterministically
+//      in the component-space read buffer: upperarm_r subtree from the cached reference pose, all other bones collapsed
+//      (scale 0.0001 → nothing drawn), then the wrist rotation (arm-frame euler, e.g. supination for the open palm) and
+//      per-phalanx finger curls / thumb opposition are applied as rigid subtree rotations about the joints.
+//      It also exposes the PALM FRAME (origin = palm anchor, X = wrist→knuckles, Z = palm normal, Y = Z×X) so the held
+//      mesh is attached to the palm/fist instead of the old hand-bone gizmo.
 //
 //  UExoCharacterVisuals : UObject helper owned by AExoPlayerCharacter
 //      UpdateRemoteBody(): visibility, body placement on the capsule bottom, clip selection from movement state,
 //                          crouch alpha, QA third-person camera (Exo.Char.DebugThirdPerson / Exo.Char.ShowRemoteBody).
-//      UpdateHeldVisual(): held mesh/material selection + per-category grip, arm swing/kick/bob envelope, attaches
-//                          ToolMesh to the FP hand bone each frame (world = HandWorld * GripOffset).
+//      UpdateHeldVisual(): held mesh/material selection, hand pose per held category (grip/palm/small/empty), keyframe
+//                          swing tracks (axe chop, mallet tap, pickaxe mining strike, drill pulses) + bob/sway, and
+//                          world attachment ToolMesh = PalmWorld · GripInPalm (hand and item move as one).
 //
 //  QA-only console variables / commands (registered in ExoCharacterVisuals.cpp, harmless in normal play):
 //      Exo.Char.ShowRemoteBody 1     show the remote body on the locally controlled pawn (standalone QA)
 //      Exo.Char.DebugThirdPerson 1   move the local camera in front of the pawn, looking back at the body
-//      Exo.Char.QAInfo               log held viewmodel + remote body state
+//      Exo.Char.NoFpArm 1            disable the Survival Character FP arm (old static-mesh hand fallback)
+//      Exo.Char.QAInfo               log held viewmodel + hand pose + remote body state
 //      Exo.Char.QAPinBlock <cell> <blockId>
 //      -ExoCharQAFile=<file>         deferred QA script runner (see namespace ExoQA in the .cpp)
 #pragma once
@@ -48,10 +55,23 @@ enum class EExoHeldStyle : uint8
 	None = 0,
 	/** Grip-pivot tool (axe, mallet, pickaxe, drills): pivot at the grip, +Z along the barrel. */
 	ToolGrip,
-	/** Construction block: pivot at the footprint min corner, normalised by bounds and centred in the hand. */
+	/** Construction block: pivot at the footprint min corner, normalised by bounds and presented on the open palm. */
 	Block,
-	/** Small resource / component item: centred on its bounds, normalised to a hand-held size. */
+	/** Small resource / component item: centred on its bounds, held in the curled fingers/palm. */
 	SmallItem
+};
+
+/** Procedural finger / wrist pose for the first-person arm (set by UExoCharacterVisuals, applied by UExoFpArmComponent). */
+struct FExoFpHandPose
+{
+	/** Wrist rotation in the arm frame (X = along forearm toward the hand, Z = arm up, Y = Z×X): Roll = supination. */
+	FRotator HandRot = FRotator::ZeroRotator;
+	/** Additional wrist rotation (arm-frame axes) composed on top of HandRot — used by the swing tracks' wrist snap. */
+	FQuat ExtraWristRot = FQuat::Identity;
+	/** Finger curl in degrees for the first phalanx: [0]=thumb, [1]=index, [2]=middle, [3]=ring, [4]=pinky. */
+	float Curl[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+	/** Thumb opposition (rotation of the whole thumb chain about the palm normal, degrees) to bring it across a handle. */
+	float ThumbOppose = 0.0f;
 };
 
 // ============================================================================ remote body component (third person)
@@ -59,7 +79,7 @@ enum class EExoHeldStyle : uint8
 /**
  * Skeletal mesh component for the third-person Survival Character.
  * Looping is driven manually by the single-node wrapper in UExoCharacterVisuals; this subclass only adds the
- * procedural crouch: after the engine refreshed the pose it lowes/leans the upper body and bends both legs with a
+ * procedural crouch: after the engine refreshed the pose it lowers/leans the upper body and bends both legs with a
  * two-bone IK so the feet stay exactly where the walk/idle clip planted them. The resulting component-space transforms
  * are what the renderer / GPU skin cache consumes in SendRenderDynamicData_Concurrent later in the same frame.
  */
@@ -108,9 +128,10 @@ private:
 // ============================================================================ first-person arm component
 
 /**
- * Reference-pose right arm of the Survival Character used as the player's first-person hand.
- * Only upperarm_r and its descendants render: every other bone's component-space transform gets a near-zero scale
- * each frame (collapsed triangles), which is independent of the bone-visibility parent propagation rules.
+ * Reference-pose right arm of the Survival Character used as the player's first-person hand, with procedural finger
+ * posing. Only upperarm_r and its descendants render: every other bone's component-space transform gets a near-zero
+ * scale every frame. The arm chain is rewritten from the cached reference pose every frame, then a wrist rotation and
+ * per-phalanx finger curls are applied on top, so the pose never accumulates and is independent of animation timing.
  */
 UCLASS()
 class EXOWORLD_API UExoFpArmComponent : public USkeletalMeshComponent
@@ -120,18 +141,58 @@ class EXOWORLD_API UExoFpArmComponent : public USkeletalMeshComponent
 public:
 	UExoFpArmComponent();
 
-	/** Computes the visible bone set (upperarm_r + descendants) and hides/collapses everything else. */
+	/** Computes the visible bone set (upperarm_r + descendants), finger chains, palm frame from the reference pose. */
 	void SetupArmMask();
 
 	/** True when the arm mask was built (the skeletal mesh has the upperarm_r chain). */
 	bool IsArmMaskReady() const { return bArmMaskReady; }
 
+	/** Sets the finger / wrist pose applied from the next TickComponent on. */
+	void SetFingerPose(const FExoFpHandPose& Pose) { DesiredPose = Pose; }
+	const FExoFpHandPose& GetFingerPose() const { return DesiredPose; }
+
+	/** Palm frame in FP-arm component space for the current hand pose (wrist rotation applied about the wrist joint):
+	 *  origin = palm anchor, X = wrist→knuckles, Z = palm normal (out of the palm), Y = Z×X. */
+	FTransform GetPalmFrameCS() const;
+
+	/** Reference-pose palm frame (no wrist rotation) in component space. */
+	const FTransform& GetPalmFrameRefCS() const { return PalmFrameRefCS; }
+	/** Hand bone (wrist) reference transform in component space. */
+	const FTransform& GetHandRefCS() const { return HandRefCS; }
+	/** Degrees of Roll about the arm X axis that turns the reference palm normal to arm-frame +Z (palm up). */
+	float GetSupinateRollDeg() const { return SupinateRollDeg; }
+	/** Arm-frame axes of the reference palm frame (X = finger dir, Y, Z = palm normal), for logs / tuning. */
+	const FVector& GetPalmNormalArm() const { return PalmNormalArm; }
+	/** Reference transform (component space) of any bone index cached at SetupArmMask. */
+	FTransform GetRefCS(int32 BoneIdx) const;
+
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
-	void ApplyArmMask();
+	void ApplyArmPose();
+	static FTransform RotateAbout(const FVector& Pivot, const FQuat& Q, const FTransform& X);
+
 	TArray<bool> bVisibleBone;
 	bool bArmMaskReady = false;
+	TArray<int32> ArmChainBones;
+	TArray<int32> HandSubtree;   // hand_r + all its descendants (fingers, metacarpals)
+	TArray<FTransform> RefCS;
+	FExoFpHandPose DesiredPose;
+
+	// palm frame data (reference pose, component space)
+	int32 HandIdx = INDEX_NONE;
+	FTransform HandRefCS = FTransform::Identity;
+	FTransform PalmFrameRefCS = FTransform::Identity;
+	FQuat ArmFrameQuat = FQuat::Identity;   // maps arm-frame vectors → component space
+	FVector PalmNormalRef = FVector(0.0, 0.0, 1.0);
+	FVector PalmNormalArm = FVector(0.0, 0.0, 1.0);
+	float SupinateRollDeg = 0.0f;
+
+	// finger chains: 0=thumb, 1=index, 2=middle, 3=ring, 4=pinky
+	TArray<int32> FingerBones[5];
+	TArray<float> FingerWeights[5];
+	TArray<FVector> FingerCurlAxes[5];   // component-space curl axis per phalanx (reference pose)
+	int32 ThumbBaseIdx = INDEX_NONE;
 };
 
 // ============================================================================ character visuals helper
@@ -175,6 +236,10 @@ public:
 	bool IsDebugThirdPersonCamera() const { return bDebugThirdPersonActive; }
 	/** Build-preview yaw currently applied to the held block (0 unless a ghost block is shown). */
 	float GetDebugGhostYaw() const { return AppliedGhostTint ? AppliedGhostYaw : 0.0f; }
+	/** Name of the hand pose category currently applied ("grip", "palm", "small", "empty"). */
+	const TCHAR* GetHandPoseLabel() const { return HandPoseLabel; }
+	/** Name of the swing track currently driving the arm ("rest", "axe_chop", "mallet_tap", "pick_charge", "pick_strike", "drill"). */
+	const TCHAR* GetSwingLabel() const { return SwingLabel; }
 
 	/** Extra diagnostic string appended to the Exo.Char.QAInfo log line (body + FP arm state). */
 	FString BuildQaDiagString() const;
@@ -190,28 +255,49 @@ private:
 		float TargetSizeCm = 0.0f;
 		/** Used when TargetSizeCm <= 0 (grip-pivot tools): explicit uniform scale. */
 		float FixedScale = 1.0f;
-		/** Swing envelope strength (tools=1, blocks/items=0.3). */
 		float SwingScale = 0.3f;
-		bool bTool = false;          // grip-pivot tool: mining vibration / drill recoil applies
-		bool bDrill = false;         // adds high-frequency drill recoil while mining
-		bool bTintable = false;      // override the "CharTintable" slot with a MID carrying Tint
-		bool bMatteTint = false;     // tintable slot rendered matte (ores / soil / sand) instead of metallic (ingots)
+		bool bTool = false;
+		bool bDrill = false;
+		bool bTintable = false;
+		bool bMatteTint = false;
 		FLinearColor Tint = FLinearColor::White;
 		FLinearColor FallbackTint = FLinearColor::White;
-		bool bAxeMaterials = false;  // darkened walnut / gunmetal MIDs for SM_Axe
-		bool bGhostTint = false;     // subtle orange blueprint glow on every slot (build-mode block)
-		float GhostYawDeg = 0.0f;    // build-preview yaw applied to the block
+		bool bAxeMaterials = false;
+		bool bGhostTint = false;
+		float GhostYawDeg = 0.0f;
 		FName ItemId = NAME_None;
 		FString Source;              // "build_block" | "pinned_block" | "hotbar_item" | "empty_hand" | "none"
 	};
 
-	/** Per-style pose of the held mesh relative to the FP arm frame (origin = palm anchor, X = along forearm,
-	 *  Y = arm side axis, Z = arm up axis), in cm / degrees. */
-	struct FHeldGrip
+	/** Keyframe of a procedural swing track (times normalised 0..1 over the track duration). */
+	struct FSwingKey
 	{
-		FVector Pos = FVector::ZeroVector;
-		FRotator Rot = FRotator::ZeroRotator;
-		float ScaleMul = 1.0f;
+		float T = 0.0f;
+		/** Camera-space arm component offset (cm) added to the rest pose. */
+		FVector ArmPos = FVector::ZeroVector;
+		/** Camera-space arm component rotation offset (deg) added to the rest pose. */
+		FRotator ArmRot = FRotator::ZeroRotator;
+		/** Extra wrist rotation in the arm frame (deg), added to the hand pose. */
+		FRotator WristRot = FRotator::ZeroRotator;
+		/** Extra finger curl (deg) — grip tightens through the strike. */
+		float CurlAdd = 0.0f;
+	};
+
+	struct FSwingSample
+	{
+		FVector ArmPos = FVector::ZeroVector;
+		FRotator ArmRot = FRotator::ZeroRotator;
+		FRotator WristRot = FRotator::ZeroRotator;
+		float CurlAdd = 0.0f;
+	};
+
+	/** Hand pose + item placement in the palm frame for the current held state. */
+	struct FHeldHandSpec
+	{
+		FExoFpHandPose Hand;
+		/** Item transform in the palm frame: origin = where the item's visual centre (or grip pivot) sits in the palm
+		 *  frame, rotation = item orientation relative to palm axes (X = wrist→knuckles, Z = palm normal). */
+		FTransform GripInPalm = FTransform::Identity;
 	};
 
 	void ResolveHeld();
@@ -221,16 +307,17 @@ private:
 	UMaterialInstanceDynamic* GetTintMID(const FString& Key, const FLinearColor& Color, bool bMatte);
 	void BuildItemDesc(FName ItemId, FHeldDesc& Out) const;
 	void BuildBlockDesc(FName BlockId, bool bGhost, float GhostYawDeg, const FString& Source, FHeldDesc& Out) const;
-	FHeldGrip GetHeldGrip(EExoHeldStyle Style, bool bAxe, bool bDrill) const;
+	/** Base hand pose + palm-frame grip for a held category (before swing tracks / sways). */
+	FHeldHandSpec GetHeldHandSpec(EExoHeldStyle Style, bool bAxe, bool bDrill, bool bGhostBlock, float GhostYawDeg) const;
+	/** Picks the active swing track from the owner's state and returns the sampled offset (smoothed by caller). */
+	FSwingSample SampleActiveSwing(float DeltaSeconds, const TCHAR*& OutLabel, float& OutPickCharge);
 
 	// ------------------------------------------------------------------ remote body / FP arm helpers
 	void InitRemoteBody();
 	void InitFpArm();
 	void UpdateRemoteBodyAnimation(USkeletalMeshComponent* Body, float DeltaSeconds);
-	void UpdateFpArmTransform(float DeltaSeconds, bool bViewmodelVisible);
 	void UpdateQaCamera();
 
-	/** Reference-pose helpers (component space, cm): bone transforms are cached once per skeletal mesh. */
 	void CacheRefPose(USkeletalMesh* Mesh);
 	FTransform GetRefCS(int32 BoneIdx) const;
 	int32 FindBone(const TCHAR* Name) const;
@@ -266,10 +353,24 @@ private:
 	float AppliedTargetSizeCm = 0.0f;
 	FVector AppliedBaseScale = FVector::OneVector;
 	FVector AppliedBoundsOffset = FVector::ZeroVector;
+	FVector AppliedHalfExtent = FVector::ZeroVector; // mesh bounds half extent × applied scale (cm)
 	float AppliedGhostYaw = 0.0f;
 	bool AppliedGhostTint = false;
 	bool AppliedMatteTint = false;
 	bool bHeldShowRequested = false;
+
+	// ---- swing / hand-pose runtime state (smoothed so interrupted swings never snap)
+	FVector SmoothArmPos = FVector::ZeroVector;
+	FRotator SmoothArmRot = FRotator::ZeroRotator;
+	FRotator SmoothWristRot = FRotator::ZeroRotator;
+	float SmoothCurlAdd = 0.0f;
+	float SmoothPickCharge = 0.0f;   // 0 = rest arm, 1 = pickaxe raised/charging
+	float PickStrikeTimer = -1.0f;   // >= 0 while the pickaxe down-strike track plays (0..PickStrikeDuration)
+	float PickStrikeDuration = 0.42f;
+	bool bPickArmed = false;
+	float DrillPulse = 0.0f;
+	const TCHAR* HandPoseLabel = TEXT("none");
+	const TCHAR* SwingLabel = TEXT("rest");
 
 	// ---- remote body runtime state
 	UPROPERTY(Transient)
@@ -301,16 +402,23 @@ private:
 
 	// ---- first-person arm state
 	bool bFpArmReady = false;
-	FVector ArmRestLocation = FVector(40.0, 16.0, -16.0);
+	FVector ArmRestLocation = FVector(50.0, 20.0, -18.0);
 	FRotator ArmRestRotation = FRotator::ZeroRotator;
-	/** Hand bone transform in FP-arm component space (ref pose) + arm frame (X along forearm toward the hand, Z up). */
+	/** Wrist joint (hand_r) reference transform in FP-arm component space. */
 	FTransform FpHandCS = FTransform::Identity;
-	/** Maps arm-frame axes into hand-bone local axes: local = HandCS^-1 * ArmFrame. */
-	FTransform FpArmFrameInHand = FTransform::Identity;
-	/** Palm anchor (hand + fingers + palm offset) in FP-arm component space and in hand-bone local space. */
-	FVector FpPalmAnchorCS = FVector::ZeroVector;
-	FVector FpPalmAnchorHand = FVector::ZeroVector;
-	/** Current FP arm relative transform (base pose + swing/kick/bob), applied to the component every frame. */
+	/** Reference palm frame in FP-arm component space (origin = palm anchor). */
+	FTransform FpPalmFrameRef = FTransform::Identity;
+	/** Roll (deg) about the arm X axis that turns the reference palm normal to arm-frame up (for the open palm pose). */
+	float FpSupinateRoll = 0.0f;
+	/** Arm frame → camera space quaternion of the FP arm rest pose (for camera-space wrist targets). */
+	FQuat FpArmToCam = FQuat::Identity;
+	/** Reference palm frame axes expressed in the arm frame (X = finger dir, Y = across palm, Z = palm normal). */
+	FVector FpPalmXArm = FVector(1.0, 0.0, 0.0);
+	FVector FpPalmYArm = FVector(0.0, 1.0, 0.0);
+	FVector FpPalmZArm = FVector(0.0, 0.0, 1.0);
+	/** Current FP arm relative transform (base pose + swing/envelope), applied to the component every frame. */
 	FVector FpArmCurrentLoc = FVector::ZeroVector;
 	FRotator FpArmCurrentRot = FRotator::ZeroRotator;
+	/** Camera-space shoulder joint (upperarm_r) of the rest pose: the arm swings rotate about this pivot. */
+	FVector FpShoulderCam = FVector::ZeroVector;
 };

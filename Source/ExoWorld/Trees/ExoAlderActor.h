@@ -70,6 +70,12 @@ public:
 	bool IsFallingNow() const { return State == EState::Falling; }
 	bool IsFelledNow() const { return State == EState::Felled; }
 	bool IsStandingNow() const { return State == EState::Standing; }
+	bool IsShakingNow() const { return bShaking; }
+	/** Spawn yaw of the HISM instance this actor replaced (degrees). */
+	float GetTreeYawDegrees() const { return TreeYawDeg; }
+	/** World pose of the standing tree at rest: exactly the HISM instance transform (base pos + yaw). */
+	FVector GetStandingRestLocation() const { return BasePos; }
+	FRotator GetStandingRestRotation() const;
 	int32 GetNotchCount() const { return Notches.Num(); }
 	float GetHealth() const { return Health; }
 	float GetFallDurationSeconds() const { return FallDuration; }
@@ -104,6 +110,9 @@ private:
 	void ClearNotches();
 	UMaterialInstanceDynamic* GetWoodMaterial(int32 Section);
 	void StartShake(float InHitYawWorld, float Strength);
+	void ApplyStandingPose(const FRotator& Rot);
+	void RestoreStandingPose();
+	void LogPose(const TCHAR* Phase) const;
 	void EnableLogCollision();
 	void DisableLogCollision();
 	void SpawnHitFx(float InHitZ, float InHitYawWorld, uint8 Seed, bool bFellingBlow);
@@ -151,12 +160,14 @@ private:
 
 	TArray<FNotch> Notches;
 
-	// Hit shake (damped tilt about a horizontal axis through the base).
+	// Hit shake (damped cosmetic tilt about a horizontal axis through the base). The tilt is ALWAYS
+	// composed on top of TreeYawDeg: the tree never changes heading or position, and the pose at the
+	// end of every shake is exactly the spawn pose (Stage 5.3 fix for the "tree turns on first hit" bug).
 	bool bShaking = false;
 	float ShakeElapsed = 0.0f;
 	float ShakeDuration = 0.65f;
-	float ShakeAmplitudeDeg = 1.3f;
-	/** Shake axis in actor-local space (the actor yaw is the tree yaw, so the root tilts correctly). */
+	float ShakeAmplitudeDeg = 1.0f;
+	/** Shake axis in tree-local space (rotated by the tree yaw to get the world push axis). */
 	FVector ShakeAxis = FVector::RightVector;
 
 	// Fall

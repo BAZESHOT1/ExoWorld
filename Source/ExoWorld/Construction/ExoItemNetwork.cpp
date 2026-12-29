@@ -782,7 +782,8 @@ namespace
 		D.NameRu = Id;
 		D.NameEn = Id;
 		D.Family = Family;
-		D.Category = EExoBlockCategory::Functional;
+		D.Category = (Family == EExoBlockFamily::Refiner || Family == EExoBlockFamily::Assembler || Family == EExoBlockFamily::AssemblerAdvanced)
+			? EExoBlockCategory::Production : EExoBlockCategory::Storage;
 		D.SizeCellsBig = Size;
 		D.SizeCellsSmall = Size;
 		D.bFunctional = true;

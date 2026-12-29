@@ -5,11 +5,20 @@
 #include "Water/ExoWaterTypes.h"
 
 class UExoWaterSubsystem;
+class AExoPlayerController;
 class UWorld;
 
 /**
  * Stage 5.2 — river sources: baseline headwater sources derived from hydrology + player/creative
  * custom sources, suppression, persistence and the feed into the live water simulation.
+ *
+ * Stage 5.3 — network replication: the server-authoritative source state (suppressed baseline ids,
+ * custom sources, nextCustomId, monotonic revision) is serialised with ExportSnapshot() and pushed
+ * to every remote controller through AExoPlayerController::Client_ReceiveRiverSources (JSON) on
+ * every mutation; late joiners request it with Server_RequestRiverSourceSync -> HandleSyncRequest.
+ * Clients import the snapshot into their own runtime state and push the same source feed into
+ * their local water mirror (baseline masking for suppressed sources + custom source inflow), see
+ * ApplyClientSnapshot / UExoWaterSubsystem::ApplyRiverSourceSnapshot and STAGE_5_2_RIVERS.md §10.
  *
  *  - Every river branch has a baseline source at its head (a hydrology headwater cell). Its power
  *    is derived deterministically from the catchment: PowerM3s = runoff * upstream cells.
@@ -45,6 +54,10 @@ namespace ExoRiver
 	constexpr float SourceWindowRadiusCm = 24000.0f;   // hydrology source query window around the focus
 	constexpr float MaxCustomSourcePowerM3s = 100.0f;
 	constexpr float MinCustomSourcePowerM3s = 0.01f;
+	/** Client retry interval (seconds) while no river source snapshot has been received yet. */
+	constexpr double SnapshotRetrySeconds = 1.5;
+	/** Client keepalive interval (seconds) after the first snapshot (missed-broadcast safety net). */
+	constexpr double SnapshotKeepaliveSeconds = 4.0;
 
 	/** One baseline river source (hydrology headwater cell). */
 	struct FBaselineSource
@@ -67,10 +80,16 @@ namespace ExoRiver
 		float PowerM3s = DefaultSourcePowerM3s;
 	};
 
-	/** Persisted content of rivers.exost. */
+	/**
+	 * Content of rivers.exost / of a replicated snapshot:
+	 *   Seed + Revision (server mutation counter; 0 in the disk file, monotonic in snapshots),
+	 *   SuppressedSourceIds, CustomSources, NextCustomId (0 = derive from the custom list).
+	 */
 	struct FRiverSourceSave
 	{
 		uint32 Seed = 0;
+		int32 Revision = 0;
+		int32 NextCustomId = 0;
 		TArray<int32> SuppressedSourceIds;      // sorted ascending
 		TArray<FCustomSource> CustomSources;    // sorted by CustomId
 	};
@@ -105,6 +124,44 @@ namespace ExoRiver
 	bool LoadFromFile(const FString& Path, uint32 ExpectedSeed, FRiverSourceSave& OutSave);
 	bool DeleteSaveFile(const FString& Path);
 	bool DeleteSaveForSlot(const FString& SaveSlot);
+
+	// ------------------------------------------------------------------ network snapshot (Stage 5.3)
+	/** Result of validating / classifying / applying a replicated snapshot. */
+	enum class EExoRiverSnapshotResult : uint8
+	{
+		Applied,          // snapshot applied: local model replaced + water mirror refreshed (drain/refill + render dirty)
+		AlreadyCurrent,   // same revision + identical content: idempotent no-op (counts as synced)
+		Stale,            // older revision than the state already applied: ignored
+		Rejected          // corrupt / wrong kind or version / foreign seed / world not ready
+	};
+
+	/** Pure: true when both models hold the same suppressed id set and identical custom sources (id, position, power). */
+	bool ModelsEqual(const FRiverSourceModel& A, const FRiverSourceModel& B);
+	/** Pure: revision ordering guard (stale -> Stale; same revision + equal content -> AlreadyCurrent; otherwise Apply). */
+	EExoRiverSnapshotResult ClassifySnapshot(int32 CurrentRevision, const FRiverSourceModel& Current, const FRiverSourceModel& Incoming, int32 IncomingRevision);
+
+	/** Serialises the full replicated source state to compact JSON:
+	 *  {"kind":"ExoRiverSources","version":1,"seed":N,"rev":R,"nextCustomId":N,"suppressed":[...],"custom":[{id,x,y,z,power}...]}. */
+	FString ExportSnapshot(const FRiverSourceModel& Model, uint32 Seed, int32 Revision);
+	/** Parses + validates a replicated snapshot. Rejects corrupt/empty JSON, wrong kind/version, foreign seed, missing arrays. */
+	bool ImportSnapshot(const FString& Snapshot, uint32 ExpectedSeed, FRiverSourceModel& OutModel, int32* OutRevision = nullptr);
+
+	/** Runtime snapshot of the world's river sources (empty when not initialised). */
+	FString BuildRuntimeSnapshot(const UExoWaterSubsystem* Water, int32* OutRevision = nullptr);
+	/** Server: bumps the monotonic revision, serialises the model and broadcasts Client_ReceiveRiverSources
+	 *  to every remote controller (host state is already applied locally). Returns the number of remote controllers notified. */
+	int32 BroadcastSnapshot(UExoWaterSubsystem& Water);
+	/** Server: sends the current snapshot to one requesting controller (late join / reconnect / keepalive). */
+	bool HandleSyncRequest(UExoWaterSubsystem& Water, AExoPlayerController* Requester, FString* OutLog = nullptr);
+	/**
+	 * Applies a replicated snapshot to this world's river source runtime (client mirror, or authority
+	 * fallback for a newer/equal revision): validates seed + revision, replaces the model, then pushes
+	 * the source feed into the local water subsystem (SetRiverSimState -> suppressed baseline mask,
+	 * drain/refill via RefreshBaselines + render dirty, custom source inflow). Clients never save it.
+	 */
+	EExoRiverSnapshotResult ApplyClientSnapshot(UExoWaterSubsystem& Water, const FString& Snapshot, int32* OutRevision = nullptr, FString* OutLog = nullptr);
+	/** Runtime network diagnostics: revision, broadcasts sent, snapshots applied, last snapshot bytes. */
+	bool GetRuntimeNetSummary(const UExoWaterSubsystem* Water, int32& OutRevision, int32& OutBroadcasts, int32& OutApplied, int32& OutLastSnapshotBytes);
 
 	// ------------------------------------------------------------------ simulation feed
 	/**
@@ -144,4 +201,6 @@ namespace ExoRiver
 
 	// ------------------------------------------------------------------ self-tests (Stage 5.2 rivers block)
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+	/** Stage 5.3: watertight construction self-tests (sub-voxel face/gap rules, masks, synthetic core simulation). */
+	void ConstructionSelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

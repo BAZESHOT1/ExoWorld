@@ -415,27 +415,43 @@ void AExoAlderActor::RebuildNotches()
 
 // ============================================================================ Effects
 
+FRotator AExoAlderActor::GetStandingRestRotation() const
+{
+	return ExoTreeMath::StandingRotation(TreeYawDeg);
+}
+
+void AExoAlderActor::ApplyStandingPose(const FRotator& Rot)
+{
+	// Root IS the actor transform, so the pose is always written as a full world transform
+	// (BasePos + composed rotation); never as a bare relative rotation on Root.
+	SetActorLocationAndRotation(BasePos, Rot, false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void AExoAlderActor::RestoreStandingPose()
+{
+	ApplyStandingPose(GetStandingRestRotation());
+}
+
+void AExoAlderActor::LogPose(const TCHAR* Phase) const
+{
+	const FVector L = GetActorLocation();
+	const FRotator R = GetActorRotation();
+	const FVector MeshScale = TreeMesh ? TreeMesh->GetRelativeScale3D() : FVector::ZeroVector;
+	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx pose[%s]: loc=(%.2f, %.2f, %.2f) rot=(pitch %.3f, yaw %.3f, roll %.3f) meshScale=%.3f restYaw=%.3f restLoc=(%.2f, %.2f, %.2f) shaking=%d."),
+		static_cast<unsigned long long>(TreeId), Phase, L.X, L.Y, L.Z, R.Pitch, R.Yaw, R.Roll, MeshScale.X, TreeYawDeg, BasePos.X, BasePos.Y, BasePos.Z, bShaking ? 1 : 0);
+}
+
 void AExoAlderActor::StartShake(float InHitYawWorld, float Strength)
 {
-	// The trunk is pushed away from the attacker: push dir = trunk centre -> attacker reversed.
-	const float Rad = FMath::DegreesToRadians(InHitYawWorld);
-	const FVector Away(-FMath::Cos(Rad), -FMath::Sin(Rad), 0.0);
-	FVector WorldAxis = FVector::CrossProduct(FVector::UpVector, Away).GetSafeNormal();
-	if (WorldAxis.IsNearlyZero())
-	{
-		WorldAxis = FVector::RightVector;
-	}
-	// Root rotation is relative to the actor (which carries the tree yaw): convert the world push axis to local space.
-	ShakeAxis = FRotator(0.0f, -TreeYawDeg, 0.0f).RotateVector(WorldAxis).GetSafeNormal();
-	if (ShakeAxis.IsNearlyZero())
-	{
-		ShakeAxis = FVector::RightVector;
-	}
+	// Tree-local horizontal axis that pushes the trunk away from the attacker.
+	ShakeAxis = ExoTreeMath::StandingShakeAxisLocal(TreeYawDeg, InHitYawWorld);
 	ShakeElapsed = 0.0f;
 	ShakeDuration = 0.65f;
-	ShakeAmplitudeDeg = FMath::Clamp(Strength, 0.4f, 2.2f);
+	ShakeAmplitudeDeg = FMath::Clamp(Strength, 0.35f, 1.2f);
 	bShaking = true;
 	SetActorTickEnabled(true);
+	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx hit shake start: restYaw=%.3f axisLocal=(%.3f, %.3f, %.3f) amp=%.2f deg duration=%.2f s."),
+		static_cast<unsigned long long>(TreeId), TreeYawDeg, ShakeAxis.X, ShakeAxis.Y, ShakeAxis.Z, ShakeAmplitudeDeg, ShakeDuration);
 }
 
 void AExoAlderActor::SpawnHitFx(float InHitZ, float InHitYawWorld, uint8 Seed, bool bFellingBlow)
@@ -503,15 +519,11 @@ void AExoAlderActor::InitStanding(uint64 InTreeId, uint8 InVariant, const FVecto
 	{
 		Notches.Reset();
 	}
-	if (Root)
-	{
-		Root->SetRelativeRotation(FRotator::ZeroRotator);
-	}
 	DisableLogCollision();
 	// Pixel-identical handoff from the HISM instance: the standing instance was placed with
 	// FTransform(FRotator(0, Yaw, 0), BasePos, Scale) on the same pack mesh, so the actor carries
 	// exactly that transform (yaw included) and the mesh component only applies the scale.
-	SetActorLocationAndRotation(BasePos, FRotator(0.0f, TreeYawDeg, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+	ApplyStandingPose(GetStandingRestRotation());
 	ApplyMeshVisual();
 
 	// Rebuild the visible chop state from the authoritative fields (late join / reload).
@@ -522,10 +534,7 @@ void AExoAlderActor::InitStanding(uint64 InTreeId, uint8 InVariant, const FVecto
 		AddNotch(InHitZ, InHitYawWorld, Growth);
 	}
 	SetActorTickEnabled(false);
-	if (InHitZ > 0.0f)
-	{
-		// Keep the last chop height in [20..170] for the fall / persistence fields.
-	}
+	LogPose(TEXT("standing-rest"));
 	if (bPlayHitFx && InStage > 0 && InHitZ > 0.0f)
 	{
 		float ClampedZ = InHitZ;
@@ -572,16 +581,15 @@ void AExoAlderActor::BeginFalling(float InFallYawDeg, const FVector& InRestLoc, 
 	bImpactFxPlayed = false;
 	bSettledNotified = false;
 	bShaking = false;
-	if (Root)
-	{
-		Root->SetRelativeRotation(FRotator::ZeroRotator);
-	}
 	if (!bAnimate)
 	{
 		SnapFelled(InRestLoc, InRestRot);
 		return;
 	}
 	State = EState::Falling;
+	// The hinge fall pose (ComputeFallPose) is computed directly in world space from BasePos, so the
+	// actor starts the fall upright at the base with zero rotation; the spawn yaw is irrelevant while
+	// the tree is falling (it is replaced by the full hinge rotation on the very next tick).
 	SetActorLocationAndRotation(BasePos, FRotator::ZeroRotator, false, nullptr, ETeleportType::TeleportPhysics);
 	if (bFallPlayFx)
 	{
@@ -607,10 +615,6 @@ void AExoAlderActor::SnapFelled(const FVector& InRestLoc, const FRotator& InRest
 	RestRot = InRestRot;
 	State = EState::Felled;
 	bShaking = false;
-	if (Root)
-	{
-		Root->SetRelativeRotation(FRotator::ZeroRotator);
-	}
 	SetActorLocationAndRotation(RestLoc, RestRot, false, nullptr, ETeleportType::TeleportPhysics);
 	EnableLogCollision();
 	SetActorTickEnabled(false);
@@ -620,13 +624,9 @@ void AExoAlderActor::FinishFall()
 {
 	State = EState::Felled;
 	FallElapsed = FallDuration;
-	// Clear the local root rotation BEFORE applying the world-space lying transform: the root is the actor
-	// transform, so zeroing its relative rotation after SetActorLocationAndRotation() would snap the tree
-	// back upright (the old "felled tree returns to its spawn pose" bug).
-	if (Root)
-	{
-		Root->SetRelativeRotation(FRotator::ZeroRotator);
-	}
+	// Apply the world-space lying transform as a whole: never zero the root's relative rotation
+	// separately (the root is the actor transform; zeroing it after the lying pose snapped the tree
+	// back upright - the old "felled tree returns to its spawn pose" bug).
 	SetActorLocationAndRotation(RestLoc, RestRot, false, nullptr, ETeleportType::TeleportPhysics);
 	EnableLogCollision();
 	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx settled at rest (%.0f, %.0f, %.0f) theta %.1f deg after %.2f s."),
@@ -674,20 +674,20 @@ void AExoAlderActor::Tick(float DeltaSeconds)
 		if (ShakeElapsed >= ShakeDuration)
 		{
 			bShaking = false;
-			if (Root)
-			{
-				Root->SetRelativeRotation(FRotator::ZeroRotator);
-			}
+			// Land EXACTLY back on the spawn pose (base position + tree yaw, zero tilt): the shake is
+			// purely cosmetic and leaves no persistent rotation or offset.
+			RestoreStandingPose();
+			LogPose(TEXT("shake-end"));
 			SetActorTickEnabled(false);
 			return;
 		}
 		const float Decay = FMath::Exp(-ShakeElapsed * 7.0f);
 		const float Env = Decay * FMath::Sin(ShakeElapsed * 2.0f * PI * 5.2f);
 		const float AngleRad = FMath::DegreesToRadians(ShakeAmplitudeDeg) * Env;
-		if (Root)
-		{
-			Root->SetRelativeRotation(FQuat(ShakeAxis, AngleRad));
-		}
+		// Compose the small tree-local tilt on top of the tree yaw (Stage 5.3 fix: the old code assigned
+		// a bare tilt quat to the root component, which discarded the spawn yaw and left the tree at
+		// world yaw 0 after the first hit).
+		ApplyStandingPose(ExoTreeMath::StandingTiltedRotation(TreeYawDeg, ShakeAxis, AngleRad));
 		return;
 	}
 

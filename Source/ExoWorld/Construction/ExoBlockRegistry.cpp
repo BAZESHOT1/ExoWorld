@@ -202,7 +202,7 @@ namespace
 			{
 				const FString Id = FString::Printf(TEXT("wood_%s"), S.Suffix);
 				const FString MeshName = FString::Printf(TEXT("SM_Con_wood_%s"), S.Suffix);
-				FExoBlockDef Def = MakeBase(*Id, S.RuName, S.EnName, S.RuDesc, S.EnDesc, EExoBlockCategory::Wood, S.Family,
+				FExoBlockDef Def = MakeBase(*Id, S.RuName, S.EnName, S.RuDesc, S.EnDesc, EExoBlockCategory::Construction, S.Family,
 					*MeshName, S.WoodIcon, WoodTint);
 				Def.SizeCellsBig = FIntVector(1, 1, 1);
 				Def.SizeCellsSmall = FIntVector(1, 1, 1);
@@ -214,7 +214,7 @@ namespace
 			{
 				const FString Id = FString::Printf(TEXT("stone_%s"), S.Suffix);
 				const FString MeshName = FString::Printf(TEXT("SM_Con_stone_%s"), S.Suffix);
-				FExoBlockDef Def = MakeBase(*Id, S.StoneRuName, S.StoneEnName, S.StoneRuDesc, S.StoneEnDesc, EExoBlockCategory::Stone, S.Family,
+				FExoBlockDef Def = MakeBase(*Id, S.StoneRuName, S.StoneEnName, S.StoneRuDesc, S.StoneEnDesc, EExoBlockCategory::Construction, S.Family,
 					*MeshName, S.StoneIcon, StoneTint);
 				Def.SizeCellsBig = FIntVector(1, 1, 1);
 				Def.SizeCellsSmall = FIntVector(1, 1, 1);
@@ -231,7 +231,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("conveyor"), TEXT("Конвейерная труба"), TEXT("Conveyor Pipe"),
 				TEXT("Прямая труба с фланцами для транспортировки предметов вдоль оси ±X. Для поворотов используйте угловые трубы."),
 				TEXT("Straight flanged pipe that moves items along ±X. Use curved pipes to turn corners."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe"), TEXT("pipe"), PipeTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe"), TEXT("pipe"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("frame"), 2 }, { TEXT("iron_ingot"), 1 } });
@@ -249,7 +249,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("container"), TEXT("Контейнер"), TEXT("Container"),
 				TEXT("Грузовой контейнер на 27 слотов с фильтром предметов и запираемыми дверцами."),
 				TEXT("Cargo container with 27 slots, an item filter and lockable doors."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Container, TEXT("SM_Con_container"), TEXT("container"), ContainerTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Container, TEXT("SM_Con_container"), TEXT("container"), ContainerTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("plank"), 4 }, { TEXT("iron_ingot"), 2 } });
@@ -267,7 +267,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("battery_large"), TEXT("Большой аккумулятор"), TEXT("Large Battery"),
 				TEXT("Промышленный накопитель 2000 Вт·ч: заряд и разряд до 500 Вт."),
 				TEXT("Industrial storage battery: 2000 Wh, charge and discharge up to 500 W."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Battery, TEXT("SM_Con_battery_large"), TEXT("battery_large"), BatteryTint);
+				EExoBlockCategory::Energy, EExoBlockFamily::Battery, TEXT("SM_Con_battery_large"), TEXT("battery_large"), BatteryTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("iron_ingot"), 4 }, { TEXT("copper_ingot"), 4 }, { TEXT("wire"), 2 }, { TEXT("frame"), 2 } });
@@ -285,7 +285,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("battery_small"), TEXT("Малый аккумулятор"), TEXT("Small Battery"),
 				TEXT("Компактный аккумулятор 250 Вт·ч: заряд и разряд до 80 Вт."),
 				TEXT("Compact battery pack: 250 Wh, charge and discharge up to 80 W."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Battery, TEXT("SM_Con_battery_small"), TEXT("battery_small"), BatteryTint);
+				EExoBlockCategory::Energy, EExoBlockFamily::Battery, TEXT("SM_Con_battery_small"), TEXT("battery_small"), BatteryTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 2);
 			SetCost(Def.CostBig, { { TEXT("iron_ingot"), 1 }, { TEXT("copper_ingot"), 2 }, { TEXT("wire"), 1 }, { TEXT("frame"), 1 } });
@@ -303,7 +303,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("solar_panel"), TEXT("Солнечная панель"), TEXT("Solar Panel"),
 				TEXT("Панель 2×1 м с кремниевыми элементами: до 500 Вт при полном освещении."),
 				TEXT("2×1 m photovoltaic panel: up to 500 W at full sunlight."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Solar, TEXT("SM_Con_solar_panel"), TEXT("solar"), SolarTint);
+				EExoBlockCategory::Energy, EExoBlockFamily::Solar, TEXT("SM_Con_solar_panel"), TEXT("solar"), SolarTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 1);
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("copper_ingot"), 6 }, { TEXT("circuit"), 2 }, { TEXT("wire"), 4 } });
@@ -320,7 +320,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("refiner"), TEXT("Обогатитель"), TEXT("Refiner"),
 				TEXT("Переплавляет руду в слитки. Вход предметов сзади (−X), выход спереди (+X). Потребляет 40 Вт."),
 				TEXT("Smelts ore into ingots. Item input on the back (−X), output on the front (+X). Draws 40 W."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Refiner, TEXT("SM_Con_refiner"), TEXT("refiner"), RefinerTint);
+				EExoBlockCategory::Production, EExoBlockFamily::Refiner, TEXT("SM_Con_refiner"), TEXT("refiner"), RefinerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 6 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 } });
@@ -345,7 +345,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("assembler"), TEXT("Сборщик"), TEXT("Assembler"),
 				TEXT("Изготавливает компоненты по очереди рецептов. Вход предметов сзади (−X), выход спереди (+X). Потребляет 60 Вт."),
 				TEXT("Crafts components from a recipe queue. Item input on the back (−X), output on the front (+X). Draws 60 W."),
-				EExoBlockCategory::Functional, EExoBlockFamily::Assembler, TEXT("SM_Con_assembler"), TEXT("assembler"), AssemblerTint);
+				EExoBlockCategory::Production, EExoBlockFamily::Assembler, TEXT("SM_Con_assembler"), TEXT("assembler"), AssemblerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("frame"), 4 }, { TEXT("iron_ingot"), 8 }, { TEXT("copper_ingot"), 4 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 2 } });
@@ -372,7 +372,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("iron_sheathing"), TEXT("Блок железной обшивки"), TEXT("Iron Sheathing Block"),
 				TEXT("Куб 1×1 м из клёпаных стальных листов с рамой и рёбрами жёсткости. Прочная металлическая обшивка."),
 				TEXT("1×1 m cube of riveted steel plates with frame straps and stiffening ribs. Tough metal cladding."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Block, TEXT("SM_Con_iron_sheathing"), TEXT("block_iron"), IronTint);
+				EExoBlockCategory::Construction, EExoBlockFamily::Block, TEXT("SM_Con_iron_sheathing"), TEXT("block_iron"), IronTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
@@ -384,7 +384,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("iron_frame"), TEXT("Блок железного каркаса"), TEXT("Iron Frame Block"),
 				TEXT("Каркас 1×1 м из 12 стальных двутавровых балок с угловыми накладками. Сквозной, для лёгких конструкций."),
 				TEXT("1×1 m skeleton of 12 steel I-beams with corner gussets. Walk-through, for light structures."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Frame, TEXT("SM_Con_iron_frame"), TEXT("frame_iron"), IronTint);
+				EExoBlockCategory::Construction, EExoBlockFamily::Frame, TEXT("SM_Con_iron_frame"), TEXT("frame_iron"), IronTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("steel_plate"), 1 }, { TEXT("fasteners"), 2 } });
@@ -405,7 +405,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("pipe_corner"), TEXT("Угловая труба"), TEXT("Corner Pipe"),
 				TEXT("Поворотная труба на 90°: соединяет стороны +X и +Y. Переносит предметы в обоих направлениях."),
 				TEXT("90° elbow pipe connecting the +X and +Y faces. Moves items in both directions."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner"), TEXT("pipe_corner"), PipeTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner"), TEXT("pipe_corner"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 1 }, { TEXT("fasteners"), 1 } });
@@ -422,7 +422,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("pipe_t"), TEXT("Т-образная труба"), TEXT("T-Pipe"),
 				TEXT("Тройник: соединяет стороны −X, +X и +Y. Переносит предметы в обоих направлениях."),
 				TEXT("Tee pipe connecting the −X, +X and +Y faces. Moves items in both directions."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_t"), TEXT("pipe_t"), PipeTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_t"), TEXT("pipe_t"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 1 } });
@@ -439,7 +439,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("pipe_x"), TEXT("X-образная труба"), TEXT("Cross Pipe"),
 				TEXT("Крестовина: соединяет стороны −X, +X, −Y и +Y. Переносит предметы во всех направлениях."),
 				TEXT("Cross pipe connecting the −X, +X, −Y and +Y faces. Moves items in all directions."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_x"), TEXT("pipe_x"), PipeTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_x"), TEXT("pipe_x"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 2 } });
@@ -456,7 +456,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("pipe_corner_t"), TEXT("Угловая Т-образная труба"), TEXT("Corner T-Pipe"),
 				TEXT("Угловой тройник: соединяет стороны +X, +Y и +Z. Переносит предметы между тремя направлениями."),
 				TEXT("Corner tee connecting the +X, +Y and +Z faces. Moves items between three directions."),
-				EExoBlockCategory::Metal, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner_t"), TEXT("pipe_corner_t"), PipeTint);
+				EExoBlockCategory::Storage, EExoBlockFamily::Pipe, TEXT("SM_Con_pipe_corner_t"), TEXT("pipe_corner_t"), PipeTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(1, 1, 1);
 			SetCost(Def.CostBig, { { TEXT("metal_pipe"), 2 }, { TEXT("fasteners"), 1 } });
@@ -475,7 +475,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("wind_turbine_small"), TEXT("Ветрогенератор малый"), TEXT("Small Wind Turbine"),
 				TEXT("Ветрогенератор 1×1×2 м: до 450 Вт в зависимости от силы ветра и высоты ротора. Вращает лопасти тем быстрее, чем больше выработка."),
 				TEXT("1×1×2 m wind turbine: up to 450 W depending on wind speed and hub height. Blades spin faster with higher output."),
-				EExoBlockCategory::Functional, EExoBlockFamily::WindTurbine, TEXT("SM_Con_wind_turbine"), TEXT("block_turbine"), TurbineTint);
+				EExoBlockCategory::Energy, EExoBlockFamily::WindTurbine, TEXT("SM_Con_wind_turbine"), TEXT("block_turbine"), TurbineTint);
 			Def.SizeCellsBig = FIntVector(1, 1, 2);
 			Def.SizeCellsSmall = FIntVector(4, 4, 8);
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 2 }, { TEXT("wire"), 1 }, { TEXT("fasteners"), 2 } });
@@ -495,7 +495,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("assembler_advanced"), TEXT("Продвинутый сборщик"), TEXT("Advanced Assembler"),
 				TEXT("Изготавливает все обычные компоненты и 6 редких компонентов для продвинутых механизмов. Вход предметов сзади (−X), выход спереди (+X). Потребляет 120 Вт."),
 				TEXT("Crafts every regular component plus 6 rare components for advanced mechanisms. Item input on the back (−X), output on the front (+X). Draws 120 W."),
-				EExoBlockCategory::Functional, EExoBlockFamily::AssemblerAdvanced, TEXT("SM_Con_assembler_advanced"), TEXT("block_assembler_advanced"), AssemblerTint);
+				EExoBlockCategory::Production, EExoBlockFamily::AssemblerAdvanced, TEXT("SM_Con_assembler_advanced"), TEXT("block_assembler_advanced"), AssemblerTint);
 			Def.SizeCellsBig = FIntVector(2, 1, 1);
 			Def.SizeCellsSmall = FIntVector(8, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("steel_plate"), 3 }, { TEXT("circuit"), 2 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("metal_grid"), 2 }, { TEXT("energy_cell"), 1 } });
@@ -519,7 +519,7 @@ namespace
 			FExoBlockDef Def = MakeBase(TEXT("base_panel"), TEXT("Панель управления базой"), TEXT("Base Control Panel"),
 				TEXT("Терминал управления базой: обзор инвентарей и энергии, крафт компонентов, права доступа и точка возрождения."),
 				TEXT("Base control terminal: inventory and power overview, component crafting, access permissions and respawn point."),
-				EExoBlockCategory::Functional, EExoBlockFamily::BasePanel, TEXT("SM_Con_base_panel"), TEXT("block_base_panel"), FLinearColor(0.20f, 0.34f, 0.42f));
+				EExoBlockCategory::Control, EExoBlockFamily::BasePanel, TEXT("SM_Con_base_panel"), TEXT("block_base_panel"), FLinearColor(0.20f, 0.34f, 0.42f));
 			Def.SizeCellsBig = FIntVector(1, 1, 1);
 			Def.SizeCellsSmall = FIntVector(4, 4, 4);
 			SetCost(Def.CostBig, { { TEXT("circuit"), 2 }, { TEXT("steel_plate"), 2 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 2 } });
@@ -623,11 +623,12 @@ namespace ExoBlocks
 	{
 		switch (Category)
 		{
-		case EExoBlockCategory::Wood:       return EXOLOC("Деревянные", "Wood");
-		case EExoBlockCategory::Stone:      return EXOLOC("Каменные", "Stone");
-		case EExoBlockCategory::Functional: return EXOLOC("Функциональные", "Functional");
-		case EExoBlockCategory::Metal:      return EXOLOC("Металл", "Metal");
-		default:                            return EXOLOC("Прочее", "Misc");
+		case EExoBlockCategory::Construction: return EXOLOC("Строительные блоки", "Construction blocks");
+		case EExoBlockCategory::Storage:      return EXOLOC("Хранение", "Storage");
+		case EExoBlockCategory::Production:   return EXOLOC("Производство", "Production");
+		case EExoBlockCategory::Energy:       return EXOLOC("Энергия", "Energy");
+		case EExoBlockCategory::Control:      return EXOLOC("Управление", "Control");
+		default:                              return EXOLOC("Прочее", "Misc");
 		}
 	}
 
@@ -711,7 +712,7 @@ namespace ExoBlocks
 					const FString Id = FString::Printf(TEXT("%s_%s"), Mat == 0 ? TEXT("wood") : TEXT("stone"), F.Suffix);
 					const FString MeshName = FString::Printf(TEXT("SM_Con_%s_%s"), Mat == 0 ? TEXT("wood") : TEXT("stone"), F.Suffix);
 					const FExoBlockDef* D = Find(FName(*Id));
-					const EExoBlockCategory WantCat = (Mat == 0) ? EExoBlockCategory::Wood : EExoBlockCategory::Stone;
+					const EExoBlockCategory WantCat = EExoBlockCategory::Construction;
 					const FString WantMesh = FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), *MeshName, *MeshName);
 					if (!D || D->Family != F.Family || D->Category != WantCat || D->MeshCompletePath != WantMesh
 						|| D->SizeCellsBig != FIntVector(1, 1, 1) || D->SizeCellsSmall != FIntVector(1, 1, 1)
@@ -742,7 +743,7 @@ namespace ExoBlocks
 			for (const TCHAR* S : { TEXT("block"), TEXT("wall"), TEXT("floor"), TEXT("ceiling") })
 			{
 				const FExoBlockDef* D = Find(FName(*FString::Printf(TEXT("wood_%s"), S)));
-				if (!D || D->Category != EExoBlockCategory::Wood || D->Family == EExoBlockFamily::Frame) { ++BadFamilies; }
+				if (!D || D->Category != EExoBlockCategory::Construction || D->Family == EExoBlockFamily::Frame) { ++BadFamilies; }
 				Expect(*FString::Printf(TEXT("wood_%s"), S), 0, { { TEXT("plank"), 4 } });
 				Expect(*FString::Printf(TEXT("wood_%s"), S), 1, { { TEXT("plank"), 2 } });
 				Expect(*FString::Printf(TEXT("stone_%s"), S), 0, { { TEXT("stone"), 12 } });
@@ -822,8 +823,27 @@ namespace ExoBlocks
 				FString::Printf(TEXT("blocks: every cost ingredient resolves in ExoItems (plank/stone/stick/frame/iron_ingot/copper_ingot/wire/circuit/motor/gear registry), counts > 0, TotalCostUnits = sum (%d bad items, %d bad unit sums)"), BadItems, BadUnits));
 		}
 
-		// ---- 4) functional flags/params exact, non-functional defs clean
+		// ---- 4) role categories (Stage 5.3: Construction/Storage/Production/Energy/Control) + functional flags/params exact
 		{
+			auto CategoryForFamily = [](EExoBlockFamily F) -> EExoBlockCategory
+			{
+				switch (F)
+				{
+				case EExoBlockFamily::Block: case EExoBlockFamily::Wall: case EExoBlockFamily::Floor:
+				case EExoBlockFamily::Ceiling: case EExoBlockFamily::Corner: case EExoBlockFamily::Stairs:
+				case EExoBlockFamily::Slope: case EExoBlockFamily::Frame:
+					return EExoBlockCategory::Construction;
+				case EExoBlockFamily::Pipe: case EExoBlockFamily::Container:
+					return EExoBlockCategory::Storage;
+				case EExoBlockFamily::Refiner: case EExoBlockFamily::Assembler: case EExoBlockFamily::AssemblerAdvanced:
+					return EExoBlockCategory::Production;
+				case EExoBlockFamily::Battery: case EExoBlockFamily::Solar: case EExoBlockFamily::WindTurbine:
+					return EExoBlockCategory::Energy;
+				case EExoBlockFamily::BasePanel:
+				default:
+					return EExoBlockCategory::Control;
+				}
+			};
 			struct FExpect
 			{
 				const TCHAR* Id; EExoBlockFamily Family; FIntVector Big; FIntVector Small;
@@ -845,53 +865,77 @@ namespace ExoBlocks
 			};
 			int32 BadFunc = 0;
 			int32 FunctionalCount = 0;
-			int32 MetalCount = 0;
-			int32 MetalPipeCount = 0;
+			int32 CatCounts[5] = { 0, 0, 0, 0, 0 };
 			for (const FExoBlockDef& D : List)
 			{
-				if (D.Category == EExoBlockCategory::Functional)
+				const EExoBlockCategory WantCat = CategoryForFamily(D.Family);
+				if (D.Category != WantCat)
 				{
-					++FunctionalCount;
-					if (!D.bFunctional || !D.bConductive || D.Ports.Num() % 2 != 0)
-					{
-						++BadFunc;
-					}
+					++BadFunc;
 				}
-				else if (D.Category == EExoBlockCategory::Metal)
+				const int32 CatIdx = static_cast<int32>(D.Category);
+				if (CatIdx >= 0 && CatIdx <= static_cast<int32>(EExoBlockCategory::Control))
 				{
-					++MetalCount;
-					if (D.Family == EExoBlockFamily::Pipe)
-					{
-						++MetalPipeCount;
-						if (!D.bFunctional || !D.bConductive || !D.bIsPipe || D.bStoresItems || D.bGeneratesPower || D.bConsumesPower || D.bStoresPower
-							|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.PowerCapWh != 0.0f || D.MaxChargeW != 0.0f || D.MaxDischargeW != 0.0f
-							|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() == 0 || D.DefaultFilter != EExoItemFilter::All)
-						{
-							++BadFunc;
-						}
-					}
-					else if (D.Family != EExoBlockFamily::Block && D.Family != EExoBlockFamily::Frame)
-					{
-						++BadFunc;
-					}
-					else if (D.bFunctional || !D.bConductive || D.bStoresItems || D.bIsPipe || D.bGeneratesPower || D.bConsumesPower || D.bStoresPower
+					++CatCounts[CatIdx];
+				}
+				else
+				{
+					++BadFunc;
+				}
+				if (D.Category == EExoBlockCategory::Construction)
+				{
+					// construction blocks (wood/stone families + iron_sheathing/iron_frame): non-functional, no ports/power/storage
+					if (D.bFunctional || !D.bConductive || D.bStoresItems || D.bIsPipe || D.bGeneratesPower || D.bConsumesPower || D.bStoresPower
 						|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.PowerCapWh != 0.0f || D.MaxChargeW != 0.0f || D.MaxDischargeW != 0.0f
 						|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() != 0)
 					{
 						++BadFunc;
 					}
 				}
-				else if (D.bFunctional || !D.bConductive || D.bStoresItems || D.bIsPipe || D.bGeneratesPower || D.bConsumesPower || D.bStoresPower
-					|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.PowerCapWh != 0.0f || D.MaxChargeW != 0.0f || D.MaxDischargeW != 0.0f
-					|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() != 0)
+				else
 				{
-					++BadFunc;
+					++FunctionalCount;
+					if (!D.bFunctional || !D.bConductive)
+					{
+						++BadFunc;
+					}
+					if (D.Category == EExoBlockCategory::Storage && D.Family == EExoBlockFamily::Pipe)
+					{
+						if (!D.bIsPipe || D.bStoresItems || D.bGeneratesPower || D.bConsumesPower || D.bStoresPower
+							|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.PowerCapWh != 0.0f || D.MaxChargeW != 0.0f || D.MaxDischargeW != 0.0f
+							|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() == 0 || D.DefaultFilter != EExoItemFilter::All)
+						{
+							++BadFunc;
+						}
+					}
+					else if (D.Category == EExoBlockCategory::Production)
+					{
+						if (!D.bStoresItems || !D.bConsumesPower || D.bIsPipe || D.bGeneratesPower || D.bStoresPower || D.PowerUseW <= 0.0f)
+						{
+							++BadFunc;
+						}
+					}
+					else if (D.Category == EExoBlockCategory::Energy)
+					{
+						if (D.bConsumesPower || D.bStoresItems || D.bIsPipe || (!D.bGeneratesPower && !D.bStoresPower))
+						{
+							++BadFunc;
+						}
+					}
+					else if (D.Category == EExoBlockCategory::Control)
+					{
+						if (D.bConsumesPower || D.bGeneratesPower || D.bStoresPower || D.bStoresItems || D.bIsPipe
+							|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() != 0)
+						{
+							++BadFunc;
+						}
+					}
 				}
 			}
 			for (const FExpect& E : Exp)
 			{
 				const FExoBlockDef* D = Find(FName(E.Id));
-				if (!D || D->Category != EExoBlockCategory::Functional || D->Family != E.Family
+				if (!D || D->Category != CategoryForFamily(E.Family) || D->Family != E.Family
 					|| D->SizeCellsBig != E.Big || D->SizeCellsSmall != E.Small
 					|| D->bFunctional != true || !D->bConductive
 					|| D->bStoresItems != E.bStoresItems || D->bIsPipe != E.bIsPipe || D->bGeneratesPower != E.bGen
@@ -906,8 +950,10 @@ namespace ExoBlocks
 			}
 			const FExoBlockDef* Cont = Find(FName(TEXT("container")));
 			const bool bContainerFilterDefault = Cont && Cont->DefaultFilter == EExoItemFilter::All && Cont->InputSlots == 27 && Cont->OutputSlots == 0;
-			Report(FunctionalCount == 10 && BadFunc == 0 && bContainerFilterDefault && MetalCount == 6 && MetalPipeCount == 4,
-				FString::Printf(TEXT("blocks: 10 functional defs match the contract table (sizes, pipe/store/gen/consume/power flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6; metal 6 = 2 blocks + 4 pipes; %d bad)"), BadFunc));
+			Report(FunctionalCount == 14 && BadFunc == 0 && bContainerFilterDefault
+				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 1,
+				FString::Printf(TEXT("blocks: role categories cover all 32 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel) and 14 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6; %d bad)"),
+					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], BadFunc));
 		}
 
 		// ---- 5) explicit ports: machines (refiner/assembler/assembler_advanced), pipes (±X conveyor + 4 curved) and defaults
@@ -1054,19 +1100,19 @@ namespace ExoBlocks
 				&& Turbine->SizeCellsBig == FIntVector(1, 1, 2) && Turbine->SizeCellsSmall == FIntVector(4, 4, 8)
 				&& Turbine->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_wind_turbine.SM_Con_wind_turbine");
 			const FExoBlockDef* Panel = Find(FName(TEXT("base_panel")));
-			const bool bPanel = Panel && Panel->Family == EExoBlockFamily::BasePanel && Panel->Category == EExoBlockCategory::Functional
+			const bool bPanel = Panel && Panel->Family == EExoBlockFamily::BasePanel && Panel->Category == EExoBlockCategory::Control
 				&& Panel->bFunctional && Panel->bConductive && !Panel->bStoresItems && Panel->PowerUseW == 0.0f
 				&& Panel->SizeCellsBig == FIntVector(1, 1, 1) && Panel->SizeCellsSmall == FIntVector(4, 4, 4)
 				&& Panel->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_base_panel.SM_Con_base_panel");
 			const FExoBlockDef* Sheath = Find(FName(TEXT("iron_sheathing")));
 			const FExoBlockDef* Frame = Find(FName(TEXT("iron_frame")));
-			const bool bMetalConstruction = Sheath && Frame && Sheath->Category == EExoBlockCategory::Metal && Frame->Category == EExoBlockCategory::Metal
+			const bool bIronConstruction = Sheath && Frame && Sheath->Category == EExoBlockCategory::Construction && Frame->Category == EExoBlockCategory::Construction
 				&& Sheath->Family == EExoBlockFamily::Block && Frame->Family == EExoBlockFamily::Frame
 				&& !Sheath->bFunctional && !Frame->bFunctional && Sheath->bConductive && Frame->bConductive
 				&& Sheath->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_sheathing.SM_Con_iron_sheathing")
 				&& Frame->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_frame.SM_Con_iron_frame");
-			Report(bRotor && bPanel && bMetalConstruction,
-				FString::Printf(TEXT("blocks: wind_turbine_small rotor (SM_Con_wind_turbine_rotor, offset 85/50/185, axis +X, max 9 rad/s, 450 W, 1x1x2 / 4x4x8), base_panel (BasePanel, 1x1x1 / 4x4x4, no storage, 0 W) and metal blocks mesh/category contracts")));
+			Report(bRotor && bPanel && bIronConstruction,
+				FString::Printf(TEXT("blocks: wind_turbine_small rotor (SM_Con_wind_turbine_rotor, offset 85/50/185, axis +X, max 9 rad/s, 450 W, 1x1x2 / 4x4x8, Energy), base_panel (BasePanel, Control, 1x1x1 / 4x4x4, no storage, 0 W) and iron construction blocks (Block/Frame family, Construction category, mesh contracts)")));
 		}
 
 		// ---- 6) icon ids exact + material/mesh path contracts
@@ -1139,18 +1185,25 @@ namespace ExoBlocks
 					++EmptyLoc;
 				}
 			}
-			if (CategoryLabel(EExoBlockCategory::Wood).IsEmpty() || CategoryLabel(EExoBlockCategory::Stone).IsEmpty() || CategoryLabel(EExoBlockCategory::Functional).IsEmpty()
-				|| CategoryLabel(EExoBlockCategory::Metal).IsEmpty())
+			for (int32 Cat = 0; Cat <= static_cast<int32>(EExoBlockCategory::Control); ++Cat)
 			{
-				++EmptyLoc;
+				if (CategoryLabel(static_cast<EExoBlockCategory>(Cat)).IsEmpty())
+				{
+					++EmptyLoc;
+				}
 			}
-			const bool bMetalLabel = CategoryLabel(EExoBlockCategory::Metal) == ExoLoc::Tr(TEXT("Металл"), TEXT("Metal"));
+			const bool bRoleLabels =
+				CategoryLabel(EExoBlockCategory::Construction) == ExoLoc::Tr(TEXT("Строительные блоки"), TEXT("Construction blocks"))
+				&& CategoryLabel(EExoBlockCategory::Storage) == ExoLoc::Tr(TEXT("Хранение"), TEXT("Storage"))
+				&& CategoryLabel(EExoBlockCategory::Production) == ExoLoc::Tr(TEXT("Производство"), TEXT("Production"))
+				&& CategoryLabel(EExoBlockCategory::Energy) == ExoLoc::Tr(TEXT("Энергия"), TEXT("Energy"))
+				&& CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"));
 			const bool bFallback = DisplayName(FName(TEXT("unknown_block"))) == TEXT("unknown_block") && Description(FName(TEXT("unknown_block"))).IsEmpty();
 			const FExoBlockDef* Ref = Find(FName(TEXT("refiner")));
 			const bool bDispatch = Ref && SizeCellsFor(*Ref, 0) == FIntVector(2, 1, 1) && SizeCellsFor(*Ref, 1) == FIntVector(8, 4, 4)
 				&& &CostFor(*Ref, 0) == &Ref->CostBig && &CostFor(*Ref, 1) == &Ref->CostSmall && TotalCostUnits(Ref->CostBig) == 17;
-			Report(EmptyLoc == 0 && bFallback && bDispatch && bMetalLabel,
-				FString::Printf(TEXT("blocks: localized DisplayName/Description/CategoryLabel non-empty (Metal = Металл/Metal), unknown ids fall back to the id, SizeCellsFor/CostFor dispatch by grid kind (0 Big, 1 Small, %d bad)"), EmptyLoc));
+			Report(EmptyLoc == 0 && bFallback && bDispatch && bRoleLabels,
+				FString::Printf(TEXT("blocks: localized DisplayName/Description/CategoryLabel non-empty (Construction blocks / Storage / Production / Energy / Control), unknown ids fall back to the id, SizeCellsFor/CostFor dispatch by grid kind (0 Big, 1 Small, %d bad)"), EmptyLoc));
 		}
 	}
 }

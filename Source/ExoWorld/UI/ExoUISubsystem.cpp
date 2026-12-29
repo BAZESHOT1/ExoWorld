@@ -2287,9 +2287,18 @@ void UExoUISubsystem::DeleteSave(const FString& Slot)
 
 void UExoUISubsystem::StartNewWorld()
 {
+	StartNewWorld(UExoWorldSettings::Get()->WorldSeed);
+}
+
+void UExoUISubsystem::StartNewWorld(uint32 Seed)
+{
+	// Stage 5.3: seed from the Saves page («Сид мира» field / «Случайный» button) → Seed= map option, parsed by
+	// AExoGameMode::InitGame exactly like HostGame does for a listen server.
 	const FDateTime Now = FDateTime::Now();
 	const FString Slot = FString::Printf(TEXT("World_%s"), *Now.ToString(TEXT("%Y%m%d_%H%M%S")));
-	const FString Options = FString::Printf(TEXT("SaveSlot=%s&ResetSave=1&SkipMenu=1&Quality=%s"), *Slot, UExoQualitySubsystem::PresetName(GetQualityPreset()));
+	const FString Options = FString::Printf(TEXT("Seed=%u&SaveSlot=%s&ResetSave=1&SkipMenu=1&Quality=%s"),
+		Seed, *Slot, UExoQualitySubsystem::PresetName(GetQualityPreset()));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: starting new single-player world (seed=%u, slot=%s)."), Seed, *Slot);
 	ReopenLevelWithOptions(Options, false);
 }
 

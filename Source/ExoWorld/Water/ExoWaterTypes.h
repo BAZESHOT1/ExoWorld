@@ -314,5 +314,9 @@ struct FExoWaterStats
 	/** Stage 5.2: active river sources in the simulation and suppressed river bodies. */
 	int32 RiverSources = 0;
 	int32 SuppressedRivers = 0;
+	/** Stage 5.3 watertight construction: cached occupancy cells, construction-solid live cells, change counter. */
+	int32 ConstructionMaskCells = 0;
+	int32 ConstructionSolidCells = 0;
+	uint32 ConstructionSerial = 0;
 	FExoWaterMassLedger Mass;
 };

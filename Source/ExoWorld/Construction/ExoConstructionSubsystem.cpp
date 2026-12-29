@@ -20,6 +20,7 @@
 #include "Stage4/ExoItemRegistry.h"
 #include "UI/ExoLocalization.h"
 #include "Vegetation/ExoWindSubsystem.h"
+#include "Water/ExoWaterSimulation.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 
@@ -45,6 +46,8 @@ namespace
 	constexpr double GConPruneInterval = 2.0;
 	constexpr double GConClientSyncRetrySeconds = 2.0;
 	constexpr double GConClientSyncTimeoutSeconds = 8.0;
+	/** Stage 5.3: margin added around the changed block(s) before notifying the water simulation (cm). */
+	constexpr double GConWaterNotifyMarginCm = 100.0;
 
 	int32 PlayerIdOf(const AExoPlayerController* PC)
 	{
@@ -356,6 +359,7 @@ void UExoConstructionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	ClientSyncStartTime = -1.0;
 	LastPowerSyncTime = -1000.0;
 	LastPruneTime = -1000.0;
+	bWaterInitNotified = false;
 }
 
 void UExoConstructionSubsystem::Deinitialize()
@@ -413,6 +417,18 @@ void UExoConstructionSubsystem::Tick(float DeltaTime)
 	else
 	{
 		TickClient(DeltaTime, Manager);
+	}
+
+	// Stage 5.3: once the water world is initialized, push every existing structure into its solid occupancy exactly once
+	// (covers load ordering: saved buildings installed before the water world came up, and late-arriving client syncs).
+	if (!bWaterInitNotified)
+	{
+		UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+		if (Water && Water->IsWorldInitialized())
+		{
+			bWaterInitNotified = true;
+			NotifyWaterAllStructures();
+		}
 	}
 }
 
@@ -753,20 +769,41 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 			Parsed.Blocks[i].Index = i;
 		}
 		ExoStructureOps::RebuildOccupancy(Parsed);
-		Structures.Add(Sid, MakeShared<FExoStructure>(MoveTemp(Parsed)));
+		// Stage 5.3: union of the old + new bounds so both removed and added solids are re-read by the water simulation.
+		FBox WaterAffectedBox(ForceInit);
+		if (const TSharedPtr<FExoStructure>* Old = Structures.Find(Sid))
+		{
+			if (Old->IsValid())
+			{
+				WaterAffectedBox += (*Old)->GetBoundsWorld();
+			}
+		}
+		TSharedPtr<FExoStructure> NewStructure = MakeShared<FExoStructure>(MoveTemp(Parsed));
+		WaterAffectedBox += NewStructure->GetBoundsWorld();
+		Structures.Add(Sid, NewStructure);
 		NextStructureId = FMath::Max(NextStructureId, Sid + 1);
 		SyncStructureActor(Sid);
 		bClientGotState = true;
 		bClientSyncRequested = true;
+		NotifyWaterConstructionChanged(WaterAffectedBox);
 		break;
 	}
 	case EExoConEventType::StructureRemoved:
 	{
 		const int32 Sid = (Event.GridId != 0) ? Event.GridId : Event.IntA;
+		FBox WaterOldBox(ForceInit);
+		if (const TSharedPtr<FExoStructure>* Old = Structures.Find(Sid))
+		{
+			if (Old->IsValid())
+			{
+				WaterOldBox = (*Old)->GetBoundsWorld();
+			}
+		}
 		Structures.Remove(Sid);
 		DestroyStructureActor(Sid);
 		bClientGotState = true;
 		bClientSyncRequested = true;
+		NotifyWaterConstructionChanged(WaterOldBox);
 		UE_LOG(LogExoWorld, Verbose, TEXT("Con: client StructureRemoved %d."), Sid);
 		break;
 	}
@@ -774,6 +811,14 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 	{
 		// IntA = absorbed structure, IntB = keeper (a Keeper StructureSync wins in the same frame).
 		const int32 OldId = Event.IntA;
+		FBox WaterOldBox(ForceInit);
+		if (const TSharedPtr<FExoStructure>* Old = Structures.Find(OldId))
+		{
+			if (Old->IsValid())
+			{
+				WaterOldBox = (*Old)->GetBoundsWorld();
+			}
+		}
 		if (OldId != 0 && OldId != Event.IntB)
 		{
 			Structures.Remove(OldId);
@@ -781,6 +826,7 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 		}
 		bClientGotState = true;
 		bClientSyncRequested = true;
+		NotifyWaterConstructionChanged(WaterOldBox);
 		break;
 	}
 	case EExoConEventType::BlockChanged:
@@ -790,7 +836,8 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 	case EExoConEventType::ItemMoved:
 	case EExoConEventType::StructureCreated:
 	default:
-		// Full StructureSync snapshots (immediate on mutation + 2 Hz for functional structures) carry all state.
+		// Full StructureSync snapshots (immediate on mutation + 2 Hz for functional structures) carry all state, so the
+		// solidity changes arrive through StructureSync above (which notifies the water simulation).
 		break;
 	}
 }
@@ -837,6 +884,37 @@ void UExoConstructionSubsystem::BroadcastStructureSync(int32 StructureId)
 	EmitEvent(Ev);
 }
 
+// ============================================================================ watertight construction hooks (Stage 5.3)
+
+void UExoConstructionSubsystem::NotifyWaterConstructionChanged(const FBox& AffectedWorldBox)
+{
+	if (!AffectedWorldBox.IsValid)
+	{
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		return;
+	}
+	// RIVERS' NotifyConstructionChanged expands the box to water cells (+2 m internally), re-reads the construction
+	// solids from this subsystem and marks the touched cells/regions dirty (single-block edits are cheap).
+	// The extra 100 cm margin here keeps water cells straddling the block border covered.
+	Water->NotifyConstructionChanged(AffectedWorldBox.ExpandBy(GConWaterNotifyMarginCm));
+}
+
+void UExoConstructionSubsystem::NotifyWaterAllStructures()
+{
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const FExoStructure* S = Pair.Value.Get();
+		if (S && S->Blocks.Num() > 0)
+		{
+			NotifyWaterConstructionChanged(S->GetBoundsWorld());
+		}
+	}
+}
+
 // ============================================================================ structure mutations
 TSharedPtr<FExoStructure> UExoConstructionSubsystem::CreateStructureAuthoritative(const FVector& OriginCm, const FQuat& Rotation, int32 GridKind, int32 OwnerPlayerId)
 {
@@ -878,6 +956,9 @@ int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName D
 	S.Version++;
 	ExoPower::RebuildComponents(S);
 	MarkDirty();
+	// Stage 5.3: occupancy changed -> let the water simulation re-read the solids around the new block (a Progress 0 frame
+	// is still non-solid for water, but notify anyway: harmless and keeps upgrades/future solid rules consistent).
+	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(S, Block, Def));
 	return Block.Index;
 }
 
@@ -934,6 +1015,10 @@ bool UExoConstructionSubsystem::UpgradeBlockAuthoritative(int32 StructureId, int
 	S->Version++;
 	MarkDirty();
 
+	// Stage 5.3: progress changes solidity (0 -> 25 frame becomes solid, 25..75 partial, -> 100 complete):
+	// notify the water simulation with the block's world bounds (computed before RebuildStructureGraph touches the graph).
+	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, *Block, Def));
+
 	if (bCompleted)
 	{
 		RebuildStructureGraph(StructureId);
@@ -978,6 +1063,9 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 	const FExoBlockInstance Removed = S->Blocks[BlockIndex];
 	const FExoBlockDef* RemovedDef = ExoBlocks::Find(Removed.DefId);
 	const FIntVector RemovedSize = ExoStructureOps::BlockSizeCells(RemovedDef, S->GridKind);
+	// Stage 5.3: watertight hooks need the boxes BEFORE the block is detached from the structure.
+	const FBox RemovedWorldBox = ExoStructureOps::BlockWorldBounds(*S, Removed, RemovedDef);
+	const FBox OldStructureWorldBox = S->GetBoundsWorld();
 
 	// ---- Stage 5.2 follow-up: material refund for player removals (RMB mallet dismantle / RemoveBlock requests).
 	// Access and range rejections returned above, so a rejected removal never reaches this point. System removals
@@ -1052,6 +1140,8 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		Ev.Type = static_cast<uint8>(EExoConEventType::StructureRemoved);
 		Ev.GridId = Sid;
 		EmitEvent(Ev);
+		// Stage 5.3: the whole structure disappeared -> the water simulation must re-read its old footprint.
+		NotifyWaterConstructionChanged(OldStructureWorldBox);
 		UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock structure=%d block=%d '%s' -> last block removed, structure destroyed."),
 			Sid, BlockIndex, *Removed.DefId.ToString());
 		return true;
@@ -1066,6 +1156,8 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock structure=%d block=%d '%s' cell=(%d,%d,%d) removed, %d blocks remain."),
 			StructureId, BlockIndex, *Removed.DefId.ToString(), Removed.Cell.X, Removed.Cell.Y, Removed.Cell.Z, S->Blocks.Num());
 		BroadcastStructureSync(StructureId);
+		// Stage 5.3: the removed block's footprint opened up for water.
+		NotifyWaterConstructionChanged(RemovedWorldBox);
 		return true;
 	}
 
@@ -1121,6 +1213,16 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		BroadcastStructureSync(NewId);
 	}
 	BroadcastStructureSync(StructureId);
+	// Stage 5.3: split components + kept component (ids changed, same solids) and the removed block are re-read by water.
+	NotifyWaterConstructionChanged(RemovedWorldBox);
+	NotifyWaterConstructionChanged(S->GetBoundsWorld());
+	for (const int32 NewId : NewIds)
+	{
+		if (const TSharedPtr<FExoStructure> NewS = FindStructure(NewId))
+		{
+			NotifyWaterConstructionChanged(NewS->GetBoundsWorld());
+		}
+	}
 	UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock split kept structure=%d (%d blocks), new structures=%s."),
 		StructureId, S->Blocks.Num(), *FString::JoinBy(NewIds, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }));
 	return true;
@@ -1217,6 +1319,9 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock created structure=%d '%s' grid=%d align=%d owner=%d at (%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f) frameCost=%d."),
 			S->Id, *Def->Id.ToString(), GridKind, Align, S->OwnerPlayerId, Origin.X, Origin.Y, Origin.Z, Req.Rot.Pitch, Req.Rot.Yaw, Req.Rot.Roll, FrameCost.Num());
 		MarkDirty();
+		// Stage 5.3: new solid candidate in the world -> water re-reads the block box (MergeAdjacentStructures also notifies
+		// the final structure bounds, covering any structures merged into it).
+		NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, Block, Def));
 		MergeAdjacentStructures(S->Id);
 		return true;
 	}
@@ -1280,6 +1385,8 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock structure=%d + '%s' block=%d cell=(%d,%d,%d) blocks=%d (player %d)."),
 		S->Id, *Def->Id.ToString(), Block.Index, Cell.X, Cell.Y, Cell.Z, S->Blocks.Num(), PlayerIdOf(PC));
 	MarkDirty();
+	// Stage 5.3: watertight hook for the newly added block (then the merged structure bounds).
+	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, Block, Def));
 	MergeAdjacentStructures(S->Id);
 	return true;
 }
@@ -1867,6 +1974,11 @@ int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 	if (Group.Num() <= 1)
 	{
 		BroadcastStructureSync(StructureId);
+		// Stage 5.3: single structure (possibly with a freshly placed block) -> re-read its solids in the water simulation.
+		if (const TSharedPtr<FExoStructure> Cur = FindStructure(StructureId))
+		{
+			NotifyWaterConstructionChanged(Cur->GetBoundsWorld());
+		}
 		return StructureId;
 	}
 
@@ -1933,6 +2045,8 @@ int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 		RemovedEv.GridId = Id;
 		EmitEvent(RemovedEv);
 	}
+	// Stage 5.3: the merged keeper footprint (keeper + absorbed blocks) is re-read by the water simulation.
+	NotifyWaterConstructionChanged(Keeper->GetBoundsWorld());
 	UE_LOG(LogExoWorld, Log, TEXT("Con: Merge structures [%s] -> keeper=%d blocks=%d."),
 		*FString::JoinBy(Absorbed, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }), KeeperId, Keeper->Blocks.Num());
 	BroadcastStructureSync(KeeperId);
@@ -1994,6 +2108,7 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 		bDirtySave = false;
 		SaveAccumulator = 0.0;
 		SimAccumulator = 0.0;
+		bWaterInitNotified = false; // Stage 5.3: new world -> re-push all structures to the water simulation once it is up
 		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
 		LoadFromDisk();
 	}
@@ -2104,6 +2219,7 @@ void UExoConstructionSubsystem::TickClient(float DeltaTime, AExoWorldManager* Ma
 			bClientSyncRequested = false;
 			ClientSyncStartTime = -1.0;
 			LastSyncRequestTime = -100.0;
+			bWaterInitNotified = false; // Stage 5.3: new world -> re-push all synced structures to the water simulation
 		}
 	}
 	const double Now = FPlatformTime::Seconds();
@@ -2314,6 +2430,15 @@ bool UExoConstructionSubsystem::LoadFromDisk()
 	}
 	NextStructureId = FMath::Max(NextStructureId, MaxId + 1);
 	SyncAllActors();
+	// Stage 5.3: saved buildings must be watertight right after load -> push every installed structure's bounds into
+	// the water simulation (no-op if the water world is not initialized yet; the first-tick check in Tick covers that).
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		if (Pair.Value.IsValid() && Pair.Value->Blocks.Num() > 0)
+		{
+			NotifyWaterConstructionChanged(Pair.Value->GetBoundsWorld());
+		}
+	}
 	UE_LOG(LogExoWorld, Log, TEXT("Con: LoadFromDisk slot='%s' loaded=%d installed=%d nextId=%d."), *Slot, Loaded.Num(), Installed, NextStructureId);
 	return true;
 }

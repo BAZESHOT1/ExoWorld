@@ -3272,17 +3272,67 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		const FExoBlockDef* Sheath52 = ExoBlocks::Find(FName(TEXT("iron_sheathing")));
 		const FExoBlockDef* Frame52 = ExoBlocks::Find(FName(TEXT("iron_frame")));
 		const bool bNewDefs52 =
-			Sheath52 && Sheath52->Family == EExoBlockFamily::Block && Sheath52->Category == EExoBlockCategory::Metal && Sheath52->IconId == FName(TEXT("block_iron"))
+			Sheath52 && Sheath52->Family == EExoBlockFamily::Block && Sheath52->Category == EExoBlockCategory::Construction && Sheath52->IconId == FName(TEXT("block_iron"))
 			&& Sheath52->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_sheathing.SM_Con_iron_sheathing") && Sheath52->NameRu == TEXT("Блок железной обшивки") && Sheath52->NameEn == TEXT("Iron Sheathing Block")
-			&& Frame52 && Frame52->Family == EExoBlockFamily::Frame && Frame52->Category == EExoBlockCategory::Metal && Frame52->IconId == FName(TEXT("frame_iron"))
+			&& Frame52 && Frame52->Family == EExoBlockFamily::Frame && Frame52->Category == EExoBlockCategory::Construction && Frame52->IconId == FName(TEXT("frame_iron"))
 			&& Frame52->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_frame.SM_Con_iron_frame") && Frame52->NameRu == TEXT("Блок железного каркаса") && Frame52->NameEn == TEXT("Iron Frame Block")
 			&& HasPorts52(TEXT("conveyor"), { PX52, MX52 }, true, true)
 			&& HasPorts52(TEXT("pipe_corner"), { PX52, PY52 }, true, true)
 			&& HasPorts52(TEXT("pipe_t"), { MX52, PX52, PY52 }, true, true)
 			&& HasPorts52(TEXT("pipe_x"), { MX52, PX52, MY52, PY52 }, true, true)
-			&& HasPorts52(TEXT("pipe_corner_t"), { PX52, PY52, PZ52 }, true, true)
-			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Metal) == ExoLoc::Tr(TEXT("Металл"), TEXT("Metal"));
-		Check(bNewDefs52, TEXT("Stage 5.2 data: metal blocks — iron_sheathing (Block, block_iron), iron_frame (Frame, frame_iron); conveyor ±X; pipe_corner +X/+Y, pipe_t -X/+X/+Y, pipe_x 4-way, pipe_corner_t +X/+Y/+Z (bidirectional, All filter); CategoryLabel Metal"));
+			&& HasPorts52(TEXT("pipe_corner_t"), { PX52, PY52, PZ52 }, true, true);
+		Check(bNewDefs52, TEXT("Stage 5.2 data: iron blocks — iron_sheathing (Block, block_iron, Construction), iron_frame (Frame, frame_iron, Construction); conveyor ±X; pipe_corner +X/+Y, pipe_t -X/+X/+Y, pipe_x 4-way, pipe_corner_t +X/+Y/+Z (bidirectional, All filter)"));
+
+		// ---- Stage 5.3: build-menu role categories — every one of the 32 defs maps to the expected category
+		struct FBlockCatSpec { const TCHAR* Id; EExoBlockCategory Cat; };
+		const FBlockCatSpec BlockCats53[] = {
+			// Construction (18): wood/stone 8 families + iron block/frame
+			{ TEXT("wood_block"), EExoBlockCategory::Construction }, { TEXT("wood_wall"), EExoBlockCategory::Construction },
+			{ TEXT("wood_floor"), EExoBlockCategory::Construction }, { TEXT("wood_ceiling"), EExoBlockCategory::Construction },
+			{ TEXT("wood_corner"), EExoBlockCategory::Construction }, { TEXT("wood_stairs"), EExoBlockCategory::Construction },
+			{ TEXT("wood_slope"), EExoBlockCategory::Construction }, { TEXT("wood_frame"), EExoBlockCategory::Construction },
+			{ TEXT("stone_block"), EExoBlockCategory::Construction }, { TEXT("stone_wall"), EExoBlockCategory::Construction },
+			{ TEXT("stone_floor"), EExoBlockCategory::Construction }, { TEXT("stone_ceiling"), EExoBlockCategory::Construction },
+			{ TEXT("stone_corner"), EExoBlockCategory::Construction }, { TEXT("stone_stairs"), EExoBlockCategory::Construction },
+			{ TEXT("stone_slope"), EExoBlockCategory::Construction }, { TEXT("stone_frame"), EExoBlockCategory::Construction },
+			{ TEXT("iron_sheathing"), EExoBlockCategory::Construction }, { TEXT("iron_frame"), EExoBlockCategory::Construction },
+			// Storage (6): container, conveyor, 4 connecting pipes
+			{ TEXT("conveyor"), EExoBlockCategory::Storage }, { TEXT("container"), EExoBlockCategory::Storage },
+			{ TEXT("pipe_corner"), EExoBlockCategory::Storage }, { TEXT("pipe_t"), EExoBlockCategory::Storage },
+			{ TEXT("pipe_x"), EExoBlockCategory::Storage }, { TEXT("pipe_corner_t"), EExoBlockCategory::Storage },
+			// Production (3)
+			{ TEXT("refiner"), EExoBlockCategory::Production }, { TEXT("assembler"), EExoBlockCategory::Production },
+			{ TEXT("assembler_advanced"), EExoBlockCategory::Production },
+			// Energy (4)
+			{ TEXT("solar_panel"), EExoBlockCategory::Energy }, { TEXT("battery_large"), EExoBlockCategory::Energy },
+			{ TEXT("battery_small"), EExoBlockCategory::Energy }, { TEXT("wind_turbine_small"), EExoBlockCategory::Energy },
+			// Control (1)
+			{ TEXT("base_panel"), EExoBlockCategory::Control },
+		};
+		int32 BadCat53 = 0;
+		int32 CatCount53[5] = { 0, 0, 0, 0, 0 };
+		for (const FBlockCatSpec& S : BlockCats53)
+		{
+			const FExoBlockDef* D = ExoBlocks::Find(FName(S.Id));
+			if (!D || D->Category != S.Cat)
+			{
+				++BadCat53;
+			}
+			else
+			{
+				++CatCount53[static_cast<int32>(D->Category)];
+			}
+		}
+		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 32 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 32
+			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 1,
+			FString::Printf(TEXT("Stage 5.3 categories: all 32 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 1 (base_panel) (%d bad)"), BadCat53));
+		const bool bCatLabels53 =
+			ExoBlocks::CategoryLabel(EExoBlockCategory::Construction) == ExoLoc::Tr(TEXT("Строительные блоки"), TEXT("Construction blocks"))
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Storage) == ExoLoc::Tr(TEXT("Хранение"), TEXT("Storage"))
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Production) == ExoLoc::Tr(TEXT("Производство"), TEXT("Production"))
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Energy) == ExoLoc::Tr(TEXT("Энергия"), TEXT("Energy"))
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"));
+		Check(bCatLabels53, TEXT("Stage 5.3 categories: CategoryLabel — Строительные блоки / Construction blocks, Хранение / Storage, Производство / Production, Энергия / Energy, Управление / Control"));
 
 		const bool bCosts52 =
 			CostIs52(TEXT("iron_sheathing"), 0, { {TEXT("steel_plate"), 2}, {TEXT("metal_grid"), 1}, {TEXT("fasteners"), 2} })
@@ -3301,7 +3351,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& CostIs52(TEXT("base_panel"), 1, { {TEXT("circuit"), 1}, {TEXT("steel_plate"), 1}, {TEXT("metal_grid"), 1}, {TEXT("wire"), 1} });
 		Check(bCosts52, TEXT("Stage 5.2 data: all 9 new block cost tables exact for Big and Small grids (iron sheathing/frame, 4 pipes, wind turbine, advanced assembler, base panel)"));
 
-		const bool bAdvDef52 = BlkAdv52 && BlkAdv52->Family == EExoBlockFamily::AssemblerAdvanced && BlkAdv52->Category == EExoBlockCategory::Functional
+		const bool bAdvDef52 = BlkAdv52 && BlkAdv52->Family == EExoBlockFamily::AssemblerAdvanced && BlkAdv52->Category == EExoBlockCategory::Production
 			&& BlkAdv52->SizeCellsBig == FIntVector(2, 1, 1) && BlkAdv52->SizeCellsSmall == FIntVector(8, 4, 4)
 			&& BlkAdv52->bFunctional && BlkAdv52->bConductive && BlkAdv52->bStoresItems && BlkAdv52->bConsumesPower
 			&& BlkAdv52->PowerUseW == 120.0f && BlkAdv52->InputSlots == 12 && BlkAdv52->OutputSlots == 6
@@ -3324,7 +3374,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(bAdvDef52 && bAdvPorts52, TEXT("Stage 5.2 data: assembler_advanced — AssemblerAdvanced, 2x1x1 / 8x4x4, 120 W, 12 in / 6 out, input -X cells x=0,1, output +X x=1 (Big) / x=7 (Small)"));
 
 		const FExoBlockDef* WindDef52 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
-		const bool bWindDef52 = WindDef52 && WindDef52->Family == EExoBlockFamily::WindTurbine && WindDef52->Category == EExoBlockCategory::Functional
+		const bool bWindDef52 = WindDef52 && WindDef52->Family == EExoBlockFamily::WindTurbine && WindDef52->Category == EExoBlockCategory::Energy
 			&& WindDef52->SizeCellsBig == FIntVector(1, 1, 2) && WindDef52->SizeCellsSmall == FIntVector(4, 4, 8)
 			&& WindDef52->bFunctional && WindDef52->bConductive && WindDef52->bGeneratesPower && !WindDef52->bConsumesPower && WindDef52->PowerPeakW == 450.0f
 			&& WindDef52->RotorMeshPath == TEXT("/Game/Construction/Meshes/SM_Con_wind_turbine_rotor.SM_Con_wind_turbine_rotor")
@@ -3334,7 +3384,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(bWindDef52, TEXT("Stage 5.2 data: wind_turbine_small — WindTurbine, 1x1x2 / 4x4x8, 450 W peak, rotor SM_Con_wind_turbine_rotor, offset (85,50,185), axis (1,0,0), max 9 rad/s, icon block_turbine"));
 
 		const FExoBlockDef* Panel52 = ExoBlocks::Find(FName(TEXT("base_panel")));
-		const bool bPanel52 = Panel52 && Panel52->Family == EExoBlockFamily::BasePanel && Panel52->Category == EExoBlockCategory::Functional
+		const bool bPanel52 = Panel52 && Panel52->Family == EExoBlockFamily::BasePanel && Panel52->Category == EExoBlockCategory::Control
 			&& Panel52->SizeCellsBig == FIntVector(1, 1, 1) && Panel52->SizeCellsSmall == FIntVector(4, 4, 4)
 			&& Panel52->bFunctional && Panel52->bConductive && !Panel52->bStoresItems && Panel52->PowerUseW == 0.0f
 			&& Panel52->IconId == FName(TEXT("block_base_panel")) && Panel52->NameRu == TEXT("Панель управления базой") && Panel52->NameEn == TEXT("Base Control Panel");
@@ -3840,6 +3890,82 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		{
 			Check(false, TEXT("Stage 5.2 base: ExoBase::SelfTests produced no checks"));
 		}
+	}
+
+	// ================================================================ Stage 5.3: tree pose on first hit (Agent TREEFIX)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.3: tree pose (first-hit shake keeps the spawn transform) ---"));
+		// User report #3: the first axe hit made the tree visibly turn to a side and stay turned. The hit
+		// shake used to assign a bare tilt quat to the root component (= actor transform), discarding the
+		// spawn yaw and leaving the tree at world yaw 0. These checks lock in the pure helpers the actor
+		// now uses: rest == spawn rotation, tilt = Q_yaw * Q_tilt(local), zero tilt == rest exactly.
+		const float PoseYaws[] = { 0.0f, 37.0f, 90.0f, 137.5f, -122.0f, 211.0f };
+		const float PoseHitYaws[] = { 0.0f, 70.0f, 155.0f, -95.0f, -179.0f };
+		bool bRestExact = true;
+		bool bZeroTiltExact = true;
+		bool bTiltIsLocal = true;
+		bool bTiltPushesAway = true;
+		bool bShakeKeepsHeading = true;
+		bool bShakeReturnsExactly = true;
+		float MaxHeadingErrorDeg = 0.0f;
+		const FVector BaseLoc(800.0, -400.0, 90.0);
+		for (float Yaw : PoseYaws)
+		{
+			const FRotator Rest = ExoTreeMath::StandingRotation(Yaw);
+			bRestExact &= Rest.Equals(FRotator(0.0f, FRotator::NormalizeAxis(Yaw), 0.0f), 1e-4f) && FMath::Abs(Rest.Pitch) < 1e-5f && FMath::Abs(Rest.Roll) < 1e-5f;
+			const FQuat YawQ(Rest);
+			const FVector SpawnForward = Rest.RotateVector(FVector::ForwardVector);
+			for (float HitYaw : PoseHitYaws)
+			{
+				const FVector AxisLocal = ExoTreeMath::StandingShakeAxisLocal(Yaw, HitYaw);
+				bZeroTiltExact &= ExoTreeMath::StandingTiltedRotation(Yaw, AxisLocal, 0.0f).Equals(Rest, 1e-4f);
+				const float TiltAngle = FMath::DegreesToRadians(1.0f);
+				const FRotator Tilted = ExoTreeMath::StandingTiltedRotation(Yaw, AxisLocal, TiltAngle);
+				const FQuat TiltQ(Tilted);
+				// 1) The relative rotation in the tree's OWN frame (Q_yaw^-1 * Q_world) is exactly the tilt
+				//    about the tree-local axis: the tree is NOT spun about world Z (the old bug replaced YawQ entirely).
+				const FQuat Rel = YawQ.Inverse() * TiltQ;
+				const FVector RelAxis = Rel.GetRotationAxis();
+				bTiltIsLocal &= FMath::Abs(Rel.GetAngle()) > 0.9f * TiltAngle
+					&& FMath::Abs(Rel.GetAngle()) < 1.1f * TiltAngle
+					&& FVector::DotProduct(RelAxis, AxisLocal) > 0.999f;
+				// 2) Tipping positive about that local axis moves the top AWAY from the attacker at HitYaw.
+				const FVector UpTilted = TiltQ.RotateVector(FVector::UpVector);
+				const FVector Away(-FMath::Cos(FMath::DegreesToRadians(HitYaw)), -FMath::Sin(FMath::DegreesToRadians(HitYaw)), 0.0);
+				const FVector UpHoriz(UpTilted.X, UpTilted.Y, 0.0);
+				bTiltPushesAway &= UpHoriz.Size() > 0.5f * TiltAngle && FVector::DotProduct(UpHoriz.GetSafeNormal(), Away) > 0.999f;
+			}
+			// 3) Simulate the whole damped shake (same envelope as AExoAlderActor::Tick) and check that the
+			//    horizontal heading of the tree stays on the spawn yaw at every sample and that the pose
+			//    after the shake is bit-for-bit the spawn transform (location, yaw, zero pitch/roll).
+			const FVector AxisLocal = ExoTreeMath::StandingShakeAxisLocal(Yaw, 53.0f);
+			const float AmpDeg = 1.2f;
+			const float Duration = 0.65f;
+			float WorstErr = 0.0f;
+			for (int32 Step = 1; Step * 0.02f < Duration; ++Step)
+			{
+				const float T = Step * 0.02f;
+				const float AngleRad = FMath::DegreesToRadians(AmpDeg) * FMath::Exp(-T * 7.0f) * FMath::Sin(T * 2.0f * PI * 5.2f);
+				const FRotator R = ExoTreeMath::StandingTiltedRotation(Yaw, AxisLocal, AngleRad);
+				const FVector Fwd = R.RotateVector(FVector::ForwardVector);
+				const float HeadingErr = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(FVector(Fwd.X, Fwd.Y, 0.0).GetSafeNormal(), SpawnForward), -1.0f, 1.0f)));
+				WorstErr = FMath::Max(WorstErr, HeadingErr);
+			}
+			MaxHeadingErrorDeg = FMath::Max(MaxHeadingErrorDeg, WorstErr);
+			bShakeKeepsHeading &= WorstErr < 0.05f; // 1.2 deg tilt shortens the horizontal projection only (~0.02 deg)
+			const FTransform SpawnXf(Rest, BaseLoc, FVector::OneVector);
+			const FTransform EndXf(ExoTreeMath::StandingTiltedRotation(Yaw, AxisLocal, 0.0f), BaseLoc, FVector::OneVector);
+			bShakeReturnsExactly &= EndXf.Equals(SpawnXf, 1e-4f) && EndXf.GetRotation().Equals(SpawnXf.GetRotation(), 1e-5f) && EndXf.GetLocation().Equals(SpawnXf.GetLocation(), 1e-4f);
+		}
+		// 4) A concrete regression: tree spawned at yaw 137.5 deg; the old tick's Root->SetRelativeRotation(FQuat(Axis, angle))
+		//    followed by Root->SetRelativeRotation(ZeroRotator) produced yaw 0 (a 137.5 deg visible turn).
+		const FRotator BuggedEnd = FRotator::ZeroRotator;
+		const float TurnBugDeg = FMath::Abs(FRotator::NormalizeAxis(ExoTreeMath::StandingRotation(137.5f).Yaw - BuggedEnd.Yaw));
+		const FRotator FixedEnd = ExoTreeMath::StandingTiltedRotation(137.5f, ExoTreeMath::StandingShakeAxisLocal(137.5f, 20.0f), 0.0f);
+		const float TurnFixedDeg = FMath::Abs(FRotator::NormalizeAxis(ExoTreeMath::StandingRotation(137.5f).Yaw - FixedEnd.Yaw));
+		Check(bRestExact && bZeroTiltExact && bTiltIsLocal && bTiltPushesAway && bShakeKeepsHeading && bShakeReturnsExactly && TurnBugDeg > 90.0f && TurnFixedDeg < 1e-4f,
+			FString::Printf(TEXT("Stage 5.3 tree pose: standing rest == spawn rotation (yaw only, pitch/roll 0), zero tilt returns the spawn transform exactly, hit-shake tilt is local (Q_yaw*Q_tilt, never spins about world Z: max heading drift %.4f deg over %d yaws x %d hit sides), tips the top away from the attacker, and the post-shake pose equals the spawn pose (old path turned a yaw 137.5 deg tree to yaw 0: %.1f deg error, fixed: %.4f deg)"),
+				MaxHeadingErrorDeg, static_cast<int32>(UE_ARRAY_COUNT(PoseYaws)), static_cast<int32>(UE_ARRAY_COUNT(PoseHitYaws)), TurnBugDeg, TurnFixedDeg));
 	}
 
 	UE_LOG(LogExoWorld, Display, TEXT("=== Self-test finished: %d checks, %d failures ==="), GChecks, GFailures);

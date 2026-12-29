@@ -105,6 +105,14 @@ public:
 			}
 		}
 		NextStructureId = FMath::Max(1, MaxId + 1);
+		// Stage 5.3: structures installed from a save must be solid for the water simulation (no-op without a water world).
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+		{
+			if (Pair.Value.IsValid() && Pair.Value->Blocks.Num() > 0)
+			{
+				NotifyWaterConstructionChanged(Pair.Value->GetBoundsWorld());
+			}
+		}
 	}
 
 	/** True on the authoritative machine (standalone / listen host / dedicated). */
@@ -121,6 +129,14 @@ private:
 	void PruneStaleActors();
 	void MarkDirty() { bDirtySave = true; }
 	void BroadcastStructureSync(int32 StructureId);
+	/**
+	 * Stage 5.3 watertight construction hook: notifies the water simulation (UExoWaterSubsystem::NotifyConstructionChanged)
+	 * when the set of solid construction blocks changes. AffectedWorldBox = world-space box of the changed block(s)
+	 * (expanded here by a 100 cm margin); no-op when there is no initialized water world.
+	 */
+	void NotifyWaterConstructionChanged(const FBox& AffectedWorldBox);
+	/** Notifies the bounds of every current structure (world ready / water world becomes initialized / save loaded). */
+	void NotifyWaterAllStructures();
 	/** Finds all structures face-adjacent (transitively) to StructureId; absorbs them into the lowest id. Always emits a StructureSync. */
 	int32 MergeAdjacentStructures(int32 StructureId);
 
@@ -160,4 +176,6 @@ private:
 	double LastPruneTime = -1000.0;
 	/** Seed + save slot fingerprint; a change (ExoSeed / ExoResetWorld) reloads the structures for the new world. */
 	uint32 CachedWorldKey = 0;
+	/** Stage 5.3: true once all existing structures were pushed into the initialized water world (reset on world change). */
+	bool bWaterInitNotified = false;
 };

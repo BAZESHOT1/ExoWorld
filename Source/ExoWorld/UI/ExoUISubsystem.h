@@ -195,7 +195,10 @@ public:
 	FString GetLastSaveSlot() const;
 	void LoadSave(const FString& Slot);
 	void DeleteSave(const FString& Slot);
+	/** Starts a new single-player world with the configured default seed (UExoWorldSettings::WorldSeed). */
 	void StartNewWorld();
+	/** Stage 5.3: starts a new single-player world with an explicit seed chosen on the Saves page (SaveSlot=World_<timestamp>). */
+	void StartNewWorld(uint32 Seed);
 	void HostGame(uint32 Seed, const FString& Slot);
 	void JoinGame(const FString& Address);
 	void QuitToMainMenu();

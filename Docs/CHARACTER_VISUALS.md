@@ -278,3 +278,163 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\character\run_qa_cha
 powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\character\run_qa_char.ps1 -Mode hand2 -Slot QACharHand52B
 powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\character\run_qa_char.ps1 -Mode body  -Slot QACharBody52
 ```
+
+---
+
+# Stage 5.3 — hand grip / palm posing & keyframe tool animations
+
+Follow-up on the user's three requests: (#4) the character must really grip tools and present blocks on the open palm,
+(#5) a less crude tree-chopping animation, (#6) a real pickaxe digging animation. Only the character visuals code was
+touched: `Source/ExoWorld/Character/ExoCharacterVisuals.h/.cpp` (no gameplay/tool/input edits; `ExoPlayerCharacter.*`
+was not changed in this stage) and `Scripts/character/*`. **Section 2.3 of the Stage 5.2 notes above (arm-frame grip
+table, simple swing envelope) is superseded by this section.**
+
+## 5.3.1 Finger posing (Survival Character right hand)
+
+* **Skeleton facts** (dumped from `SKEL_Survival_Character` with `Scripts/character/inspect_fingers.py` →
+  `SourceArt/Characters/QA/survival_fingers.txt`; 161 bones): below `hand_r` the right hand has thumb = `thumb_01_r`,
+  `thumb_02_r`, `thumb_03_r`; index / middle / ring / pinky = `<name>_metacarpal_r`, `<name>_01_r`, `_02_r`, `_03_r`
+  (hand subtree = 23 bones, 3 + 4×4 + hand + wrist-side helpers). The chains are derived at runtime from the reference
+  skeleton (names with the prefixes `thumb/index/middle/ring/pinky`, ending `_r`, below `hand_r`, sorted along the
+  parent chain) — nothing is hard-coded as an index.
+* **Palm frame** (computed at `UExoFpArmComponent::SetupArmMask`): palm normal `N` = direction in which the middle finger
+  bends from phalanx 1 → phalanx 2 in the reference A-pose (`(0.82, −0.48, −0.30)` component space); fingers direction
+  `FingerDir`; palm anchor = 55 % of the way from the wrist to the knuckle line + 2 cm along `N`; axes
+  **X = wrist→knuckles, Y = Z×X (across the palm, pinky→index), Z = palm normal**. Log:
+  `FpArmSkeletal FP arm mask: 43 of 161 bones (hand subtree 23); fingers thumb=3 index=4 middle=4 ring=4 pinky=4; palmN=(0.82,-0.48,-0.30) ... supinateRoll=-153.2 anchor=(-48.8,18.0,99.9)`.
+  At the camera rest pose the palm axes are `palmXCam=(0.95,-0.30,0.09) palmYCam=(-0.27,-0.63,0.73) palmNCam=(-0.17,-0.71,-0.68)`.
+* **Per-frame application** (`UExoFpArmComponent::ApplyArmPose`, called from `TickComponent` after `Super`, which first
+  refreshes the forced reference pose; the pose is rebuilt deterministically every frame so nothing accumulates):
+  1. all 43 arm-chain bones are reset to the cached reference component-space transforms, every other bone is collapsed
+     (scale 0.0001 → nothing drawn);
+  2. **wrist rotation** `Q_hand = ExtraWristRot · HandRot` (arm-frame quaternion) is applied about the wrist joint to
+     `hand_r` and all descendants;
+  3. **thumb opposition**: the whole thumb chain is rotated about the palm normal at the thumb base (`ThumbOppose`);
+  4. **finger curls**: for each finger, from the distal phalanx back to the proximal one, the phalanx is rotated about
+     `axis = dir × palmNormal` (rotated with the hand) at its joint, carrying the more distal phalanges; curls per
+     phalanx = group curl × weight (`_01_` 0.85, `_02_` 1.15, `_03_` 0.80, metacarpal 0 = rigid with the palm).
+  The component exposes `GetPalmFrameCS()` (current palm frame with the wrist rotation applied about the wrist); the
+  held mesh is attached as `ToolWorld = GripInPalm · PalmFrameCS · ArmComponentWorld`, so hand, fingers and item stay
+  consistent. `MarkRenderDynamicDataDirty()` each frame feeds the GPU skin cache.
+
+### Hand poses (`UExoCharacterVisuals::GetHeldHandSpec`)
+
+The wrist is oriented by `MakeWrist(SourceArmAxis, DesiredCameraDir, Twist)` which maps a palm axis onto a camera-space
+direction (rotating the hand about the wrist joint), so poses are defined by where the palm should face rather than by
+trial-and-error euler angles:
+
+| Category | Fingers (thumb, index, middle, ring, pinky curls ° / thumb oppose °) | Wrist orientation (palm axis → camera-space direction) | Item placement in the palm frame |
+|---|---|---|---|
+| **Tools** (axe, pickaxe, mallet, drills) — closed hammer grip | 46, 62, 66, 68, 70 / oppose 30 | palm +Y (knuckle axis) → axe `(0.52, 0.22, 0.83)` (up-forward-right), pickaxe `(0.52, 0.16, 0.84)`, mallet `(0.34, 0.08, 0.94)`, drills `(0.86, −0.02, 0.51)` (barrel forward-up) | handle axis (tool local +Z) = palm +Y through the fist; grip pivot at `(0.4, 0, 1.8)` cm (just out of the palm between palm and curled fingers). Axe: cutting edge → `−Z_p·0.75 + X_p·0.35` (head in profile, edge forward); pickaxe/mallet: working axis (+Y) → fingers; drills: top (+X) → out of the back of the hand |
+| **Blocks / blueprints** (build-mode block and pinned-hotbar block ghost) — open palm | 10, 18, 20, 22, 24 / oppose 10 (gently cupped) | palm normal +Z → `(0.10, 0.30, 0.95)` (palm up, tilted slightly toward the viewer) | block +Z along the palm normal (up), footprint yaw = build-preview yaw (ghost) or 0 (solid pinned block), −8° tilt toward the viewer; centre = palm anchor + palm normal × (2.0 + block half-height + **2.5 cm hover**) → sits on/above the open palm |
+| **Small items** (berries, mushroom, stone, components, ingots, …) | 30, 44, 48, 52, 56 / oppose 24 | palm normal → `(0.12, 0.60, 0.79)` (palm up toward the camera) | item centre = anchor + palm normal × (3.6 + half-height·0.5) cm, rotated −18°/22°/6° → held in the cupped fingers |
+| **Empty hand** | 12, 22, 26, 28, 30 / oppose 8 | rest (no extra wrist rotation) | no mesh (the arm itself) |
+
+The grips were tuned against screenshots: the fist closes around the handle with the thumb wrapped over it
+(`stage53_hand_grip_mallet.png` shows the handle emerging from between thumb and curled fingers), the axe/pickaxe
+heads are in frame at rest, and the block hovers visibly above the open palm (`stage53_hand_palm_block.png`).
+
+## 5.3.2 Keyframe swing tracks (tool animations)
+
+`UExoCharacterVisuals::SampleActiveSwing` selects a track every frame from the pawn state; each track is a list of keys
+`(T, ArmPos cm, ArmRot°, WristRot°, CurlAdd°)` sampled with **Catmull-Rom** interpolation (C1 continuous, no velocity
+jumps), then smoothed (`FInterpTo / RInterpTo`, rate 26/s ≈ 40 ms) so interrupted releases/mode changes never snap.
+
+* `ArmRot` rotates the whole arm component **about the shoulder joint** (`FpShoulderCam`, the reference
+  `upperarm_r` position) — not about the mesh root (which sits ~1.2 m behind the camera) — so the arm arcs naturally and
+  the sleeve is never dragged across the lens.
+* `WristRot` is an extra rotation **about the wrist joint** composed on top of the base hand pose; it is authored in
+  camera-space axes (Pitch = raise/lower the tool in the view plane, Roll = sideways sweep) and converted to the arm
+  frame (`ExtraWristRot = QDesired⁻¹ · WristCam · QDesired`). `CurlAdd` tightens the grip through the strike.
+* The impact key sits exactly at `Hit = AxeHitTime / AxeSwingDuration` (0.24 / 0.52 = **0.4615**) for the mouse-swing
+  tracks, i.e. the visual impact coincides with the authoritative hit moment (`AxeHitTime` / `GetAxeSwingProgress()`),
+  with no gameplay change.
+
+| Track | Driven by | Duration | Keys (T: arm pitch°, wrist pitch°, notes) |
+|---|---|---|---|
+| **Axe chop** (`tool_axe`, LMB in axe mode — trees, shrubs and air) | `bAxeSwinging`, `AxeSwingTimer / AxeSwingDuration` | 0.52 s | 0.00 rest → 0.16 lift (arm +8, wrist +8; elbow leads) → 0.30 cocked overhead-right (arm +14, wrist +18, pos −2/+3/−3; tool +32°) → 0.38 start of drop (arm +11, wrist +12) → 0.42 fast down-strike (arm +2, wrist −24) → **0.4615 impact** (arm −6, wrist −84, roll −22, pos +4/−3/+9, grip +14; tool −90°: the head sweeps from overhead to the lower-centre in front, handle dir `(0.85, 0.01, −0.53)`) → 0.52 overshoot / recoil (arm −8, wrist −88, roll −25; head `(0.78, −0.02, −0.63)`) → 0.66 follow-through (wrist −42) → 0.84 eased return (wrist −12, head `(0.70, 0.16, 0.70)`) → 1.00 rest |
+| **Mallet tap** (`tool_mallet`, LMB in axe mode) | same envelope | 0.52 s (same keys scaled) | 0.00 rest → 0.18/0.34 short raise (arm +6→+11, wrist +8→+16) → 0.4615 impact (arm −13, wrist −42, roll −10; tool −55°) → 0.53 bounce (wrist −46) → 0.68 recover → 1.00 rest |
+| **Pickaxe mining** (`tool_pickaxe` in mining mode, LMB on a mineable target) | `bMiningHeld && bTargetMineable` + `MiningProgress` / `ToolKick` | charge pose held; strike 0.42 s | **Charge**: raised pose (arm +6/−8/+7, wrist +10/0/+5, pos −3/+4/−6, grip +8 → handle `(0.31, 0.29, 0.91)` overhead, pick head in frame). **Strike** (`PickStrikeTimer` 0…0.42 s, started when `MiningProgress ≥ 0.92`, i.e. ≈0.09 s before the dig fires): 0.00 raised → 0.14 (arm +2, wrist −22) → **0.215 impact** (arm −7, wrist −86, roll −20, pos +4/−3/+8; tool −93°, handle `(0.81, −0.02, −0.58)`) → 0.36 recoil bounce (arm −4, wrist −58; handle `(1.00, 0.05, −0.07)`) → 0.62 swinging back up (wrist −12; handle `(0.69, 0.10, 0.71)`) → 1.00 raised again (chains straight into the next charge / strike with no snap) |
+| **Pickaxe swing** (`tool_pickaxe` in axe mode) | `bAxeSwinging` | 0.52 s | same structure as the axe: raise 0.30 (arm +7, wrist +10, pos −3/+4/−6) → 0.41 (wrist −24) → 0.4615 impact (arm −7, wrist −85, roll −20) → 0.53 overshoot → 0.70 recover → 1.00 rest |
+| **Drills** (`tool_borer/widebore/tunnel/directional`, mining) | `bMiningHeld && bTargetMineable` | continuous | label `drill`: sustained high-frequency barrel chatter (`sin(71t)`, `sin(1.7·71t)`), forward push growing with charge (`0.35 + 0.65·MiningProgress`) and a **backward recoil pulse + pitch kick on every dig** (`ToolKick`: −4.5 cm X, +3° pitch); when swung in axe mode the mallet track is used at 55 % amplitude |
+| Blocks / small items / empty hand | – | – | no swing track: arm bob + idle breathing (±0.35 cm, ±0.55° pitch), item sway (`Sway/Sway2`), kick dip on dig/swing (`ToolKick`), preview yaw handled in the palm grip |
+
+QA override: console command `qapose <track>:<phase>` (cvar `Exo.Char.QAPose`) freezes the arm on an exact track frame
+(`axe:0.30`, `mallet:0.4615`, `pickswing:0.30`, `pickstrike:0.215`, `pickcharge:1`; empty clears) — the same
+`SampleActiveSwing` evaluation the live swing uses, so static PrintWindow captures are reliable. Additional QA script
+commands used for the live test: `mine 0/1` (calls the pawn's `MinePressed/MineReleased`), `mode axe|mine`, `aim <pitch> [yawΔ]`.
+
+## 5.3.3 QA screenshots (`Docs/Screenshots/`, 1920×1080 Medium, SkipMenu=1; logs `Saved/Logs/qa51_char_*.log`)
+
+Hand poses (`-Mode hand1`, log `qa51_char_hand1.log`):
+
+| File | QA MARK (held source/item) | Observation |
+|---|---|---|
+| `stage53_hand_grip_axe.png` | `tool_axe`, handPose=grip | glove fist closed around the handle, thumb wrapped across, axe head in profile at upper-left (`itemZ` rest `(0.51,0.21,0.83)`) |
+| `stage53_hand_grip_pickaxe.png` | `tool_pickaxe` | handle rises out of the closed fist, pick head at the top of the frame |
+| `stage53_hand_grip_mallet.png` | `tool_mallet` | mallet head fully visible, handle held inside the fist between thumb and curled fingers |
+| `stage53_hand_grip_drill.png` | `tool_borer` | compact drill pointing forward-up out of the fist |
+| `stage53_hand_small_item.png` | `berries` | cupped hand, red berry cluster with leaves held above the palm/fingers, palm tilted up toward the camera |
+| `stage53_hand_empty.png` | `empty_hand` | relaxed, slightly curled empty hand |
+| `stage53_hand_palm_block.png` | `build_block` `stone_wall` (ghost, yaw 45°) | supinated open palm, fingers cupped upward, ghost-tinted stone wall block hovering above the palm, world ghost preview behind |
+| `stage53_hand_palm_block_rot90.png` | ghost yaw 135° | block rotated about the palm normal (90° preview yaw) while staying above the palm |
+| `stage53_hand_palm_blueprint_wood_frame.png`, `stage53_hand_palm_blueprint_solar_panel.png` | other blocks | frame cube / tilted solar panel resting above the open palm (slab shown with its top face) |
+| `stage53_hand_palm_blueprint_pinned.png` | `pin 4 stone_wall` → build mode via pinned cell | pinned-hotbar block blueprint presented on the palm |
+| `stage53_hand_palm_pinned_solid.png` | `pinned_block` after `build off` | solid pinned block (no ghost glow) on the palm |
+| `stage53_hand_extra_*` | `-Mode hand2` | wide bore / tunnel / directional drills, circuit, ingot, log, plank, wire, motor, frame, gear, stone, berries-in-hotbar, wood_frame / container blueprints, pinned block — every item sits in the cupped hand |
+
+Axe swing frames (`-Mode anim_axe`, log `qa51_char_anim_axe.log`; `qapose` = exact track frames, converged values):
+
+| File | Phase (T) | Logged handle axis `itemZ` / item centre cam | Observation |
+|---|---|---|---|
+| `stage53_anim_axe_1_windup.png` | 0.16 | `(0.29, 0.28, 0.92)` / (55.6, 17.1, −10.0) | axe lifting, head up-right |
+| `stage53_anim_axe_2_raise.png` | 0.30 | `(0.06, 0.38, 0.92)` / (52.7, 14.3, −5.3) | axe cocked overhead-right, wrist cocked, head at the top of the frame |
+| `stage53_anim_axe_3_impact.png` | 0.4615 (Hit) | `(0.85, 0.01, −0.53)` / (50.5, 22.2, −21.7) | head swept down to the lower-centre in front of the player, handle diagonal across the fist (impact) |
+| `stage53_anim_axe_4_follow.png` | 0.52 | `(0.78, −0.02, −0.63)` / (49.2, 22.6, −23.3) | overshoot / recoil slightly lower-left |
+| `stage53_anim_axe_5_recover.png` | 0.84 | `(0.70, 0.16, 0.70)` / (56.5, 20.0, −22.2) | axe rising back to rest |
+| (rest) | 1.00 | `(0.51, 0.21, 0.83)` | ready pose |
+
+Pickaxe frames (`-Mode anim_pick`, log `qa51_char_anim_pick.log`):
+
+| File | Phase (T) | `itemZ` | Observation |
+|---|---|---|---|
+| `stage53_anim_pick_5_charge.png` / `stage53_anim_pick_1_raise.png` | charge / 0.00 | `(0.31, 0.29, 0.91)` | pickaxe raised overhead, head in frame at the top |
+| `stage53_anim_pick_2_impact.png` | 0.215 | `(0.81, −0.02, −0.58)` | pick head driven down-forward toward the ground point; at the bottom edge of the frame the grey pick blade is visible at centre, the closed fist above it |
+| `stage53_anim_pick_3_recoil.png` | 0.36 | `(1.00, 0.05, −0.07)` | recoil bounce (handle horizontal forward) |
+| `stage53_anim_pick_4_recover.png` | 0.62 | `(0.69, 0.10, 0.71)` | pick swinging back up toward the raised pose |
+
+Live gameplay test (`-Mode anim_live`, log `qa51_char_anim_live.log`): the QA script holds LMB at air with the axe
+(markers show `swing=axe_chop` at different phases: `itemZ (0.91,0.11,0.40) → (0.81,0.13,0.58) → (0.66,0.18,0.73)`,
+`stage53_live_axe_a/b/c.png`), then switches to mining mode with the pickaxe, aims at the ground and holds LMB for ~5 s:
+the log records five `pickaxe strike start (MiningProgress=0.93..0.95)` cycles and the screenshots
+(`stage53_live_pick_a..d.png`) show a real dug pit with debris and the pickaxe cycling charge (raised) → strike →
+recover while the HUD shows "Камень 35 %".
+
+## 5.3.4 Files changed / build / selftest
+
+* `Source/ExoWorld/Character/ExoCharacterVisuals.h/.cpp`: `FExoFpHandPose` (+ `ExtraWristRot`), `UExoFpArmComponent`
+  finger chains / palm frame / `ApplyArmPose` / `GetPalmFrameCS`, `GetHeldHandSpec`, keyframe tracks in
+  `SampleActiveSwing`, shoulder-pivot arm motion in `UpdateHeldVisual`, cvars `Exo.Char.QAPose`, QA diag (hand pose,
+  swing label, item axes), QA commands `qapose`, `mine`, `mode`, `aim`.
+* `Scripts/character/inspect_fingers.py` (bone hierarchy dump), `qa_sheet.py` (contact sheets), `qa_character_visuals.py`
+  (modes `anim_axe`, `anim_pick`, `anim_live`; `stage53_*` names; pose-settle wait before the QA MARK log).
+* `Docs/CHARACTER_VISUALS.md` (this section). `ExoPlayerCharacter.h/.cpp` and gameplay/tool/input code: **not modified**.
+* Build Editor: **Succeeded**. `ExoSelfTest`: **`=== Self-test finished: 425 checks, 0 failures ===`**.
+
+## 5.3.5 Limitations (honest)
+
+* The fingers are posed on a rigid reference-pose arm: the grip is a static closed fist / cupped palm; the thumb and
+  fingers wrap the handle visually (handle passes between the palm and the curled finger pads, thumb over it), but the
+  finger bones do not re-conform to every handle diameter (mallet/pickaxe/axe/drills all use the same curl with
+  ±2 cm grip offsets).
+* The swing is fully procedural (no mocap clip, as requested): arm rotation about the shoulder + wrist snap about the
+  wrist joint. The wrist exceeds anatomical range at the impact key (≈ −85° vs the rest pose) to give the axe/pick a
+  full 90–120° arc while keeping the hand in frame; as the glove/wrist sleeve is mostly outside the view this reads
+  fine in first person but is not anatomically exact.
+* During the axe impact/overshoot frames the axe head passes close to the camera (large on screen); no motion blur,
+  no hit-stop and no screen shake are applied (gameplay hit timing is unchanged).
+* Pickaxe mining is a two-state loop (raised charge pose + 0.42 s strike triggered at 92 % charge progress) rather than
+  a continuous cyclic swing; the actual dig still fires from the existing `MiningProgress` logic, so the down-strike
+  lands ~0.09 s before the dig completes.
+* The `qapose` QA captures are frozen track frames (the smoothing has converged); the live screenshots are subject to
+  PrintWindow frame lag (~0.2–1 s under load) and therefore only sample the live swings.

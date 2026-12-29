@@ -359,3 +359,33 @@ and dominant-source propagation); no extra height or hydrology queries are made.
 * `ExoRiverSourceRemove` distance is 3D distance to the camera-aim point (aim ground + 20 cm); the
   fallback to the source of the river at the aim covers mid-reach suppression with the default
   500 cm radius.
+
+---
+
+## 10. Stage 5.3 addendum — network replication of river sources
+
+The river-source state (suppressed baseline ids, custom sources, `nextCustomId`, monotonic `rev`) is
+now **server-authoritative and replicated to clients** — full protocol, client mirror description,
+tests and QA in **`STAGE_5_3_RIVER_NET.md`**. Summary of what changed relative to §3/§4 above:
+
+* `ExoRiver::ExportSnapshot` / `ImportSnapshot` (JSON snapshot with `kind`, `version`, `seed`, `rev`,
+  `nextCustomId`, `suppressed`, `custom`), `ClassifySnapshot` / `ModelsEqual` (stale / idempotent /
+  apply), `BuildRuntimeSnapshot`, `BroadcastSnapshot`, `HandleSyncRequest`, `ApplyClientSnapshot`,
+  `UExoWaterSubsystem::ApplyRiverSourceSnapshot`.
+* `AExoPlayerController`: `Server_RequestRiverSourceSync()` (validated) and
+  `Client_ReceiveRiverSources(const FString& Snapshot)` (reliable), client sync loop
+  `UpdateRiverSourceSync` (waits for water sync, retries every 1.5 s until synced, 4 s keepalive
+  re-check), getters `IsRiverSourceSyncComplete()`, `GetRiverSourceRevision()`,
+  `GetRiverSourceSnapshotsReceived()`.
+* Every authoritative mutation (`ExoRiverSourceAdd/Remove/Restore`) saves `rivers.exost`, applies
+  locally, increments `rev` and broadcasts to all remote controllers; world init broadcasts the
+  loaded/clean state once; late joiners request a snapshot.
+* Clients no longer load `rivers.exost`; they import the server snapshot and push the same source
+  feed into their local (non-authoritative) water mirror (baseline masking + drain/refill of
+  suppressed river cells on the client render path, custom source inflow). Clients log
+  `Client river sources SYNCED/updated …`; `ExoRiverSourceList` / `ExoRiverNetStatus` show role,
+  revision, broadcasts and snapshots applied.
+* Self-tests: the Stage 5.2 rivers block now also runs the two Stage 5.3 river-net checks (snapshot
+  round-trip/guards/classification/payload change; client mirror: suppressed head excluded + masked,
+  custom source fed, idempotent re-apply, foreign seed rejected, newer revision supersedes).
+* Final totals after Stage 5.3: build Succeeded; `ExoSelfTest` **425 checks, 0 failures**.

@@ -308,4 +308,22 @@ namespace ExoTreeMath
 
 	/** Fall duration seconds for a tree of HeightCm (accelerating hinge fall, 1.5..2.8 s). */
 	EXOWORLD_API float FallDurationSeconds(float HeightCm);
+
+	// ---- Stage 5.3: standing tree pose (identical to the HISM instance transform) ----
+
+	/** Spawn rotation of a standing tree: yaw only, pitch = roll = 0 (== HISM instance rotation). */
+	EXOWORLD_API FRotator StandingRotation(float TreeYawDeg);
+
+	/**
+	 * World rotation of a standing tree with a cosmetic tilt applied in TREE-LOCAL space:
+	 * Q_world = Q_yaw * Q_tilt(LocalAxis, AngleRad). AngleRad == 0 returns StandingRotation exactly,
+	 * and any nonzero angle is a pure tilt about the local pivot (the tree never spins about world Z).
+	 */
+	EXOWORLD_API FRotator StandingTiltedRotation(float TreeYawDeg, const FVector& LocalAxis, float AngleRad);
+
+	/**
+	 * Local-space (tree-space) horizontal axis for the hit shake: rotating the trunk by a positive
+	 * angle about it tips the top away from an attacker standing at HitYawWorldDeg.
+	 */
+	EXOWORLD_API FVector StandingShakeAxisLocal(float TreeYawDeg, float HitYawWorldDeg);
 }

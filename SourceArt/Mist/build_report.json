@@ -15,10 +15,28 @@
     "blend_mode": "<BlendMode.BLEND_TRANSLUCENT: 2>",
     "two_sided": true,
     "domain": "<MaterialDomain.MD_SURFACE: 0>",
+    "stage": "5.3 light-grey soft lake mist (MinEmissive floor, MaxOpacity cap)",
+    "parameters": {
+      "Density": 0.5600000023841858,
+      "Brightness": 2.0,
+      "MaxOpacity": 0.4000000059604645,
+      "MinEmissive": 1.25,
+      "Alpha": 1.0,
+      "SoftPower": 2.200000047683716,
+      "NearFadeStartCm": 40.0,
+      "NearFadeEndCm": 260.0,
+      "DepthFadeDistance": 140.0,
+      "NoiseStrength": 0.6200000047683716,
+      "MistColor": [
+        0.79,
+        0.81,
+        0.83
+      ]
+    },
     "compile_errors": [],
     "stats": {
       "vertex_instructions": 337,
-      "pixel_instructions": 223,
+      "pixel_instructions": 226,
       "samplers": 3,
       "pixel_texture_samples": 6
     }
@@ -29,6 +47,6 @@
     "nanite_enabled": false
   },
   "warnings": [],
-  "seconds": 1.61,
+  "seconds": 6.32,
   "errors": []
 }

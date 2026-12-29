@@ -269,6 +269,160 @@ namespace ExoWaterCore
 		double EventCellThresholdCm3 = 20000.0;  // 0.02 m^3: cell delta events threshold
 	};
 
+	// ------------------------------------------------------------------ Stage 5.3 watertight construction
+	//
+	// Construction occupancy is sampled per 1 m water cell on a 4x4x4 grid of 25 cm sub-voxels:
+	//   bit index = sx + 4*sy + 16*sz   (sx/sy/sz in 0..3 relative to the cell min corner).
+	//  - A cell is construction-solid when >= 32 of its 64 sub-voxels are occupied: it holds no
+	//    water and acts like a barrier (CF_ConSolid).
+	//  - A face between two adjacent cells is a 4x4 grid of 25 cm x 25 cm sub-squares. A sub-square
+	//    is blocked when ANY of the 4 sub-voxels of either cell along the face normal is occupied.
+	//    The face is passable only when the open sub-squares contain a fully open 2x2 block (a
+	//    >= 0.5 m x 0.5 m opening); 0.25 m slits, single missing 0.25 m blocks and any smaller gap
+	//    are sealed. When passable, conductivity is scaled by openSubSquares / 16.
+	inline uint16_t ProjectConstructionFace(uint64_t Mask, int32_t Axis)
+	{
+		uint16_t Out = 0;
+		for (int32_t S0 = 0; S0 < 4; ++S0)
+		{
+			for (int32_t S1 = 0; S1 < 4; ++S1)
+			{
+				bool bBlocked = false;
+				for (int32_t N = 0; N < 4 && !bBlocked; ++N)
+				{
+					int32_t sx, sy, sz;
+					if (Axis == 0) { sx = N; sy = S0; sz = S1; }
+					else if (Axis == 1) { sx = S0; sy = N; sz = S1; }
+					else { sx = S0; sy = S1; sz = N; }
+					bBlocked = ((Mask >> static_cast<uint32_t>(sx + 4 * sy + 16 * sz)) & 1ull) != 0ull;
+				}
+				if (bBlocked)
+				{
+					Out = static_cast<uint16_t>(Out | (1u << static_cast<uint32_t>(S0 + 4 * S1)));
+				}
+			}
+		}
+		return Out;
+	}
+
+	inline uint16_t ConstructionFaceOpenFromProj(uint16_t ProjA, uint16_t ProjB)
+	{
+		return static_cast<uint16_t>(~(static_cast<uint32_t>(ProjA) | static_cast<uint32_t>(ProjB)) & 0xFFFFu);
+	}
+
+	inline int32_t PopCount16(uint16_t V)
+	{
+		int32_t N = 0;
+		for (int32_t I = 0; I < 16; ++I)
+		{
+			N += (static_cast<uint32_t>(V) >> static_cast<uint32_t>(I)) & 1u;
+		}
+		return N;
+	}
+
+	/** True when the open 4x4 face mask contains a fully open 2x2 sub-square block (>= 0.5 m x 0.5 m opening). */
+	inline bool FaceHasHalfMeterOpening(uint16_t OpenMask)
+	{
+		for (int32_t B0 = 0; B0 < 3; ++B0)
+		{
+			for (int32_t B1 = 0; B1 < 3; ++B1)
+			{
+				const uint32_t Quad = (1u << static_cast<uint32_t>(B0 + 4 * B1))
+					| (1u << static_cast<uint32_t>(B0 + 1 + 4 * B1))
+					| (1u << static_cast<uint32_t>(B0 + 4 * (B1 + 1)))
+					| (1u << static_cast<uint32_t>(B0 + 1 + 4 * (B1 + 1)));
+				if ((static_cast<uint32_t>(OpenMask) & Quad) == Quad)
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Face permeability 0..1 between two cell projections (0 = sealed by construction, else open/16). */
+	inline double ConstructionFaceFactorFromProj(uint16_t ProjA, uint16_t ProjB)
+	{
+		const uint16_t Open = ConstructionFaceOpenFromProj(ProjA, ProjB);
+		if (!FaceHasHalfMeterOpening(Open))
+		{
+			return 0.0;
+		}
+		return static_cast<double>(PopCount16(Open)) / 16.0;
+	}
+
+	/** Face permeability 0..1 between two full cell masks along Axis (X=0, Y=1, Z=2). */
+	inline double ConstructionFaceFactor(uint64_t MaskA, uint64_t MaskB, int32_t Axis)
+	{
+		if ((MaskA | MaskB) == 0ull)
+		{
+			return 1.0;
+		}
+		return ConstructionFaceFactorFromProj(ProjectConstructionFace(MaskA, Axis), ProjectConstructionFace(MaskB, Axis));
+	}
+
+	inline int32_t CountOccupiedSubVoxels(uint64_t Mask)
+	{
+		int32_t N = 0;
+		for (uint64_t M = Mask; M != 0ull; M &= (M - 1ull))
+		{
+			++N;
+		}
+		return N;
+	}
+
+	/** A cell is construction-solid when at least half (>= 32 of 64) of its 25 cm sub-voxels are occupied. */
+	inline bool IsConstructionSolidMask(uint64_t Mask)
+	{
+		return Mask != 0ull && CountOccupiedSubVoxels(Mask) >= 32;
+	}
+
+	/**
+	 * Pure sub-voxel stamping helper: marks the 25 cm sub-voxels of water cell (CellX, CellY, CellZ)
+	 * whose centre lies inside the world-space box [Min, Max] (a construction block AABB).
+	 * Centres are 12.5 cm from the cell min corner and 25 cm apart, so any block at least 25 cm thick
+	 * marks a contiguous set of sub-voxel layers (a 25 cm wall marks exactly one layer, regardless of
+	 * how it is offset from the water lattice). Additive: ORs into Mask and returns it.
+	 */
+	inline uint64_t AddBoxToConstructionMask(int32_t CellX, int32_t CellY, int32_t CellZ,
+		double MinX, double MinY, double MinZ, double MaxX, double MaxY, double MaxZ, uint64_t Mask = 0ull)
+	{
+		const double OX = static_cast<double>(CellX) * 100.0;
+		const double OY = static_cast<double>(CellY) * 100.0;
+		const double OZ = static_cast<double>(CellZ) * 100.0;
+		const double Eps = 0.5; // cm tolerance for flush boundaries
+		if (MaxX < OX + 12.5 - Eps || MinX > OX + 87.5 + Eps || MaxY < OY + 12.5 - Eps || MinY > OY + 87.5 + Eps || MaxZ < OZ + 12.5 - Eps || MinZ > OZ + 87.5 + Eps)
+		{
+			return Mask;
+		}
+		for (int32_t sz = 0; sz < 4; ++sz)
+		{
+			const double CZ = OZ + sz * 25.0 + 12.5;
+			if (CZ < MinZ - Eps || CZ > MaxZ + Eps)
+			{
+				continue;
+			}
+			for (int32_t sy = 0; sy < 4; ++sy)
+			{
+				const double CY = OY + sy * 25.0 + 12.5;
+				if (CY < MinY - Eps || CY > MaxY + Eps)
+				{
+					continue;
+				}
+				for (int32_t sx = 0; sx < 4; ++sx)
+				{
+					const double CX = OX + sx * 25.0 + 12.5;
+					if (CX < MinX - Eps || CX > MaxX + Eps)
+					{
+						continue;
+					}
+					Mask |= (1ull << static_cast<uint32_t>(sx + 4 * sy + 16 * sz));
+				}
+			}
+		}
+		return Mask;
+	}
+
 	// ------------------------------------------------------------------ host interface
 	// Terrain + baseline hydrology for one cell as seen by the simulation.
 	struct FCellTerrain
@@ -314,6 +468,12 @@ namespace ExoWaterCore
 		 * over-baseline films above the normal water surface) to 0 volume.
 		 */
 		virtual bool IsCellBaselineSuppressed(int32_t X, int32_t Y, int32_t Z) const { (void)X; (void)Y; (void)Z; return false; }
+		/**
+		 * Stage 5.3: construction occupancy of the 1 m water cell (X,Y,Z) as a 64-bit mask of 4x4x4
+		 * 25 cm sub-voxels (bit = sx + 4*sy + 16*sz). Construction blocks with Progress > 0 are
+		 * solid. Default 0 = no construction (hosts without a construction subsystem).
+		 */
+		virtual uint64_t QueryConstructionMask(int32_t X, int32_t Y, int32_t Z) const { (void)X; (void)Y; (void)Z; return 0ull; }
 	};
 
 	/** Stage 5.2: one active river source injected into the simulation each fixed step. */
@@ -358,7 +518,8 @@ namespace ExoWaterCore
 		CF_Fluent = 1u << 5,       // member of the fluent working set
 		CF_DeltaStored = 1u << 6,  // DeltaVolumes currently holds an entry for this cell
 		CF_Changed = 1u << 7,      // volume changed this step (scratch)
-		CF_Channel = 1u << 8       // Stage 5.2: baseline river/stream/waterfall footprint cell (bank-confined donor)
+		CF_Channel = 1u << 8,      // Stage 5.2: baseline river/stream/waterfall footprint cell (bank-confined donor)
+		CF_ConSolid = 1u << 9      // Stage 5.3: construction-solid cell (>= 32/64 sub-voxels occupied): wall, holds no water
 	};
 
 	// One active cell. Only Volume is double (mass conservation); the rest is single precision.
@@ -374,6 +535,10 @@ namespace ExoWaterCore
 		float Vel[3] = { 0.0f, 0.0f, 0.0f };     // smoothed velocity (cm/s)
 		float BoundBase[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f }; // cached baseline vol of neighbour in dir d
 		float BankCrestCm = -1.0e9f;              // Stage 5.2: lazy cache of ground(X,Y) + BankFreeboardCm
+		uint64_t ConMask = 0ull;                  // Stage 5.3: 4x4x4 construction sub-voxel occupancy (0 = none)
+		uint16_t ConProj[3] = { 0, 0, 0 };        // cached face projections of ConMask along X, Y, Z (16-bit each)
+		uint16_t BoundConProj[6] = { 0, 0, 0, 0, 0, 0 }; // cached construction projection of an out-of-grid neighbour per dir
+		uint8_t BoundConValid = 0;                // bit d set = BoundConProj[d] valid (cleared on construction changes)
 		int32_t Column = -1;
 		uint16_t Flags = 0;
 		uint8_t BodyType = 0;
@@ -465,6 +630,8 @@ namespace ExoWaterCore
 			ColumnMap.clear(); PendingColumns.clear();
 			Fluent.clear(); FluentSet.clear(); PendingFluent.clear();
 			Sources.clear(); SourceInflowEvents = 0;
+			LastRefreshDrained.clear(); LastRefreshRefilled.clear();
+			ConstructionChangeSerial = 0;
 			DeltaVolumes.clear(); Barriers.clear();
 			DirtyRenderChunks.clear(); DirtyDeltaChunks.clear(); PendingEventCells.clear();
 			Ledger = FLedger();
@@ -494,6 +661,17 @@ namespace ExoWaterCore
 
 		/** Bank crest (ground + BankFreeboardCm) of the cell's column, cached lazily. */
 		double GetBankCrestCm(int32_t Idx);
+
+		/**
+		 * Stage 5.3: construction blocks changed inside the inclusive 1 m cell box [MinCell, MaxCell]
+		 * (the host has already updated the masks returned by QueryConstructionMask). Re-queries the
+		 * construction mask of every live cell in the box (ring included), updates solidity
+		 * (CF_ConSolid: newly solid cells lose their water like a barrier edit, removed blocks reopen
+		 * the cell), invalidates face caches of the box and its 6-neighbourhood and wakes the affected
+		 * columns. Cheap for single-block edits (box = a few cells).
+		 */
+		void OnConstructionChanged(int32_t MinX, int32_t MinY, int32_t MinZ, int32_t MaxX, int32_t MaxY, int32_t MaxZ);
+		int32_t CountConstructionSolidCells() const;
 
 		// ---------------- region management ----------------
 		int32_t GetPendingColumnCount() const { return static_cast<int32_t>(PendingColumns.size()); }
@@ -635,7 +813,7 @@ namespace ExoWaterCore
 
 		static double EffectiveBase(const FCell& C)
 		{
-			return (C.Flags & (CF_Solid | CF_Barrier)) ? 0.0 : static_cast<double>(C.BaseVol);
+			return (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) ? 0.0 : static_cast<double>(C.BaseVol);
 		}
 
 		/** Free-surface elevation (cm) of a column cell: cell bottom + volume / 10000. */
@@ -662,7 +840,7 @@ namespace ExoWaterCore
 				const int32_t ci = Col.Grid[Base + Layer];
 				if (ci < 0) continue;
 				const FCell& C = Cells[ci];
-				if ((C.Flags & (CF_Solid | CF_Barrier)) == 0 && C.Volume > 0.0) break;
+				if ((C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) == 0 && C.Volume > 0.0) break;
 			}
 			if (Layer < 0) return R;
 			const int32_t TopIdx = Col.Grid[Base + Layer];
@@ -676,7 +854,7 @@ namespace ExoWaterCore
 				const int32_t ci = Col.Grid[Base + BotLayer - 1];
 				if (ci < 0) break;
 				const FCell& C = Cells[ci];
-				if ((C.Flags & (CF_Solid | CF_Barrier)) || C.Volume <= 0.0) break;
+				if ((C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) || C.Volume <= 0.0) break;
 				--BotLayer;
 			}
 			const int32_t BotIdx = Col.Grid[Base + BotLayer];
@@ -790,7 +968,7 @@ namespace ExoWaterCore
 		void MarkFluent(int32_t Idx)
 		{
 			if (Idx < 0) return;
-			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 			MarkFluentKey(Cells[Idx].Key, Idx);
 		}
 
@@ -805,7 +983,7 @@ namespace ExoWaterCore
 		void MarkWaterCell(int32_t Idx, bool bForceSelf)
 		{
 			if (Idx < 0) return;
-			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 			const FCellKey K = Cells[Idx].Key;
 			const int32_t ColIdx = Cells[Idx].Column;
 			if (bForceSelf || Cells[Idx].Volume < CellVolumeCm3 - 0.5)
@@ -817,7 +995,7 @@ namespace ExoWaterCore
 				const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 				if (N < 0) continue;
 				const FCell& NC = Cells[N];
-				if (NC.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 				if (NC.Volume < CellVolumeCm3 - 0.5) MarkFluentKey(NC.Key, N);
 			}
 		}
@@ -826,7 +1004,7 @@ namespace ExoWaterCore
 		void MarkAirFluent(int32_t Idx)
 		{
 			if (Idx < 0) return;
-			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier)) return;
+			if (Cells[Idx].Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 			const FCellKey K = Cells[Idx].Key;
 			const int32_t ColIdx = Cells[Idx].Column;
 			MarkFluentKey(K, Idx);
@@ -835,7 +1013,7 @@ namespace ExoWaterCore
 				const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 				if (N < 0) continue;
 				const FCell& NC = Cells[N];
-				if (NC.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 				if (NC.Volume <= 0.0) MarkFluentKey(NC.Key, N);
 			}
 		}
@@ -852,6 +1030,11 @@ namespace ExoWaterCore
 		void ProcessBoundary(int32_t AIdx, int32_t Dir, double BetaB);
 		/** Stage 5.2: continuous river-source inflow for one step (before the edge sweep). */
 		void InjectSources(double Dt, double BetaH);
+		/** Stage 5.3: stores a cell's construction mask + face projections (returns true if it changed). */
+		bool SetCellConMask(int32_t Idx, uint64_t NewMask);
+		/** Stage 5.3: cached projection of the out-of-grid neighbour in direction Dir (axis 0=X,1=Y). */
+		uint16_t GetOutsideConProj(int32_t Idx, int32_t Dir, int32_t Axis);
+		uint64_t ConstructionChangeSerial = 0;
 
 		// ---------------- bookkeeping ----------------
 		void MarkRenderChunk(const FCellKey& CellKey) { DirtyRenderChunks.insert(ChunkOf(CellKey)); }
@@ -944,7 +1127,7 @@ namespace ExoWaterCore
 			if (IsValidEntry(E))
 			{
 				const FCell& C = Cells[E.Cell];
-				if (C.Flags & (CF_Solid | CF_Barrier)) bKeep = false;
+				if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) bKeep = false;
 				else if (C.Volume > 0.0) bKeep = true;
 				else bKeep = HasWaterNeighbourOrReservoir(E.Cell);
 			}
@@ -980,7 +1163,14 @@ namespace ExoWaterCore
 		C.AbsFlux = 0.0f;
 		C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
 		C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
-		for (int32_t d = 0; d < 6; ++d) C.BoundBase[d] = -1.0f;
+		for (int32_t d = 0; d < 6; ++d)
+		{
+			C.BoundBase[d] = -1.0f;
+			C.BoundConProj[d] = 0;
+		}
+		C.BoundConValid = 0;
+		C.ConMask = 0ull;
+		C.ConProj[0] = C.ConProj[1] = C.ConProj[2] = 0;
 		C.Flags = 0;
 		C.BodyType = 0;
 		C.RegionId = 0;
@@ -995,14 +1185,25 @@ namespace ExoWaterCore
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
 			if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
+			// Stage 5.3: construction occupancy of this 1 m cell (walls / buildings are watertight).
+			const uint64_t ConMask = Host->QueryConstructionMask(K.X, K.Y, K.Z);
+			C.ConMask = ConMask;
+			C.ConProj[0] = ProjectConstructionFace(ConMask, 0);
+			C.ConProj[1] = ProjectConstructionFace(ConMask, 1);
+			C.ConProj[2] = ProjectConstructionFace(ConMask, 2);
+			if (IsConstructionSolidMask(ConMask))
+			{
+				C.Flags |= CF_ConSolid;
+			}
 		}
 		if (bBarrier) C.Flags |= CF_Barrier;
 
-		if (C.Flags & (CF_Solid | CF_Barrier))
+		if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid))
 		{
-			// Water cannot exist in solid / barrier cells: drop any stale override. Exception: a
-			// PROVISIONAL solid cell (chunk not loaded yet) keeps its saved override so that
-			// ReevaluateCell can restore the water when OnChunkReady delivers the real terrain.
+			// Water cannot exist in solid / barrier / construction-solid cells: drop any stale
+			// override. Exception: a PROVISIONAL solid cell (chunk not loaded yet) keeps its saved
+			// override so that ReevaluateCell can restore the water when OnChunkReady delivers the
+			// real terrain.
 			if (!(C.Flags & CF_Provisional) || bBarrier)
 			{
 				const auto It = DeltaVolumes.find(K);
@@ -1066,6 +1267,7 @@ namespace ExoWaterCore
 				C.Volume = 0.0;
 			}
 			C.Flags |= CF_Solid;
+			C.BoundConValid = 0;
 			C.Flags &= static_cast<uint16_t>(~(CF_WaterfallNext));
 			if (C.Flags & CF_Waterfall) { C.Flags &= static_cast<uint16_t>(~CF_Waterfall); MarkRenderChunk(K); }
 			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
@@ -1082,8 +1284,23 @@ namespace ExoWaterCore
 			//    exactly like a fresh activation: baseline hydrology water appears (unless a saved /
 			//    delta override exists);
 			//  - a real solid turned air by a dig starts dry and only receives water by flow.
-			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional | CF_Channel));
+			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional | CF_Channel | CF_ConSolid));
 			if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
+			C.BoundConValid = 0;
+			// Stage 5.3: pick up the construction occupancy of the cell (a provisional cell may have been
+			// activated before its construction mask existed).
+			{
+				const uint64_t ConMask = Host->QueryConstructionMask(K.X, K.Y, K.Z);
+				C.ConMask = ConMask;
+				C.ConProj[0] = ProjectConstructionFace(ConMask, 0);
+				C.ConProj[1] = ProjectConstructionFace(ConMask, 1);
+				C.ConProj[2] = ProjectConstructionFace(ConMask, 2);
+				if (IsConstructionSolidMask(ConMask))
+				{
+					C.Flags |= CF_ConSolid;
+				}
+			}
+			const bool bConSolid = (C.Flags & CF_ConSolid) != 0;
 			C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
@@ -1094,22 +1311,22 @@ namespace ExoWaterCore
 			C.AbsFlux = 0.0f;
 			double InitVol = 0.0;
 			const auto It = DeltaVolumes.find(K);
-			if (It != DeltaVolumes.end() && !bBarrier)
+			if (It != DeltaVolumes.end() && !bBarrier && !bConSolid)
 			{
 				InitVol = std::clamp(It->second, 0.0, CellVolumeCm3);
 			}
-			else if (bWasProvisional && !bBarrier)
+			else if (bWasProvisional && !bBarrier && !bConSolid)
 			{
 				InitVol = static_cast<double>(C.BaseVol);
 			}
-			if (!bBarrier && InitVol > 0.0)
+			if (!bBarrier && !bConSolid && InitVol > 0.0)
 			{
 				C.Volume = InitVol;
 				Ledger.CurrentVolumeCm3 += InitVol;
 				Ledger.InitialVolumeCm3 += InitVol;
 			}
 			C.StepStartVol = static_cast<float>(C.Volume);
-			if (!bBarrier)
+			if (!bBarrier && !bConSolid)
 			{
 				WakeColumn(C.Column);
 				// Partial water becomes fluent; full baseline water stays dormant (deep lake cells).
@@ -1215,7 +1432,7 @@ namespace ExoWaterCore
 						const int32_t ci = Col.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers + L];
 						if (ci < 0) continue;
 						const FCell& C = Cells[ci];
-						if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+						if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 						if (C.Volume > 0.0)
 						{
 							MarkWaterCell(ci, false);
@@ -1259,7 +1476,7 @@ namespace ExoWaterCore
 			if (ci < 0) continue;
 			FCell& C = Cells[ci];
 			if (C.Flags & CF_Fluent) RemovedFluent.push_back(C.Key);
-			if (!(C.Flags & (CF_Solid | CF_Barrier)))
+			if (!(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)))
 			{
 				// Fast path for untouched baseline cells (deep dormant water): no map lookups.
 				if ((C.Flags & CF_DeltaStored) || std::fabs(C.Volume - static_cast<double>(C.BaseVol)) > Tuning.DeltaEpsilonCm3)
@@ -1320,7 +1537,7 @@ namespace ExoWaterCore
 					const int32_t ci = NCol.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * NCol.Layers + L];
 					if (ci < 0) continue;
 					const FCell& C = Cells[ci];
-					if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+					if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 					if (C.Flags & CF_Fluent) continue;
 					if (C.Volume <= 0.0)
 					{
@@ -1388,7 +1605,7 @@ namespace ExoWaterCore
 			{
 				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
 			}
-			if (!(C.Flags & (CF_Solid | CF_Barrier))
+			if (!(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid))
 				&& ((C.Flags & CF_DeltaStored) || std::fabs(C.Volume - static_cast<double>(C.BaseVol)) > Tuning.DeltaEpsilonCm3))
 			{
 				SyncDeltaExact(ci);
@@ -1408,12 +1625,224 @@ namespace ExoWaterCore
 		return static_cast<double>(C.BankCrestCm);
 	}
 
+	// ---------------------------------------------------------------- Stage 5.3 construction masks
+	inline uint16_t FSimulation::GetOutsideConProj(int32_t Idx, int32_t Dir, int32_t Axis)
+	{
+		FCell& C = Cells[Idx];
+		if ((C.BoundConValid & (1u << Dir)) != 0)
+		{
+			return C.BoundConProj[Dir];
+		}
+		const uint64_t OutsideMask = Host ? Host->QueryConstructionMask(C.Key.X + DirDX[Dir], C.Key.Y + DirDY[Dir], C.Key.Z + DirDZ[Dir]) : 0ull;
+		C.BoundConProj[Dir] = ProjectConstructionFace(OutsideMask, Axis);
+		C.BoundConValid = static_cast<uint8_t>(C.BoundConValid | (1u << Dir));
+		return C.BoundConProj[Dir];
+	}
+
+	inline bool FSimulation::SetCellConMask(int32_t Idx, uint64_t NewMask)
+	{
+		FCell& C = Cells[Idx];
+		C.BoundConValid = 0;
+		if (C.ConMask == NewMask)
+		{
+			return false;
+		}
+		C.ConMask = NewMask;
+		C.ConProj[0] = ProjectConstructionFace(NewMask, 0);
+		C.ConProj[1] = ProjectConstructionFace(NewMask, 1);
+		C.ConProj[2] = ProjectConstructionFace(NewMask, 2);
+		const bool bWasSolid = (C.Flags & CF_ConSolid) != 0;
+		const bool bNowSolid = IsConstructionSolidMask(NewMask);
+		if (bNowSolid && !bWasSolid)
+		{
+			// A construction block made this cell solid (>= 50 % of its 25 cm sub-voxels occupied):
+			// it becomes a wall. Water in it is displaced and booked like a barrier edit (outflow +
+			// debug removed), so the mass ledger stays exact.
+			C.Flags |= CF_ConSolid;
+			if (C.Volume > 0.0)
+			{
+				const double V = C.Volume;
+				C.Volume = 0.0;
+				Ledger.DebugRemovedCm3 += V;
+				Ledger.OutflowCm3 += V;
+				Ledger.CurrentVolumeCm3 -= V;
+			}
+			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
+			C.AbsFlux = 0.0f;
+			C.StepStartVol = 0.0f;
+			if (C.Flags & CF_Waterfall)
+			{
+				C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
+			}
+			C.Flags &= static_cast<uint16_t>(~CF_WaterfallNext);
+			C.Flags |= CF_Changed;
+			WakeColumn(C.Column);
+			SyncDeltaExact(Idx);
+			MarkRenderChunk(C.Key);
+			PendingEventCells.insert(C.Key);
+			// Wake / re-arm water cells pressing against the new wall so they can rise against it.
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				const int32_t N = FindNeighbourCell(C.Column, C.Key.X + DirDX[d], C.Key.Y + DirDY[d], C.Key.Z + DirDZ[d]);
+				if (N < 0)
+				{
+					continue;
+				}
+				FCell& NC = Cells[N];
+				NC.BoundConValid = static_cast<uint8_t>(NC.BoundConValid & ~(1u << (d ^ 1)));
+				if (!(NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) && NC.Volume > 0.0)
+				{
+					MarkWaterCell(N, false);
+					WakeColumn(NC.Column);
+				}
+			}
+		}
+		else if (!bNowSolid && bWasSolid)
+		{
+			// The wall is gone: the cell becomes air again; it and its neighbours reopen for flow.
+			C.Flags &= static_cast<uint16_t>(~CF_ConSolid);
+			C.Flags &= static_cast<uint16_t>(~CF_WaterfallNext);
+			C.Flags &= static_cast<uint16_t>(~CF_Channel);
+			const FCellTerrain T = Host->QueryTerrain(C.Key.X, C.Key.Y, C.Key.Z);
+			if (T.bLoaded && !T.bSolid)
+			{
+				C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
+				C.BodyType = T.BodyType;
+				C.RegionId = T.RegionId;
+				if (IsFlowBodyType(T.BodyType))
+				{
+					C.Flags |= CF_Channel;
+				}
+			}
+			WakeColumn(C.Column);
+			if (!(C.Flags & (CF_Solid | CF_Barrier)))
+			{
+				MarkAirFluent(Idx);
+			}
+			for (int32_t d = 0; d < 6; ++d)
+			{
+				const int32_t N = FindNeighbourCell(C.Column, C.Key.X + DirDX[d], C.Key.Y + DirDY[d], C.Key.Z + DirDZ[d]);
+				if (N < 0)
+				{
+					continue;
+				}
+				FCell& NC = Cells[N];
+				NC.BoundConValid = static_cast<uint8_t>(NC.BoundConValid & ~(1u << (d ^ 1)));
+				if (!(NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)))
+				{
+					if (NC.Volume > 0.0)
+					{
+						MarkWaterCell(N, false);
+					}
+					WakeColumn(NC.Column);
+				}
+			}
+			SyncDeltaExact(Idx);
+			MarkRenderChunk(C.Key);
+			PendingEventCells.insert(C.Key);
+		}
+		return true;
+	}
+
+	inline void FSimulation::OnConstructionChanged(int32_t MinX, int32_t MinY, int32_t MinZ, int32_t MaxX, int32_t MaxY, int32_t MaxZ)
+	{
+		if (!Host)
+		{
+			return;
+		}
+		++ConstructionChangeSerial;
+		const int32_t ColX0 = FloorDiv32(MinX);
+		const int32_t ColX1 = FloorDiv32(MaxX);
+		const int32_t ColY0 = FloorDiv32(MinY);
+		const int32_t ColY1 = FloorDiv32(MaxY);
+		for (int32_t CY = ColY0; CY <= ColY1; ++CY)
+		{
+			for (int32_t CX = ColX0; CX <= ColX1; ++CX)
+			{
+				const auto It = ColumnMap.find(FCellKey{ CX, CY, 0 });
+				if (It == ColumnMap.end())
+				{
+					continue;
+				}
+				const int32_t ColIdx = It->second;
+				FColumn& Col = Columns[ColIdx];
+				const int32_t X0 = std::max(MinX, CX * ChunkCells);
+				const int32_t X1 = std::min(MaxX, CX * ChunkCells + ChunkCells - 1);
+				const int32_t Y0 = std::max(MinY, CY * ChunkCells);
+				const int32_t Y1 = std::min(MaxY, CY * ChunkCells + ChunkCells - 1);
+				const int32_t Z0 = std::max(MinZ, Col.ZMin);
+				const int32_t Z1 = std::min(MaxZ, Col.ZMax);
+				if (X0 > X1 || Y0 > Y1 || Z0 > Z1)
+				{
+					continue;
+				}
+				bool bColChanged = false;
+				for (int32_t Z = Z0; Z <= Z1; ++Z)
+				{
+					const int32_t L = Z - Col.ZMin;
+					for (int32_t Y = Y0; Y <= Y1; ++Y)
+					{
+						const int32_t Ly = Y - CY * ChunkCells;
+						for (int32_t X = X0; X <= X1; ++X)
+						{
+							const int32_t Lx = X - CX * ChunkCells;
+							const int32_t ci = Col.Grid[(static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers + L];
+							if (ci < 0)
+							{
+								continue;
+							}
+							FCell& C = Cells[ci];
+							C.BoundConValid = 0;
+							if (C.Flags & CF_Provisional)
+							{
+								continue; // chunk not loaded: OnChunkReady -> ReevaluateCell / InitCellFresh reads the mask
+							}
+							const uint64_t NewMask = Host->QueryConstructionMask(X, Y, Z);
+							if (SetCellConMask(ci, NewMask))
+							{
+								bColChanged = true;
+							}
+							for (int32_t d = 0; d < 6; ++d)
+							{
+								const int32_t N = FindNeighbourCell(ColIdx, X + DirDX[d], Y + DirDY[d], Z + DirDZ[d]);
+								if (N >= 0)
+								{
+									FCell& NC = Cells[N];
+									NC.BoundConValid = static_cast<uint8_t>(NC.BoundConValid & ~(1u << (d ^ 1)));
+								}
+							}
+						}
+					}
+				}
+				if (bColChanged)
+				{
+					WakeColumn(ColIdx);
+				}
+			}
+		}
+		++MutationCounter;
+	}
+
+	inline int32_t FSimulation::CountConstructionSolidCells() const
+	{
+		int32_t N = 0;
+		for (const FCell& C : Cells)
+		{
+			if (C.bAlive != 0 && (C.Flags & CF_ConSolid) != 0)
+			{
+				++N;
+			}
+		}
+		return N;
+	}
+
 	inline void FSimulation::ProcessEdge(int32_t AIdx, int32_t BIdx, int32_t Dir, double BetaH, double BetaV)
 	{
 		if (AIdx == BIdx) return;
 		FCell& A = Cells[AIdx];
 		FCell& B = Cells[BIdx];
-		if ((A.Flags | B.Flags) & (CF_Solid | CF_Barrier)) return;
+		if ((A.Flags | B.Flags) & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 		const bool bVertical = (DirDZ[Dir] != 0);
 		if (bVertical && !Tuning.bGravity) return;
 		const int32_t ColA = A.Column;
@@ -1444,7 +1873,20 @@ namespace ExoWaterCore
 			if (HeadOf(D) <= Crest + Tuning.BankOverflowHeadCm) return;
 		}
 
-		const double Beta = bVertical ? BetaV : BetaH;
+		// Stage 5.3 watertight construction: the shared face between the two cells is sealed by
+		// construction unless its open area contains a >= 0.5 m x 0.5 m opening; when open, the flux
+		// is scaled by the open fraction of the face. Fast path: no construction occupancy in either cell.
+		double ConFactor = 1.0;
+		if ((D.ConMask | R.ConMask) != 0ull)
+		{
+			const int32_t ConAxis = bVertical ? 2 : ((DirDY[Dir] != 0) ? 1 : 0);
+			ConFactor = ConstructionFaceFactorFromProj(D.ConProj[ConAxis], R.ConProj[ConAxis]);
+			if (ConFactor <= 0.0)
+			{
+				return; // face sealed by construction (< 0.5 m opening or no opening at all)
+			}
+		}
+		const double Beta = (bVertical ? BetaV : BetaH) * ConFactor;
 		const double CapFrac = bVertical ? Tuning.MaxVerticalTransferFrac : Tuning.MaxHorizontalTransferFrac;
 		double Dv = Beta * CellAreaCm2 * std::fabs(Dh);
 		Dv = std::min(Dv, std::min(D.Volume, std::min(CellVolumeCm3 - R.Volume, CapFrac * CellVolumeCm3)));
@@ -1492,7 +1934,7 @@ namespace ExoWaterCore
 					if (BelowIdx >= 0)
 					{
 						const FCell& Below = Cells[BelowIdx];
-						if (!(Below.Flags & (CF_Solid | CF_Barrier)) && Below.Volume < 0.5 * CellVolumeCm3 && R.Volume < 0.95 * CellVolumeCm3)
+						if (!(Below.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) && Below.Volume < 0.5 * CellVolumeCm3 && R.Volume < 0.95 * CellVolumeCm3)
 						{
 							D.Flags |= CF_WaterfallNext;
 							R.Flags |= CF_WaterfallNext;
@@ -1512,7 +1954,7 @@ namespace ExoWaterCore
 	inline void FSimulation::ProcessBoundary(int32_t AIdx, int32_t Dir, double BetaB)
 	{
 		FCell& A = Cells[AIdx];
-		if (A.Flags & (CF_Solid | CF_Barrier)) return;
+		if (A.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 		FColumn& ColA = Columns[A.Column];
 		if (ColA.bSleeping) return;
 		const bool bVertical = (DirDZ[Dir] != 0);
@@ -1521,6 +1963,22 @@ namespace ExoWaterCore
 		// "reservoir" would only be a truncation artefact (a full cell draining into the same water
 		// body below, or a fake inflow at the top edge).
 		if (bVertical) return;
+
+		// Stage 5.3 watertight construction: the face towards the out-of-grid neighbour must be open
+		// (>= 0.5 m opening) or no water crosses the active-region border there.
+		double ConFactor = 1.0;
+		{
+			const int32_t ConAxis = (DirDY[Dir] != 0) ? 1 : 0;
+			const uint16_t OutProj = GetOutsideConProj(AIdx, Dir, ConAxis);
+			if (A.ConMask != 0ull || OutProj != 0)
+			{
+				ConFactor = ConstructionFaceFactorFromProj(A.ConProj[ConAxis], OutProj);
+				if (ConFactor <= 0.0)
+				{
+					return;
+				}
+			}
+		}
 
 		// Outside the active grid horizontally: baseline water acts as a fixed-head reservoir, land is a wall.
 		const double ResVol = GetNeighbourBaselineVolCached(AIdx, Dir);
@@ -1554,7 +2012,7 @@ namespace ExoWaterCore
 
 		if (Dh > 0.0)
 		{
-			double Dv = BetaB * CellAreaCm2 * Dh;
+			double Dv = BetaB * ConFactor * CellAreaCm2 * Dh;
 			Dv = std::min(Dv, std::min(CellVolumeCm3 - A.Volume, Tuning.MaxBoundaryTransferFrac * CellVolumeCm3));
 			if (Dv <= 0.0) return;
 			const double OldVol = A.Volume;
@@ -1573,7 +2031,7 @@ namespace ExoWaterCore
 		}
 		else
 		{
-			double Dv = BetaB * CellAreaCm2 * (-Dh);
+			double Dv = BetaB * ConFactor * CellAreaCm2 * (-Dh);
 			Dv = std::min(Dv, std::min(A.Volume, Tuning.MaxBoundaryTransferFrac * CellVolumeCm3));
 			if (Dv <= 0.0) return;
 			A.Volume -= Dv;
@@ -1702,7 +2160,7 @@ namespace ExoWaterCore
 				const int32_t ci = Col.Grid[Base + L];
 				if (ci < 0) continue;
 				const FCell& C = Cells[ci];
-				if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 				if (C.Volume > 0.0) { StartL = L; ColHead = HeadOf(C); break; }
 			}
 			if (StartL < 0)
@@ -1730,7 +2188,7 @@ namespace ExoWaterCore
 				const int32_t ci = Col.Grid[Base + L];
 				if (ci < 0) break;
 				FCell& C = Cells[ci];
-				if (C.Flags & (CF_Solid | CF_Barrier)) break;
+				if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) break;
 				const double Bottom = CellBottomZ(C.Key.Z);
 				if (Bottom >= HeadLimit) break;
 				const double CellTop = Bottom + CellSizeCm;
@@ -1795,6 +2253,7 @@ namespace ExoWaterCore
 		{
 			if (C.bAlive == 0) continue;
 			C.BoundBase[0] = C.BoundBase[1] = C.BoundBase[2] = C.BoundBase[3] = C.BoundBase[4] = C.BoundBase[5] = -1.0f;
+			C.BoundConValid = 0;
 			C.BankCrestCm = -1.0e9f;
 		}
 		// The host baseline changed (river sources suppressed / restored):
@@ -1816,7 +2275,7 @@ namespace ExoWaterCore
 				const FCellTerrain T = Host->QueryTerrain(C.Key.X, C.Key.Y, C.Key.Z);
 				if (!T.bLoaded) continue;
 				const bool bWasChannel = (C.Flags & CF_Channel) != 0;
-				const double OldBase = (C.Flags & (CF_Solid | CF_Barrier)) ? 0.0 : static_cast<double>(C.BaseVol);
+				const double OldBase = (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) ? 0.0 : static_cast<double>(C.BaseVol);
 				const double NewBase = T.bSolid ? 0.0 : std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3);
 				if (T.bSolid)
 				{
@@ -1853,7 +2312,7 @@ namespace ExoWaterCore
 			{
 				if (ci < 0) continue;
 				const FCell& C = Cells[ci];
-				if (C.Volume > 0.0 && !(C.Flags & (CF_Solid | CF_Barrier)))
+				if (C.Volume > 0.0 && !(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)))
 				{
 					WakeColumn(ColIdx);
 					break;
@@ -1913,7 +2372,7 @@ namespace ExoWaterCore
 			const int32_t AIdx = E.Cell;
 			const FCellKey KA = Cells[AIdx].Key;
 			const int32_t ColIdx = Cells[AIdx].Column;
-			if (Cells[AIdx].Flags & (CF_Solid | CF_Barrier)) continue;
+			if (Cells[AIdx].Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 			{
 				const FColumn& ColA = Columns[ColIdx];
 				if (ColA.bSleeping && !ColA.bHasAwakeNeighbour) continue;
@@ -1931,7 +2390,7 @@ namespace ExoWaterCore
 					// (vertical out-of-grid neighbours are walls, see ProcessBoundary).
 					ProcessBoundary(AIdx, d, BetaB);
 				}
-				else if (bPositive || (Cells[NB].Flags & (CF_Fluent | CF_Solid | CF_Barrier)) == 0)
+				else if (bPositive || (Cells[NB].Flags & (CF_Fluent | CF_Solid | CF_Barrier | CF_ConSolid)) == 0)
 				{
 					// Deterministic edge ownership: when both endpoints are fluent the lower-key cell
 					// (the positive-direction sweep) owns the edge; an edge touching a non-fluent
@@ -2044,7 +2503,7 @@ namespace ExoWaterCore
 						const int32_t ci = Col.Grid[Base + L];
 						if (ci < 0) continue;
 						const FCell& C = Cells[ci];
-						if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+						if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 						const double DZc = (CellBottomZ(C.Key.Z) + 50.0) - Cz;
 						if (DXY2 + DZc * DZc <= R2) Out.push_back(ci);
 					}
@@ -2206,7 +2665,7 @@ namespace ExoWaterCore
 				for (int32_t d = 0; d < 6; ++d)
 				{
 					const int32_t N = FindNeighbourCell(C.Column, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
-					if (N >= 0 && !(Cells[N].Flags & (CF_Solid | CF_Barrier))) WakeColumn(Cells[N].Column);
+					if (N >= 0 && !(Cells[N].Flags & (CF_Solid | CF_Barrier | CF_ConSolid))) WakeColumn(Cells[N].Column);
 				}
 			}
 			MarkRenderChunk(K);
@@ -2291,7 +2750,7 @@ namespace ExoWaterCore
 		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
 		if (ci < 0) return;
 		FCell& C = Cells[ci];
-		if (C.Flags & (CF_Solid | CF_Barrier)) return;
+		if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 		WakeColumn(C.Column);
 		if (C.Volume > 0.0) MarkWaterCell(ci, true);
 		else MarkAirFluent(ci);
@@ -2303,6 +2762,10 @@ namespace ExoWaterCore
 	{
 		FCell& C = Cells[Idx];
 		NewVol = std::clamp(NewVol, 0.0, CellVolumeCm3);
+		if (C.Flags & (CF_ConSolid | CF_Barrier))
+		{
+			NewVol = 0.0; // construction-solid / barrier cells can never hold water
+		}
 		const double Diff = NewVol - C.Volume;
 		if (Diff == 0.0) return;
 		BookExternalVolume(C, Diff);
@@ -2310,7 +2773,7 @@ namespace ExoWaterCore
 		C.StepStartVol = static_cast<float>(NewVol);
 		C.AbsFlux += static_cast<float>(std::fabs(Diff));
 		C.Flags |= CF_Changed;
-		if (!(C.Flags & (CF_Solid | CF_Barrier)))
+		if (!(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)))
 		{
 			if (NewVol > 0.0) MarkWaterCell(Idx, false);
 			else MarkAirFluent(Idx);
@@ -2329,7 +2792,7 @@ namespace ExoWaterCore
 		if (ci >= 0)
 		{
 			FCell& C = Cells[ci];
-			if (C.Flags & (CF_Solid | CF_Barrier))
+			if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid))
 			{
 				// No water can live here; drop stale override.
 				const auto It = DeltaVolumes.find(K);
@@ -2400,7 +2863,7 @@ namespace ExoWaterCore
 					const int32_t ci = Col.Grid[static_cast<size_t>(XY) * Col.Layers + L];
 					if (ci < 0) continue;
 					FCell& C = Cells[ci];
-					if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+					if (C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
 					const double Target = static_cast<double>(C.BaseVol);
 					if (std::fabs(C.Volume - Target) > 1e-6)
 					{

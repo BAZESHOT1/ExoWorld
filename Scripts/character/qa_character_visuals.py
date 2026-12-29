@@ -98,43 +98,87 @@ def shot(pid, name, retries=6):
 # ============================================================================ script preparation
 
 HAND1_STEPS = [
-    # Stage 5.2: first-person Survival Character right arm/hand + held item.
+    # Stage 5.3: first-person Survival Character arm/hand with procedural finger posing + palm-frame grips.
     # Starting kit: hotbar 0 axe, 1 pickaxe, 2 mallet, 3 berries, 4 mushroom; cells 5..7 empty.
     ("start", "hotbar 0", None),
-    ("axe", None, "stage52_hand_axe.png"),
-    ("pickaxe", "hotbar 1", "stage52_hand_pickaxe.png"),
-    ("mallet", "hotbar 2", "stage52_hand_mallet.png"),
-    ("food", "hotbar 3", "stage52_hand_food.png"),
-    ("mushroom", "hotbar 4", "stage52_hand_extra_mushroom.png"),
-    ("empty", "hotbar 7", "stage52_hand_empty.png"),
+    ("grip_axe", None, "stage53_hand_grip_axe.png"),
+    ("grip_pickaxe", "hotbar 1", "stage53_hand_grip_pickaxe.png"),
+    ("grip_mallet", "hotbar 2", "stage53_hand_grip_mallet.png"),
+    ("small_item", "hotbar 3", "stage53_hand_small_item.png"),
+    ("mushroom", "hotbar 4", "stage53_hand_extra_mushroom.png"),
+    ("empty", "hotbar 7", "stage53_hand_empty.png"),
     ("drill_given", "give tool_borer:1", None),
-    ("drill", "hotbar 5", "stage52_hand_drill.png"),
-    ("bp_block", "build stone_wall", "stage52_hand_blueprint_block.png"),
-    ("bp_block_rot", "rotate_yaw 1", "stage52_hand_extra_blueprint_rot90.png"),
+    ("grip_drill", "hotbar 5", "stage53_hand_grip_drill.png"),
+    ("palm_block", "build stone_wall", "stage53_hand_palm_block.png"),
+    ("palm_rot", "rotate_yaw 1", "stage53_hand_palm_block_rot90.png"),
+    ("palm_frame", "build wood_frame", "stage53_hand_palm_blueprint_wood_frame.png"),
+    ("palm_panel", "build solar_panel", "stage53_hand_palm_blueprint_solar_panel.png"),
     ("build_off", "build off", None),
+    # pinned block in hotbar cell 4: selecting it enters build mode → blueprint ghost on the palm
+    ("palm_pinned", "pin 4 stone_wall", "stage53_hand_palm_blueprint_pinned.png"),
+    ("pinned_off", "build off", None),
+    ("palm_pinned_solid", None, "stage53_hand_palm_pinned_solid.png"),
 ]
 
 HAND2_STEPS = [
     # Stage 5.2 extra: more tools / items / blueprints held in the FP hand (verifies the grip table + fallbacks).
     ("start", "clear 4\nclear 5\nclear 6\nclear 7\ngive tool_widebore:1\ngive tool_tunnel:1\ngive tool_directional:1", None),
-    ("widebore", "hotbar 4", "stage52_hand_extra_drill_widebore.png"),
-    ("tunnel", "hotbar 5", "stage52_hand_extra_drill_tunnel.png"),
-    ("directional", "hotbar 6", "stage52_hand_extra_drill_directional.png"),
-    ("item_circuit", "item 7 circuit 1", "stage52_hand_extra_item_circuit.png"),
-    ("item_ingot", "item 6 iron_ingot 2", "stage52_hand_extra_item_iron_ingot.png"),
-    ("item_log", "item 5 wood_log 3", "stage52_hand_extra_item_wood_log.png"),
-    ("item_plank", "item 4 plank 5", "stage52_hand_extra_item_plank.png"),
-    ("item_wire", "item 7 wire 3", "stage52_hand_extra_item_wire.png"),
-    ("item_motor", "item 6 motor 1", "stage52_hand_extra_item_motor.png"),
-    ("item_frame", "item 5 frame 2", "stage52_hand_extra_item_frame.png"),
-    ("item_gear", "item 4 gear 1", "stage52_hand_extra_item_gear.png"),
-    ("item_stone", "item 7 stone 5", "stage52_hand_extra_item_stone.png"),
-    ("item_berries", "item 6 berries 5", "stage52_hand_extra_item_berries.png"),
-    ("bp_frame", "build wood_frame", "stage52_hand_extra_blueprint_wood_frame.png"),
-    ("bp_container", "build container", "stage52_hand_extra_blueprint_container.png"),
+    ("widebore", "hotbar 4", "stage53_hand_extra_drill_widebore.png"),
+    ("tunnel", "hotbar 5", "stage53_hand_extra_drill_tunnel.png"),
+    ("directional", "hotbar 6", "stage53_hand_extra_drill_directional.png"),
+    ("item_circuit", "item 7 circuit 1", "stage53_hand_extra_item_circuit.png"),
+    ("item_ingot", "item 6 iron_ingot 2", "stage53_hand_extra_item_iron_ingot.png"),
+    ("item_log", "item 5 wood_log 3", "stage53_hand_extra_item_wood_log.png"),
+    ("item_plank", "item 4 plank 5", "stage53_hand_extra_item_plank.png"),
+    ("item_wire", "item 7 wire 3", "stage53_hand_extra_item_wire.png"),
+    ("item_motor", "item 6 motor 1", "stage53_hand_extra_item_motor.png"),
+    ("item_frame", "item 5 frame 2", "stage53_hand_extra_item_frame.png"),
+    ("item_gear", "item 4 gear 1", "stage53_hand_extra_item_gear.png"),
+    ("item_stone", "item 7 stone 5", "stage53_hand_extra_item_stone.png"),
+    ("item_berries", "item 6 berries 5", "stage53_hand_extra_item_berries.png"),
+    ("bp_frame", "build wood_frame", "stage53_hand_extra_blueprint_wood_frame.png"),
+    ("bp_container", "build container", "stage53_hand_extra_blueprint_container.png"),
     ("bp_off", "build off", None),
-    ("pinned", "pin 4 stone_wall", "stage52_hand_extra_pinned_stone_wall.png"),
+    ("pinned", "pin 4 stone_wall", "stage53_hand_extra_pinned_stone_wall.png"),
     ("pinned_off", "build off", None),
+]
+
+# ============================================================================ Stage 5.3 swing animation frames
+# The arm/hand swing is driven by keyframe tracks (SampleActiveSwing). `qapose <track>:<phase>` freezes the arm on an
+# exact track frame (the same data the live swing plays), so the frames can be captured statically via PrintWindow.
+ANIM_AXE_STEPS = [
+    ("start", "hotbar 0\nmode axe", None),
+    ("axe_1_windup", "qapose axe:0.16", "stage53_anim_axe_1_windup.png"),
+    ("axe_2_raise", "qapose axe:0.30", "stage53_anim_axe_2_raise.png"),
+    ("axe_3_impact", "qapose axe:0.4615", "stage53_anim_axe_3_impact.png"),
+    ("axe_4_follow", "qapose axe:0.52", "stage53_anim_axe_4_follow.png"),
+    ("axe_5_recover", "qapose axe:0.84", "stage53_anim_axe_5_recover.png"),
+    ("axe_6_rest", "qapose", None),
+]
+
+ANIM_PICK_STEPS = [
+    ("start", "hotbar 1\nmode mine\nqapose pickstrike:0.0", None),
+    ("pick_1_raise", None, "stage53_anim_pick_1_raise.png"),
+    ("pick_2_impact", "qapose pickstrike:0.215", "stage53_anim_pick_2_impact.png"),
+    ("pick_3_recoil", "qapose pickstrike:0.36", "stage53_anim_pick_3_recoil.png"),
+    ("pick_4_recover", "qapose pickstrike:0.62", "stage53_anim_pick_4_recover.png"),
+    ("pick_5_charge", "qapose pickcharge:1", "stage53_anim_pick_5_charge.png"),
+    ("pick_6_clear", "qapose", None),
+]
+
+# Real in-game swings: hold LMB at air with the axe (axe mode) and hold LMB aimed at the ground with the pickaxe
+# (mining mode + pickaxe selected) -> QA script drives the pawn's own MinePressed/MineReleased input handlers.
+ANIM_LIVE_STEPS = [
+    ("start", "hotbar 0\nmode axe\naim -10\naim 0 0", None),
+    ("live_axe_a", "mine 1\nwait 0.34", "stage53_live_axe_a.png"),
+    ("live_axe_b", "wait 0.26", "stage53_live_axe_b.png"),
+    ("live_axe_c", "wait 0.28", "stage53_live_axe_c.png"),
+    ("live_pick_prep", "mine 0\nwait 0.9\nhotbar 1\nmode mine\naim -55", None),
+    ("live_pick_a", "mine 1\nwait 1.6", "stage53_live_pick_a.png"),
+    ("live_pick_b", "wait 0.45", "stage53_live_pick_b.png"),
+    ("live_pick_c", "wait 0.45", "stage53_live_pick_c.png"),
+    ("live_pick_d", "wait 0.45", "stage53_live_pick_d.png"),
+    ("live_pick_off", "mine 0\nqapose", None),
 ]
 
 BODY_STEPS = [
@@ -226,6 +270,17 @@ def prepare(mode, out_path):
                 lines.append(cmd)
             lines.append("log " + tag)
             lines.append("wait 2.4")
+    elif mode in ("anim_axe", "anim_pick", "anim_live"):
+        steps = {"anim_axe": ANIM_AXE_STEPS, "anim_pick": ANIM_PICK_STEPS, "anim_live": ANIM_LIVE_STEPS}[mode]
+        lines.append("wait 16")
+        for tag, cmd, _ in steps:
+            if cmd:
+                lines.append(cmd)
+                if mode != "anim_live":
+                    lines.append("wait 1.3")  # let the pose smoothing converge before the QA MARK diagnostics are logged
+            if tag != "start":
+                lines.append("log " + tag)
+                lines.append("wait 2.4")
     elif mode == "body":
         lines.extend(BODY_STEPS)
     else:
@@ -311,6 +366,12 @@ def main():
             run_marker_steps(pid, log, HAND2_STEPS)
         elif sub == "body":
             run_body(pid, log)
+        elif sub == "anim_axe":
+            run_marker_steps(pid, log, ANIM_AXE_STEPS)
+        elif sub == "anim_pick":
+            run_marker_steps(pid, log, ANIM_PICK_STEPS)
+        elif sub == "anim_live":
+            run_marker_steps(pid, log, ANIM_LIVE_STEPS)
         else:
             raise SystemExit("unknown run mode " + sub)
         print("QA done:", sub)

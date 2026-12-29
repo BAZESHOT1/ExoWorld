@@ -21,6 +21,7 @@
 #include "UI/ExoUIWidgets.h"
 #include "Brushes/SlateImageBrush.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Layout/Clipping.h"
 #include "Rendering/DrawElements.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SLeafWidget.h"
@@ -437,7 +438,9 @@ private:
 	{
 		None, RootBtn, CloseBtn, BackBtn, SaveEntry, SaveDelete, SavePrimary, SettingsCat, QualityChip,
 		CyclerPrev, CyclerNext, Slider, Toggle, LangChip, SettingsReset, SettingsApply, TextField,
-		HostBtn, JoinBtn, AccentSwatch, CharSave, PauseBtn
+		HostBtn, JoinBtn, AccentSwatch, CharSave, PauseBtn,
+		SeedRandom // Stage 5.3: Saves page «Случайный» / "Random" seed button
+	
 	};
 
 	enum class EField : uint8 { None = 0, Seed = 1, Slot = 2, IP = 3, Name = 4 };
@@ -470,6 +473,10 @@ private:
 	void BuildResList(int32 CurX, int32 CurY);
 	void SetNotice(const FString& Text, bool bError, double Seconds = 3.2);
 	void SubmitActiveField();
+	// Stage 5.3: Saves-page world seed (shared SeedText with the Network page).
+	uint32 GetSeedFromText() const;
+	void StartNewWorldFromSeed();
+	void ApplyRandomSeed();
 	int32 ResCount() const { return ResList.Num(); }
 
 	// ---- painting
@@ -520,7 +527,8 @@ private:
 
 	// saves page
 	int32 SelectedSave = 0;
-	int32 SaveScroll = 0;
+	float SaveScroll = 0.f; // pixel scroll offset of the entry list (the first row is taller: it embeds the seed editor)
+	bool bSeedInit = false; // SeedText initialised from UExoWorldSettings::WorldSeed on first use
 
 	// settings draft
 	struct FSettingsDraft
@@ -539,7 +547,7 @@ private:
 	FSettingsDraft Draft;
 	TArray<FIntPoint> ResList;
 
-	// text fields
+	// text fields (SeedText is shared by the Network hosting page and the Saves page "New world" row)
 	FString SeedText = TEXT("12346");
 	FString SlotText = TEXT("MP_Server");
 	FString IpText;
@@ -723,9 +731,16 @@ FReply SExoMainMenu::OnMouseWheel(const FGeometry& MyGeometry, const FPointerEve
 	}
 	if (U->GetMenuPage() == EExoMainMenuPage::Saves && U->GetState() != EExoUIState::Paused)
 	{
-		const int32 Total = 1 + U->GetSaves().Num();
-		const int32 MaxScroll = FMath::Max(0, Total - 6);
-		SaveScroll = FMath::Clamp(SaveScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -1 : 1), 0, MaxScroll);
+		// Pixel scroll: the first row («Новый мир» + seed editor) is taller than the save rows.
+		const float S = FMath::Max(0.5f, LastScale);
+		const float RowH = 88.0f * S;
+		const float RowGap = 10.0f * S;
+		const float RowH0 = 142.0f * S;
+		const float ViewH = 6.0f * RowH + 5.0f * RowGap;
+		const float TotalH = RowH0 + static_cast<float>(U->GetSaves().Num()) * (RowH + RowGap);
+		const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH);
+		const float Step = RowH + RowGap;
+		SaveScroll = FMath::Clamp(SaveScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -Step : Step), 0.0f, MaxScroll);
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();
@@ -747,8 +762,23 @@ FReply SExoMainMenu::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InK
 	if (Key == EKeys::Escape)
 	{
 		ActiveSlider = ESlider::None;
+		if (ActiveField != EField::None)
+		{
+			// Esc while a text field is being edited only drops the focus (a second Esc leaves the page).
+			ActiveField = EField::None;
+			return FReply::Handled();
+		}
 		U->OnEscape();
 		return FReply::Handled();
+	}
+	// Stage 5.3: Enter on the Saves page with «Новый мир» selected starts a new world with the seed from the field.
+	if (Key == EKeys::Enter && ActiveField == EField::None)
+	{
+		if (U->GetMenuPage() == EExoMainMenuPage::Saves && U->GetState() != EExoUIState::Paused && SelectedSave == 0)
+		{
+			StartNewWorldFromSeed();
+			return FReply::Handled();
+		}
 	}
 	if (ActiveField != EField::None)
 	{
@@ -861,6 +891,51 @@ void SExoMainMenu::SubmitActiveField()
 		U->ApplyCharacterProfile(NameText, AccentIndex);
 		SetNotice(LocalizedKey(TEXT("Профиль сохранён"), TEXT("Profile saved")), false);
 	}
+}
+
+// ============================================================================ Saves page world seed (Stage 5.3)
+
+uint32 SExoMainMenu::GetSeedFromText() const
+{
+	// OnKeyChar enforces digits only (max 10 characters). An empty or all-zero value falls back to the seed configured
+	// in UExoWorldSettings; anything above uint32 is clamped to 4294967295.
+	const FString Trimmed = SeedText.TrimStartAndEnd();
+	const int64 Parsed = Trimmed.IsEmpty() ? 0 : FCString::Atoi64(*Trimmed);
+	if (Parsed <= 0)
+	{
+		return UExoWorldSettings::Get()->WorldSeed;
+	}
+	return static_cast<uint32>(FMath::Min<int64>(Parsed, static_cast<int64>(MAX_uint32)));
+}
+
+void SExoMainMenu::ApplyRandomSeed()
+{
+	// Readable random seed in [1 .. 999 999 999] (always fits uint32 and 10 digits).
+	const int32 R = FMath::RandRange(1, 999999999);
+	SeedText = FString::FromInt(R);
+	CaretPhaseStart = FPlatformTime::Seconds();
+	if (UExoUISubsystem* U = UI.Get())
+	{
+		if (U->GetMenuPage() == EExoMainMenuPage::Saves && U->GetState() != EExoUIState::Paused)
+		{
+			SelectedSave = 0;
+		}
+	}
+}
+
+void SExoMainMenu::StartNewWorldFromSeed()
+{
+	UExoUISubsystem* U = UI.Get();
+	if (!U)
+	{
+		return;
+	}
+	ActiveField = EField::None;
+	const uint32 Seed = GetSeedFromText();
+	// Show the effective (clamped) seed in the field, then launch the new single-player world with Seed= in the options.
+	SeedText = FString::Printf(TEXT("%u"), Seed);
+	SetNotice(LocUInt(TEXT("Создание мира с сидом %u…"), TEXT("Creating world with seed %u…"), Seed), false);
+	U->StartNewWorld(Seed);
 }
 
 // ============================================================================ page helpers
@@ -1058,8 +1133,15 @@ void SExoMainMenu::OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage)
 	if (NewPage == EExoMainMenuPage::Saves && NewState != EExoUIState::Paused)
 	{
 		U->RefreshSaves();
-		SaveScroll = 0;
+		SaveScroll = 0.0f;
 		SelectedSave = U->GetSaves().Num() > 0 ? 1 : 0;
+		// Stage 5.3: the world-seed editor lives in the «Новый мир» row. Initialise the shared SeedText once
+		// (default = UExoWorldSettings::WorldSeed); afterwards the remembered value is kept.
+		if (!bSeedInit)
+		{
+			SeedText = FString::FromInt(UExoWorldSettings::Get()->WorldSeed);
+			bSeedInit = true;
+		}
 	}
 	else if (NewPage == EExoMainMenuPage::Settings)
 	{
@@ -1067,7 +1149,13 @@ void SExoMainMenu::OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage)
 	}
 	else if (NewPage == EExoMainMenuPage::Network)
 	{
-		SeedText = FString::FromInt(UExoWorldSettings::Get()->WorldSeed);
+		// SeedText is shared with the Saves page seed editor: keep the remembered seed (initialise from the settings
+		// seed the first time either page is opened).
+		if (!bSeedInit)
+		{
+			SeedText = FString::FromInt(UExoWorldSettings::Get()->WorldSeed);
+			bSeedInit = true;
+		}
 		SlotText = TEXT("MP_Server");
 		ActiveField = EField::None;
 	}
@@ -1199,17 +1287,20 @@ void SExoMainMenu::HandleClick(const FHit& Hit)
 			U->DeleteSave(Slot);
 			U->RefreshSaves();
 			SelectedSave = U->GetSaves().Num() > 0 ? FMath::Min(SelectedSave, U->GetSaves().Num()) : 0;
-			SaveScroll = FMath::Clamp(SaveScroll, 0, FMath::Max(0, (1 + U->GetSaves().Num()) - 6));
+			SaveScroll = FMath::Max(0.0f, SaveScroll); // PaintSaves clamps to the new pixel range
 			SetNotice(LocStr(TEXT("Сохранение «%s» удалено"), TEXT("Save \"%s\" deleted"), Slot), false);
 		}
 		break;
 	}
+	case EHit::SeedRandom:
+		ApplyRandomSeed();
+		break;
 	case EHit::SavePrimary:
 	{
 		const TArray<FExoSaveInfo>& Saves = U->GetSaves();
 		if (SelectedSave == 0)
 		{
-			U->StartNewWorld();
+			StartNewWorldFromSeed();
 		}
 		else if (Saves.IsValidIndex(SelectedSave - 1))
 		{
@@ -1255,6 +1346,12 @@ void SExoMainMenu::HandleClick(const FHit& Hit)
 	case EHit::TextField:
 		ActiveField = static_cast<EField>(Hit.Param);
 		CaretPhaseStart = FPlatformTime::Seconds();
+		// Clicking the «Сид мира» field on the Saves page also selects the «Новый мир» row (so the preview column and
+		// the footer button «Создать мир» refer to the new world being configured).
+		if (ActiveField == EField::Seed && U->GetMenuPage() == EExoMainMenuPage::Saves && U->GetState() != EExoUIState::Paused)
+		{
+			SelectedSave = 0;
+		}
 		break;
 
 	case EHit::HostBtn:
@@ -1519,7 +1616,7 @@ void SExoMainMenu::DrawSubpageBackdrop(const FCtx& C)
 
 	// Bottom-left hint: [Esc] Назад + version.
 	const float VY = H - 46.0f * S;
-	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.6.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.7.0"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	const FString Back = LocalizedKey(TEXT("Назад"), TEXT("Back"));
 	const float EscH = 30.0f * S;
@@ -1731,7 +1828,7 @@ void SExoMainMenu::PaintRoot(const FCtx& C)
 	DlgCircle(F, X0 + 14.0f * S, Pyr, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.12f), 1.0f);
 	DlgIcon(F, X0 + 14.0f * S, Pyr, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
 	DlgTextMid(F, X0 + 38.0f * S, Pyr, 16.0f * S, ProfileName, ExoUI::ColTextDim, true, 0.0f, true);
-	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.6.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.7.0"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	// ---- network status pill (top-right)
 	{
@@ -1797,95 +1894,149 @@ void SExoMainMenu::PaintSaves(const FCtx& C, float PX, float PY, float PW, float
 	const float ListW = 604.0f * S;
 	const float RowH = 88.0f * S;
 	const float RowGap = 10.0f * S;
+	// Stage 5.3: the first row («Новый мир») is taller — it embeds the «Сид мира» field and the «Случайный» button.
+	const float RowH0 = 142.0f * S;
 	const int32 VisibleRows = 6;
+	const float ViewH = VisibleRows * RowH + (VisibleRows - 1) * RowGap;
 	const int32 Total = 1 + Saves.Num();
-	const int32 MaxScroll = FMath::Max(0, Total - VisibleRows);
-	SaveScroll = FMath::Clamp(SaveScroll, 0, MaxScroll);
+	const float TotalH = RowH0 + static_cast<float>(Saves.Num()) * (RowH + RowGap);
+	const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH); // pixel scroll range
+	SaveScroll = FMath::Clamp(SaveScroll, 0.0f, MaxScroll);
 	SelectedSave = FMath::Clamp(SelectedSave, 0, FMath::Max(0, Total - 1));
 
 	const float PrevX = ContentX + ListW + 28.0f * S;
 	const float PrevW = PX + PW - 26.0f * S - PrevX;
 	const float BigH = PrevW * 9.0f / 16.0f;
 
-	// ---- entry list
-	for (int32 Row = 0; Row < VisibleRows; ++Row)
+	// ---- entry list (pixel-scrolled, clipped to the list viewport)
+	const int32 ListHitStart = Hits.Num();
+	C.Out.PushClip(FSlateClippingZone(C.Geo.ToPaintGeometry(FVector2D(ListW + 1.0f * S, ViewH + 1.0f * S), FSlateLayoutTransform(FVector2D(ContentX, ContentY)))));
 	{
-		const int32 Idx = SaveScroll + Row;
-		if (Idx >= Total)
+		float RowY = ContentY - SaveScroll;
+		for (int32 Idx = 0; Idx < Total; ++Idx)
 		{
-			break;
-		}
-		const float Y = ContentY + Row * (RowH + RowGap);
-		const bool bSel = Idx == SelectedSave;
-		const bool bHover = IsHover(ContentX, Y, ListW, RowH);
+			const float ThisH = (Idx == 0) ? RowH0 : RowH;
+			const float Y = RowY;
+			RowY += ThisH + RowGap;
+			if (Y + ThisH < ContentY - 1.0f || Y > ContentY + ViewH + 1.0f)
+			{
+				continue;
+			}
+			const bool bSel = Idx == SelectedSave;
+			const bool bHover = IsHover(ContentX, Y, ListW, ThisH);
 
-		if (bSel)
+			if (bSel)
+			{
+				DlgShadow(C, ContentX, Y, ListW, ThisH, 12.0f * S, 10.0f * S, 0.40f);
+				DlgRound(C, ContentX, Y, ListW, ThisH, 12.0f * S, FLinearColor(0.125f, 0.138f, 0.165f, 0.94f), ExoUI::ColAccent, 2.0f);
+			}
+			else
+			{
+				DlgRound(C, ContentX, Y, ListW, ThisH, 12.0f * S,
+					bHover ? FLinearColor(0.10f, 0.11f, 0.135f, 0.86f) : FLinearColor(0.058f, 0.065f, 0.08f, 0.78f),
+					bHover ? WhiteA(0.20f) : WhiteA(0.08f), 1.0f);
+			}
+
+			const float ThX = ContentX + 14.0f * S;
+			const float ThY = Y + 12.0f * S;
+			const float ThW = 92.0f * S;
+			const float ThH = 64.0f * S;
+			FString Name;
+			FString Sub;
+			FString SizeStr;
+			if (Idx == 0)
+			{
+				DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.95f), WhiteA(bSel ? 0.30f : 0.10f), 1.0f);
+				DlgCircle(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 17.0f * S, MulA(ExoUI::ColAccent, 0.18f));
+				DlgIcon(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 22.0f * S, TEXT("plus"), ExoUI::ColAccent, 2.4f * S);
+				Name = LocalizedKey(TEXT("Новый мир"), TEXT("New world"));
+				Sub = LocalizedKey(TEXT("Создать новый мир · выберите сид ниже"), TEXT("Create a new world · pick a seed below"));
+			}
+			else
+			{
+				const FExoSaveInfo& Save = Saves[Idx - 1];
+				DrawThumb(F, ThX, ThY, ThW, ThH, VariantForSlot(Save.Slot));
+				DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor::Transparent, bSel ? ExoUI::ColAccent : WhiteA(0.14f), bSel ? 1.5f : 1.0f);
+				Name = Save.DisplayName;
+				Sub = Save.Modified.GetTicks() > 0 ? Save.Modified.ToString(TEXT("%d.%m.%Y  %H:%M")) : FString(TEXT("—"));
+				SizeStr = FormatBytes(Save.SizeBytes);
+			}
+
+			const float TextX = ContentX + 122.0f * S;
+			const float TextMaxW = ListW - 122.0f * S - 110.0f * S;
+			DlgTextMid(F, TextX, Y + 30.0f * S, 20.0f * S, ExoUI::Ellipsize(Name, 20.0f * S, true, TextMaxW), ExoUI::ColText, true);
+			DlgTextMid(F, TextX, Y + 58.0f * S, 15.0f * S, ExoUI::Ellipsize(Sub, 15.0f * S, false, TextMaxW), ExoUI::ColTextDim);
+			if (!SizeStr.IsEmpty())
+			{
+				DlgTextMid(F, ContentX + ListW - 16.0f * S, Y + 58.0f * S, 15.0f * S, SizeStr, ExoUI::ColTextDim, false, 1.0f);
+			}
+			// Row body is clickable as a whole; the seed field / «Случайный» button register their own hits below and win
+			// because FindHit() scans the hit list backwards.
+			AddHit(ContentX, Y, ListW, ThisH, EHit::SaveEntry, Idx);
+
+			if (Idx == 0)
+			{
+				// ---- Stage 5.3: «Сид мира» editor inside the «Новый мир» card
+				const float DivY = Y + 85.0f * S;
+				DlgRect(F, ContentX + 14.0f * S, DivY, ListW - 28.0f * S, 1.0f * S, WhiteA(0.07f));
+				const float CtrlH = 36.0f * S;
+				const float SeedCy = Y + 111.0f * S;
+				const float CtrlY = SeedCy - CtrlH * 0.5f;
+				const float LabX = ContentX + 14.0f * S;
+				const FString LabTxt = LocalizedKey(TEXT("Сид мира"), TEXT("World seed"));
+				DlgTextMid(F, LabX, SeedCy, 15.0f * S, LabTxt, bSel ? ExoUI::ColText : ExoUI::ColTextDim, false);
+				const float LabW = DlgTextW(LabTxt, 15.0f * S, false);
+				const float FieldX = LabX + FMath::Max(LabW + 12.0f * S, 82.0f * S);
+				const float FieldW = 214.0f * S;
+				DrawField(F, FieldX, CtrlY, FieldW, CtrlH, EField::Seed, SeedText, TEXT("12346"), 17.0f * S);
+				const float RandW = 146.0f * S;
+				const float RandX = FieldX + FieldW + 10.0f * S;
+				const FString RandTxt = LocalizedKey(TEXT("Случайный"), TEXT("Random"));
+				DrawChipButton(F, RandX, CtrlY, RandW, CtrlH, RandTxt, false, IsHover(RandX, CtrlY, RandW, CtrlH), 15.0f * S);
+				AddHit(RandX, CtrlY, RandW, CtrlH, EHit::SeedRandom, 0);
+				DlgTextMid(F, ContentX + ListW - 14.0f * S, SeedCy, 12.0f * S, TEXT("0…4294967295"), ExoUI::ColTextFaint, false, 1.0f);
+			}
+		}
+	}
+	C.Out.PopClip();
+
+	// Clamp every hit created by the list to the list viewport (scrolled rows can extend above/below it).
+	for (int32 i = ListHitStart; i < Hits.Num(); ++i)
+	{
+		FHit& H = Hits[i];
+		const float L = FMath::Max(H.Rect.Left, ContentX);
+		const float T = FMath::Max(H.Rect.Top, ContentY);
+		const float R = FMath::Min(H.Rect.Right, ContentX + ListW);
+		const float B = FMath::Min(H.Rect.Bottom, ContentY + ViewH);
+		if (R > L + 1.0f && B > T + 1.0f)
 		{
-			DlgShadow(C, ContentX, Y, ListW, RowH, 12.0f * S, 10.0f * S, 0.40f);
-			DlgRound(C, ContentX, Y, ListW, RowH, 12.0f * S, FLinearColor(0.125f, 0.138f, 0.165f, 0.94f), ExoUI::ColAccent, 2.0f);
+			H.Rect = FSlateRect(L, T, R, B);
 		}
 		else
 		{
-			DlgRound(C, ContentX, Y, ListW, RowH, 12.0f * S,
-				bHover ? FLinearColor(0.10f, 0.11f, 0.135f, 0.86f) : FLinearColor(0.058f, 0.065f, 0.08f, 0.78f),
-				bHover ? WhiteA(0.20f) : WhiteA(0.08f), 1.0f);
+			H.Type = EHit::None;
 		}
-
-		const float ThX = ContentX + 14.0f * S;
-		const float ThY = Y + 12.0f * S;
-		const float ThW = 92.0f * S;
-		const float ThH = 64.0f * S;
-		FString Name;
-		FString Sub;
-		FString SizeStr;
-		if (Idx == 0)
-		{
-			DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.95f), WhiteA(bSel ? 0.30f : 0.10f), 1.0f);
-			DlgCircle(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 17.0f * S, MulA(ExoUI::ColAccent, 0.18f));
-			DlgIcon(F, ThX + ThW * 0.5f, ThY + ThH * 0.5f, 22.0f * S, TEXT("plus"), ExoUI::ColAccent, 2.4f * S);
-			Name = LocalizedKey(TEXT("Новый мир"), TEXT("New world"));
-			Sub = LocalizedKey(TEXT("Создать новый мир"), TEXT("Create a new world"));
-		}
-		else
-		{
-			const FExoSaveInfo& Save = Saves[Idx - 1];
-			DrawThumb(F, ThX, ThY, ThW, ThH, VariantForSlot(Save.Slot));
-			DlgRound(F, ThX, ThY, ThW, ThH, 9.0f * S, FLinearColor::Transparent, bSel ? ExoUI::ColAccent : WhiteA(0.14f), bSel ? 1.5f : 1.0f);
-			Name = Save.DisplayName;
-			Sub = Save.Modified.GetTicks() > 0 ? Save.Modified.ToString(TEXT("%d.%m.%Y  %H:%M")) : FString(TEXT("—"));
-			SizeStr = FormatBytes(Save.SizeBytes);
-		}
-
-		const float TextX = ContentX + 122.0f * S;
-		const float TextMaxW = ListW - 122.0f * S - 110.0f * S;
-		DlgTextMid(F, TextX, Y + 30.0f * S, 20.0f * S, ExoUI::Ellipsize(Name, 20.0f * S, true, TextMaxW), ExoUI::ColText, true);
-		DlgTextMid(F, TextX, Y + 58.0f * S, 15.0f * S, ExoUI::Ellipsize(Sub, 15.0f * S, false, TextMaxW), ExoUI::ColTextDim);
-		if (!SizeStr.IsEmpty())
-		{
-			DlgTextMid(F, ContentX + ListW - 16.0f * S, Y + 58.0f * S, 15.0f * S, SizeStr, ExoUI::ColTextDim, false, 1.0f);
-		}
-		AddHit(ContentX, Y, ListW, RowH, EHit::SaveEntry, Idx);
 	}
 
 	// empty state hint
 	if (Saves.Num() == 0)
 	{
-		const float EmptyY = ContentY + RowH + 46.0f * S;
+		const float EmptyY = ContentY + RowH0 + 42.0f * S;
 		DlgIcon(F, ContentX + ListW * 0.5f, EmptyY, 34.0f * S, TEXT("save"), WhiteA(0.22f), 2.0f * S);
 		DlgTextMid(F, ContentX + ListW * 0.5f, EmptyY + 44.0f * S, 19.0f * S, LocalizedKey(TEXT("Сохранений пока нет"), TEXT("No saves yet")), ExoUI::ColTextDim, true, 0.5f);
-		DlgTextMid(F, ContentX + ListW * 0.5f, EmptyY + 72.0f * S, 16.0f * S, LocalizedKey(TEXT("Выберите «Новый мир», чтобы начать приключение"), TEXT("Pick \"New world\" to start your adventure")), ExoUI::ColTextFaint, false, 0.5f);
+		DlgTextMid(F, ContentX + ListW * 0.5f, EmptyY + 72.0f * S, 16.0f * S, LocalizedKey(TEXT("Выберите сид и нажмите «Создать мир», чтобы начать приключение"), TEXT("Pick a seed and press \"Create world\" to start your adventure")), ExoUI::ColTextFaint, false, 0.5f);
 	}
 
 	// scrollbar when the list overflows
-	if (MaxScroll > 0)
+	if (MaxScroll > 0.5f)
 	{
 		const float BarX = ContentX + ListW + 8.0f * S;
 		const float BarY = ContentY;
-		const float BarH = VisibleRows * (RowH + RowGap) - RowGap;
+		const float BarH = ViewH;
 		const float TrackW = 5.0f * S;
 		DlgRound(C, BarX, BarY, TrackW, BarH, TrackW * 0.5f, WhiteA(0.06f));
-		const float ThumbH = FMath::Max(40.0f * S, BarH * static_cast<float>(VisibleRows) / static_cast<float>(Total));
-		const float ThumbY = BarY + (BarH - ThumbH) * (MaxScroll > 0 ? static_cast<float>(SaveScroll) / static_cast<float>(MaxScroll) : 0.0f);
+		const float ThumbH = FMath::Clamp(BarH * ViewH / FMath::Max(TotalH, 1.0f), 40.0f * S, BarH);
+		const float ThumbY = BarY + (BarH - ThumbH) * (MaxScroll > 0.0f ? SaveScroll / MaxScroll : 0.0f);
 		DlgRound(C, BarX, ThumbY, TrackW, ThumbH, TrackW * 0.5f, MulA(ExoUI::ColAccent, 0.85f));
 	}
 
@@ -1937,16 +2088,24 @@ void SExoMainMenu::PaintSaves(const FCtx& C, float PX, float PY, float PW, float
 		}
 		else
 		{
-			DlgText(F, PrevX, Y, 30.0f * S, LocalizedKey(TEXT("Новый мир"), TEXT("New world")), ExoUI::ColText, true, 0.0f, true);
-			Y += 52.0f * S;
-			DlgText(F, PrevX, Y, 18.0f * S, LocalizedKey(TEXT("Чистый мир, сгенерированный с нуля процедурной планетой."), TEXT("A fresh world generated from scratch on a procedural planet.")), ExoUI::ColTextDim);
-			Y += 30.0f * S;
-			DlgText(F, PrevX, Y, 18.0f * S, LocalizedKey(TEXT("Горы, реки и озёра, руды, леса и заброшенные постройки."), TEXT("Mountains, rivers and lakes, ores, forests and abandoned structures.")), ExoUI::ColTextDim);
-			Y += 38.0f * S;
+			DlgText(F, PrevX, Y, 28.0f * S, LocalizedKey(TEXT("Новый мир"), TEXT("New world")), ExoUI::ColText, true, 0.0f, true);
+			Y += 40.0f * S;
+			// Stage 5.3: effective world seed (clamped uint32 from the «Сид мира» field on the left).
+			const uint32 SeedVal = GetSeedFromText();
+			const FString SeedChip = LocUInt(TEXT("Сид мира: %u"), TEXT("World seed: %u"), SeedVal);
+			const float SeedChipH = 32.0f * S;
+			const float SeedChipW = DlgTextW(SeedChip, 17.0f * S, true) + 34.0f * S;
+			DlgRound(F, PrevX, Y, SeedChipW, SeedChipH, SeedChipH * 0.5f, FLinearColor(1.0f, 0.43f, 0.06f, 0.16f), ExoUI::ColAccent, 1.2f * S);
+			DlgTextMid(F, PrevX + SeedChipW * 0.5f, Y + SeedChipH * 0.5f, 17.0f * S, SeedChip, ExoUI::ColAccentHi, true, 0.5f);
+			Y += 40.0f * S;
+			DlgText(F, PrevX, Y, 17.0f * S, LocalizedKey(TEXT("Чистый мир, сгенерированный с нуля процедурной планетой."), TEXT("A fresh world generated from scratch on a procedural planet.")), ExoUI::ColTextDim);
+			Y += 23.0f * S;
+			DlgText(F, PrevX, Y, 17.0f * S, LocalizedKey(TEXT("Горы, реки и озёра, руды, леса и заброшенные постройки."), TEXT("Mountains, rivers and lakes, ores, forests and abandoned structures.")), ExoUI::ColTextDim);
+			Y += 23.0f * S;
 			const FString SlotPreview = FString::Printf(TEXT("World_%s"), *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")));
-			DlgText(F, PrevX, Y, 16.0f * S, LocStr(TEXT("Слот будет создан автоматически: %s"), TEXT("The slot will be created automatically: %s"), SlotPreview), ExoUI::ColTextFaint);
-			Y += 28.0f * S;
-			DlgText(F, PrevX, Y, 16.0f * S, LocalizedKey(TEXT("Новый мир запустится сразу после нажатия «Создать мир»."), TEXT("The new world starts right after you press \"Create world\".")), ExoUI::ColTextFaint);
+			DlgText(F, PrevX, Y, 15.0f * S, LocStr(TEXT("Слот будет создан автоматически: %s"), TEXT("The slot will be created automatically: %s"), SlotPreview), ExoUI::ColTextFaint);
+			Y += 21.0f * S;
+			DlgText(F, PrevX, Y, 15.0f * S, LocalizedKey(TEXT("Одинаковый сид — одинаковый мир. Измените сид слева и нажмите «Создать мир» или Enter."), TEXT("Same seed, same world. Edit the seed on the left, then press \"Create world\" or Enter.")), ExoUI::ColTextFaint);
 		}
 	}
 

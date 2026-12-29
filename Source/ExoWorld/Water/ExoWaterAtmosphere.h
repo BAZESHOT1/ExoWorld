@@ -13,32 +13,31 @@ class UMaterialInterface;
 class UMaterialInstanceDynamic;
 
 /**
- * Stage 5.2 (Agent FOG) - water / river / lake / waterfall mist.
- * See STAGE_5_2_FOG.md and WATER_RENDERING.md "FogArea integration".
+ * Stage 5.2/5.3 (Agent FOG) - LAKE mist (soft light grey), optional river / waterfall mist behind cvars.
+ * See STAGE_5_3_FOG.md (Stage 5.3 follow-up) and STAGE_5_2_FOG.md.
  *
- * Why the /Game/FogArea pack alone was replaced as the default visual layer:
- *   M_FogArea is a Volume-domain, Additive, ONE-SIDED (two_sided = False) post-process blendable applied after
- *   tonemapping on a single huge sphere per lake. It is only visible from outside the sphere (front faces) and
- *   fades within 'Near Camera Fade Distance' (200 cm), so standing near / inside a mist sphere looking at the water
- *   makes it disappear; and the old CollectTargets never spawned anything along rivers at all (only lake centres and
- *   waterfall wisps). The pack stays available through `Exo.Water.MistMode 2` (legacy), but the default
- *   (`Exo.Water.MistMode 1`) is our own two-sided, depth-faded, near-camera-faded translucent mist drawn from
- *   /Game/Water/Mist assets:
- *     SM_MistPuff  1 m smooth ellipsoid (radius 50 cm, origin centred)
- *     M_MistSoft   Unlit + Translucent + TwoSided: soft limb |dot(N, V)|^SoftPower, world-space noise breakup,
- *                  DepthFade vs opaque scene geometry, near-camera fade, per-MID Alpha / Density / MistColor.
+ * Stage 5.3 user fix: "black smoke over rivers, mist should exist only over lakes and be grey, not black".
+ *   - Default target pool is LAKES ONLY. River/stream puffs (ExoHydrology::CollectRiversInBox) are behind
+ *     `Exo.Water.MistRivers` (default 0) and waterfall wisps behind `Exo.Water.MistFalls` (default 0);
+ *     with both off no river / waterfall target is ever created (collectors are not even called).
+ *   - M_MistSoft is Unlit + Translucent + TwoSided with a bright NEUTRAL LIGHT-GREY emissive (MistColor ~0.80,
+ *     Brightness ~2.0, hard MinEmissive floor) and a hard per-puff MaxOpacity cap (~0.40). The Stage 5.2 material
+ *     emitted only ~0.6-1.0 linear grey with uncapped stacked alpha (3 sub-puffs x 12 tall river ellipsoids), which
+ *     against the bright HDR sky / sunlit water read as dark grey "black smoke" (fixed emissive is darker than the
+ *     tonemapped scene it covers).
+ *
+ * Backend cvars: `Exo.Water.Mist` (master 0/1), `Exo.Water.MistMode` (0 off, 1 own soft mist default, 2 legacy
+ * /Game/FogArea BP_FogArea pack), `Exo.Water.MistRivers` (default 0), `Exo.Water.MistFalls` (default 0).
  *
  * AExoWaterAtmosphere is a local-only, visual-only actor (spawned by AExoWorldEnvironment::BeginPlay via
  * EnsureForWorld; never on dedicated servers / null RHI). It ticks at 4 Hz and:
  *   1. collects targets near the camera:
- *        - waterfalls: up to MaxWaterfallWisps strong AExoWaterWorldActor waterfall markers within MistSearchRadiusCm;
- *        - lakes: nearest lakes from UExoWaterSubsystem::CollectLakesInBox (ExoHydrology fallback);
- *        - rivers/streams: ExoHydrology::CollectRiversInBox segments (deterministic grid fallback via
- *          ExoHydrology::SampleColumn when the segment list is empty), turned into deterministic mist puffs keyed by
- *          (RegionId, 13 m position bucket) and spaced along the channel inside RiverMistRangeCm (~80 m), radius
- *          scaled to the channel width, strength faded near the range edge;
- *   2. keeps a pool of <= MaxMistActors (default 12) actors: own AExoWaterMistPuff (3 overlapping ellipsoid puffs,
- *      non-uniform scale + yaw along the channel), or BP_FogArea when Exo.Water.MistMode == 2;
+ *        - lakes (always): nearest lakes from UExoWaterSubsystem::CollectLakesInBox (ExoHydrology fallback);
+ *        - waterfalls (only if Exo.Water.MistFalls != 0): up to MaxWaterfallWisps waterfall markers;
+ *        - rivers/streams (only if Exo.Water.MistRivers != 0): ExoHydrology::CollectRiversInBox segments -> 13 m
+ *          deterministic buckets (SampleColumn fallback if the list is empty);
+ *   2. keeps a pool of <= MaxMistActors (default 8) actors: own AExoWaterMistPuff (3 overlapping ellipsoid puffs,
+ *      non-uniform scale), or BP_FogArea when Exo.Water.MistMode == 2;
  *   3. dedupes by (target id, kind), reuses only empty / faded slots, fades in/out by alpha + eased scale over
  *      FadeSeconds, eases target moves, drifts slowly with UExoWindSubsystem, releases out-of-range slots.
  */
@@ -101,7 +100,7 @@ public:
 	AExoWaterMistPuff();
 
 	/** Loads /Game/Water/Mist assets (engine sphere fallback), creates MIDs and configures the 3 puff components. */
-	void InitializeMistPuff(const FLinearColor& InColor, float InBrightness);
+	void InitializeMistPuff(const FLinearColor& InColor, float InBrightness, float InMaxOpacity);
 
 	/** Applies world transform, per-axis scale (cm radii -> actor scale) and alpha/density to the MIDs. */
 	void ApplyMistVisual(const FVector& WorldLocation, const FRotator& Rotation, const FVector& RadiiCm,
@@ -125,16 +124,18 @@ private:
 	static constexpr int32 NumPuffs = 3;
 	float PuffRelLoc[NumPuffs][3] = { {0.0f, 0.0f, 0.0f}, {0.20f, 0.13f, 0.18f}, {-0.19f, -0.10f, 0.10f} };
 	float PuffRelScale[NumPuffs] = { 1.0f, 0.72f, 0.58f };
-	float PuffAlphaMul[NumPuffs] = { 1.0f, 0.70f, 0.52f };
-	float PuffDensityMul[NumPuffs] = { 1.0f, 0.85f, 0.80f };
+	/** Sub-puff alpha/density weights: kept low so the 3 overlapping ellipsoids never stack into opaque "smoke". */
+	float PuffAlphaMul[NumPuffs] = { 1.0f, 0.55f, 0.40f };
+	float PuffDensityMul[NumPuffs] = { 1.0f, 0.80f, 0.70f };
 
 	bool bInitialized = false;
 	bool bHiddenState = true;
 	float LastAlpha = -1.0f;
 	float LastDensity = -1.0f;
 	float LastBrightness = -1.0f;
-	FLinearColor BaseColor = FLinearColor(0.58f, 0.70f, 0.82f, 1.0f);
-	float BaseBrightness = 1.15f;
+	FLinearColor BaseColor = FLinearColor(0.79f, 0.81f, 0.83f, 1.0f);
+	float BaseBrightness = 2.0f;
+	float BaseMaxOpacity = 0.40f;
 };
 
 UCLASS()
@@ -171,8 +172,9 @@ public:
 	double GetLastUpdateMs() const { return LastUpdateMs; }
 
 	// ------------------------------------------------------------------ Tunables
+	/** Pool size (lakes only by default; rivers/falls are off unless Exo.Water.MistRivers / MistFalls are enabled). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
-	int32 MaxMistActors = 12;
+	int32 MaxMistActors = 8;
 
 	/** Lakes / waterfall wisps whose centre lies within this XY radius of the camera are considered (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
@@ -192,9 +194,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
 	float MistMeshBaseRadiusCm = 50.0f;
 
-	/** Horizontal lake mist ellipsoid radius = lake radius * this coverage. */
+	/** Horizontal lake mist ellipsoid radius = lake radius * this coverage (Stage 5.3: reaches close to the shore). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
-	float LakeMistCoverage = 0.85f;
+	float LakeMistCoverage = 0.95f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
 	float MistScaleMin = 2.0f;
@@ -217,17 +219,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist")
 	float FadeSeconds = 2.0f;
 
-	// --- Stage 5.2: own mist visuals -----------------------------------------------------
-	/** Base opacity density of M_MistSoft (peak alpha of one puff at Alpha=1, Strength=1 before noise). */
+	// --- Stage 5.2/5.3: own mist visuals -------------------------------------------------
+	/** Stage 5.3: soft light-grey lake mist (base opacity density before noise / MaxOpacity cap). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
 	float MistDensity = 0.62f;
 
-	/** Cool light-blue unlit mist colour (linear). */
+	/** Neutral light-grey unlit mist colour (linear); Stage 5.3 replaced the dim cool blue-grey that read as black smoke. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
-	FLinearColor MistColor = FLinearColor(0.62f, 0.74f, 0.86f, 1.0f);
+	FLinearColor MistColor = FLinearColor(0.79f, 0.81f, 0.83f, 1.0f);
 
+	/** Emissive multiplier: ~2.0 linear keeps the mist light grey over both bright water/sky and dark forest. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
-	float MistBrightness = 1.25f;
+	float MistBrightness = 2.0f;
+
+	/** Hard per-puff opacity cap (M_MistSoft MaxOpacity): mist can never turn into an opaque grey/black blob. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
+	float MistMaxOpacity = 0.40f;
 
 	/** Vertical ellipsoid radius of lake mist = clamp(lakeRadius * fraction, min, max): a low veil hugging the water. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
@@ -247,9 +254,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
 	float MistCenterHeightFactor = 0.72f;
 
-	/** Max lake puffs within the slot budget (nearest first). */
+	/** Max lake puffs within the slot budget (nearest first). Stages 5.3: lakes fill the whole pool (8). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|Own")
-	int32 MaxLakePuffs = 4;
+	int32 MaxLakePuffs = 8;
 
 	/** Riverside mist search range around the camera (cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|WaterMist|River")

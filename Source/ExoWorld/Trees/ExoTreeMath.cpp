@@ -254,4 +254,44 @@ namespace ExoTreeMath
 		// Accelerating hinge fall: T = sqrt(2 H / g_eff), g_eff = 520 cm/s^2, clamped to a natural range.
 		return FMath::Clamp(FMath::Sqrt(2.0f * FMath::Max(HeightCm, 60.0f) / 520.0f), 1.5f, 2.8f);
 	}
+
+	// ---- Stage 5.3: standing tree pose ----
+
+	FRotator StandingRotation(float TreeYawDeg)
+	{
+		return FRotator(0.0f, FRotator::NormalizeAxis(TreeYawDeg), 0.0f);
+	}
+
+	FRotator StandingTiltedRotation(float TreeYawDeg, const FVector& LocalAxis, float AngleRad)
+	{
+		const FQuat YawQ(StandingRotation(TreeYawDeg));
+		const FVector Axis = LocalAxis.GetSafeNormal();
+		if (Axis.IsNearlyZero() || FMath::IsNearlyZero(AngleRad))
+		{
+			// No tilt (or a degenerate axis): the standing tree keeps its exact spawn rotation.
+			return YawQ.Rotator();
+		}
+		// The root component IS the actor transform, so the tilt must be composed with the tree yaw
+		// (Q_yaw * Q_tilt). Assigning a bare tilt quat to the root replaced the yaw with 0 and made
+		// the tree visibly turn to world yaw 0 on the first axe hit (Stage 5.3 bug).
+		return (YawQ * FQuat(Axis, AngleRad)).Rotator();
+	}
+
+	FVector StandingShakeAxisLocal(float TreeYawDeg, float HitYawWorldDeg)
+	{
+		// The trunk is pushed away from the attacker: push dir = (trunk centre -> attacker) reversed.
+		const float Rad = FMath::DegreesToRadians(HitYawWorldDeg);
+		const FVector Away(-FMath::Cos(Rad), -FMath::Sin(Rad), 0.0);
+		FVector WorldAxis = FVector::CrossProduct(FVector::UpVector, Away).GetSafeNormal();
+		if (WorldAxis.IsNearlyZero())
+		{
+			WorldAxis = FVector::RightVector;
+		}
+		FVector Local = FRotator(0.0f, -FRotator::NormalizeAxis(TreeYawDeg), 0.0f).RotateVector(WorldAxis).GetSafeNormal();
+		if (Local.IsNearlyZero())
+		{
+			Local = FVector::RightVector;
+		}
+		return Local;
+	}
 }

@@ -11,6 +11,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
@@ -32,13 +33,25 @@ namespace
 	TAutoConsoleVariable<int32> CVarWaterMist(
 		TEXT("Exo.Water.Mist"),
 		1,
-		TEXT("Master switch for lake / river / waterfall mist (0 = off, 1 = on)."),
+		TEXT("Master switch for water mist (0 = off, 1 = on; lake mist only by default)."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<int32> CVarWaterMistMode(
 		TEXT("Exo.Water.MistMode"),
 		1,
-		TEXT("Mist rendering backend: 0 = off, 1 = own soft mist (SM_MistPuff + M_MistSoft; default, two-sided/depth-faded), 2 = legacy /Game/FogArea BP_FogArea pack (one-sided additive volume blendable)."),
+		TEXT("Mist rendering backend: 0 = off, 1 = own soft light-grey mist (SM_MistPuff + M_MistSoft; default, two-sided/depth-faded), 2 = legacy /Game/FogArea BP_FogArea pack (one-sided additive volume blendable)."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarWaterMistRivers(
+		TEXT("Exo.Water.MistRivers"),
+		0,
+		TEXT("River / stream mist along ExoHydrology::CollectRiversInBox segments: 0 = off (Stage 5.3 default - mist exists only over lakes), 1 = on (uses RiverMist* UPROPERTY tunables)."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarWaterMistFalls(
+		TEXT("Exo.Water.MistFalls"),
+		0,
+		TEXT("Waterfall mist wisps from AExoWaterWorldActor waterfall markers: 0 = off (Stage 5.3 default - lakes only), 1 = on."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<float> CVarWaterMistRadius(
@@ -51,12 +64,12 @@ namespace
 	TAutoConsoleVariable<float> CVarWaterMistDensity(
 		TEXT("Exo.Water.MistDensity"),
 		-1.0f,
-		TEXT("Density override: own mist base opacity density (UPROPERTY MistDensity 0.34) or BP_FogArea general_data.Density; default -1 = use defaults."),
+		TEXT("Density override: own mist base opacity density (UPROPERTY MistDensity 0.62) or BP_FogArea general_data.Density; default -1 = use defaults."),
 		ECVF_Default);
 	TAutoConsoleVariable<float> CVarWaterMistEmissive(
 		TEXT("Exo.Water.MistEmissive"),
 		-1.0f,
-		TEXT("Multiplier on mist brightness/emissive (own mist: MistBrightness 1.15; pack: FogDataEmissive); default -1 = 1.0."),
+		TEXT("Multiplier on mist brightness/emissive (own mist: MistBrightness 2.0; pack: FogDataEmissive); default -1 = 1.0."),
 		ECVF_Default);
 	TAutoConsoleVariable<float> CVarWaterMistCoverage(
 		TEXT("Exo.Water.MistCoverage"),
@@ -126,12 +139,13 @@ namespace
 			UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphereStats: no AExoWaterAtmosphere in this world."));
 			return;
 		}
-		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphereStats: backend=%s mode=%d active=%d spawnedTotal=%d slots=%d targets=%d [lakes=%d rivers=%d falls=%d; riverSegments=%d riverSource=%s] update=%.3f ms (Exo.Water.Mist=%d Exo.Water.MistMode=%d radius=%.0f cm)."),
+		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphereStats: backend=%s mode=%d active=%d spawnedTotal=%d slots=%d targets=%d [lakes=%d rivers=%d falls=%d; riverSegments=%d riverSource=%s] update=%.3f ms (Exo.Water.Mist=%d Exo.Water.MistMode=%d Exo.Water.MistRivers=%d Exo.Water.MistFalls=%d radius=%.0f cm)."),
 			BackendName(Atmo->GetBackendMode()), Atmo->GetBackendMode(), Atmo->GetActiveMistCount(), Atmo->GetSpawnedTotal(), Atmo->GetSlots().Num(),
 			Atmo->GetLastLakeTargetCount() + Atmo->GetLastRiverTargetCount() + Atmo->GetLastWaterfallTargetCount(),
 			Atmo->GetLastLakeTargetCount(), Atmo->GetLastRiverTargetCount(), Atmo->GetLastWaterfallTargetCount(),
 			Atmo->GetLastRiverSegmentCount(), RiverSourceName(Atmo->GetLastRiverSource()), Atmo->GetLastUpdateMs(),
-			CVarWaterMist.GetValueOnGameThread(), CVarWaterMistMode.GetValueOnGameThread(), CVarWaterMistRadius.GetValueOnGameThread());
+			CVarWaterMist.GetValueOnGameThread(), CVarWaterMistMode.GetValueOnGameThread(), CVarWaterMistRivers.GetValueOnGameThread(),
+			CVarWaterMistFalls.GetValueOnGameThread(), CVarWaterMistRadius.GetValueOnGameThread());
 		const TArray<FExoWaterMistSlot>& Slots = Atmo->GetSlots();
 		for (int32 i = 0; i < Slots.Num(); ++i)
 		{
@@ -225,10 +239,11 @@ AExoWaterMistPuff::AExoWaterMistPuff()
 	}
 }
 
-void AExoWaterMistPuff::InitializeMistPuff(const FLinearColor& InColor, float InBrightness)
+void AExoWaterMistPuff::InitializeMistPuff(const FLinearColor& InColor, float InBrightness, float InMaxOpacity)
 {
 	BaseColor = InColor;
 	BaseBrightness = InBrightness;
+	BaseMaxOpacity = FMath::Clamp(InMaxOpacity, 0.05f, 1.0f);
 	if (bInitialized)
 	{
 		for (UMaterialInstanceDynamic* MID : MIDs)
@@ -237,6 +252,7 @@ void AExoWaterMistPuff::InitializeMistPuff(const FLinearColor& InColor, float In
 			{
 				MID->SetVectorParameterValue(FName(TEXT("MistColor")), BaseColor);
 				MID->SetScalarParameterValue(FName(TEXT("Brightness")), BaseBrightness);
+				MID->SetScalarParameterValue(FName(TEXT("MaxOpacity")), BaseMaxOpacity);
 			}
 		}
 		return;
@@ -273,6 +289,7 @@ void AExoWaterMistPuff::InitializeMistPuff(const FLinearColor& InColor, float In
 			{
 				MID->SetVectorParameterValue(FName(TEXT("MistColor")), BaseColor);
 				MID->SetScalarParameterValue(FName(TEXT("Brightness")), BaseBrightness);
+				MID->SetScalarParameterValue(FName(TEXT("MaxOpacity")), BaseMaxOpacity);
 				MID->SetScalarParameterValue(FName(TEXT("Alpha")), 0.0f);
 				MID->SetScalarParameterValue(FName(TEXT("Density")), 0.0f);
 				Comp->SetMaterial(0, MID);
@@ -511,9 +528,14 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 	const double RadiusSq = static_cast<double>(Radius) * Radius;
 	const int32 Budget = FMath::Clamp(MaxMistActors, 1, MaxMistSlots);
 
-	// --- 1. Waterfall wisps from the renderer's drop-face markers (strong drops only).
+	// Stage 5.3: lake mist only by default. Rivers (ExoHydrology::CollectRiversInBox) and waterfall wisps are
+	// explicit opt-ins so the default never creates a river-side target at all.
+	const bool bRiversEnabled = CVarWaterMistRivers.GetValueOnGameThread() != 0;
+	const bool bFallsEnabled = CVarWaterMistFalls.GetValueOnGameThread() != 0;
+
+	// --- 1. Waterfall wisps from the renderer's drop-face markers (strong drops only; opt-in).
 	int32 WispCount = 0;
-	const int32 WantWisps = FMath::Clamp(FMath::Min(MaxWaterfallWisps, Budget), 0, Budget);
+	const int32 WantWisps = bFallsEnabled ? FMath::Clamp(FMath::Min(MaxWaterfallWisps, Budget), 0, Budget) : 0;
 	if (WantWisps > 0)
 	{
 		if (const AExoWaterWorldActor* Renderer = AExoWaterWorldActor::FindForWorld(World))
@@ -647,9 +669,9 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 	}
 	LastLakeTargets = LakeCount;
 
-	// --- 3. Rivers / streams: deterministic puffs along ExoHydrology::CollectRiversInBox segments.
+	// --- 3. Rivers / streams: opt-in only (Exo.Water.MistRivers, default 0 = off since Stage 5.3).
 	const int32 RiverBudget = FMath::Max(Budget - OutTargets.Num(), 0);
-	if (RiverBudget > 0)
+	if (bRiversEnabled && RiverBudget > 0)
 	{
 		CollectRiverTargets(World, Water, Camera, Radius, RiverBudget, OutTargets);
 	}
@@ -973,7 +995,7 @@ AExoWaterMistPuff* AExoWaterAtmosphere::SpawnMistPuffActor()
 	++SpawnedTotal;
 	const float EmissiveMul = CVarWaterMistEmissive.GetValueOnGameThread();
 	const float Brightness = MistBrightness * (EmissiveMul >= 0.0f ? EmissiveMul : 1.0f);
-	Puff->InitializeMistPuff(MistColor, Brightness);
+	Puff->InitializeMistPuff(MistColor, Brightness, MistMaxOpacity);
 	UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere: spawned AExoWaterMistPuff #%d '%s' (mesh %s, material %s)."),
 		SpawnedTotal, *Puff->GetName(), MistMeshAsset ? *MistMeshAsset->GetName() : TEXT("<none>"), MistMaterialAsset ? *MistMaterialAsset->GetName() : TEXT("<none>"));
 	return Puff;
@@ -1062,15 +1084,17 @@ void AExoWaterAtmosphere::LogOwnActorDiagnostics(AExoWaterMistPuff* Puff)
 		FString Params;
 		if (UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(SM->GetMaterial(0)))
 		{
-			float Density = -1.0f, Alpha = -1.0f, Brightness = -1.0f, SoftPower = -1.0f;
+			float Density = -1.0f, Alpha = -1.0f, Brightness = -1.0f, SoftPower = -1.0f, MaxOpacity = -1.0f, MinEmissive = -1.0f;
 			FLinearColor Col(0, 0, 0, 0);
 			MID->GetScalarParameterValue(FName(TEXT("Density")), Density);
 			MID->GetScalarParameterValue(FName(TEXT("Alpha")), Alpha);
 			MID->GetScalarParameterValue(FName(TEXT("Brightness")), Brightness);
 			MID->GetScalarParameterValue(FName(TEXT("SoftPower")), SoftPower);
+			MID->GetScalarParameterValue(FName(TEXT("MaxOpacity")), MaxOpacity);
+			MID->GetScalarParameterValue(FName(TEXT("MinEmissive")), MinEmissive);
 			MID->GetVectorParameterValue(FName(TEXT("MistColor")), Col);
-			Params = FString::Printf(TEXT(" | MID Density=%.3f Alpha=%.3f Brightness=%.2f SoftPower=%.2f Color=(%.2f,%.2f,%.2f)"),
-				Density, Alpha, Brightness, SoftPower, Col.R, Col.G, Col.B);
+			Params = FString::Printf(TEXT(" | MID Density=%.3f Alpha=%.3f Brightness=%.2f SoftPower=%.2f MaxOpacity=%.2f MinEmissive=%.2f Color=(%.2f,%.2f,%.2f)"),
+				Density, Alpha, Brightness, SoftPower, MaxOpacity, MinEmissive, Col.R, Col.G, Col.B);
 		}
 		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere:   component '%s' mesh=%s visible=%d translucent=%d shadow=%d boundsOrigin=(%.0f, %.0f, %.0f) extent=(%.0f, %.0f, %.0f) mat=%s%s"),
 			*SM->GetName(), *SM->GetStaticMesh()->GetPathName(), SM->IsVisible() ? 1 : 0, SM->GetMaterial(0) && SM->GetMaterial(0)->GetMaterial()->GetBlendMode() == EBlendMode::BLEND_Translucent ? 1 : 0,
@@ -1197,8 +1221,9 @@ void AExoWaterAtmosphere::UpdateAtmosphere(UExoWaterSubsystem* Water, float Delt
 		ActiveBackend = RequestedBackend;
 		LastLoggedLakeTargets = LastLoggedRiverTargets = LastLoggedWaterfallTargets = -1;
 		LastLogTime = FPlatformTime::Seconds();
-		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere: mist backend = %s (Exo.Water.Mist=%d, Exo.Water.MistMode=%d; own assets: mesh %s, material %s)."),
+		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere: mist backend = %s (Exo.Water.Mist=%d, Exo.Water.MistMode=%d, MixRivers=%d, MistFalls=%d; own assets: mesh %s, material %s; lakes-only unless MistRivers/MistFalls enabled)."),
 			BackendName(ActiveBackend), CVarWaterMist.GetValueOnGameThread(), CVarWaterMistMode.GetValueOnGameThread(),
+			CVarWaterMistRivers.GetValueOnGameThread(), CVarWaterMistFalls.GetValueOnGameThread(),
 			MistMeshAsset ? *MistMeshAsset->GetName() : TEXT("/Game/Water/Mist/SM_MistPuff"),
 			MistMaterialAsset ? *MistMaterialAsset->GetName() : TEXT("/Game/Water/Mist/M_MistSoft"));
 	}

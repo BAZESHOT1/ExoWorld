@@ -268,6 +268,26 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
 	int32 GetRockEventsReceived() const { return RockEventsReceived; }
 
+	// ==================================================================== River source sync RPC contract (Stage 5.3, Agent RIVERS)
+	/** Client -> Server: request the full river source snapshot (late join / reconnect / keepalive re-check). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestRiverSourceSync();
+
+	/** Server -> Client: full river source snapshot (JSON from ExoRiver::ExportSnapshot), applied through UExoWaterSubsystem::ApplyRiverSourceSnapshot. */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveRiverSources(const FString& Snapshot);
+
+	/** True on the authority, or on a client once a server river source snapshot has been applied for the current world. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	bool IsRiverSourceSyncComplete() const { return HasAuthority() || bRiverSourceSyncComplete; }
+
+	/** Revision of the last applied snapshot (client) / current authoritative revision (host). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	int32 GetRiverSourceRevision() const { return RiverSourceRevision; }
+
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	int32 GetRiverSourceSnapshotsReceived() const { return RiverSourceSnapshotsReceived; }
+
 	// ==================================================================== UI / input state
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|UI")
 	void SetMenuOpen(bool bOpen);
@@ -619,6 +639,8 @@ protected:
 	void UpdateTreeSync(float DeltaSeconds);
 	void UpdateWaterSync(float DeltaSeconds);
 	void UpdateRockSync(float DeltaSeconds);
+	/** Stage 5.3: client-side river source snapshot request loop (once water sync is complete, 1.5 s retry, 4 s keepalive). */
+	void UpdateRiverSourceSync(float DeltaSeconds);
 	void TickRockTest();
 	void TickAxeTest();
 	void TickConDemo();
@@ -722,6 +744,14 @@ protected:
 	bool bRockSyncComplete = false;
 	int32 RockEventsReceived = 0;
 	double LastRockSyncRequestTimeSeconds = -1.0;
+
+	// Client river source sync state (Stage 5.3, Agent RIVERS; snapshot-based, revision-guarded)
+	uint32 ObservedRiverSourceSeed = 0;
+	bool bRiverSourceSyncRequested = false;
+	bool bRiverSourceSyncComplete = false;
+	int32 RiverSourceRevision = 0;
+	int32 RiverSourceSnapshotsReceived = 0;
+	double LastRiverSourceSyncRequestTimeSeconds = -1.0;
 
 	// ExoLooseRocksTest (QA) state machine
 	bool bRockTestAutoChecked = false;

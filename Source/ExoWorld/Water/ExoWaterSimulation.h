@@ -169,6 +169,31 @@ public:
 	void SetRiverSimState(const TArray<FExoRiverInflowSource>& Sources, const TArray<int32>& SuppressedSourceIds);
 	int32 GetActiveRiverSourceCount() const;
 	int32 GetSuppressedRiverSourceCount() const;
+	/**
+	 * Stage 5.3: apply a replicated river source snapshot (JSON from ExoRiver::ExportSnapshot) to the
+	 * river source runtime and the local water mirror. Works on clients (server-authoritative snapshot:
+	 * validates seed + monotonic revision, replaces suppressed/custom source state, masks suppressed
+	 * baseline flow cells, drains/refills affected live cells + marks render chunks dirty, feeds custom
+	 * sources into the local visual prediction) and on the authority as a fallback for newer/equal
+	 * revisions. Returns true when applied or already current; OutRevision receives the snapshot revision.
+	 */
+	bool ApplyRiverSourceSnapshot(const FString& Snapshot, int32* OutRevision = nullptr);
+
+	// ------------------------------------------------------------------ Stage 5.3 watertight construction
+	/**
+	 * Stage 5.3: construction blocks within WorldBoxCm changed (placed / upgraded / removed / merged /
+	 * split / loaded / synced). Recomputes the 25 cm sub-voxel occupancy masks of every 1 m water cell
+	 * overlapping the box (+2 m margin), pushes the changes into the live simulation (cells that
+	 * became >= 50 % occupied turn into construction walls: their water is displaced like a barrier
+	 * edit; removed blocks reopen cells; faces with openings smaller than 0.5 m are sealed; changed
+	 * columns wake and affected render chunks become dirty). Cheap for single-block edits; callable
+	 * on the authority and on clients.
+	 */
+	void NotifyConstructionChanged(const FBox& WorldBoxCm);
+	/** Stage 5.3: rebuilds every construction occupancy mask from all current construction structures (world init / load). */
+	void RebuildConstructionMasks();
+	/** Stage 5.3 diagnostics: water cells with non-zero construction occupancy, construction-solid live cells, change serial. */
+	void GetConstructionStats(int32& OutMaskCells, int32& OutSolidCells, uint32& OutSerial) const;
 	/** Diagnostics: was this cell drained / refilled by the latest river-source baseline refresh? */
 	bool WasCellDrainedByRiverRefresh(const FIntVector& Cell) const;
 	bool WasCellRefilledByRiverRefresh(const FIntVector& Cell) const;

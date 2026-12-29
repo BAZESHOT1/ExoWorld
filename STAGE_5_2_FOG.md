@@ -1,5 +1,10 @@
 # STAGE 5.2 — Fog / river mist fix (Agent FOG)
 
+> **Stage 5.3 supersedes the river-mist and colour defaults in this document** (user report: black smoke over rivers;
+> mist should exist only over lakes and be light grey, never black). See `STAGE_5_3_FOG.md`: river mist and waterfall
+> wisps are now off by default (`Exo.Water.MistRivers 0`, `Exo.Water.MistFalls 0`), the pool is lakes-only
+> (`MaxMistActors = 8`), and `M_MistSoft` was rebuilt as a bright neutral-grey, opacity-capped material.
+
 Scope: `Source/ExoWorld/Water/ExoWaterAtmosphere.h/.cpp`, new mist assets under `/Game/Water/Mist`
 (`Scripts/mist/*`, `SourceArt/Mist/*`, `Content/Water/Mist/*`), this document. No edits to `ExoHydrology.*`,
 `ExoWaterSimulation.*`, `ExoWaterRenderer.*`, Construction/Character/UI files or self-tests.

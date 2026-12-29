@@ -1,0 +1,108 @@
+bones: 161
+apis: ['skm.get_bone_parent', 'skm.get_bone_children']
+doc get_bone_parent: x.get_bone_parent(bone_name) -> Name
+Get the parent bone name of a bone in a skeletal mesh.
+
+Args:
+    bone_name (Name): The name of the bone to query.
+
+Returns:
+    Name: The name of the parent bone, or NAME_None if the bone is the root or does not exist.
+skm.get_bone_parent(hand_r) -> lowerarm_r
+arm/finger bones (84):
+  upperarm_l
+  lowerarm_l
+  lowerarm_twist_02_l
+  lowerarm_twist_01_l
+  lowerarm_correctiveRoot_l
+  lowerarm_in_l
+  lowerarm_out_l
+  lowerarm_fwd_l
+  lowerarm_bck_l
+  hand_l
+  middle_metacarpal_l
+  middle_01_l
+  middle_02_l
+  middle_03_l
+  pinky_metacarpal_l
+  pinky_01_l
+  pinky_02_l
+  pinky_03_l
+  ring_metacarpal_l
+  ring_01_l
+  ring_02_l
+  ring_03_l
+  thumb_01_l
+  thumb_02_l
+  thumb_03_l
+  index_metacarpal_l
+  index_01_l
+  index_02_l
+  index_03_l
+  upperarm_twist_01_l
+  upperarm_twistCor_01_l
+  upperarm_twist_02_l
+  upperarm_tricep_l
+  upperarm_bicep_l
+  upperarm_twistCor_02_l
+  upperarm_correctiveRoot_l
+  upperarm_bck_l
+  upperarm_fwd_l
+  upperarm_in_l
+  upperarm_out_l
+  upperarm_r
+  lowerarm_r
+  lowerarm_twist_02_r
+  lowerarm_twist_01_r
+  lowerarm_correctiveRoot_r
+  lowerarm_out_r
+  lowerarm_in_r
+  lowerarm_fwd_r
+  lowerarm_bck_r
+  hand_r
+  middle_metacarpal_r
+  middle_01_r
+  middle_02_r
+  middle_03_r
+  pinky_metacarpal_r
+  pinky_01_r
+  pinky_02_r
+  pinky_03_r
+  ring_metacarpal_r
+  ring_01_r
+  ring_02_r
+  ring_03_r
+  thumb_01_r
+  thumb_02_r
+  thumb_03_r
+  index_metacarpal_r
+  index_01_r
+  index_02_r
+  index_03_r
+  upperarm_twist_01_r
+  upperarm_twistCor_01_r
+  upperarm_twist_02_r
+  upperarm_tricep_r
+  upperarm_bicep_r
+  upperarm_twistCor_02_r
+  upperarm_correctiveRoot_r
+  upperarm_bck_r
+  upperarm_in_r
+  upperarm_fwd_r
+  upperarm_out_r
+  ik_hand_root
+  ik_hand_gun
+  ik_hand_r
+  ik_hand_l
+get_ref_bone_pose doc: x.get_ref_bone_pose(bone_name, space=AnimPoseSpaces.LOCAL) -> Transform | Retrieves the reference pose transform for the provided bone name |  | Args: |     bone_name (Name): Name of the bone to retrieve |     space (AnimPoseSpaces): Space in which the transform should be retrieved |  | Retur
+  get_ref_bone_pose -> <Struct 'Transform' (0x0000025D472471D0) {rotation: {x: -0.557587, y: -0.001678, z: 0.020561, w: -0.829862}, translation: {x: -27.251011, y: 0.000000, z: -0.000000}, scale3d: {x: 1.000000, y: 1.000000, z: 1.000000}}>
+get_ref_pose_relative_transform doc: x.get_ref_pose_relative_transform(from_bone_name, to_bone_name, space=AnimPoseSpaces.LOCAL) -> Transform | Retrieves the relative transform for the reference pose between the two provided bone names |  | Args: |     from_bone_name (Name): Name of the bone to retrieve the transform relative from
+  get_ref_pose_relative_transform err: get_ref_pose_relative_transform() required argument 'to_bone_name' (pos 2) not found
+  get_ref_pose_relative_transform err: AnimPose: Failed to convert parameter 'to_bone_name' when calling function 'AnimPoseExtensions.GetRefPoseRelativeTransform' on 'Default__Ani
+  get_ref_pose_relative_transform err: AnimPose: Failed to convert parameter 'to_bone_name' when calling function 'AnimPoseExtensions.GetRefPoseRelativeTransform' on 'Default__Ani
+get_relative_transform doc: x.get_relative_transform(from_bone_name, to_bone_name, space=AnimPoseSpaces.LOCAL) -> Transform | Retrieves the relative transform between the two provided bone names |  | Args: |     from_bone_name (Name): Name of the bone to retrieve the transform relative from |     to_bone_name (Name): Name
+  get_relative_transform err: get_relative_transform() required argument 'to_bone_name' (pos 2) not found
+  get_relative_transform err: AnimPose: Failed to convert parameter 'to_bone_name' when calling function 'AnimPoseExtensions.GetRelativeTransform' on 'Default__AnimPoseEx
+  get_relative_transform err: AnimPose: Failed to convert parameter 'to_bone_name' when calling function 'AnimPoseExtensions.GetRelativeTransform' on 'Default__AnimPoseEx
+get_bone_pose doc: x.get_bone_pose(bone_name, space=AnimPoseSpaces.LOCAL) -> Transform | Retrieves the transform for the provided bone name from a pose |  | Args: |     bone_name (Name): Name of the bone to retrieve |     space (AnimPoseSpaces): Space in which the transform should be retrieved |  | Returns: | 
+  get_bone_pose -> <Struct 'Transform' (0x0000025D47246FF0) {rotation: {x: -0.557587, y: -0.001678, z: 0.020561, w: -0.829862}, translation: {x: -27.251011, y: 0.000000, z: -0.000000}, scale3d: {x: 1.000000, y: 1.000000, z: 1.000000}}>

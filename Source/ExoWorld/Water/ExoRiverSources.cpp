@@ -20,6 +20,7 @@
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterSimCore.h"
 #include "Water/ExoHydrologyInternal.h"
+#include "Character/ExoPlayerController.h"
 #include "World/ExoChunkSubsystem.h"
 #include "WorldGen/ExoWorldGenerator.h"
 #include "Core/ExoLog.h"
@@ -82,6 +83,8 @@ namespace
 		return FJsonSerializer::Deserialize(Reader, OutRoot) && OutRoot.IsValid();
 	}
 
+	constexpr int32 GRiverSnapshotVersion = 1;
+
 	float ClampPower(float PowerM3s)
 	{
 		if (!FMath::IsFinite(PowerM3s))
@@ -89,6 +92,139 @@ namespace
 			return ExoRiver::DefaultSourcePowerM3s;
 		}
 		return FMath::Clamp(PowerM3s, ExoRiver::MinCustomSourcePowerM3s, ExoRiver::MaxCustomSourcePowerM3s);
+	}
+
+	/** Writes the shared source payload fields ("suppressed", "custom", "nextCustomId") into a JSON object. */
+	void WriteSourceArrays(const TSharedRef<FJsonObject>& Root, const TArray<int32>& InSuppressed, const TArray<ExoRiver::FCustomSource>& InCustom, int32 NextCustomId)
+	{
+		TArray<TSharedPtr<FJsonValue>> Supp;
+		TArray<int32> Ids = InSuppressed;
+		Ids.Sort();
+		for (const int32 Id : Ids)
+		{
+			if (Id != 0)
+			{
+				Supp.Add(MakeShared<FJsonValueNumber>(static_cast<double>(Id)));
+			}
+		}
+		Root->SetArrayField(TEXT("suppressed"), Supp);
+		TArray<ExoRiver::FCustomSource> Sorted = InCustom;
+		Sorted.Sort([](const ExoRiver::FCustomSource& A, const ExoRiver::FCustomSource& B) { return A.CustomId < B.CustomId; });
+		TArray<TSharedPtr<FJsonValue>> Customs;
+		for (const ExoRiver::FCustomSource& C : Sorted)
+		{
+			const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+			O->SetNumberField(TEXT("id"), C.CustomId);
+			O->SetNumberField(TEXT("x"), C.LocationCm.X);
+			O->SetNumberField(TEXT("y"), C.LocationCm.Y);
+			O->SetNumberField(TEXT("z"), C.LocationCm.Z);
+			O->SetNumberField(TEXT("power"), C.PowerM3s);
+			Customs.Add(MakeShared<FJsonValueObject>(O));
+		}
+		Root->SetArrayField(TEXT("custom"), Customs);
+		Root->SetNumberField(TEXT("nextCustomId"), NextCustomId > 0 ? NextCustomId : 1);
+	}
+
+	/**
+	 * Parses the shared source payload fields. Suppressed ids are deduped + sorted, custom sources
+	 * get valid unique ids (auto-assigned when missing/duplicate), clamped power, finite positions.
+	 * When bRequireArrays is true both "suppressed" and "custom" must be present as JSON arrays.
+	 */
+	bool ParseSourceFields(const TSharedPtr<FJsonObject>& Root, bool bRequireArrays, TArray<int32>& OutSuppressed, TArray<ExoRiver::FCustomSource>& OutCustom, int32& OutNextCustomId)
+	{
+		OutSuppressed.Reset();
+		OutCustom.Reset();
+		OutNextCustomId = 0;
+		const TArray<TSharedPtr<FJsonValue>>* SuppPtr = nullptr;
+		const bool bHasSupp = Root->TryGetArrayField(TEXT("suppressed"), SuppPtr) && SuppPtr != nullptr;
+		if (bRequireArrays && !bHasSupp)
+		{
+			return false;
+		}
+		if (bHasSupp)
+		{
+			for (const TSharedPtr<FJsonValue>& V : *SuppPtr)
+			{
+				if (!V.IsValid() || V->Type != EJson::Number)
+				{
+					continue;
+				}
+				const double IdNum = V->AsNumber();
+				if (!FMath::IsFinite(IdNum))
+				{
+					continue;
+				}
+				const int64 Id64 = static_cast<int64>(IdNum);
+				if (Id64 >= INT32_MIN && Id64 <= INT32_MAX && Id64 != 0)
+				{
+					OutSuppressed.AddUnique(static_cast<int32>(Id64));
+				}
+			}
+		}
+		OutSuppressed.Sort();
+		const TArray<TSharedPtr<FJsonValue>>* CustomPtr = nullptr;
+		const bool bHasCustom = Root->TryGetArrayField(TEXT("custom"), CustomPtr) && CustomPtr != nullptr;
+		if (bRequireArrays && !bHasCustom)
+		{
+			return false;
+		}
+		if (bHasCustom)
+		{
+			TSet<int32> SeenIds;
+			int32 NextAuto = 1;
+			for (const TSharedPtr<FJsonValue>& V : *CustomPtr)
+			{
+				if (!V.IsValid() || V->Type != EJson::Object)
+				{
+					continue;
+				}
+				const TSharedPtr<FJsonObject> O = V->AsObject();
+				if (!O.IsValid())
+				{
+					continue;
+				}
+				double X = 0.0, Y = 0.0, Z = 0.0, Power = ExoRiver::DefaultSourcePowerM3s;
+				if (!O->TryGetNumberField(TEXT("x"), X) || !O->TryGetNumberField(TEXT("y"), Y) || !O->TryGetNumberField(TEXT("z"), Z))
+				{
+					continue;
+				}
+				if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Z))
+				{
+					continue;
+				}
+				if (!O->TryGetNumberField(TEXT("power"), Power) || !FMath::IsFinite(Power))
+				{
+					Power = ExoRiver::DefaultSourcePowerM3s;
+				}
+				int32 Id = 0;
+				if (!O->TryGetNumberField(TEXT("id"), Id) || Id <= 0)
+				{
+					Id = 0;
+				}
+				if (Id <= 0 || SeenIds.Contains(Id))
+				{
+					while (NextAuto <= 0 || SeenIds.Contains(NextAuto))
+					{
+						++NextAuto;
+					}
+					Id = NextAuto;
+				}
+				SeenIds.Add(Id);
+				NextAuto = FMath::Max(NextAuto, Id + 1);
+				ExoRiver::FCustomSource C;
+				C.CustomId = Id;
+				C.LocationCm = FVector(X, Y, Z);
+				C.PowerM3s = ClampPower(static_cast<float>(Power));
+				OutCustom.Add(C);
+			}
+		}
+		OutCustom.Sort([](const ExoRiver::FCustomSource& A, const ExoRiver::FCustomSource& B) { return A.CustomId < B.CustomId; });
+		double NextNum = 0.0;
+		if (Root->TryGetNumberField(TEXT("nextCustomId"), NextNum) && FMath::IsFinite(NextNum) && NextNum >= 1.0 && NextNum <= 2147483647.0)
+		{
+			OutNextCustomId = static_cast<int32>(NextNum);
+		}
+		return true;
 	}
 
 	// ------------------------------------------------------------------ simulation feed helpers
@@ -132,6 +268,12 @@ namespace
 		FString SaveSlot;
 		uint32 Seed = 0;
 		bool bAuthoritative = false;
+		// Stage 5.3 replication state: server = current snapshot revision (monotonic, >= 1);
+		// client = revision of the last applied server snapshot (0 = none yet).
+		int32 Revision = 0;
+		int32 BroadcastsSent = 0;
+		int32 SnapshotsApplied = 0;
+		int32 LastSnapshotBytes = 0;
 		int32 LastFocusChunkX = MIN_int32;
 		int32 LastFocusChunkY = MIN_int32;
 		bool bDirty = true;
@@ -183,7 +325,10 @@ namespace
 
 	void RefreshRuntimeFeed(UExoWaterSubsystem& Water, FRuntimeState& State, bool bForce)
 	{
-		if (!Water.IsWorldInitialized() || !Water.IsAuthoritative())
+		// Runs on the authority AND on clients: clients mirror the replicated source state into their
+		// local (non-authoritative) water prediction so baseline masking, custom source inflow and
+		// drain/refill + render dirtiness behave exactly like on the server.
+		if (!Water.IsWorldInitialized())
 		{
 			return;
 		}
@@ -208,9 +353,28 @@ namespace
 
 	void AfterMutation(UExoWaterSubsystem& Water, FRuntimeState& State)
 	{
+		// Authority-only mutation path (console commands refuse to run on clients):
+		//  1) persist to rivers.exost, 2) apply locally (feed + drain/refill + render dirty),
+		//  3) bump the revision and broadcast the snapshot to every remote controller.
 		SaveRuntimeState(State);
 		State.bDirty = true;
 		RefreshRuntimeFeed(Water, State, true);
+		if (State.bAuthoritative)
+		{
+			ExoRiver::BroadcastSnapshot(Water);
+		}
+	}
+
+	/** Human readable name of a snapshot application result (for logs). */
+	const TCHAR* SnapshotResultName(ExoRiver::EExoRiverSnapshotResult R)
+	{
+		switch (R)
+		{
+		case ExoRiver::EExoRiverSnapshotResult::Applied: return TEXT("APPLIED");
+		case ExoRiver::EExoRiverSnapshotResult::AlreadyCurrent: return TEXT("ALREADY_CURRENT");
+		case ExoRiver::EExoRiverSnapshotResult::Stale: return TEXT("STALE");
+		default: return TEXT("REJECTED");
+		}
 	}
 
 	/** Nearest baseline water column (any body) around AimCm within MaxRadiusCm (1 m lattice scan). */
@@ -344,6 +508,7 @@ namespace ExoRiver
 	{
 		FRiverSourceSave Save;
 		Save.Seed = Seed;
+		Save.NextCustomId = FMath::Max(1, NextCustomId);
 		Save.SuppressedSourceIds = SuppressedSourceIds.Array();
 		Save.SuppressedSourceIds.Sort();
 		Save.CustomSources = CustomSources;
@@ -362,7 +527,7 @@ namespace ExoRiver
 			}
 		}
 		CustomSources = Save.CustomSources;
-		NextCustomId = 1;
+		NextCustomId = Save.NextCustomId > 0 ? Save.NextCustomId : 1;
 		Normalize();
 	}
 
@@ -382,26 +547,7 @@ namespace ExoRiver
 		const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 		Root->SetNumberField(TEXT("version"), GRiverSaveVersion);
 		Root->SetNumberField(TEXT("seed"), static_cast<double>(Save.Seed));
-		TArray<TSharedPtr<FJsonValue>> Supp;
-		TArray<int32> Ids = Save.SuppressedSourceIds;
-		Ids.Sort();
-		for (const int32 Id : Ids)
-		{
-			Supp.Add(MakeShared<FJsonValueNumber>(static_cast<double>(Id)));
-		}
-		Root->SetArrayField(TEXT("suppressed"), Supp);
-		TArray<TSharedPtr<FJsonValue>> Customs;
-		for (const FCustomSource& C : Save.CustomSources)
-		{
-			const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
-			O->SetNumberField(TEXT("id"), C.CustomId);
-			O->SetNumberField(TEXT("x"), C.LocationCm.X);
-			O->SetNumberField(TEXT("y"), C.LocationCm.Y);
-			O->SetNumberField(TEXT("z"), C.LocationCm.Z);
-			O->SetNumberField(TEXT("power"), C.PowerM3s);
-			Customs.Add(MakeShared<FJsonValueObject>(O));
-		}
-		Root->SetArrayField(TEXT("custom"), Customs);
+		WriteSourceArrays(Root, Save.SuppressedSourceIds, Save.CustomSources, Save.NextCustomId > 0 ? Save.NextCustomId : 1);
 		return WriteJson(Root);
 	}
 
@@ -419,87 +565,137 @@ namespace ExoRiver
 			return false;
 		}
 		double SeedNum = 0.0;
-		if (!Root->TryGetNumberField(TEXT("seed"), SeedNum) || !FMath::IsFinite(SeedNum) || static_cast<uint32>(SeedNum) != ExpectedSeed)
+		if (!Root->TryGetNumberField(TEXT("seed"), SeedNum) || !FMath::IsFinite(SeedNum) || SeedNum < 0.0 || SeedNum > 4294967295.0 || static_cast<uint32>(SeedNum) != ExpectedSeed)
 		{
 			return false; // foreign or missing seed
 		}
 		FRiverSourceSave Parsed;
 		Parsed.Seed = ExpectedSeed;
-		const TArray<TSharedPtr<FJsonValue>>* SuppPtr = nullptr;
-		if (Root->TryGetArrayField(TEXT("suppressed"), SuppPtr) && SuppPtr)
+		if (!ParseSourceFields(Root, false, Parsed.SuppressedSourceIds, Parsed.CustomSources, Parsed.NextCustomId))
 		{
-			for (const TSharedPtr<FJsonValue>& V : *SuppPtr)
-			{
-				if (!V.IsValid() || V->Type != EJson::Number)
-				{
-					continue;
-				}
-				const double IdNum = V->AsNumber();
-				if (!FMath::IsFinite(IdNum))
-				{
-					continue;
-				}
-				const int64 Id64 = static_cast<int64>(IdNum);
-				if (Id64 >= INT32_MIN && Id64 <= INT32_MAX && Id64 != 0)
-				{
-					Parsed.SuppressedSourceIds.AddUnique(static_cast<int32>(Id64));
-				}
-			}
+			return false;
 		}
-		Parsed.SuppressedSourceIds.Sort();
-		const TArray<TSharedPtr<FJsonValue>>* CustomPtr = nullptr;
-		if (Root->TryGetArrayField(TEXT("custom"), CustomPtr) && CustomPtr)
-		{
-			TSet<int32> SeenIds;
-			int32 NextAuto = 1;
-			for (const TSharedPtr<FJsonValue>& V : *CustomPtr)
-			{
-				if (!V.IsValid() || V->Type != EJson::Object)
-				{
-					continue;
-				}
-				const TSharedPtr<FJsonObject> O = V->AsObject();
-				if (!O.IsValid())
-				{
-					continue;
-				}
-				double X = 0.0, Y = 0.0, Z = 0.0, Power = DefaultSourcePowerM3s;
-				if (!O->TryGetNumberField(TEXT("x"), X) || !O->TryGetNumberField(TEXT("y"), Y) || !O->TryGetNumberField(TEXT("z"), Z))
-				{
-					continue;
-				}
-				if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Z))
-				{
-					continue;
-				}
-				if (!O->TryGetNumberField(TEXT("power"), Power) || !FMath::IsFinite(Power))
-				{
-					Power = DefaultSourcePowerM3s;
-				}
-				int32 Id = 0;
-				if (!O->TryGetNumberField(TEXT("id"), Id) || Id <= 0)
-				{
-					Id = 0;
-				}
-				if (Id <= 0 || SeenIds.Contains(Id))
-				{
-					while (NextAuto <= 0 || SeenIds.Contains(NextAuto))
-					{
-						++NextAuto;
-					}
-					Id = NextAuto;
-				}
-				SeenIds.Add(Id);
-				NextAuto = FMath::Max(NextAuto, Id + 1);
-				FCustomSource C;
-				C.CustomId = Id;
-				C.LocationCm = FVector(X, Y, Z);
-				C.PowerM3s = ClampPower(static_cast<float>(Power));
-				Parsed.CustomSources.Add(C);
-			}
-		}
-		Parsed.CustomSources.Sort([](const FCustomSource& A, const FCustomSource& B) { return A.CustomId < B.CustomId; });
 		OutSave = MoveTemp(Parsed);
+		return true;
+	}
+
+	// =================================================================== network snapshot (Stage 5.3)
+	bool ModelsEqual(const FRiverSourceModel& A, const FRiverSourceModel& B)
+	{
+		if (A.SuppressedSourceIds.Num() != B.SuppressedSourceIds.Num())
+		{
+			return false;
+		}
+		for (const int32 Id : A.SuppressedSourceIds)
+		{
+			if (!B.SuppressedSourceIds.Contains(Id))
+			{
+				return false;
+			}
+		}
+		if (A.CustomSources.Num() != B.CustomSources.Num())
+		{
+			return false;
+		}
+		for (const FCustomSource& CA : A.CustomSources)
+		{
+			const FCustomSource* Match = nullptr;
+			for (const FCustomSource& CB : B.CustomSources)
+			{
+				if (CB.CustomId == CA.CustomId)
+				{
+					Match = &CB;
+					break;
+				}
+			}
+			if (!Match
+				|| !FMath::IsNearlyEqual(CA.LocationCm.X, Match->LocationCm.X, 0.01)
+				|| !FMath::IsNearlyEqual(CA.LocationCm.Y, Match->LocationCm.Y, 0.01)
+				|| !FMath::IsNearlyEqual(CA.LocationCm.Z, Match->LocationCm.Z, 0.01)
+				|| !FMath::IsNearlyEqual(CA.PowerM3s, Match->PowerM3s, 0.001f))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	EExoRiverSnapshotResult ClassifySnapshot(int32 CurrentRevision, const FRiverSourceModel& Current, const FRiverSourceModel& Incoming, int32 IncomingRevision)
+	{
+		if (IncomingRevision < CurrentRevision)
+		{
+			return EExoRiverSnapshotResult::Stale;
+		}
+		if (IncomingRevision == CurrentRevision && ModelsEqual(Current, Incoming))
+		{
+			return EExoRiverSnapshotResult::AlreadyCurrent;
+		}
+		return EExoRiverSnapshotResult::Applied;
+	}
+
+	FString ExportSnapshot(const FRiverSourceModel& Model, uint32 Seed, int32 Revision)
+	{
+		const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+		Root->SetStringField(TEXT("kind"), TEXT("ExoRiverSources"));
+		Root->SetNumberField(TEXT("version"), GRiverSnapshotVersion);
+		Root->SetNumberField(TEXT("seed"), static_cast<double>(Seed));
+		Root->SetNumberField(TEXT("rev"), Revision);
+		WriteSourceArrays(Root, Model.SuppressedSourceIds.Array(), Model.CustomSources, Model.NextCustomId);
+		return WriteJson(Root);
+	}
+
+	bool ImportSnapshot(const FString& Snapshot, uint32 ExpectedSeed, FRiverSourceModel& OutModel, int32* OutRevision)
+	{
+		OutModel = FRiverSourceModel();
+		if (OutRevision)
+		{
+			*OutRevision = 0;
+		}
+		TSharedPtr<FJsonObject> Root;
+		if (!ReadJsonObject(Snapshot, Root))
+		{
+			return false;
+		}
+		FString Kind;
+		if (!Root->TryGetStringField(TEXT("kind"), Kind) || Kind != TEXT("ExoRiverSources"))
+		{
+			return false;
+		}
+		int32 Version = 0;
+		if (!Root->TryGetNumberField(TEXT("version"), Version) || Version != GRiverSnapshotVersion)
+		{
+			return false;
+		}
+		double SeedNum = 0.0;
+		if (!Root->TryGetNumberField(TEXT("seed"), SeedNum) || !FMath::IsFinite(SeedNum) || SeedNum < 0.0 || SeedNum > 4294967295.0 || static_cast<uint32>(SeedNum) != ExpectedSeed)
+		{
+			return false;
+		}
+		int32 Rev = 0;
+		if (!Root->TryGetNumberField(TEXT("rev"), Rev) || Rev < 0)
+		{
+			return false;
+		}
+		TArray<int32> ParsedSuppressed;
+		FRiverSourceModel Parsed;
+		if (!ParseSourceFields(Root, true, ParsedSuppressed, Parsed.CustomSources, Parsed.NextCustomId))
+		{
+			return false;
+		}
+		for (const int32 Id : ParsedSuppressed)
+		{
+			if (Id != 0)
+			{
+				Parsed.SuppressedSourceIds.Add(Id);
+			}
+		}
+		Parsed.NextCustomId = Parsed.NextCustomId > 0 ? Parsed.NextCustomId : 1;
+		Parsed.Normalize();
+		OutModel = MoveTemp(Parsed);
+		if (OutRevision)
+		{
+			*OutRevision = Rev;
+		}
 		return true;
 	}
 
@@ -614,18 +810,211 @@ namespace ExoRiver
 		State.bAuthoritative = bAuthoritative;
 		State.SaveSlot = InSaveSlot.IsEmpty() ? ResolveSlotForWater(Water) : InSaveSlot;
 		State.bDirty = true;
+		// Stage 5.3: the authoritative state starts at revision 1 (monotonic across mutations);
+		// clients start at revision 0 with an empty model and wait for the server snapshot.
+		State.Revision = bAuthoritative ? 1 : 0;
+		if (!bAuthoritative)
+		{
+			UE_LOG(LogExoNet, Log, TEXT("ExoRiver: client world (seed %u): waiting for the server river source snapshot (no local rivers.exost is loaded)."), Seed);
+			return;
+		}
 		FRiverSourceSave Loaded;
 		const FString Path = GetSavePath(State.SaveSlot);
 		if (LoadFromFile(Path, Seed, Loaded))
 		{
 			State.Model.FromSave(Loaded);
-			UE_LOG(LogExoWorld, Log, TEXT("ExoRiver: loaded %d suppressed baseline source(s) and %d custom source(s) from '%s' (seed %u)."),
-				State.Model.SuppressedSourceIds.Num(), State.Model.CustomSources.Num(), *Path, Seed);
+			UE_LOG(LogExoWorld, Log, TEXT("ExoRiver: loaded %d suppressed baseline source(s) and %d custom source(s) from '%s' (seed %u, rev %d)."),
+				State.Model.SuppressedSourceIds.Num(), State.Model.CustomSources.Num(), *Path, Seed, State.Revision);
 		}
 		else
 		{
-			UE_LOG(LogExoWorld, Log, TEXT("ExoRiver: no rivers.exost for slot '%s' (seed %u); using the clean baseline source set."), *State.SaveSlot, Seed);
+			UE_LOG(LogExoWorld, Log, TEXT("ExoRiver: no rivers.exost for slot '%s' (seed %u); using the clean baseline source set (rev %d)."), *State.SaveSlot, Seed, State.Revision);
 		}
+		// Initial authoritative state (loaded from disk or clean baseline): bump + broadcast now so any
+		// already-connected remote controller receives it; late joiners get it via Server_RequestRiverSourceSync.
+		BroadcastSnapshot(Water);
+	}
+
+	// =================================================================== network replication (Stage 5.3)
+	FString BuildRuntimeSnapshot(const UExoWaterSubsystem* Water, int32* OutRevision)
+	{
+		if (OutRevision)
+		{
+			*OutRevision = 0;
+		}
+		const FRuntimeState* State = FindRuntime(Water);
+		if (!State)
+		{
+			return FString();
+		}
+		if (OutRevision)
+		{
+			*OutRevision = State->Revision;
+		}
+		return ExportSnapshot(State->Model, State->Seed, State->Revision);
+	}
+
+	int32 BroadcastSnapshot(UExoWaterSubsystem& Water)
+	{
+		FRuntimeState* State = FindRuntime(&Water);
+		if (!State || !State->bAuthoritative || !Water.IsWorldInitialized())
+		{
+			return 0;
+		}
+		// Monotonic server revision: every mutation increments it, so clients can discard stale snapshots.
+		++State->Revision;
+		const FString Snapshot = ExportSnapshot(State->Model, State->Seed, State->Revision);
+		State->LastSnapshotBytes = Snapshot.Len();
+		++State->BroadcastsSent;
+		UWorld* World = Water.GetWorld();
+		int32 Sent = 0;
+		if (World && World->GetNetMode() != NM_Client)
+		{
+			// Remote controllers get the reliable Client RPC; the host's own state was already updated
+			// locally by the mutation (no loop back into the authority state).
+			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				if (AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get()))
+				{
+					if (!PC->IsLocalController())
+					{
+						PC->Client_ReceiveRiverSources(Snapshot);
+						++Sent;
+					}
+				}
+			}
+		}
+		UE_LOG(LogExoNet, Log, TEXT("ExoRiverNet: broadcast river sources rev=%d seed=%u suppressed=%d custom=%d nextCustomId=%d bytes=%d -> %d remote client(s); host state applied locally (netmode %d)."),
+			State->Revision, State->Seed, State->Model.SuppressedSourceIds.Num(), State->Model.CustomSources.Num(), State->Model.NextCustomId,
+			Snapshot.Len(), Sent, World ? static_cast<int32>(World->GetNetMode()) : -1);
+		return Sent;
+	}
+
+	bool HandleSyncRequest(UExoWaterSubsystem& Water, AExoPlayerController* Requester, FString* OutLog)
+	{
+		FRuntimeState* State = FindRuntime(&Water);
+		if (!State || !State->bAuthoritative || !Requester || !Water.IsWorldInitialized())
+		{
+			if (OutLog)
+			{
+				*OutLog = TEXT("ExoRiverNet: river source sync request ignored (no authoritative river state).");
+			}
+			return false;
+		}
+		const FString Snapshot = ExportSnapshot(State->Model, State->Seed, State->Revision);
+		State->LastSnapshotBytes = Snapshot.Len();
+		Requester->Client_ReceiveRiverSources(Snapshot);
+		const FString Msg = FString::Printf(TEXT("ExoRiverNet: sent river source snapshot rev=%d seed=%u suppressed=%d custom=%d nextCustomId=%d bytes=%d to %s."),
+			State->Revision, State->Seed, State->Model.SuppressedSourceIds.Num(), State->Model.CustomSources.Num(), State->Model.NextCustomId, Snapshot.Len(), *Requester->GetName());
+		if (OutLog)
+		{
+			*OutLog = Msg;
+		}
+		UE_LOG(LogExoNet, Log, TEXT("%s"), *Msg);
+		return true;
+	}
+
+	EExoRiverSnapshotResult ApplyClientSnapshot(UExoWaterSubsystem& Water, const FString& Snapshot, int32* OutRevision, FString* OutLog)
+	{
+		if (OutRevision)
+		{
+			*OutRevision = 0;
+		}
+		if (!Water.IsWorldInitialized())
+		{
+			if (OutLog)
+			{
+				*OutLog = TEXT("water world is not initialized");
+			}
+			return EExoRiverSnapshotResult::Rejected;
+		}
+		FRuntimeState* State = FindRuntime(&Water);
+		if (!State)
+		{
+			OnWorldInitialized(Water, Water.GetSeed(), Water.IsAuthoritative(), FString());
+			State = FindRuntime(&Water);
+			if (!State)
+			{
+				return EExoRiverSnapshotResult::Rejected;
+			}
+		}
+		FRiverSourceModel Incoming;
+		int32 Rev = 0;
+		if (!ImportSnapshot(Snapshot, Water.GetSeed(), Incoming, &Rev))
+		{
+			const FString Msg = FString::Printf(TEXT("ExoRiverNet: rejected river source snapshot (corrupt / foreign seed, expected %u, %d chars)."), Water.GetSeed(), Snapshot.Len());
+			if (OutLog)
+			{
+				*OutLog = Msg;
+			}
+			UE_LOG(LogExoNet, Warning, TEXT("%s"), *Msg);
+			return EExoRiverSnapshotResult::Rejected;
+		}
+		const EExoRiverSnapshotResult Class = ClassifySnapshot(State->Revision, State->Model, Incoming, Rev);
+		if (OutRevision)
+		{
+			*OutRevision = State->Revision;
+		}
+		if (Class == EExoRiverSnapshotResult::Stale)
+		{
+			if (OutLog)
+			{
+				*OutLog = FString::Printf(TEXT("stale snapshot rev %d < local rev %d"), Rev, State->Revision);
+			}
+			return Class;
+		}
+		if (Class == EExoRiverSnapshotResult::AlreadyCurrent)
+		{
+			State->LastSnapshotBytes = Snapshot.Len();
+			if (OutRevision)
+			{
+				*OutRevision = Rev;
+			}
+			if (OutLog)
+			{
+				*OutLog = FString::Printf(TEXT("already current at rev %d"), Rev);
+			}
+			// Idempotent: no model change, no drain/refill; just make sure the feed matches the focus.
+			RefreshRuntimeFeed(Water, *State, false);
+			return Class;
+		}
+		// Apply: replace the model, refresh the local water mirror (suppressed baseline mask -> drain /
+		// restore refill + render dirty; custom sources injected as local visual inflow).
+		State->Model = Incoming;
+		State->Revision = Rev;
+		State->LastSnapshotBytes = Snapshot.Len();
+		++State->SnapshotsApplied;
+		State->bDirty = true;
+		RefreshRuntimeFeed(Water, *State, true);
+		if (State->bAuthoritative)
+		{
+			SaveRuntimeState(*State); // authority fallback only; clients never write rivers.exost
+		}
+		if (OutRevision)
+		{
+			*OutRevision = Rev;
+		}
+		if (OutLog)
+		{
+			*OutLog = FString::Printf(TEXT("applied rev %d (suppressed %d, custom %d, active sources %d, %d bytes)"),
+				Rev, State->Model.SuppressedSourceIds.Num(), State->Model.CustomSources.Num(), State->ActiveSources, Snapshot.Len());
+		}
+		return EExoRiverSnapshotResult::Applied;
+	}
+
+	bool GetRuntimeNetSummary(const UExoWaterSubsystem* Water, int32& OutRevision, int32& OutBroadcasts, int32& OutApplied, int32& OutLastSnapshotBytes)
+	{
+		OutRevision = OutBroadcasts = OutApplied = OutLastSnapshotBytes = 0;
+		const FRuntimeState* State = FindRuntime(Water);
+		if (!State)
+		{
+			return false;
+		}
+		OutRevision = State->Revision;
+		OutBroadcasts = State->BroadcastsSent;
+		OutApplied = State->SnapshotsApplied;
+		OutLastSnapshotBytes = State->LastSnapshotBytes;
+		return true;
 	}
 
 	void OnWorldShutdown(UExoWaterSubsystem& Water)
@@ -983,8 +1372,10 @@ namespace ExoRiver
 		const FBox2D Box(FVector2D(Focus.X - SourceWindowRadiusCm, Focus.Y - SourceWindowRadiusCm), FVector2D(Focus.X + SourceWindowRadiusCm, Focus.Y + SourceWindowRadiusCm));
 		TArray<ExoHydrology::FExoRiverSourceInfo> Raw;
 		ExoHydrology::CollectRiverSourcesInBox(Seed, Box, Raw);
-		OutLog += FString::Printf(TEXT("ExoRiverSourceList: seed %u, slot %s, focus (%.0f, %.0f), active sources %d, custom %d, suppressed %d, baseline sources in %.0f m window %d."),
-			Seed, *State->SaveSlot, Focus.X, Focus.Y, State->ActiveSources, State->Model.CustomSources.Num(), State->Model.SuppressedSourceIds.Num(), SourceWindowRadiusCm / 100.0f, Raw.Num());
+		OutLog += FString::Printf(TEXT("ExoRiverSourceList: seed %u, slot %s, focus (%.0f, %.0f), %s, rev %d (broadcasts %d, snapshots applied %d, last snapshot %d bytes), nextCustomId %d, active sources %d, custom %d, suppressed %d, baseline sources in %.0f m window %d."),
+			Seed, *State->SaveSlot, Focus.X, Focus.Y, State->bAuthoritative ? TEXT("authority") : TEXT("client mirror"), State->Revision,
+			State->BroadcastsSent, State->SnapshotsApplied, State->LastSnapshotBytes, State->Model.NextCustomId,
+			State->ActiveSources, State->Model.CustomSources.Num(), State->Model.SuppressedSourceIds.Num(), SourceWindowRadiusCm / 100.0f, Raw.Num());
 		for (const FCustomSource& C : State->Model.CustomSources)
 		{
 			OutLog += FString::Printf(TEXT("\n  custom #%d at (%.0f, %.0f, %.0f) power %.3f m^3/s"), C.CustomId, C.LocationCm.X, C.LocationCm.Y, C.LocationCm.Z, C.PowerM3s);
@@ -1194,6 +1585,50 @@ namespace
 		TEXT("ExoRiverSourceRestore"),
 		TEXT("ExoRiverSourceRestore [all|sourceId]: restore suppressed baseline river source(s) (no arg = nearest suppressed source)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&CmdRiverSourceRestore));
+
+	// Stage 5.3 diagnostics: river source replication + watertight construction occupancy.
+	void CmdRiverNetStatus(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoWaterSubsystem* Water = ResolveWater(World);
+		if (!Water || !Water->IsWorldInitialized())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoRiverNetStatus: world is not initialized."));
+			return;
+		}
+		int32 Rev = 0, Broadcasts = 0, Applied = 0, Bytes = 0;
+		FString Slot;
+		int32 Custom = 0, Suppressed = 0, Active = 0;
+		ExoRiver::GetRuntimeNetSummary(Water, Rev, Broadcasts, Applied, Bytes);
+		ExoRiver::GetRuntimeSummary(Water, Slot, Custom, Suppressed, Active);
+		UE_LOG(LogExoWorld, Display, TEXT("ExoRiverNetStatus: %s seed=%u rev=%d broadcasts=%d snapshotsApplied=%d lastSnapshotBytes=%d suppressed=%d custom=%d activeSources=%d syncComplete=%d snapshotsReceived=%d."),
+			Water->IsAuthoritative() ? TEXT("authority") : TEXT("client"), Water->GetSeed(), Rev, Broadcasts, Applied, Bytes, Suppressed, Custom, Active,
+			Water->IsAuthoritative() ? 1 : 0, Applied);
+	}
+
+	void CmdWaterConstructionStats(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoWaterSubsystem* Water = ResolveWater(World);
+		if (!Water || !Water->IsWorldInitialized())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoWaterConstructionStats: world is not initialized."));
+			return;
+		}
+		int32 MaskCells = 0, SolidCells = 0;
+		uint32 Serial = 0;
+		Water->GetConstructionStats(MaskCells, SolidCells, Serial);
+		const FExoWaterStats S = Water->GetStats();
+		UE_LOG(LogExoWorld, Display, TEXT("ExoWaterConstructionStats: maskCells=%d (water cells with 25 cm construction occupancy) solidCells=%d (live construction-solid cells) serial=%u | waterCells=%d barriers=%d activeCells=%d regions=%d massError=%.3g cm3 (%s)."),
+			MaskCells, SolidCells, Serial, S.WaterCells, S.BarrierCells, S.ActiveCells, S.ActiveRegions, S.Mass.ErrorCm3, S.bAuthoritative ? TEXT("authority") : TEXT("client"));
+	}
+
+	const FAutoConsoleCommandWithWorldAndArgs GExoRiverNetStatusCmd(
+		TEXT("ExoRiverNetStatus"),
+		TEXT("ExoRiverNetStatus: log the river source replication state (revision, broadcasts, snapshots applied, counts)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&CmdRiverNetStatus));
+	const FAutoConsoleCommandWithWorldAndArgs GExoWaterConstructionStatsCmd(
+		TEXT("ExoWaterConstructionStats"),
+		TEXT("ExoWaterConstructionStats: log watertight construction occupancy (mask cells, construction-solid live cells, serial)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&CmdWaterConstructionStats));
 }
 
 // ============================================================================
@@ -1288,6 +1723,29 @@ namespace
 		bool IsCellBaselineSuppressed(int32_t X, int32_t Y, int32_t Z) const override
 		{
 			return bSuppressSource && Y == 10 && !Solid(X, Y, Z);
+		}
+		// Stage 5.3: optional construction occupancy masks for the watertight construction tests.
+		struct FTestConEntry { int32 X, Y, Z; uint64 Mask; };
+		std::vector<FTestConEntry> ConMasks;
+		void SetMask(int32 X, int32 Y, int32 Z, uint64 Mask)
+		{
+			for (int32 i = 0; i < static_cast<int32>(ConMasks.size()); ++i)
+			{
+				if (ConMasks[i].X == X && ConMasks[i].Y == Y && ConMasks[i].Z == Z)
+				{
+					if (Mask == 0ull) { ConMasks.erase(ConMasks.begin() + i); } else { ConMasks[i].Mask = Mask; }
+					return;
+				}
+			}
+			if (Mask != 0ull) { ConMasks.push_back(FTestConEntry{ X, Y, Z, Mask }); }
+		}
+		uint64_t QueryConstructionMask(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			for (const FTestConEntry& E : ConMasks)
+			{
+				if (E.X == X && E.Y == Y && E.Z == Z) return E.Mask;
+			}
+			return 0ull;
 		}
 	};
 
@@ -1569,7 +2027,7 @@ namespace ExoRiver
 			FRiverSourceSave Parsed;
 			const bool bParse = ParseSave(SerializeSave(Save), 20261227u, Parsed);
 			const bool bRound = bParse && Parsed.Seed == 20261227u && Parsed.SuppressedSourceIds.Num() == 2 && Parsed.SuppressedSourceIds[0] == 123456
-				&& Parsed.SuppressedSourceIds[1] == 987654 && Parsed.CustomSources.Num() == 2
+				&& Parsed.SuppressedSourceIds[1] == 987654 && Parsed.CustomSources.Num() == 2 && Parsed.NextCustomId == C2 + 1
 				&& Parsed.CustomSources[0].CustomId == C1 && FMath::IsNearlyEqual(Parsed.CustomSources[0].PowerM3s, 2.0f)
 				&& FVector::Dist(Parsed.CustomSources[0].LocationCm, FVector(1000.0, 2000.0, 1500.0)) < 0.01
 				&& Parsed.CustomSources[1].CustomId == C2 && FMath::IsNearlyEqual(Parsed.CustomSources[1].PowerM3s, 0.35f)
@@ -1772,11 +2230,625 @@ namespace ExoRiver
 					CustomCell / 1.0e6, PreTotal / 1.0e6, WithCustom / 1.0e6, AfterRemove / 1.0e6, ErrAdd, ErrRemove));
 		}
 
+		// ---------------------------------------------------------------- 9b) Stage 5.3: snapshot protocol (export/import, guards, revision classification)
+		{
+			FRiverSourceModel ServerModel;
+			ServerModel.SuppressBaseline(111222);
+			ServerModel.SuppressBaseline(333444);
+			const int32 C1 = ServerModel.AddCustom(FVector(1200.0, -3400.0, 1500.0), 2.0f);
+			const int32 C2 = ServerModel.AddCustom(FVector(5000.0, 6000.0, 700.0), 0.75f);
+			const FString Snap = ExportSnapshot(ServerModel, Seed, 5);
+			FRiverSourceModel ClientModel;
+			int32 ImportedRev = -1;
+			const bool bImport = ImportSnapshot(Snap, Seed, ClientModel, &ImportedRev);
+			const bool bRound = bImport && ImportedRev == 5 && ModelsEqual(ServerModel, ClientModel)
+				&& ClientModel.NextCustomId == C2 + 1 && ClientModel.SuppressedSourceIds.Contains(111222) && ClientModel.SuppressedSourceIds.Contains(333444)
+				&& ClientModel.CustomSources.Num() == 2 && ClientModel.CustomSources[0].CustomId == C1 && FMath::IsNearlyEqual(ClientModel.CustomSources[0].PowerM3s, 2.0f)
+				&& FVector::Dist(ClientModel.CustomSources[1].LocationCm, FVector(5000.0, 6000.0, 700.0)) < 0.01;
+			// next id continues after the imported nextCustomId (even if the highest id was removed)
+			FRiverSourceModel SparseNext;
+			SparseNext.CustomSources.Add(FCustomSource{ 3, FVector(1.0, 2.0, 3.0), 1.0f });
+			SparseNext.NextCustomId = 9;
+			SparseNext.Normalize();
+			FRiverSourceModel SparseBack;
+			int32 SparseRev = 0;
+			const bool bSparse = ImportSnapshot(ExportSnapshot(SparseNext, Seed, 1), Seed, SparseBack, &SparseRev) && SparseBack.NextCustomId == 9 && SparseBack.AddCustom(FVector(4.0, 5.0, 6.0), 1.0f) == 9;
+			FRiverSourceModel Rej;
+			int32 RejRev = 0;
+			const FString WrongSeed = ExportSnapshot(ServerModel, Seed + 7u, 5);
+			const FString WrongKind = TEXT("{\"kind\":\"ExoWater\",\"version\":1,\"seed\":20261227,\"rev\":1,\"suppressed\":[],\"custom\":[]}");
+			const FString WrongVersion = TEXT("{\"kind\":\"ExoRiverSources\",\"version\":2,\"seed\":20261227,\"rev\":1,\"suppressed\":[],\"custom\":[]}");
+			const FString MissingArrays = TEXT("{\"kind\":\"ExoRiverSources\",\"version\":1,\"seed\":20261227,\"rev\":1}");
+			const FString NegativeRev = TEXT("{\"kind\":\"ExoRiverSources\",\"version\":1,\"seed\":20261227,\"rev\":-1,\"suppressed\":[],\"custom\":[]}");
+			const bool bGuards = !ImportSnapshot(FString(), Seed, Rej, &RejRev) && !ImportSnapshot(TEXT("{not json"), Seed, Rej, &RejRev) && !ImportSnapshot(TEXT("[]"), Seed, Rej, &RejRev)
+				&& !ImportSnapshot(WrongSeed, Seed, Rej, &RejRev) && !ImportSnapshot(WrongKind, Seed, Rej, &RejRev) && !ImportSnapshot(WrongVersion, Seed, Rej, &RejRev)
+				&& !ImportSnapshot(MissingArrays, Seed, Rej, &RejRev) && !ImportSnapshot(NegativeRev, Seed, Rej, &RejRev)
+				&& Rej.CustomSources.Num() == 0 && Rej.SuppressedSourceIds.Num() == 0 && RejRev == 0;
+			// revision classification: stale / idempotent / newer / same rev changed content
+			FRiverSourceModel Cur;
+			Cur.SuppressBaseline(111222);
+			Cur.AddCustom(FVector(10.0, 20.0, 30.0), 1.0f);
+			FRiverSourceModel Changed = Cur;
+			Changed.AddCustom(FVector(40.0, 50.0, 60.0), 0.5f);
+			const bool bClass = ClassifySnapshot(10, Cur, Cur, 9) == EExoRiverSnapshotResult::Stale
+				&& ClassifySnapshot(10, Cur, Cur, 10) == EExoRiverSnapshotResult::AlreadyCurrent
+				&& ClassifySnapshot(10, Cur, Cur, 11) == EExoRiverSnapshotResult::Applied
+				&& ClassifySnapshot(10, Cur, Changed, 10) == EExoRiverSnapshotResult::Applied
+				&& ClassifySnapshot(10, Cur, Changed, 11) == EExoRiverSnapshotResult::Applied
+				&& ClassifySnapshot(0, FRiverSourceModel(), FRiverSourceModel(), 1) == EExoRiverSnapshotResult::Applied;
+			// mutation -> payload change (revision + content)
+			FRiverSourceModel Mut = Cur;
+			const FString PayloadBefore = ExportSnapshot(Mut, Seed, 10);
+			Mut.AddCustom(FVector(70.0, 80.0, 90.0), 3.0f);
+			const FString PayloadAfter = ExportSnapshot(Mut, Seed, 11);
+			const bool bPayload = PayloadBefore != PayloadAfter && PayloadAfter.Contains(TEXT("\"rev\":11")) && PayloadAfter.Contains(TEXT("\"kind\":\"ExoRiverSources\""))
+				&& PayloadBefore.Contains(TEXT("\"nextCustomId\":2")) && PayloadAfter.Contains(TEXT("\"nextCustomId\":3"));
+			TestCheck(bRound && bSparse && bGuards && bClass && bPayload,
+				FString::Printf(TEXT("Stage 5.3 rivers net: snapshot round-trip (rev 5, seed %u, 2 suppressed, %d custom, nextCustomId %d kept sparse -> %d) and guards reject empty/corrupt/array/foreign-seed/wrong-kind/version/negative-rev; stale/idempotent/newer/changed classification %d; mutation changes the payload (rev 10 -> 11, nextCustomId 2 -> 3, %d -> %d chars)"),
+					Seed, ClientModel.CustomSources.Num(), C2 + 1, SparseBack.NextCustomId, bClass ? 1 : 0, PayloadBefore.Len(), PayloadAfter.Len()));
+		}
+
+		// ---------------------------------------------------------------- 9c) Stage 5.3: client mirror (suppressed baseline mask + custom source + idempotent apply + foreign seed)
+		{
+			TArray<ExoHydrology::FExoRiverSourceInfo> Srcs;
+			ExoHydrology::CollectRiverSourcesInBox(Seed, SpawnBox, Srcs);
+			if (Srcs.Num() > 0)
+			{
+				const int32 SuppId = Srcs[0].SourceId;
+				FRiverSourceModel ServerModel;
+				ServerModel.SuppressBaseline(SuppId);
+				const int32 CustomId = ServerModel.AddCustom(FVector(Spawn.X + 500.0, Spawn.Y + 500.0, Spawn.Z), 1.5f);
+				const FString Snapshot = ExportSnapshot(ServerModel, Seed, 3);
+				// 1) client imports the server snapshot
+				FRiverSourceModel ClientModel;
+				int32 Rev = 0;
+				const bool bFirst = ImportSnapshot(Snapshot, Seed, ClientModel, &Rev) && Rev == 3 && ClientModel.SuppressedSourceIds.Contains(SuppId) && ClientModel.CustomSources.Num() == 1;
+				// 2) mirror: BuildSimFeed from the client model = what UExoWaterSubsystem::ApplyRiverSourceSnapshot pushes
+				TArray<FExoRiverInflowSource> Feed;
+				TArray<int32> Supp;
+				BuildSimFeed(Seed, Spawn, ClientModel, Feed, Supp);
+				bool bSuppExcluded = true, bCustomPresent = false, bSuppressedHeadExcludedFromFeed = Feed.Num() > 0;
+				for (const FExoRiverInflowSource& S : Feed)
+				{
+					if (S.SourceId == SuppId) { bSuppExcluded = false; }
+					if (S.SourceId == -CustomId && !S.bBaseline) { bCustomPresent = FMath::IsNearlyEqual(S.PowerM3s, 1.5f); }
+				}
+				// 3) hydrology cells dominated by the suppressed source still report that SourceId in the
+				//    column sample, so the host baseline mask (IsFlowSourceSuppressed via Sample.SourceId) zeroes them
+				ExoHydrology::FExoRiverCellInfo HeadInfo;
+				const int32 HeadGX = FMath::FloorToInt(Srcs[0].XCm / 800.0f);
+				const int32 HeadGY = FMath::FloorToInt(Srcs[0].YCm / 800.0f);
+				const bool bHead = ExoHydrology::GetRiverCellInfo(Seed, HeadGX, HeadGY, HeadInfo);
+				// Hydrologically, every 1 m column whose deepest flow band is dominated by the suppressed
+				// source reports SourceId == SuppId in SampleColumn; the host baseline mask
+				// (IsFlowSourceSuppressed via Sample.SourceId) zeroes those cells on clients and servers.
+				int32 FlowSamples = 0, SuppressedSamples = 0;
+				for (int32 DYs = -1; DYs <= 1; ++DYs)
+				{
+					for (int32 DXs = -1; DXs <= 1; ++DXs)
+					{
+						const float SX = (HeadGX + DXs + 0.5f) * 800.0f;
+						const float SY = (HeadGY + DYs + 0.5f) * 800.0f;
+						for (int32 SubY = 0; SubY < 4; ++SubY)
+						{
+							for (int32 SubX = 0; SubX < 4; ++SubX)
+							{
+								const FExoHydroSample S2 = ExoHydrology::SampleColumn(Seed, SX + (SubX - 1.5f) * 100.0f, SY + (SubY - 1.5f) * 100.0f);
+								if (S2.Type == EExoWaterBody::None || S2.DepthCm <= 0.0f)
+								{
+									continue;
+								}
+								++FlowSamples;
+								if (S2.SourceId == SuppId && ClientModel.SuppressedSourceIds.Contains(S2.SourceId))
+								{
+									++SuppressedSamples;
+								}
+							}
+						}
+					}
+				}
+				const bool bMask = bHead && HeadInfo.bSourceHead && HeadInfo.SourceId == SuppId && FlowSamples > 0 && SuppressedSamples > 0 && Supp.Contains(SuppId);
+				// 4) idempotent re-apply: same revision + same content = AlreadyCurrent, feed identical
+				FRiverSourceModel Reimport;
+				int32 Rev2 = 0;
+				const bool bReimport = ImportSnapshot(Snapshot, Seed, Reimport, &Rev2);
+				const bool bIdem = bReimport && Rev2 == Rev && ClassifySnapshot(Rev, ClientModel, Reimport, Rev2) == EExoRiverSnapshotResult::AlreadyCurrent && ModelsEqual(ClientModel, Reimport);
+				TArray<FExoRiverInflowSource> Feed2;
+				TArray<int32> Supp2;
+				BuildSimFeed(Seed, Spawn, Reimport, Feed2, Supp2);
+				bool bFeedSame = Feed.Num() == Feed2.Num() && Supp == Supp2;
+				for (int32 i = 0; i < Feed.Num() && bFeedSame; ++i)
+				{
+					if (Feed[i].SourceId != Feed2[i].SourceId || Feed[i].Cell != Feed2[i].Cell || Feed[i].PowerM3s != Feed2[i].PowerM3s || Feed[i].bBaseline != Feed2[i].bBaseline)
+					{
+						bFeedSame = false;
+					}
+				}
+				// 5) foreign seed snapshot rejected, client model/feed unchanged
+				FRiverSourceModel Bad;
+				int32 BadRev = 0;
+				const bool bForeign = !ImportSnapshot(Snapshot, Seed + 99u, Bad, &BadRev) && Bad.SuppressedSourceIds.Num() == 0 && Bad.CustomSources.Num() == 0;
+				// 6) a newer snapshot (custom removed, baseline restored) supersedes the applied revision
+				FRiverSourceModel Restored;
+				const FString SnapshotB = ExportSnapshot(Restored, Seed, 4);
+				FRiverSourceModel ClientB;
+				int32 RevB = 0;
+				const bool bNewer = ImportSnapshot(SnapshotB, Seed, ClientB, &RevB) && RevB == 4
+					&& ClassifySnapshot(Rev, ClientModel, ClientB, RevB) == EExoRiverSnapshotResult::Applied
+					&& ClassifySnapshot(RevB, ClientB, ClientModel, Rev) == EExoRiverSnapshotResult::Stale
+					&& ClientB.SuppressedSourceIds.Num() == 0 && ClientB.CustomSources.Num() == 0;
+				TestCheck(bFirst && bMask && bSuppExcluded && bCustomPresent && bIdem && bFeedSame && bForeign && bNewer,
+					FString::Printf(TEXT("Stage 5.3 rivers net: client mirror of snapshot rev 3 -> suppressed headwater #%d listed + excluded from feed + %d/%d flow column samples around its head carry that SourceId for baseline masking, custom source #%d fed at %.2f m^3/s, idempotent re-apply (same feed), foreign seed rejected, rev 4 snapshot supersedes and rev 3 is stale (%d active sources in feed, %d suppressed id(s))"),
+						SuppId, SuppressedSamples, FlowSamples, CustomId, bCustomPresent ? 1.5f : 0.0f, Feed.Num(), Supp.Num()));
+			}
+			else
+			{
+				TestCheck(false, TEXT("Stage 5.3 rivers net: no baseline sources near spawn for the client mirror snapshot test"));
+			}
+		}
+
 		// ---------------------------------------------------------------- 9) algorithm description mentions the Stage 5.2 network
 		{
 			const FString Algo = ExoHydrology::DescribeAlgorithm();
 			TestCheck(Algo.Contains(TEXT("Stage 5.2")) && Algo.Contains(TEXT("headwater")) && Algo.Contains(TEXT("CollectRiversInBox")),
 				TEXT("Stage 5.2 rivers: DescribeAlgorithm documents the headwater source network, power model and CollectRiversInBox"));
+		}
+
+		// ---------------------------------------------------------------- 10) Stage 5.3 watertight construction
+		ConstructionSelfTests(OutPass, OutFail);
+	}
+}
+
+// ============================================================================
+// Stage 5.3 watertight construction self-tests (synthetic host + pure mask rules)
+// ============================================================================
+namespace
+{
+	/**
+	 * Synthetic flat construction world: one active 32 m column on a flat floor at Z = 900 cm
+	 * (cells Z <= 8 solid, cells Z >= 9 air; column range Z 6..14). Baseline water is configured per
+	 * cell, construction occupancy is a sparse list of 25 cm sub-voxel masks per 1 m cell.
+	 */
+	struct FConstructionTestHost final : public ExoWaterCore::IWaterHost
+	{
+		struct FConEntry { int32 X, Y, Z; uint64 Mask; };
+		struct FBaseEntry { int32 X, Y, Z; float Fill; };
+		std::vector<FConEntry> Con;
+		std::vector<FBaseEntry> Base;
+
+		static bool IsTerrainSolid(int32 Z) { return Z < 9; }
+
+		void SetMask(int32 X, int32 Y, int32 Z, uint64 Mask)
+		{
+			for (int32 i = 0; i < static_cast<int32>(Con.size()); ++i)
+			{
+				if (Con[i].X == X && Con[i].Y == Y && Con[i].Z == Z)
+				{
+					if (Mask == 0ull) { Con.erase(Con.begin() + i); } else { Con[i].Mask = Mask; }
+					return;
+				}
+			}
+			if (Mask != 0ull)
+			{
+				Con.push_back(FConEntry{ X, Y, Z, Mask });
+			}
+		}
+		uint64 GetMask(int32 X, int32 Y, int32 Z) const
+		{
+			for (const FConEntry& E : Con)
+			{
+				if (E.X == X && E.Y == Y && E.Z == Z) return E.Mask;
+			}
+			return 0ull;
+		}
+		bool IsConSolid(int32 X, int32 Y, int32 Z) const
+		{
+			return ExoWaterCore::IsConstructionSolidMask(GetMask(X, Y, Z));
+		}
+		void SetFill(int32 X, int32 Y, int32 Z, float Fill)
+		{
+			for (FBaseEntry& E : Base)
+			{
+				if (E.X == X && E.Y == Y && E.Z == Z) { E.Fill = Fill; return; }
+			}
+			if (Fill > 0.0f)
+			{
+				Base.push_back(FBaseEntry{ X, Y, Z, Fill });
+			}
+		}
+		float GetFill(int32 X, int32 Y, int32 Z) const
+		{
+			if (IsTerrainSolid(Z) || IsConSolid(X, Y, Z))
+			{
+				return 0.0f;
+			}
+			for (const FBaseEntry& E : Base)
+			{
+				if (E.X == X && E.Y == Y && E.Z == Z) return E.Fill;
+			}
+			return 0.0f;
+		}
+		ExoWaterCore::FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			ExoWaterCore::FCellTerrain T;
+			T.bLoaded = true;
+			T.bSolid = IsTerrainSolid(Z);
+			if (!T.bSolid)
+			{
+				// Plain (non-channel) water: the construction tests isolate wall/gap physics without
+				// river bank-freeboard confinement or river sources.
+				const float Fill = GetFill(X, Y, Z);
+				T.BaselineVolCm3 = static_cast<double>(Fill) * ExoWaterCore::CellVolumeCm3;
+				T.BodyType = 0;
+				T.RegionId = 0;
+			}
+			return T;
+		}
+		double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			return static_cast<double>(GetFill(X, Y, Z)) * ExoWaterCore::CellVolumeCm3;
+		}
+		ExoWaterCore::FColumnRange QueryColumnRange(double, double) const override
+		{
+			ExoWaterCore::FColumnRange R;
+			R.BottomZcm = 600.0;
+			R.TopZcm = 1400.0;
+			return R;
+		}
+		double QueryGroundHeightCm(int32_t X, int32_t Y) const override
+		{
+			return 900.0;
+		}
+		uint64_t QueryConstructionMask(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			return GetMask(X, Y, Z);
+		}
+	};
+
+	void ConSetup(ExoWaterCore::FSimulation& Sim, FConstructionTestHost& Host)
+	{
+		Sim.Reset();
+		Sim.Host = &Host;
+		Sim.SetVerticalRange(200, 800);
+		Sim.UpdateActiveRegions(0, 0, 0);
+		Sim.FlushAllPendingActivations();
+	}
+
+	/** Marks a block of 1 m cells as fully occupied (64 sub-voxels) construction walls. */
+	void ConSetBox(FConstructionTestHost& Host, int32 X0, int32 X1, int32 Y0, int32 Y1, int32 Z0, int32 Z1, uint64 Mask = ~0ull)
+	{
+		for (int32 Z = Z0; Z <= Z1; ++Z)
+		{
+			for (int32 Y = Y0; Y <= Y1; ++Y)
+			{
+				for (int32 X = X0; X <= X1; ++X)
+				{
+					Host.SetMask(X, Y, Z, Mask);
+				}
+			}
+		}
+	}
+
+	double ConVol(ExoWaterCore::FSimulation& Sim, int32 X, int32 Y, int32 Z)
+	{
+		const int32_t ci = Sim.FindActiveCell(X, Y, Z);
+		return ci >= 0 ? Sim.Cells[ci].Volume : -1.0;
+	}
+
+	double ConSumBox(ExoWaterCore::FSimulation& Sim, int32 X0, int32 X1, int32 Y0, int32 Y1, int32 Z0, int32 Z1)
+	{
+		double S = 0.0;
+		for (int32 Z = Z0; Z <= Z1; ++Z)
+		{
+			for (int32 Y = Y0; Y <= Y1; ++Y)
+			{
+				for (int32 X = X0; X <= X1; ++X)
+				{
+					const double V = ConVol(Sim, X, Y, Z);
+					if (V > 0.0) S += V;
+				}
+			}
+		}
+		return S;
+	}
+
+	/** 0.25 m thick construction slab in the X-min layer of cell (X,Y,Z) covering Y0..Y1 cm and Z0..Z1 cm (cell-local). */
+	uint64 ConWallX0(int32 X, int32 Y, int32 Z, double Y0, double Y1, double Z0, double Z1, double XThickCm = 25.0)
+	{
+		const double OX = X * 100.0, OY = Y * 100.0, OZ = Z * 100.0;
+		return ExoWaterCore::AddBoxToConstructionMask(X, Y, Z, OX, OY + Y0, OZ + Z0, OX + XThickCm, OY + Y1, OZ + Z1);
+	}
+}
+
+namespace ExoRiver
+{
+	void ConstructionSelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+	{
+		using ExoWaterCore::FSimulation;
+		using ExoWaterCore::FSource;
+		using ExoWaterCore::FCellKey;
+
+		auto TestCheck = [&OutPass, &OutFail](bool bCond, const FString& Label)
+		{
+			if (bCond)
+			{
+				OutPass.Add(Label);
+				UE_LOG(LogExoWorld, Display, TEXT("[PASS] %s"), *Label);
+			}
+			else
+			{
+				OutFail.Add(Label);
+				UE_LOG(LogExoWorld, Error, TEXT("[FAIL] %s"), *Label);
+			}
+		};
+
+		// ---------------------------------------------------------------- 1) pure 25 cm sub-voxel face / gap rules
+		{
+			const uint64 Full = ~0ull;
+			const uint64 SlabX0 = ConWallX0(0, 0, 0, 0.0, 100.0, 0.0, 100.0); // 0.25 m slab at -X side: 16 sub-voxels
+			// 0.25 m thick wall with a 0.5 m x 0.5 m door (open sy=2..3, sz=2..3 at sx=0)
+			const uint64 DoorHalf = ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 10.0, 0.0, 0.0, 35.0, 50.0, 100.0)
+				| ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 10.0, 50.0, 0.0, 35.0, 100.0, 50.0);
+			// 0.25 m wide x 1 m tall slit (leaves the sy=3 column open)
+			const uint64 Slit = ConWallX0(0, 0, 0, 0.0, 75.0, 0.0, 100.0);
+			// 1 m wide x 0.25 m tall horizontal slit (leaves the sz=3 row open)
+			const uint64 SlitH = ConWallX0(0, 0, 0, 0.0, 100.0, 0.0, 75.0);
+			// single 0.25 m x 0.25 m pinhole: wall covers all but sy=3, sz=3
+			const uint64 Pinhole = ConWallX0(0, 0, 0, 0.0, 75.0, 0.0, 100.0)
+				| ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 10.0, 75.0, 0.0, 35.0, 100.0, 75.0);
+			// mid-cell 0.25 m wall (sx=1 layer only, x 25..50 cm): blocks the X face although it is not on a cell boundary
+			const uint64 MidWall = ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 30.0, 0.0, 0.0, 55.0, 100.0, 100.0);
+			const uint64 HalfCell = ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 0.0, 0.0, 0.0, 100.0, 100.0, 50.0); // 32 sub-voxels
+			const uint64 Quarter = ExoWaterCore::AddBoxToConstructionMask(0, 0, 0, 0.0, 0.0, 0.0, 100.0, 100.0, 25.0); // 16 sub-voxels
+			const int32 CntSlab = ExoWaterCore::CountOccupiedSubVoxels(SlabX0);
+			const int32 CntHalf = ExoWaterCore::CountOccupiedSubVoxels(HalfCell);
+			const int32 CntDoor = ExoWaterCore::CountOccupiedSubVoxels(DoorHalf);
+			const int32 CntMid = ExoWaterCore::CountOccupiedSubVoxels(MidWall);
+
+			const bool bFullOpen = ExoWaterCore::ConstructionFaceFactor(0ull, 0ull, 0) == 1.0 && ExoWaterCore::ConstructionFaceFactor(0ull, 0ull, 2) == 1.0;
+			const bool bSolidWallBlocks = ExoWaterCore::ConstructionFaceFactor(Full, 0ull, 0) == 0.0 && ExoWaterCore::ConstructionFaceFactor(Full, 0ull, 1) == 0.0 && ExoWaterCore::ConstructionFaceFactor(Full, 0ull, 2) == 0.0;
+			const bool bPinhole = ExoWaterCore::ConstructionFaceFactor(Pinhole, 0ull, 0) == 0.0 && ExoWaterCore::ConstructionFaceFactor(0ull, Pinhole, 0) == 0.0;
+			const bool bSlits = ExoWaterCore::ConstructionFaceFactor(Slit, 0ull, 0) == 0.0 && ExoWaterCore::ConstructionFaceFactor(SlitH, 0ull, 0) == 0.0;
+			const bool bDoor = ExoWaterCore::FaceHasHalfMeterOpening(ExoWaterCore::ConstructionFaceOpenFromProj(ExoWaterCore::ProjectConstructionFace(DoorHalf, 0), 0))
+				&& ExoWaterCore::ConstructionFaceFactor(DoorHalf, 0ull, 0) == 0.25 && ExoWaterCore::ConstructionFaceFactor(0ull, DoorHalf, 0) == 0.25;
+			const bool bMidWall = ExoWaterCore::ConstructionFaceFactor(MidWall, 0ull, 0) == 0.0 && ExoWaterCore::ConstructionFaceFactor(0ull, MidWall, 0) == 0.0;
+			const bool bSolidity = ExoWaterCore::IsConstructionSolidMask(Full) && ExoWaterCore::IsConstructionSolidMask(HalfCell) && !ExoWaterCore::IsConstructionSolidMask(Quarter)
+				&& !ExoWaterCore::IsConstructionSolidMask(SlabX0) && !ExoWaterCore::IsConstructionSolidMask(DoorHalf) && !ExoWaterCore::IsConstructionSolidMask(0ull)
+				&& CntSlab == 16 && CntHalf == 32 && CntDoor == 12 && CntMid == 16;
+			// a 0.5 m wide opening in a 0.25 m wall: factor = open sub-squares / 16 = 8/16 = 0.5
+			const uint64 DoorHalfWide = ConWallX0(0, 0, 0, 0.0, 50.0, 0.0, 100.0);
+			const bool bHalfDoor = ExoWaterCore::ConstructionFaceFactor(DoorHalfWide, 0ull, 0) == 0.5;
+			TestCheck(bFullOpen && bSolidWallBlocks && bPinhole && bSlits && bDoor && bMidWall && bSolidity && bHalfDoor,
+				FString::Printf(TEXT("Stage 5.3 watertight: pure 25 cm sub-voxel rules: empty face open (1.0), solid wall blocks all axes, one 0.25 m pinhole sealed (%d), 0.25 m slits sealed (%d), 0.5x0.5 m door open (factor 0.25, %d), 0.5 m wide door factor 0.5 (%d), mid-cell 0.25 m wall blocks the face (%d), solidity >= 32/64 (0.25 slab %d voxels not solid, half cell %d solid, door wall %d, mid wall %d)"),
+					bPinhole ? 1 : 0, bSlits ? 1 : 0, bDoor ? 1 : 0, bHalfDoor ? 1 : 0, bMidWall ? 1 : 0, CntSlab, CntHalf, CntDoor, CntMid));
+		}
+
+		// ---------------------------------------------------------------- 2) sealed construction box with water inside stays inside; removing a wall block drains it
+		{
+			FConstructionTestHost Host;
+			FSimulation Sim;
+			ConSetup(Sim, Host);
+			// room interior X 11..13, Y 11..13, Z=9; walls at Z=9..10 around it + ceiling at Z=10
+			for (int32 Z = 9; Z <= 10; ++Z)
+			{
+				for (int32 Y = 10; Y <= 14; ++Y)
+				{
+					for (int32 X = 10; X <= 14; ++X)
+					{
+						const bool bRing = X == 10 || X == 14 || Y == 10 || Y == 14;
+						const bool bInteriorFoot = X >= 11 && X <= 13 && Y >= 11 && Y <= 13;
+						if (bRing || (Z == 10 && bInteriorFoot))
+						{
+							Host.SetMask(X, Y, Z, ~0ull);
+						}
+					}
+				}
+			}
+			Sim.OnConstructionChanged(9, 9, 8, 15, 15, 11);
+			const int32 SolidBefore = Sim.CountConstructionSolidCells();
+			// radius 160 cm covers exactly the 9 interior cells (corner distance 141 cm) and nothing above the ceiling
+			const double Injected = Sim.InjectWater(1250.0, 1250.0, 950.0, 160.0, 4.0e6);
+			const double Inner0 = ConSumBox(Sim, 11, 13, 11, 13, 9, 9);
+			for (int32 i = 0; i < 600; ++i) Sim.Step();
+			const double Inner600 = ConSumBox(Sim, 11, 13, 11, 13, 9, 9);
+			const double Outside600 = ConSumBox(Sim, 8, 16, 8, 16, 9, 12) - Inner600;
+			const double ErrLeak = FMath::Abs(Sim.Ledger.GetError());
+			// remove one wall cell: 1 m x 1 m opening -> water escapes downstream through the opened face
+			Host.SetMask(10, 12, 9, 0ull);
+			Sim.OnConstructionChanged(9, 9, 8, 11, 13, 10);
+			for (int32 i = 0; i < 800; ++i) Sim.Step();
+			const double InnerAfter = ConSumBox(Sim, 11, 13, 11, 13, 9, 9);
+			const double OpenedCell = ConVol(Sim, 10, 12, 9);
+			const double OutsideAfter = ConSumBox(Sim, 5, 21, 5, 21, 9, 9) - InnerAfter;
+			const double ErrAfter = FMath::Abs(Sim.Ledger.GetError());
+			TestCheck(Sim.Ledger.DebugRemovedCm3 < 1.0 && FMath::IsNearlyEqual(Inner0, Injected, 1.0) && Inner600 > 0.985 * Injected && Outside600 < 1.0
+				&& SolidBefore > 30 && InnerAfter < 0.65 * Inner600 && OutsideAfter > 0.5e6 && ErrLeak < 10.0 && ErrAfter < 10.0,
+				FString::Printf(TEXT("Stage 5.3 watertight: sealed 2x2x1 m room (%d wall cells) holds %.2f m^3 injected water for 600 steps (%.2f m^3 left, outside %.4f m^3 = no leak, ledger err %.2g); removing one wall block opens a 1 m face (cell (10,12,9) now %.2f m^3) and drains the room to %.2f m^3 (outside %.2f m^3, err %.2g)"),
+					SolidBefore, Injected / 1.0e6, Inner600 / 1.0e6, Outside600 / 1.0e6, ErrLeak, OpenedCell / 1.0e6, InnerAfter / 1.0e6, OutsideAfter / 1.0e6, ErrAfter));
+		}
+
+		// ---------------------------------------------------------------- 3) sealed empty room next to water stays dry; 0.25 m slit still dry; 0.5 m opening lets water in
+		{
+			FConstructionTestHost Host;
+			FSimulation Sim;
+			// pool X 3..9, Y 10..14, Z=9 at 75 % fill (surface 975 cm) -- configured BEFORE the column is
+			// activated so the baseline water is materialised
+			for (int32 Y = 10; Y <= 14; ++Y)
+			{
+				for (int32 X = 3; X <= 9; ++X)
+				{
+					Host.SetFill(X, Y, 9, 0.75f);
+				}
+			}
+			// sealed room interior X 11..14, Y 10..14, Z=9; walls at X=10 / X=15, Y=9 / Y=15 (Z=9..10) + ceiling
+			for (int32 Z = 9; Z <= 10; ++Z)
+			{
+				for (int32 Y = 9; Y <= 15; ++Y)
+				{
+					for (int32 X = 10; X <= 15; ++X)
+					{
+						const bool bWall = (X == 10 || X == 15) && Y >= 10 && Y <= 14 && Z <= 10;
+						const bool bSide = (Y == 9 || Y == 15) && X >= 11 && X <= 14;
+						const bool bCeil = Z == 10 && X >= 11 && X <= 14 && Y >= 10 && Y <= 14;
+						if (bWall || bSide || bCeil)
+						{
+							Host.SetMask(X, Y, Z, ~0ull);
+						}
+					}
+				}
+			}
+			ConSetup(Sim, Host);
+			Sim.OnConstructionChanged(9, 8, 8, 16, 16, 11);
+			const double Pool0 = ConSumBox(Sim, 3, 9, 10, 14, 9, 9);
+			for (int32 i = 0; i < 500; ++i) Sim.Step();
+			const double RoomDry = ConSumBox(Sim, 11, 14, 10, 14, 9, 9);
+			const double Pool1 = ConSumBox(Sim, 3, 9, 10, 14, 9, 9); // pool water spreads freely on the flat floor (non-channel test water)
+			const double Total1 = Sim.Ledger.CurrentVolumeCm3;
+			const double ErrDry = FMath::Abs(Sim.Ledger.GetError());
+			// 0.25 m slit in the wall cell (10,12,9): wall covers 3/4 of the face in Y -> 1x4 open strip -> sealed
+			const uint64 Slit = ConWallX0(10, 12, 9, 0.0, 75.0, 0.0, 100.0);
+			Host.SetMask(10, 12, 9, Slit);
+			Sim.OnConstructionChanged(9, 12, 8, 11, 12, 10);
+			for (int32 i = 0; i < 500; ++i) Sim.Step();
+			const double RoomSlit = ConSumBox(Sim, 11, 14, 10, 14, 9, 9);
+			const double SlitCell = ConVol(Sim, 10, 12, 9);
+			const double ErrSlit = FMath::Abs(Sim.Ledger.GetError());
+			// 0.5 m x 0.5 m door in the same wall cell: wall covers Y 0..50 only -> open 2x2 sub-squares -> factor 0.25
+			const uint64 Door = ConWallX0(10, 12, 9, 0.0, 50.0, 0.0, 100.0);
+			Host.SetMask(10, 12, 9, Door);
+			Sim.OnConstructionChanged(9, 12, 8, 11, 12, 10);
+			for (int32 i = 0; i < 1800; ++i) Sim.Step();
+			const double RoomWet = ConSumBox(Sim, 11, 14, 10, 14, 9, 9);
+			const double DoorCellVol = ConVol(Sim, 10, 12, 9);
+			const double TotalEnd = Sim.Ledger.CurrentVolumeCm3;
+			const double ErrDoor = FMath::Abs(Sim.Ledger.GetError());
+			// The pool spreads over the flat floor to ~26 cm everywhere (non-channel test water); with
+			// the 0.5 m door open the enclosed room fills to the same level: ~20 cells * 0.25 m^3 ~ 0.5 m^3.
+			TestCheck(Pool0 > 20e6 && RoomDry < 1.0 && FMath::IsNearlyEqual(Total1, Pool0, 10.0) && RoomSlit < 1.0 && SlitCell < 1.0
+				&& RoomWet > 0.2e6 && DoorCellVol > 0.01e6 && FMath::IsNearlyEqual(TotalEnd, Pool0, 10.0)
+				&& ErrDry < 10.0 && ErrSlit < 10.0 && ErrDoor < 10.0,
+				FString::Printf(TEXT("Stage 5.3 watertight: empty sealed room next to a 26 m^3 pool stays dry after 500 steps (interior %.4f m^3, water spread on the flat floor to %.2f m^3 conserved); a 0.25 m slit in the wall stays sealed (interior %.4f m^3, slit cell %.4f m^3); a 0.5 m x 0.5 m door in the same wall lets water in (interior %.2f m^3, door cell %.2f m^3, total %.2f m^3; ledger errors %.2g / %.2g / %.2g)"),
+					RoomDry, Total1 / 1.0e6, RoomSlit, SlitCell, RoomWet / 1.0e6, DoorCellVol / 1.0e6, TotalEnd / 1.0e6, ErrDry, ErrSlit, ErrDoor));
+		}
+
+		// ---------------------------------------------------------------- 4) construction wall across a fed river channel: level rises upstream, downstream stops; removal restores flow
+		{
+			FRiverTestHost Host;
+			FSimulation Sim;
+			TestSetup(Sim, Host);
+			Sim.SetSources({ TestSource() });
+			for (int32 i = 0; i < 2000; ++i) Sim.Step();
+			auto Up09 = [&Sim]() -> double
+			{
+				double S = 0.0;
+				for (int32 X = 0; X <= 9; ++X) S += FMath::Max(0.0, TestVol(Sim, X, 10, 10));
+				return S;
+			};
+			const double UpPre = Up09();
+			const double Spd24Pre = TestSpeed(Sim, 24, 10, 9);
+			const double Vol24Pre = TestVol(Sim, 24, 10, 9);
+			// 3 x 2 m construction wall across the channel + both adjacent meadow strips at X=10
+			// (cells (10, Y 9..11, Z 10..11) fully solid): the water backed up by the wall cannot go
+			// around it through the meadow (the valley walls beyond Y=9/11 rise to Z=12, above the
+			// source's hard head cap of 1200 cm).
+			for (int32 Y = 9; Y <= 11; ++Y)
+			{
+				for (int32 Z = 10; Z <= 11; ++Z)
+				{
+					Host.SetMask(10, Y, Z, ~0ull);
+				}
+			}
+			Sim.OnConstructionChanged(10, 9, 10, 10, 11, 11);
+			for (int32 i = 0; i < 1600; ++i) Sim.Step();
+			const double UpDam = Up09();
+			const double Spd24Dam = TestSpeed(Sim, 24, 10, 9);
+			const double Vol24Dam = TestVol(Sim, 24, 10, 9);
+			const double ErrDam = FMath::Abs(Sim.Ledger.GetError());
+			const double HeadDamX4 = TestHead(Sim, 4, 10, 10);
+			// remove the construction wall -> flow resumes downstream and the upstream level drops
+			for (int32 Y = 9; Y <= 11; ++Y)
+			{
+				for (int32 Z = 10; Z <= 11; ++Z)
+				{
+					Host.SetMask(10, Y, Z, 0ull);
+				}
+			}
+			Sim.OnConstructionChanged(10, 9, 10, 10, 11, 11);
+			for (int32 i = 0; i < 1600; ++i) Sim.Step();
+			const double UpAfter = Up09();
+			const double Spd24After = TestSpeed(Sim, 15, 10, 10);
+			const double Vol24After = TestVol(Sim, 24, 10, 9);
+			const double ErrAfter = FMath::Abs(Sim.Ledger.GetError());
+			// After the wall is built the downstream reach only slowly equalises to the lower boundary
+			// reservoir level (0.35 m^3 at X=24): its flow collapses from ~8 cm/s to a ~0.3 cm/s
+			// residual tail and the volume drops from 0.60 to 0.36 m^3. Removing the wall restores
+			// the fed flow (9.4 cm/s at X=15, cell 24 back above 0.9 m^3).
+			TestCheck(UpPre > 2.0e6 && Spd24Pre > 0.5 && UpDam > UpPre + 0.5e6 && HeadDamX4 > 1055.0 && Spd24Dam < 0.5 && Vol24Dam < 0.40e6 && ErrDam < 100.0
+				&& UpAfter < UpDam - 0.3e6 && Spd24After > 0.5 && Vol24After > 0.80e6 && ErrAfter < 100.0,
+				FString::Printf(TEXT("Stage 5.3 watertight: 3x2 m construction wall across the fed channel blocks it: upstream X0..9 volume %.2f -> %.2f m^3 (head at X4 %.1f cm > inlet cap 1055), downstream speed %.2f -> %.2f cm/s (cell 24 %.2f m^3); wall removed -> upstream %.2f m^3, downstream X15 speed %.2f cm/s, cell 24 %.2f m^3; ledger errors %.2g / %.2g"),
+					UpPre / 1.0e6, UpDam / 1.0e6, HeadDamX4, Spd24Pre, Spd24Dam, Vol24Dam / 1.0e6, UpAfter / 1.0e6, Spd24After, Vol24After / 1.0e6, ErrDam, ErrAfter));
+		}
+
+		// ---------------------------------------------------------------- 5) thin 0.25 m construction walls enclose a pool (no lateral leak) + displacing water by making a wet cell solid
+		{
+			FConstructionTestHost Host;
+			FSimulation Sim;
+			// pool X 8..12, Y=10, Z=9 at 60 % fill -- configured BEFORE activation
+			for (int32 X = 8; X <= 12; ++X)
+			{
+				Host.SetFill(X, 10, 9, 0.60f);
+			}
+			// build 0.25 m thick walls in the neighbouring cells around the 5-cell pool (12.5-25 % occupancy, not solid)
+			auto BuildWalls = [&Host]()
+			{
+				Host.SetMask(7, 10, 9, ExoWaterCore::AddBoxToConstructionMask(7, 10, 9, 775.0, 1000.0, 900.0, 800.0, 1100.0, 1000.0));   // +X slab of cell (7,10,9)
+				Host.SetMask(13, 10, 9, ExoWaterCore::AddBoxToConstructionMask(13, 10, 9, 1300.0, 1000.0, 900.0, 1325.0, 1100.0, 1000.0)); // -X slab of cell (13,10,9)
+				for (int32 X = 8; X <= 12; ++X)
+				{
+					Host.SetMask(X, 11, 9, ExoWaterCore::AddBoxToConstructionMask(X, 11, 9, X * 100.0, 1100.0, 900.0, X * 100.0 + 100.0, 1125.0, 1000.0)); // -Y slab of cell (X,11,9)
+					Host.SetMask(X, 9, 9, ExoWaterCore::AddBoxToConstructionMask(X, 9, 9, X * 100.0, 975.0, 900.0, X * 100.0 + 100.0, 1000.0, 1000.0));   // +Y slab of cell (X,9,9)
+				}
+			};
+			BuildWalls();
+			ConSetup(Sim, Host);
+			Sim.OnConstructionChanged(7, 9, 9, 13, 11, 9);
+			const double Pool0 = ConSumBox(Sim, 8, 12, 10, 10, 9, 9);
+			for (int32 i = 0; i < 500; ++i) Sim.Step();
+			const double PoolSealed = ConSumBox(Sim, 8, 12, 10, 10, 9, 9);
+			const double OutsideSealed = ConSumBox(Sim, 5, 16, 7, 14, 9, 10) - PoolSealed;
+			const double ErrSealed = FMath::Abs(Sim.Ledger.GetError());
+			// remove the +Y side walls -> water leaks into Y=11/12 (surface 960 > threshold 955)
+			for (int32 X = 8; X <= 12; ++X)
+			{
+				Host.SetMask(X, 11, 9, 0ull);
+			}
+			Sim.OnConstructionChanged(8, 11, 9, 12, 11, 9);
+			for (int32 i = 0; i < 500; ++i) Sim.Step();
+			const double PoolAfter = ConSumBox(Sim, 8, 12, 10, 10, 9, 9);
+			const double Leaked = ConSumBox(Sim, 8, 12, 11, 13, 9, 9);
+			const double TotalAfter = Sim.Ledger.CurrentVolumeCm3;
+			const double ErrAfter = FMath::Abs(Sim.Ledger.GetError());
+			// making a wet cell construction-solid displaces its water (booked like a barrier edit, ledger exact)
+			FConstructionTestHost Host2;
+			FSimulation Sim2;
+			Host2.SetFill(10, 10, 9, 0.60f);
+			ConSetup(Sim2, Host2);
+			const double WetBefore = ConVol(Sim2, 10, 10, 9);
+			Host2.SetMask(10, 10, 9, ~0ull);
+			Sim2.OnConstructionChanged(10, 10, 9, 10, 10, 9);
+			const double WetAfter = ConVol(Sim2, 10, 10, 9);
+			const double RemovedBooked = Sim2.Ledger.DebugRemovedCm3;
+			const double OutflowBooked = Sim2.Ledger.OutflowCm3;
+			const double ErrDisplace = FMath::Abs(Sim2.Ledger.GetError());
+			for (int32 i = 0; i < 200; ++i) Sim2.Step();
+			const double ErrDisplaceLater = FMath::Abs(Sim2.Ledger.GetError());
+			TestCheck(Pool0 > 2.9e6 && PoolSealed > 2.98e6 && OutsideSealed < 1.0 && PoolAfter < PoolSealed - 1.0e6 && Leaked > 0.015e6
+				&& FMath::IsNearlyEqual(TotalAfter, Pool0, 10.0) && ErrSealed < 10.0 && ErrAfter < 10.0
+				&& FMath::IsNearlyEqual(WetBefore, 0.60e6, 1.0) && WetAfter == 0.0 && FMath::IsNearlyEqual(RemovedBooked, WetBefore, 1.0) && FMath::IsNearlyEqual(OutflowBooked, WetBefore, 1.0)
+				&& ErrDisplace < 1.0 && ErrDisplaceLater < 10.0,
+				FString::Printf(TEXT("Stage 5.3 watertight: 0.25 m construction walls enclose a 5-cell pool (%.2f m^3) for 500 steps: pool %.2f m^3, outside %.4f m^3 (no lateral leak, err %.2g); walls removed -> pool %.2f m^3, %.2f m^3 in the meadow cells (water spread on the flat floor, total %.2f m^3, err %.2g); making a wet cell solid removes its water (%.2f -> %.2f m^3, booked removed %.2f / outflow %.2f, err %.2g -> %.2g after 200 steps)"),
+					Pool0 / 1.0e6, PoolSealed / 1.0e6, OutsideSealed, ErrSealed, PoolAfter / 1.0e6, Leaked / 1.0e6, TotalAfter / 1.0e6, ErrAfter,
+					WetBefore / 1.0e6, WetAfter / 1.0e6, RemovedBooked / 1.0e6, OutflowBooked / 1.0e6, ErrDisplace, ErrDisplaceLater));
 		}
 	}
 }

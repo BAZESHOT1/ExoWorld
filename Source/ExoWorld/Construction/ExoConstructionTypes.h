@@ -20,8 +20,16 @@ enum class EExoBlockFamily : uint8
 	BasePanel          // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
 };
 
+/** Stage 5.3: build-menu categories by block role (replaces the old material-based Wood/Stone/Functional/Metal split). */
 UENUM()
-enum class EExoBlockCategory : uint8 { Wood = 0, Stone = 1, Functional = 2, Metal = 3 };
+enum class EExoBlockCategory : uint8
+{
+	Construction = 0, // Строительные блоки: блоки, стены, полы, потолки, углы, ступени, склоны, каркасы (дерево/камень/железо)
+	Storage = 1,      // Хранение: контейнеры, конвейеры и соединительные трубы (порты соединения)
+	Production = 2,   // Производство: очиститель, сборщик, продвинутый сборщик
+	Energy = 3,       // Энергия: солнечная панель, аккумуляторы, ветрогенератор
+	Control = 4       // Управление: панель управления базой и будущие кресла пилота / консоли
+};
 
 UENUM()
 enum class EExoBatteryMode : uint8 { Auto = 0, ChargeOnly = 1, DischargeOnly = 2 };
@@ -87,7 +95,7 @@ struct FExoBlockDef
 	FString NameEn;
 	FString DescRu;
 	FString DescEn;
-	EExoBlockCategory Category = EExoBlockCategory::Wood;
+	EExoBlockCategory Category = EExoBlockCategory::Construction;
 	EExoBlockFamily Family = EExoBlockFamily::Block;
 	/**
 	 * Occupancy footprint in structure cells (each cell = 1 m on a Big-grid structure, 0.25 m on a Small-grid structure).

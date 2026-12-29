@@ -361,7 +361,7 @@ namespace
 		D.NameRu = Id;
 		D.NameEn = Id;
 		D.Family = Family;
-		D.Category = EExoBlockCategory::Functional;
+		D.Category = EExoBlockCategory::Production;
 		D.SizeCellsBig = FIntVector(1, 1, 1);
 		D.SizeCellsSmall = FIntVector(1, 1, 1);
 		D.bFunctional = true;

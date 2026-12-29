@@ -15,6 +15,7 @@
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Vegetation/ExoWindSubsystem.h"
 #include "Water/ExoHydrology.h"
+#include "Water/ExoRiverSources.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterTypes.h"
 #include "World/ExoChunkActor.h"
@@ -195,6 +196,7 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 		UpdateTreeSync(DeltaSeconds);
 		UpdateWaterSync(DeltaSeconds);
 		UpdateRockSync(DeltaSeconds);
+		UpdateRiverSourceSync(DeltaSeconds);
 		if (HasAuthority())
 		{
 			TickAxeTest();
@@ -420,6 +422,63 @@ void AExoPlayerController::UpdateRockSync(float DeltaSeconds)
 		LastRockSyncRequestTimeSeconds = Now;
 		Server_RequestRockSync();
 		UE_LOG(LogExoNet, Log, TEXT("Client requesting loose rock sync (seed %u)."), Seed);
+	}
+}
+
+// ============================================================================ River source sync (Stage 5.3, Agent RIVERS)
+
+void AExoPlayerController::UpdateRiverSourceSync(float DeltaSeconds)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	if (!Manager || !World || !Water || !Manager->IsWorldReady() || !Water->IsWorldInitialized())
+	{
+		return;
+	}
+	const uint32 Seed = Manager->GetWorldSeed();
+	if (Seed != ObservedRiverSourceSeed)
+	{
+		ObservedRiverSourceSeed = Seed;
+		bRiverSourceSyncRequested = false;
+		bRiverSourceSyncComplete = false;
+		RiverSourceRevision = 0;
+		RiverSourceSnapshotsReceived = 0;
+		LastRiverSourceSyncRequestTimeSeconds = -1.0;
+	}
+	// Host / standalone owns the authoritative river source state: nothing to request.
+	if (HasAuthority())
+	{
+		bRiverSourceSyncComplete = true;
+		return;
+	}
+	if (!IsLocalController())
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	if (!bRiverSourceSyncComplete)
+	{
+		// Wait for the water event sync first so the snapshot is applied on top of the synced water.
+		if (!IsWaterSyncComplete())
+		{
+			return;
+		}
+		if (!bRiverSourceSyncRequested || (Now - LastRiverSourceSyncRequestTimeSeconds) >= ExoRiver::SnapshotRetrySeconds)
+		{
+			bRiverSourceSyncRequested = true;
+			LastRiverSourceSyncRequestTimeSeconds = Now;
+			Server_RequestRiverSourceSync();
+			UE_LOG(LogExoNet, Log, TEXT("Client requesting river source sync (seed %u, attempt %d, applied rev %d)."), Seed, RiverSourceSnapshotsReceived + 1, RiverSourceRevision);
+		}
+		return;
+	}
+	// Keepalive re-check (cheap, reliable): re-requests the snapshot every few seconds so a missed
+	// broadcast or a server-side change applied while a client was lagging is healed.
+	if ((Now - LastRiverSourceSyncRequestTimeSeconds) >= ExoRiver::SnapshotKeepaliveSeconds)
+	{
+		LastRiverSourceSyncRequestTimeSeconds = Now;
+		Server_RequestRiverSourceSync();
 	}
 }
 
@@ -1408,6 +1467,67 @@ void AExoPlayerController::Client_ReceiveRockSyncDone_Implementation(int32 Picke
 {
 	bRockSyncComplete = true;
 	UE_LOG(LogExoNet, Log, TEXT("Client loose rock sync complete: %d picked rock id(s) replayed (%d event(s) received)."), PickedCount, RockEventsReceived);
+}
+
+// ============================================================================ River source RPCs (Stage 5.3, Agent RIVERS)
+
+void AExoPlayerController::Server_RequestRiverSourceSync_Implementation()
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		return;
+	}
+	if (!HasAuthority())
+	{
+		return;
+	}
+	ExoRiver::HandleSyncRequest(*Water, this);
+}
+
+bool AExoPlayerController::Server_RequestRiverSourceSync_Validate()
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveRiverSources_Implementation(const FString& Snapshot)
+{
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if (!Water || !Water->IsWorldInitialized())
+	{
+		UE_LOG(LogExoNet, Verbose, TEXT("Client_ReceiveRiverSources ignored: water world not ready (%d chars)."), Snapshot.Len());
+		return;
+	}
+	int32 AppliedRevision = 0;
+	const ExoRiver::EExoRiverSnapshotResult Result = ExoRiver::ApplyClientSnapshot(*Water, Snapshot, &AppliedRevision);
+	const TCHAR* ResultName = TEXT("REJECTED");
+	switch (Result)
+	{
+	case ExoRiver::EExoRiverSnapshotResult::Applied: ResultName = TEXT("APPLIED"); break;
+	case ExoRiver::EExoRiverSnapshotResult::AlreadyCurrent: ResultName = TEXT("ALREADY_CURRENT"); break;
+	case ExoRiver::EExoRiverSnapshotResult::Stale: ResultName = TEXT("STALE"); break;
+	default: break;
+	}
+	if (Result == ExoRiver::EExoRiverSnapshotResult::Applied || Result == ExoRiver::EExoRiverSnapshotResult::AlreadyCurrent)
+	{
+		const bool bWasSynced = bRiverSourceSyncComplete;
+		bRiverSourceSyncComplete = true;
+		RiverSourceRevision = AppliedRevision;
+		++RiverSourceSnapshotsReceived;
+		if (Result == ExoRiver::EExoRiverSnapshotResult::Applied)
+		{
+			UE_LOG(LogExoNet, Log, TEXT("Client river sources %s: rev=%d (%d chars, applied %d, received %d, seed %u)."),
+				bWasSynced ? TEXT("updated") : TEXT("SYNCED"), AppliedRevision, Snapshot.Len(), RiverSourceRevision, RiverSourceSnapshotsReceived, ObservedRiverSourceSeed);
+		}
+		else
+		{
+			UE_LOG(LogExoNet, Verbose, TEXT("Client river sources keep-alive: rev=%d already current (%d chars, received %d)."), AppliedRevision, Snapshot.Len(), RiverSourceSnapshotsReceived);
+		}
+	}
+	else
+	{
+		UE_LOG(LogExoNet, Warning, TEXT("Client_ReceiveRiverSources ignored (%s): %d chars, local rev %d (seed %u)."), ResultName, Snapshot.Len(), RiverSourceRevision, ObservedRiverSourceSeed);
+	}
 }
 
 // ============================================================================ Water RPCs (Stage 3)
@@ -3806,6 +3926,19 @@ void AExoPlayerController::ExoBaseInfo(int32 StructureId)
 	{
 		PrintMessage(TEXT("ExoBaseInfo: construction subsystem is not available."), true, true);
 		return;
+	}
+	// Stage 5.3 QA: watertight construction mirror (mask cells / construction-solid live cells / change serial driven by
+	// the construction subsystem's NotifyConstructionChanged hooks).
+	if (const UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this))
+	{
+		if (Water->IsWorldInitialized())
+		{
+			int32 MaskCells = 0;
+			int32 SolidCells = 0;
+			uint32 Serial = 0;
+			Water->GetConstructionStats(MaskCells, SolidCells, Serial);
+			UE_LOG(LogExoWorld, Log, TEXT("ExoBaseInfo: water construction: maskCells=%d solidCells=%d serial=%u"), MaskCells, SolidCells, Serial);
+		}
 	}
 	TArray<int32> Ids;
 	if (StructureId > 0)

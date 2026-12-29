@@ -49,6 +49,11 @@ static TAutoConsoleVariable<int32> CVarExoCharNoFpArm(
 	TEXT("QA only: 1 = disable the Survival Character first-person arm (used to verify the old static-mesh fallback)."),
 	ECVF_Cheat);
 
+static TAutoConsoleVariable<FString> CVarExoCharQAPose(
+	TEXT("Exo.Char.QAPose"), FString(TEXT("")),
+	TEXT("QA only: freeze the first-person arm on a swing-track frame, e.g. 'axe:0.30', 'mallet:0.4615', 'pickswing:0.30', 'pickstrike:0.215', 'pickcharge:1'; empty = off."),
+	ECVF_Cheat);
+
 namespace
 {
 	AExoPlayerCharacter* FindLocalExoCharacterWorld(UWorld* World)
@@ -295,6 +300,42 @@ namespace ExoQA
 			Char->JumpPressed();
 			GJumpReleaseTime = FPlatformTime::Seconds() + 0.12;
 		}
+		else if (Cmd == TEXT("aim") && PC && Tokens.Num() >= 2)
+		{
+			// QA: set the control pitch (negative = look down at the ground) and optionally add yaw.
+			FRotator R = PC->GetControlRotation();
+			R.Pitch = FCString::Atof(*Tokens[1]);
+			if (Tokens.Num() >= 3)
+			{
+				R.Yaw += FCString::Atof(*Tokens[2]);
+			}
+			PC->SetControlRotation(R);
+		}
+		else if (Cmd == TEXT("mine") && Char)
+		{
+			// QA: press / release LMB (mining charge or axe swing depending on the held mode).
+			if (Tokens.Num() >= 2 && FCString::Atoi(*Tokens[1]) != 0)
+			{
+				Char->MinePressed();
+			}
+			else
+			{
+				Char->MineReleased();
+			}
+		}
+		else if (Cmd == TEXT("mode") && Char && Tokens.Num() >= 2)
+		{
+			// QA: 'mode axe' / 'mode mine' (explicit carried tool mode; ownership sync may still adjust it).
+			Char->SetAxeMode(Tokens[1].ToLower() == TEXT("axe"));
+		}
+		else if (Cmd == TEXT("qapose"))
+		{
+			// QA: freeze the swing tracks on a given track frame ("axe:0.30"); no argument clears the override.
+			if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("Exo.Char.QAPose")))
+			{
+				Var->Set(Tokens.Num() >= 2 ? *Tokens[1] : TEXT(""), ECVF_SetByCode);
+			}
+		}
 		else if (Cmd == TEXT("remote"))
 		{
 			if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("Exo.Char.ShowRemoteBody")))
@@ -316,7 +357,8 @@ namespace ExoQA
 		}
 		// Heavy steps (inventory / build state) settle for ~0.85 s; motion / QA-control steps continue immediately.
 		const bool bHeavy = Cmd == TEXT("hotbar") || Cmd == TEXT("give") || Cmd == TEXT("clear") || Cmd == TEXT("pin") || Cmd == TEXT("item") || Cmd == TEXT("build") || Cmd == TEXT("rotate_yaw");
-		GNextStepTime = FPlatformTime::Seconds() + (bHeavy ? 0.85 : (Cmd == TEXT("log") ? 0.02 : 0.03));
+		const bool bInstant = Cmd == TEXT("log") || Cmd == TEXT("move") || Cmd == TEXT("sprint") || Cmd == TEXT("crouch") || Cmd == TEXT("jump") || Cmd == TEXT("yaw") || Cmd == TEXT("aim") || Cmd == TEXT("mine") || Cmd == TEXT("mode") || Cmd == TEXT("qapose") || Cmd == TEXT("remote") || Cmd == TEXT("thirdperson");
+		GNextStepTime = FPlatformTime::Seconds() + (bHeavy ? 0.85 : (bInstant ? 0.03 : 0.02));
 	}
 
 	bool Tick(float DeltaTime)
@@ -624,7 +666,7 @@ void UExoRemoteBodyComponent::TickComponent(float DeltaTime, ELevelTick TickType
 	}
 }
 
-// ============================================================================ UExoFpArmComponent (first-person arm)
+// ============================================================================ UExoFpArmComponent (first-person arm + finger posing)
 
 UExoFpArmComponent::UExoFpArmComponent()
 {
@@ -633,10 +675,48 @@ UExoFpArmComponent::UExoFpArmComponent()
 	bEnableUpdateRateOptimizations = false;
 }
 
+FTransform UExoFpArmComponent::RotateAbout(const FVector& Pivot, const FQuat& Q, const FTransform& X)
+{
+	return FTransform(Q * X.GetRotation(), Pivot + Q.RotateVector(X.GetTranslation() - Pivot), X.GetScale3D());
+}
+
+FTransform UExoFpArmComponent::GetRefCS(int32 BoneIdx) const
+{
+	return RefCS.IsValidIndex(BoneIdx) ? RefCS[BoneIdx] : FTransform::Identity;
+}
+
+FTransform UExoFpArmComponent::GetPalmFrameCS() const
+{
+	if (!bArmMaskReady)
+	{
+		return PalmFrameRefCS;
+	}
+	const FQuat QhandArm = DesiredPose.ExtraWristRot * DesiredPose.HandRot.Quaternion();
+	if (QhandArm.IsIdentity(1e-5))
+	{
+		return PalmFrameRefCS;
+	}
+	// Rotate the reference palm frame about the wrist joint by the hand rotation (arm-frame euler → component space).
+	const FQuat QhandCS = ArmFrameQuat * QhandArm * ArmFrameQuat.Inverse();
+	const FVector Wrist = HandRefCS.GetTranslation();
+	return FTransform(QhandCS * PalmFrameRefCS.GetRotation(), Wrist + QhandCS.RotateVector(PalmFrameRefCS.GetTranslation() - Wrist), FVector::OneVector);
+}
+
 void UExoFpArmComponent::SetupArmMask()
 {
 	bArmMaskReady = false;
 	bVisibleBone.Reset();
+	ArmChainBones.Reset();
+	HandSubtree.Reset();
+	RefCS.Reset();
+	HandIdx = INDEX_NONE;
+	ThumbBaseIdx = INDEX_NONE;
+	for (int32 g = 0; g < 5; ++g)
+	{
+		FingerBones[g].Reset();
+		FingerWeights[g].Reset();
+		FingerCurlAxes[g].Reset();
+	}
 	const USkeletalMesh* Mesh = GetSkeletalMeshAsset();
 	if (!Mesh)
 	{
@@ -645,64 +725,285 @@ void UExoFpArmComponent::SetupArmMask()
 	const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
 	const int32 Num = Ref.GetNum();
 	const int32 RootArm = Ref.FindBoneIndex(FName(TEXT("upperarm_r")));
-	if (RootArm == INDEX_NONE || Num <= 0)
+	HandIdx = Ref.FindBoneIndex(FName(TEXT("hand_r")));
+	if (RootArm == INDEX_NONE || HandIdx == INDEX_NONE || Num <= 0)
 	{
-		UE_LOG(LogExoWorld, Warning, TEXT("[ExoChar] %s: upperarm_r bone not found - FP arm mask disabled."), *GetName());
+		UE_LOG(LogExoWorld, Warning, TEXT("[ExoChar] %s: upperarm_r / hand_r bones not found - FP arm disabled."), *GetName());
 		return;
 	}
-	bVisibleBone.Init(false, Num);
-	int32 VisibleCount = 0;
-	for (int32 i = 0; i < Num; ++i)
+	auto IsUnder = [&Ref](int32 Bone, int32 Ancestor)
 	{
-		int32 P = i;
+		int32 P = Bone;
 		while (P != INDEX_NONE)
 		{
-			if (P == RootArm)
+			if (P == Ancestor)
 			{
-				bVisibleBone[i] = true;
-				++VisibleCount;
-				break;
+				return true;
 			}
 			P = Ref.GetParentIndex(P);
 		}
+		return false;
+	};
+	bVisibleBone.Init(false, Num);
+	for (int32 i = 0; i < Num; ++i)
+	{
+		if (IsUnder(i, RootArm))
+		{
+			bVisibleBone[i] = true;
+			ArmChainBones.Add(i);
+			if (IsUnder(i, HandIdx))
+			{
+				HandSubtree.Add(i);
+			}
+		}
 	}
+	// Reference pose in component space (cm) for every bone.
+	const TArray<FTransform>& Local = Ref.GetRefBonePose();
+	RefCS.SetNum(Num);
+	for (int32 i = 0; i < Num; ++i)
+	{
+		const int32 P = Ref.GetParentIndex(i);
+		RefCS[i] = (P == INDEX_NONE) ? Local[i] : Local[i] * RefCS[P];
+	}
+	HandRefCS = RefCS[HandIdx];
+
+	// ---- finger chains: thumb, index, middle, ring, pinky (right-hand "_r" bones below hand_r).
+	static const TCHAR* const GGroupNames[5] = { TEXT("thumb"), TEXT("index"), TEXT("middle"), TEXT("ring"), TEXT("pinky") };
+	for (int32 g = 0; g < 5; ++g)
+	{
+		const FString Prefix = FString::Printf(TEXT("%s_"), GGroupNames[g]);
+		for (int32 i = 0; i < Num; ++i)
+		{
+			const FString Name = Ref.GetBoneName(i).ToString();
+			if (Name.StartsWith(Prefix) && Name.EndsWith(TEXT("_r")) && IsUnder(i, HandIdx))
+			{
+				FingerBones[g].Add(i);
+			}
+		}
+		FingerBones[g].Sort([&Ref](int32 A, int32 B)
+		{
+			int32 P = B;
+			while (P != INDEX_NONE)
+			{
+				if (P == A)
+				{
+					return true;
+				}
+				P = Ref.GetParentIndex(P);
+			}
+			return false;
+		});
+	}
+	auto FindByName = [&Ref](const TCHAR* Name) { return Ref.FindBoneIndex(FName(Name)); };
+
+	// Palm normal from the reference geometry: the direction in which the middle finger bends from phalanx 1 to
+	// phalanx 2 (a relaxed hand is slightly curled toward the palm).
+	FVector PalmN = FVector(0.0, 0.0, 1.0);
+	FVector FingerDir = FVector(1.0, 0.0, 0.0);
+	{
+		const int32 M1 = FindByName(TEXT("middle_01_r"));
+		const int32 M2 = FindByName(TEXT("middle_02_r"));
+		const int32 M3 = FindByName(TEXT("middle_03_r"));
+		if (M1 != INDEX_NONE && M2 != INDEX_NONE && M3 != INDEX_NONE)
+		{
+			const FVector P1 = RefCS[M1].GetTranslation(), P2 = RefCS[M2].GetTranslation(), P3 = RefCS[M3].GetTranslation();
+			const FVector D1 = (P2 - P1).GetSafeNormal();
+			const FVector D2 = (P3 - P2).GetSafeNormal();
+			FingerDir = D1;
+			FVector Bend = D2 - D1 * FVector::DotProduct(D1, D2);
+			if (Bend.Normalize())
+			{
+				PalmN = Bend;
+			}
+		}
+	}
+	if (FMath::Abs(FVector::DotProduct(PalmN, FingerDir)) > 0.5)
+	{
+		// Fallback when the reference fingers are perfectly straight: across-palm layout.
+		const int32 I1 = FindByName(TEXT("index_01_r"));
+		const int32 P1 = FindByName(TEXT("pinky_01_r"));
+		const FVector K = (I1 != INDEX_NONE && P1 != INDEX_NONE) ? (RefCS[I1].GetTranslation() - RefCS[P1].GetTranslation()).GetSafeNormal() : FVector(0.0, 1.0, 0.0);
+		PalmN = FVector::CrossProduct(FingerDir, K).GetSafeNormal();
+		if (PalmN.IsNearlyZero())
+		{
+			PalmN = FVector(0.0, 0.0, 1.0);
+		}
+	}
+	PalmNormalRef = PalmN;
+
+	// Arm frame in component space: X = forearm direction (hand - elbow), Z = up ⊥ X, Y = Z × X.
+	const int32 LowerR = FindByName(TEXT("lowerarm_r"));
+	const FVector Wrist = HandRefCS.GetTranslation();
+	const FVector Forearm = (LowerR != INDEX_NONE) ? (Wrist - RefCS[LowerR].GetTranslation()).GetSafeNormal() : FingerDir;
+	FVector ZAx = FVector::UpVector - Forearm * FVector::DotProduct(FVector::UpVector, Forearm);
+	if (!ZAx.Normalize())
+	{
+		ZAx = FVector(1.0, 0.0, 0.0) - Forearm * Forearm.X;
+		ZAx.Normalize();
+	}
+	ArmFrameQuat = FRotationMatrix::MakeFromXZ(Forearm, ZAx).ToQuat();
+	PalmNormalArm = ArmFrameQuat.Inverse().RotateVector(PalmN);
+	// Roll about the arm X axis that turns the reference palm normal to arm-frame +Z (palm up).
+	SupinateRollDeg = FMath::RadiansToDegrees(FMath::Atan2(PalmNormalArm.Y, PalmNormalArm.Z));
+
+	// Palm frame (reference pose): origin = palm anchor (between wrist and knuckles, 2 cm out of the palm),
+	// X = wrist → knuckles (finger direction), Z = palm normal, Y = Z × X.
+	FVector KnuckleMid = Wrist + FingerDir * 9.0;
+	{
+		const int32 I1 = FindByName(TEXT("index_01_r"));
+		const int32 P1 = FindByName(TEXT("pinky_01_r"));
+		if (I1 != INDEX_NONE && P1 != INDEX_NONE)
+		{
+			KnuckleMid = (RefCS[I1].GetTranslation() + RefCS[P1].GetTranslation()) * 0.5;
+		}
+	}
+	const FVector PalmX = (KnuckleMid - Wrist).GetSafeNormal();
+	FVector PalmZ = PalmN - PalmX * FVector::DotProduct(PalmN, PalmX);
+	if (!PalmZ.Normalize())
+	{
+		PalmZ = PalmN;
+	}
+	const FQuat QPalm = FRotationMatrix::MakeFromXZ(PalmX, PalmZ).ToQuat();
+	const FVector PalmAnchor = Wrist + (KnuckleMid - Wrist) * 0.55 + PalmZ * 2.0;
+	PalmFrameRefCS = FTransform(QPalm, PalmAnchor, FVector::OneVector);
+
+	// Curl axis per phalanx (component space): dir × palmNormal; a rotation about +axis bends the finger toward the palm.
+	for (int32 g = 0; g < 5; ++g)
+	{
+		const int32 Count = FingerBones[g].Num();
+		for (int32 k = 0; k < Count; ++k)
+		{
+			FVector Dir = FVector::ZeroVector;
+			if (k + 1 < Count)
+			{
+				Dir = (RefCS[FingerBones[g][k + 1]].GetTranslation() - RefCS[FingerBones[g][k]].GetTranslation()).GetSafeNormal();
+			}
+			else if (k > 0)
+			{
+				Dir = (RefCS[FingerBones[g][k]].GetTranslation() - RefCS[FingerBones[g][k - 1]].GetTranslation()).GetSafeNormal();
+			}
+			if (Dir.IsNearlyZero())
+			{
+				Dir = FingerDir;
+			}
+			FVector Axis = FVector::CrossProduct(Dir, PalmN).GetSafeNormal();
+			if (Axis.IsNearlyZero())
+			{
+				Axis = FVector::CrossProduct(FingerDir, PalmN).GetSafeNormal();
+			}
+			FingerCurlAxes[g].Add(Axis);
+			// Metacarpals stay rigid with the palm; phalanges curl: proximal 0.85, middle 1.15, distal 0.80.
+			const FString Name = Ref.GetBoneName(FingerBones[g][k]).ToString();
+			float W = 0.0f;
+			if (Name.Contains(TEXT("_01_")))
+			{
+				W = 0.85f;
+			}
+			else if (Name.Contains(TEXT("_02_")))
+			{
+				W = 1.15f;
+			}
+			else if (Name.Contains(TEXT("_03_")))
+			{
+				W = 0.80f;
+			}
+			FingerWeights[g].Add(W);
+		}
+	}
+	ThumbBaseIdx = FingerBones[0].Num() > 0 ? FingerBones[0][0] : INDEX_NONE;
+
 	bArmMaskReady = true;
-	UE_LOG(LogExoWorld, Log, TEXT("[ExoChar] %s FP arm mask: %d of %d bones visible (upperarm_r chain from bone %d)."), *GetName(), VisibleCount, Num, RootArm);
-	ApplyArmMask();
+	UE_LOG(LogExoWorld, Log, TEXT("[ExoChar] %s FP arm mask: %d of %d bones (hand subtree %d); fingers thumb=%d index=%d middle=%d ring=%d pinky=%d; palmN=(%.2f,%.2f,%.2f) palmNArm=(%.2f,%.2f,%.2f) supinateRoll=%.1f anchor=(%.1f,%.1f,%.1f)"),
+		*GetName(), ArmChainBones.Num(), Num, HandSubtree.Num(), FingerBones[0].Num(), FingerBones[1].Num(), FingerBones[2].Num(), FingerBones[3].Num(), FingerBones[4].Num(),
+		PalmNormalRef.X, PalmNormalRef.Y, PalmNormalRef.Z, PalmNormalArm.X, PalmNormalArm.Y, PalmNormalArm.Z, SupinateRollDeg, PalmAnchor.X, PalmAnchor.Y, PalmAnchor.Z);
+	DesiredPose = FExoFpHandPose();
+	ApplyArmPose();
 }
 
-void UExoFpArmComponent::ApplyArmMask()
+void UExoFpArmComponent::ApplyArmPose()
 {
 	if (!bArmMaskReady)
 	{
 		return;
 	}
 	const TArray<FTransform>& ReadT = GetComponentSpaceTransforms();
-	if (ReadT.Num() != bVisibleBone.Num())
+	const int32 Num = ReadT.Num();
+	if (Num != RefCS.Num())
 	{
 		return;
 	}
 	TArray<FTransform>& T = const_cast<TArray<FTransform>&>(ReadT);
-	bool bChanged = false;
-	for (int32 i = 0; i < T.Num(); ++i)
+
+	// 1) Arm chain = cached reference pose; everything else collapsed (scale 0.0001 → its vertices degenerate).
+	for (int32 i = 0; i < Num; ++i)
 	{
-		if (!bVisibleBone[i] && !T[i].GetScale3D().IsNearlyZero(0.00005))
+		if (bVisibleBone[i])
 		{
-			// Collapse every non-arm bone: its skinned vertices degenerate to the bone origin (nothing is drawn).
-			T[i].SetScale3D(FVector(0.0001, 0.0001, 0.0001));
-			bChanged = true;
+			T[i] = RefCS[i];
+		}
+		else
+		{
+			FTransform X = T[i];
+			X.SetScale3D(FVector(0.0001, 0.0001, 0.0001));
+			T[i] = X;
 		}
 	}
-	if (bChanged)
+
+	const FExoFpHandPose& Pose = DesiredPose;
+
+	// 2) Wrist rotation (arm-frame quaternion: base palm orientation × extra swing wrist snap) about the wrist joint,
+	//    applied to hand_r and every descendant (metacarpals, fingers).
+	const FQuat QhandArm = Pose.ExtraWristRot * Pose.HandRot.Quaternion();
+	const FQuat QhandCS = ArmFrameQuat * QhandArm * ArmFrameQuat.Inverse();
+	if (!QhandArm.IsIdentity(1e-5))
 	{
-		MarkRenderDynamicDataDirty();
+		const FVector Wrist = HandRefCS.GetTranslation();
+		for (int32 i : HandSubtree)
+		{
+			T[i] = RotateAbout(Wrist, QhandCS, T[i]);
+		}
 	}
+
+	// 3) Thumb opposition: rotate the whole thumb chain about the (hand-rotated) palm normal at the thumb base.
+	if (FMath::Abs(Pose.ThumbOppose) > 0.05f && FingerBones[0].Num() > 0)
+	{
+		const FVector AxisCS = QhandCS.RotateVector(PalmNormalRef);
+		const FVector Pivot = T[FingerBones[0][0]].GetTranslation();
+		const FQuat Qopp(AxisCS, FMath::DegreesToRadians(Pose.ThumbOppose));
+		for (int32 B : FingerBones[0])
+		{
+			T[B] = RotateAbout(Pivot, Qopp, T[B]);
+		}
+	}
+
+	// 4) Finger curls: per chain from the distal phalanx back to the proximal one; each rotation is about the
+	//    (hand-rotated) curl axis of that phalanx at its current joint position and carries all distal phalanges.
+	for (int32 g = 0; g < 5; ++g)
+	{
+		const int32 Count = FingerBones[g].Num();
+		for (int32 k = Count - 1; k >= 0; --k)
+		{
+			const float Angle = Pose.Curl[g] * FingerWeights[g][k];
+			if (FMath::Abs(Angle) < 0.01f)
+			{
+				continue;
+			}
+			const FVector AxisCS = QhandCS.RotateVector(FingerCurlAxes[g][k]);
+			const FQuat Q(AxisCS, FMath::DegreesToRadians(Angle));
+			const FVector Pivot = T[FingerBones[g][k]].GetTranslation();
+			for (int32 j = k; j < Count; ++j)
+			{
+				T[FingerBones[g][j]] = RotateAbout(Pivot, Q, T[FingerBones[g][j]]);
+			}
+		}
+	}
+	MarkRenderDynamicDataDirty();
 }
 
 void UExoFpArmComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	ApplyArmMask();
+	ApplyArmPose();
 }
 
 // ============================================================================ constants / tables
@@ -972,30 +1273,46 @@ void UExoCharacterVisuals::InitFpArm()
 	const int32 UpperR = FindBone(TEXT("upperarm_r"));
 	const int32 LowerR = FindBone(TEXT("lowerarm_r"));
 	const int32 HandR = FindBone(TEXT("hand_r"));
-	const int32 MidR = FindBone(TEXT("middle_01_r"));
 	const int32 FootL = FindBone(TEXT("foot_l"));
 	const int32 BallL = FindBone(TEXT("ball_l"));
-	if (!bRefPoseCached || UpperR == INDEX_NONE || LowerR == INDEX_NONE || HandR == INDEX_NONE || MidR == INDEX_NONE)
+	if (!bRefPoseCached || UpperR == INDEX_NONE || LowerR == INDEX_NONE || HandR == INDEX_NONE)
 	{
 		UE_LOG(LogExoWorld, Warning, TEXT("[ExoChar] %s FP arm: right-arm bones missing in the Survival Character skeleton; using the SM_Item_Hand fallback."), *C->GetName());
 		Arm->SetVisibility(false);
 		return;
 	}
 
-	// Reference-pose geometry (component space, cm).
+	Arm->SetSkeletalMesh(BodyMesh);
+	Arm->SetOnlyOwnerSee(true);
+	Arm->SetOwnerNoSee(false);
+	Arm->SetCastShadow(false);
+	Arm->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Arm->SetGenerateOverlapEvents(false);
+	Arm->SetCanEverAffectNavigation(false);
+	Arm->SetReceivesDecals(false);
+	Arm->SetForceRefPose(true);
+	Arm->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Arm->bEnableUpdateRateOptimizations = false;
+	Arm->SetRelativeScale3D(FVector(1.0, 1.0, 1.0));
+	// Caches the reference pose, the upperarm_r chain, the finger chains, palm frame and arm frame.
+	Arm->SetupArmMask();
+	Arm->SetVisibility(true);
+	bFpArmReady = Arm->IsArmMaskReady();
+	if (!bFpArmReady)
+	{
+		return;
+	}
+
+	// Reference-pose geometry (component space, cm) used for the camera-space arm placement.
 	FpHandCS = RefPoseCS[HandR];
+	FpPalmFrameRef = Arm->GetPalmFrameRefCS();
+	FpSupinateRoll = Arm->GetSupinateRollDeg();
 	const FVector HandP = FpHandCS.GetTranslation();
 	const FVector ElbowP = RefPoseCS[LowerR].GetTranslation();
-	const FVector FingerP = RefPoseCS[MidR].GetTranslation();
 	RefForearmDir = (HandP - ElbowP).GetSafeNormal();
 	if (RefForearmDir.IsNearlyZero())
 	{
 		RefForearmDir = FVector(1.0, 0.0, 0.0);
-	}
-	RefFingerDir = (FingerP - HandP).GetSafeNormal();
-	if (RefFingerDir.IsNearlyZero())
-	{
-		RefFingerDir = RefForearmDir;
 	}
 	RefFacing = FVector(0.0, 1.0, 0.0);
 	if (FootL != INDEX_NONE && BallL != INDEX_NONE)
@@ -1007,7 +1324,8 @@ void UExoCharacterVisuals::InitFpArm()
 			RefFacing = F;
 		}
 	}
-	// Arm frame in component space (T-pose): X = along the forearm toward the hand, Z = up (orthogonalised), Y = Z × X.
+	// Arm frame in component space (X = forearm toward the hand, Z = up ⊥ X); camera-space base pose maps the arm
+	// frame onto GFpArmForward / GFpArmUp with the hand bone at GFpArmHandTarget (cm from the camera).
 	FVector XAxis = RefForearmDir;
 	FVector ZAxis = FVector::UpVector - XAxis * FVector::DotProduct(FVector::UpVector, XAxis);
 	if (!ZAxis.Normalize())
@@ -1016,13 +1334,6 @@ void UExoCharacterVisuals::InitFpArm()
 		ZAxis.Normalize();
 	}
 	const FQuat QArmFrame = FRotationMatrix::MakeFromXZ(XAxis, ZAxis).ToQuat();
-	// Palm anchor: centre of the palm / grip point (hand bone + ~5.5 cm toward the fingers).
-	FpPalmAnchorCS = HandP + XAxis * 5.5f;
-	// Everything the hand carries is expressed in the hand-bone frame: local = HandCS^-1 * ArmFrame.
-	FpArmFrameInHand = FTransform(FpHandCS.GetRotation().Inverse() * QArmFrame);
-	FpPalmAnchorHand = FpHandCS.InverseTransformPosition(FpPalmAnchorCS);
-
-	// Find the camera-space arm transform: map the T-pose arm frame onto the desired first-person forearm direction.
 	const FVector DesiredX = GFpArmForward.GetSafeNormal();
 	FVector DesiredZ = GFpArmUp - DesiredX * FVector::DotProduct(GFpArmUp, DesiredX);
 	DesiredZ.Normalize();
@@ -1032,27 +1343,27 @@ void UExoCharacterVisuals::InitFpArm()
 	ArmRestLocation = GFpArmHandTarget - QArmRel.RotateVector(HandP);
 	FpArmCurrentLoc = ArmRestLocation;
 	FpArmCurrentRot = ArmRestRotation;
-
-	Arm->SetSkeletalMesh(BodyMesh);
 	Arm->SetRelativeLocationAndRotation(ArmRestLocation, ArmRestRotation);
-	Arm->SetRelativeScale3D(FVector(1.0, 1.0, 1.0));
-	Arm->SetOnlyOwnerSee(true);
-	Arm->SetOwnerNoSee(false);
-	Arm->SetCastShadow(false);
-	Arm->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Arm->SetGenerateOverlapEvents(false);
-	Arm->SetCanEverAffectNavigation(false);
-	Arm->SetReceivesDecals(false);
-	Arm->SetForceRefPose(true);
-	Arm->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-	Arm->bEnableUpdateRateOptimizations = false;
-	Arm->SetupArmMask();
-	Arm->SetVisibility(true);
-	bFpArmReady = Arm->IsArmMaskReady();
+	FpShoulderCam = ArmRestLocation + QArmRel.RotateVector(RefPoseCS[UpperR].GetTranslation());
+	FpArmToCam = QDesired;
+	{
+		const FQuat QPalmCS = FpPalmFrameRef.GetRotation();
+		const FQuat QInvArm = QArmFrame.Inverse();
+		FpPalmXArm = QInvArm.RotateVector(QPalmCS.GetAxisX());
+		FpPalmYArm = QInvArm.RotateVector(QPalmCS.GetAxisY());
+		FpPalmZArm = QInvArm.RotateVector(QPalmCS.GetAxisZ());
+	}
 
-	UE_LOG(LogExoWorld, Log, TEXT("[ExoChar] %s FP arm ready=%d: facing=(%.2f,%.2f) handCS=(%.1f,%.1f,%.1f) forearmDir=(%.2f,%.2f,%.2f) fingerDir=(%.2f,%.2f,%.2f) armRelLoc=(%.1f,%.1f,%.1f) armRelRot=(P%.1f,Y%.1f,R%.1f)"),
-		*C->GetName(), bFpArmReady ? 1 : 0, RefFacing.X, RefFacing.Y, HandP.X, HandP.Y, HandP.Z, RefForearmDir.X, RefForearmDir.Y, RefForearmDir.Z,
-		RefFingerDir.X, RefFingerDir.Y, RefFingerDir.Z, ArmRestLocation.X, ArmRestLocation.Y, ArmRestLocation.Z, ArmRestRotation.Pitch, ArmRestRotation.Yaw, ArmRestRotation.Roll);
+	// Camera-space palm axes at rest (for logs / grip tuning): palm frame axes are authored in component space.
+	const FTransform& PalmRef = FpPalmFrameRef;
+	const FVector PalmXCam = QArmRel.RotateVector(PalmRef.GetRotation().GetAxisX());
+	const FVector PalmYCam = QArmRel.RotateVector(PalmRef.GetRotation().GetAxisY());
+	const FVector PalmNCam = QArmRel.RotateVector(PalmRef.GetRotation().GetAxisZ());
+	const FVector AnchorCam = QArmRel.RotateVector(PalmRef.GetTranslation() - HandP) + GFpArmHandTarget;
+	UE_LOG(LogExoWorld, Log, TEXT("[ExoChar] %s FP arm ready=1: handCS=(%.1f,%.1f,%.1f) forearmDir=(%.2f,%.2f,%.2f) armRelLoc=(%.1f,%.1f,%.1f) armRelRot=(P%.1f,Y%.1f,R%.1f) supinate=%.1f anchorCam=(%.1f,%.1f,%.1f) palmXCam=(%.2f,%.2f,%.2f) palmYCam=(%.2f,%.2f,%.2f) palmNCam=(%.2f,%.2f,%.2f)"),
+		*C->GetName(), HandP.X, HandP.Y, HandP.Z, RefForearmDir.X, RefForearmDir.Y, RefForearmDir.Z, ArmRestLocation.X, ArmRestLocation.Y, ArmRestLocation.Z,
+		ArmRestRotation.Pitch, ArmRestRotation.Yaw, ArmRestRotation.Roll, FpSupinateRoll, AnchorCam.X, AnchorCam.Y, AnchorCam.Z, PalmXCam.X, PalmXCam.Y, PalmXCam.Z,
+		PalmYCam.X, PalmYCam.Y, PalmYCam.Z, PalmNCam.X, PalmNCam.Y, PalmNCam.Z);
 }
 
 FString UExoCharacterVisuals::BuildQaDiagString() const
@@ -1069,7 +1380,7 @@ FString UExoCharacterVisuals::BuildQaDiagString() const
 	if (const USkeletalMeshComponent* Arm = C ? C->GetFpArmSkeletal() : nullptr)
 	{
 		const FVector Loc = Arm->GetComponentLocation();
-		Out += FString::Printf(TEXT("armVis=%d armLoc=(%.1f,%.1f,%.1f) "), Arm->IsVisible() ? 1 : 0, Loc.X, Loc.Y, Loc.Z);
+		Out += FString::Printf(TEXT("armVis=%d armLoc=(%.1f,%.1f,%.1f) handPose=%s swing=%s "), Arm->IsVisible() ? 1 : 0, Loc.X, Loc.Y, Loc.Z, HandPoseLabel, SwingLabel);
 	}
 	if (const UStaticMeshComponent* Tool = C ? C->ToolMesh.Get() : nullptr)
 	{
@@ -1081,11 +1392,20 @@ FString UExoCharacterVisuals::BuildQaDiagString() const
 			CamRel = FString::Printf(TEXT("(%.1f,%.1f,%.1f)"), R.X, R.Y, R.Z);
 		}
 		Out += FString::Printf(TEXT("toolVis=%d toolScale=%.3f toolLoc=(%.0f,%.0f,%.0f) itemCam=%s "), Tool->IsVisible() ? 1 : 0, Tool->GetComponentScale().X, Loc.X, Loc.Y, Loc.Z, *CamRel);
+		if (C && C->Camera && Tool->GetStaticMesh())
+		{
+			const FQuat CamRotInv = C->Camera->GetComponentTransform().GetRotation().Inverse();
+			const FQuat ToolRot = Tool->GetComponentTransform().GetRotation();
+			const FVector TZ = CamRotInv.RotateVector(ToolRot.GetAxisZ());
+			const FVector TX = CamRotInv.RotateVector(ToolRot.GetAxisX());
+			Out += FString::Printf(TEXT("itemZ=(%.2f,%.2f,%.2f) itemX=(%.2f,%.2f,%.2f) "), TZ.X, TZ.Y, TZ.Z, TX.X, TX.Y, TX.Z);
+		}
 	}
 	if (C && C->Camera && C->GetFpArmSkeletal() && bFpArmReady)
 	{
 		const FTransform CamInv = C->Camera->GetComponentTransform().Inverse();
-		const FVector PalmCam = CamInv.TransformPosition(C->GetFpArmSkeletal()->GetComponentTransform().TransformPosition(FpPalmAnchorCS));
+		const UExoFpArmComponent* ArmComp = Cast<UExoFpArmComponent>(C->GetFpArmSkeletal());
+		const FVector PalmCam = CamInv.TransformPosition(ArmComp->GetComponentTransform().TransformPosition(ArmComp->GetPalmFrameCS().GetTranslation()));
 		const FVector HandCam = CamInv.TransformPosition(C->GetFpArmSkeletal()->GetComponentTransform().TransformPosition(FpHandCS.GetTranslation()));
 		Out += FString::Printf(TEXT("handCam=(%.1f,%.1f,%.1f) palmCam=(%.1f,%.1f,%.1f) "), HandCam.X, HandCam.Y, HandCam.Z, PalmCam.X, PalmCam.Y, PalmCam.Z);
 	}
@@ -1525,44 +1845,370 @@ void UExoCharacterVisuals::BuildBlockDesc(FName BlockId, bool bGhost, float Ghos
 	Out.Key = FString::Printf(TEXT("block:%s:%s"), *BlockId.ToString(), bGhost ? TEXT("ghost") : TEXT("solid"));
 }
 
-UExoCharacterVisuals::FHeldGrip UExoCharacterVisuals::GetHeldGrip(EExoHeldStyle Style, bool bAxe, bool bDrill) const
+UExoCharacterVisuals::FHeldHandSpec UExoCharacterVisuals::GetHeldHandSpec(EExoHeldStyle Style, bool bAxe, bool bDrill, bool bGhostBlock, float GhostYawDeg) const
 {
-	// Coordinates: arm frame (origin = palm anchor; +X = along the forearm toward the fingers, +Y = arm side, +Z = arm up).
-	// Tool meshes: pivot at the grip, +Z along the barrel, +X = front / cutting edge side (+Y on SM_Axe).
-	FHeldGrip G;
+	// Palm frame: X = wrist → knuckles (finger direction), Y = Z × X (across the palm, pinky → index side), Z = palm
+	// normal (out of the palm). GripInPalm = item transform relative to the palm axes (cm / quaternion).
+	FHeldHandSpec Spec;
+	const FVector Xp(1.0, 0.0, 0.0), Yp(0.0, 1.0, 0.0), Zp(0.0, 0.0, 1.0);
+	const bool bIsPick = (HeldItemId == FName(TEXT("tool_pickaxe")));
+
+	// Rotation that maps the tool's local +Z (handle / barrel) onto Hdir and its working axis (local +X, or local +Y
+	// for SM_Axe / SM_Tool_Mallet / SM_Tool_Pickaxe whose head axis is local Y) onto Edir.
+	auto MakeGripRot = [](const FVector& Hdir, const FVector& Edir, bool bFrontIsY) -> FQuat
+	{
+		const FVector H = Hdir.GetSafeNormal();
+		FVector E = Edir - H * FVector::DotProduct(Edir, H);
+		if (!E.Normalize())
+		{
+			E = FVector::CrossProduct(H, FVector(0.0, 0.0, 1.0)).GetSafeNormal();
+			if (E.IsNearlyZero())
+			{
+				E = FVector(1.0, 0.0, 0.0);
+			}
+		}
+		if (bFrontIsY)
+		{
+			const FVector X = FVector::CrossProduct(E, H).GetSafeNormal();
+			return FRotationMatrix::MakeFromXY(X, E).ToQuat();
+		}
+		return FRotationMatrix::MakeFromZX(H, E).ToQuat();
+	};
+
+	// Wrist rotation (arm-frame euler) that maps a source palm axis onto a desired camera-space direction, plus an
+	// optional twist about that axis.
+	auto MakeWrist = [this](const FVector& SourceArm, const FVector& DesiredCam, float TwistDeg) -> FRotator
+	{
+		const FVector D = FpArmToCam.Inverse().RotateVector(DesiredCam.GetSafeNormal());
+		FQuat Q = FQuat::FindBetweenNormals(SourceArm.GetSafeNormal(), D);
+		if (FMath::Abs(TwistDeg) > 0.01f)
+		{
+			Q = FQuat(D, FMath::DegreesToRadians(TwistDeg)) * Q;
+		}
+		return Q.Rotator();
+	};
+
 	switch (Style)
 	{
 	case EExoHeldStyle::ToolGrip:
+	{
+		// Closed hammer grip: the handle runs through the fist along the across-palm axis (+Y palm, toward the thumb /
+		// index side where the tool head / barrel points). The wrist turns the whole hand so that axis points
+		// forward/up like a tool held at the ready; the fingers curl around the handle and the thumb wraps over it.
+		Spec.Hand.Curl[0] = 46.0f;   // thumb
+		Spec.Hand.Curl[1] = 62.0f;   // index
+		Spec.Hand.Curl[2] = 66.0f;   // middle
+		Spec.Hand.Curl[3] = 68.0f;   // ring
+		Spec.Hand.Curl[4] = 70.0f;   // pinky
+		Spec.Hand.ThumbOppose = 30.0f;
 		if (bAxe)
 		{
-			G.Pos = FVector(1.5, -1.2, 2.5);
-			G.Rot = FRotator(-34.0, 0.0, -16.0);
+			// Axe: handle up-forward over the right side, head cheek toward the camera, cutting edge forward.
+			Spec.Hand.HandRot = MakeWrist(FpPalmYArm, FVector(0.52, 0.22, 0.83), 0.0f);
+			Spec.GripInPalm = FTransform(MakeGripRot(Yp, -Zp * 0.75f + Xp * 0.35f, true), FVector(0.4, 0.0, 1.8));
 		}
 		else if (bDrill)
 		{
-			G.Pos = FVector(1.0, -0.6, 2.0);
-			G.Rot = FRotator(-72.0, 0.0, 10.0);
+			// Drills: barrel pointing forward-up, local +X (top / LED side) facing the camera.
+			Spec.Hand.HandRot = MakeWrist(FpPalmYArm, FVector(0.86, -0.02, 0.51), 0.0f);
+			Spec.GripInPalm = FTransform(MakeGripRot(Yp, Zp * 0.6f - Xp * 0.3f, false), FVector(0.4, 0.0, 1.8));
+		}
+		else if (bIsPick)
+		{
+			// Pickaxe: handle up-forward, pick tips facing forward-out.
+			Spec.Hand.HandRot = MakeWrist(FpPalmYArm, FVector(0.52, 0.16, 0.84), 0.0f);
+			Spec.GripInPalm = FTransform(MakeGripRot(Yp, Xp * 0.7f - Zp * 0.5f, true), FVector(0.4, 0.0, 1.8));
 		}
 		else
 		{
-			// Mallet & pickaxe: barrel up-forward like the axe, slightly more upright.
-			G.Pos = FVector(1.0, -0.8, 2.0);
-			G.Rot = FRotator(-38.0, 0.0, 8.0);
+			// Mallet: handle upright, head in the classic hammer profile.
+			Spec.Hand.HandRot = MakeWrist(FpPalmYArm, FVector(0.34, 0.08, 0.94), 0.0f);
+			Spec.GripInPalm = FTransform(MakeGripRot(Yp, Xp, true), FVector(0.4, 0.0, 1.8));
 		}
 		break;
+	}
 	case EExoHeldStyle::Block:
-		// Held out in front of the hand toward the centre of the view, top face tilted toward the camera.
-		G.Pos = FVector(11.0, -5.2, 6.4);
-		G.Rot = FRotator(-24.0, 24.0, -10.0);
-		break;
-	case EExoHeldStyle::SmallItem:
-	default:
-		// Resting in the palm in front of the fist.
-		G.Pos = FVector(5.0, -3.5, 6.0);
-		G.Rot = FRotator(-20.0, 15.0, 8.0);
+	{
+		// Open palm (supinated): fingers gently cupped upward, the block hovers 2.5 cm above the palm surface with its
+		// +Z up along the palm normal and its footprint rotated to the build preview yaw.
+		Spec.Hand.HandRot = MakeWrist(FpPalmZArm, FVector(0.10, 0.30, 0.95), 0.0f);
+		Spec.Hand.Curl[0] = 10.0f;
+		Spec.Hand.Curl[1] = 18.0f;
+		Spec.Hand.Curl[2] = 20.0f;
+		Spec.Hand.Curl[3] = 22.0f;
+		Spec.Hand.Curl[4] = 24.0f;
+		Spec.Hand.ThumbOppose = 10.0f;
+		const float YawRad = FMath::DegreesToRadians(bGhostBlock ? GhostYawDeg : 0.0f);
+		const FVector Edir(FMath::Cos(YawRad), FMath::Sin(YawRad), 0.0);
+		const float HalfHeight = static_cast<float>(AppliedHalfExtent.Z);
+		const FQuat Tilt = FRotator(-8.0, 0.0, 0.0).Quaternion(); // tip the top slightly toward the viewer
+		Spec.GripInPalm = FTransform(Tilt * MakeGripRot(Zp, Edir, false), FVector(0.5, 0.0, 2.0 + HalfHeight + 2.5f));
 		break;
 	}
-	return G;
+	case EExoHeldStyle::SmallItem:
+	default:
+	{
+		// Cupped fingers holding a small object in the palm: the palm faces up toward the camera.
+		Spec.Hand.HandRot = MakeWrist(FpPalmZArm, FVector(0.12, 0.60, 0.79), 0.0f);
+		Spec.Hand.Curl[0] = 30.0f;
+		Spec.Hand.Curl[1] = 44.0f;
+		Spec.Hand.Curl[2] = 48.0f;
+		Spec.Hand.Curl[3] = 52.0f;
+		Spec.Hand.Curl[4] = 56.0f;
+		Spec.Hand.ThumbOppose = 24.0f;
+		const float HalfHeight = static_cast<float>(AppliedHalfExtent.Z);
+		Spec.GripInPalm = FTransform(FRotator(-18.0, 22.0, 6.0).Quaternion(), FVector(1.0, -0.5, 3.6 + HalfHeight * 0.5f));
+		break;
+	}
+	}
+	return Spec;
+}
+
+UExoCharacterVisuals::FSwingSample UExoCharacterVisuals::SampleActiveSwing(float DeltaSeconds, const TCHAR*& OutLabel, float& OutPickCharge)
+{
+	AExoPlayerCharacter* C = Owner;
+	FSwingSample Result;
+	OutLabel = TEXT("rest");
+	OutPickCharge = 0.0f;
+	if (!C)
+	{
+		return Result;
+	}
+	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+
+	auto Key = [](float T, const FVector& Pos, const FRotator& Rot, const FRotator& Wrist, float Curl)
+	{
+		FSwingKey K;
+		K.T = T;
+		K.ArmPos = Pos;
+		K.ArmRot = Rot;
+		K.WristRot = Wrist;
+		K.CurlAdd = Curl;
+		return K;
+	};
+	// Catmull-Rom interpolation over the keys (C1-continuous, no velocity jumps at the keys).
+	auto Eval = [](const TArray<FSwingKey>& Keys, float T) -> FSwingSample
+	{
+		FSwingSample R;
+		const int32 N = Keys.Num();
+		if (N == 0)
+		{
+			return R;
+		}
+		T = FMath::Clamp(T, 0.0f, 1.0f);
+		int32 i1 = 0;
+		while (i1 < N - 2 && T > Keys[i1 + 1].T)
+		{
+			++i1;
+		}
+		const FSwingKey& K0 = Keys[FMath::Max(i1 - 1, 0)];
+		const FSwingKey& K1 = Keys[i1];
+		const FSwingKey& K2 = Keys[FMath::Min(i1 + 1, N - 1)];
+		const FSwingKey& K3 = Keys[FMath::Min(i1 + 2, N - 1)];
+		const float u = FMath::Clamp((T - K1.T) / FMath::Max(K2.T - K1.T, 1e-4f), 0.0f, 1.0f);
+		auto CR = [u](float P0, float P1, float P2, float P3)
+		{
+			const float u2 = u * u;
+			const float u3 = u2 * u;
+			return 0.5f * (2.0f * P1 + (-P0 + P2) * u + (2.0f * P0 - 5.0f * P1 + 4.0f * P2 - P3) * u2 + (-P0 + 3.0f * P1 - 3.0f * P2 + P3) * u3);
+		};
+		auto CRv = [&CR](const FVector& A, const FVector& B, const FVector& Cc, const FVector& D)
+		{
+			return FVector(CR(static_cast<float>(A.X), static_cast<float>(B.X), static_cast<float>(Cc.X), static_cast<float>(D.X)),
+				CR(static_cast<float>(A.Y), static_cast<float>(B.Y), static_cast<float>(Cc.Y), static_cast<float>(D.Y)),
+				CR(static_cast<float>(A.Z), static_cast<float>(B.Z), static_cast<float>(Cc.Z), static_cast<float>(D.Z)));
+		};
+		auto CRr = [&CR](const FRotator& A, const FRotator& B, const FRotator& Cc, const FRotator& D)
+		{
+			return FRotator(CR(A.Pitch, B.Pitch, Cc.Pitch, D.Pitch), CR(A.Yaw, B.Yaw, Cc.Yaw, D.Yaw), CR(A.Roll, B.Roll, Cc.Roll, D.Roll));
+		};
+		R.ArmPos = CRv(K0.ArmPos, K1.ArmPos, K2.ArmPos, K3.ArmPos);
+		R.ArmRot = CRr(K0.ArmRot, K1.ArmRot, K2.ArmRot, K3.ArmRot);
+		R.WristRot = CRr(K0.WristRot, K1.WristRot, K2.WristRot, K3.WristRot);
+		R.CurlAdd = FMath::Max(0.0f, CR(K0.CurlAdd, K1.CurlAdd, K2.CurlAdd, K3.CurlAdd));
+		return R;
+	};
+
+	// ------------------------------------------------------------------ keyframe tracks (times normalised 0..1)
+	// ArmPos: camera-space cm offset of the arm component; ArmRot: camera-space degree offset of the arm component
+	// (Pitch + = arm/tool tilts up, Yaw + = swings left, Roll + = tilts right); WristRot: extra wrist rotation in the
+	// arm frame; CurlAdd: extra finger curl (grip tightens through the strike).
+	// Axe chop (swing progress T = AxeSwingTimer / AxeSwingDuration, 0.52 s; impact at Hit = 0.4615 = AxeHitTime 0.24 s).
+	// ArmRot = rotation of the whole arm about the shoulder (camera-space degrees), WristRot = extra wrist snap about
+	// the wrist joint (camera-space axes), ArmPos = camera-space cm offset, CurlAdd = extra grip tightening.
+	// 0.00 rest → 0.16 lift → 0.30 cocked overhead-right (arm +14°, wrist cocked +18° → tool +32°) → 0.42 fast
+	// down-strike with wrist snap → 0.4615 impact (arm −6°, wrist −84° → tool −90°: the head sweeps from overhead
+	// down to the lower-centre in front of the player) → 0.52 overshoot / recoil → 0.66 follow-through → 0.84 eased
+	// return → 1.0 rest. ArmPos.Z rises through the strike so the hand stays in frame instead of diving below it.
+	static const TArray<FSwingKey> AxeKeys = {
+		Key(0.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+		Key(0.16f, FVector(-1.0, 1.5, 0.5), FRotator(8.0, -3.0, 3.0), FRotator(8.0, 0.0, 3.0), 4.0f),
+		Key(0.30f, FVector(-2.0, 3.0, -3.0), FRotator(14.0, -7.0, 6.0), FRotator(18.0, 0.0, 5.0), 10.0f),
+		Key(0.38f, FVector(-1.5, 2.0, -2.0), FRotator(11.0, -5.0, 4.0), FRotator(12.0, 0.0, 3.0), 12.0f),
+		Key(0.42f, FVector(1.0, -1.0, 3.0), FRotator(2.0, 1.0, -2.0), FRotator(-24.0, 0.0, -8.0), 14.0f),
+		Key(0.4615f, FVector(4.0, -3.0, 9.0), FRotator(-6.0, 4.0, -8.0), FRotator(-84.0, 0.0, -22.0), 14.0f),
+		Key(0.52f, FVector(4.0, -3.0, 9.0), FRotator(-8.0, 4.0, -9.0), FRotator(-88.0, 0.0, -25.0), 10.0f),
+		Key(0.66f, FVector(2.5, -2.0, 5.0), FRotator(-5.0, 2.0, -5.0), FRotator(-42.0, 0.0, -10.0), 6.0f),
+		Key(0.84f, FVector(1.0, -0.7, 1.5), FRotator(-2.0, 1.0, -2.0), FRotator(-12.0, 0.0, -3.0), 2.0f),
+		Key(1.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+	};
+	// Mallet taps: short raised tap, wrist-led impact at 0.4615 (tool −55°), small bounce, recover.
+	static const TArray<FSwingKey> MalletKeys = {
+		Key(0.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+		Key(0.18f, FVector(-1.0, 1.0, 0.0), FRotator(6.0, -2.0, 2.0), FRotator(8.0, 0.0, 3.0), 4.0f),
+		Key(0.34f, FVector(-2.0, 2.0, -2.0), FRotator(11.0, -5.0, 4.0), FRotator(16.0, 0.0, 4.0), 8.0f),
+		Key(0.41f, FVector(1.0, -1.0, 0.0), FRotator(0.0, 1.0, -1.0), FRotator(-8.0, 0.0, -3.0), 10.0f),
+		Key(0.4615f, FVector(3.0, -2.0, 2.0), FRotator(-13.0, 3.0, -6.0), FRotator(-42.0, 0.0, -10.0), 12.0f),
+		Key(0.53f, FVector(3.0, -2.0, 2.0), FRotator(-15.0, 3.0, -7.0), FRotator(-46.0, 0.0, -11.0), 8.0f),
+		Key(0.68f, FVector(2.0, -1.0, 0.5), FRotator(-8.0, 2.0, -3.0), FRotator(-18.0, 0.0, -4.0), 4.0f),
+		Key(1.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+	};
+	// Pickaxe swung in axe mode: overhead pick swing, impact at 0.4615 (tool −92°).
+	static const TArray<FSwingKey> PickSwingKeys = {
+		Key(0.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+		Key(0.17f, FVector(-1.5, 2.0, 0.0), FRotator(5.0, -4.0, 4.0), FRotator(6.0, 0.0, 3.0), 5.0f),
+		Key(0.30f, FVector(-3.0, 4.0, -6.0), FRotator(7.0, -8.0, 7.0), FRotator(10.0, 0.0, 5.0), 9.0f),
+		Key(0.41f, FVector(1.0, -1.0, 3.0), FRotator(2.0, 1.0, -2.0), FRotator(-24.0, 0.0, -8.0), 12.0f),
+		Key(0.4615f, FVector(4.0, -3.0, 8.0), FRotator(-7.0, 4.0, -8.0), FRotator(-85.0, 0.0, -20.0), 14.0f),
+		Key(0.53f, FVector(4.0, -3.0, 8.0), FRotator(-8.0, 4.0, -9.0), FRotator(-82.0, 0.0, -22.0), 10.0f),
+		Key(0.70f, FVector(2.5, -2.0, 4.0), FRotator(-4.0, 2.0, -4.0), FRotator(-36.0, 0.0, -8.0), 5.0f),
+		Key(1.00f, FVector(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), FRotator(0.0, 0.0, 0.0), 0.0f),
+	};
+	// Pickaxe mining down-strike (0.42 s, driven by PickStrikeTimer): starts at the raised pose, sharp strike to the
+	// aimed ground point with a wrist flick (impact at T=0.215 ≈ 0.09 s after MiningProgress crosses 0.92 → the dig
+	// fires at / right after impact), recoil bounce, and back up to the raised pose so repeat cycles chain smoothly.
+	static const TArray<FSwingKey> PickStrikeKeys = {
+		Key(0.00f, FVector(-3.0, 4.0, -6.0), FRotator(6.0, -8.0, 7.0), FRotator(10.0, 0.0, 5.0), 8.0f),
+		Key(0.14f, FVector(0.0, -1.0, 2.0), FRotator(2.0, 0.0, -1.0), FRotator(-22.0, 0.0, -6.0), 12.0f),
+		Key(0.215f, FVector(4.0, -3.0, 8.0), FRotator(-7.0, 4.0, -8.0), FRotator(-86.0, 0.0, -20.0), 14.0f),
+		Key(0.36f, FVector(4.0, -3.0, 7.0), FRotator(-4.0, 4.0, -6.0), FRotator(-58.0, 0.0, -12.0), 10.0f),
+		Key(0.62f, FVector(1.0, -1.0, 1.0), FRotator(-1.0, 0.0, -1.0), FRotator(-12.0, 0.0, -3.0), 8.0f),
+		Key(1.00f, FVector(-3.0, 4.0, -6.0), FRotator(6.0, -8.0, 7.0), FRotator(10.0, 0.0, 5.0), 8.0f),
+	};
+	static const FSwingKey PickChargeKey = Key(0.0f, FVector(-3.0, 4.0, -6.0), FRotator(6.0, -8.0, 7.0), FRotator(10.0, 0.0, 5.0), 8.0f);
+
+	// ------------------------------------------------------------------ QA override: freeze on a track frame
+	const FString QAPoseStr = CVarExoCharQAPose.GetValueOnGameThread().TrimStartAndEnd();
+	if (!QAPoseStr.IsEmpty())
+	{
+		FString TrackName, PhaseStr;
+		if (QAPoseStr.Split(TEXT(":"), &TrackName, &PhaseStr))
+		{
+			const float Phase = FCString::Atof(*PhaseStr);
+			TrackName = TrackName.ToLower();
+			OutLabel = TEXT("qa_pose");
+			if (TrackName == TEXT("axe"))
+			{
+				return Eval(AxeKeys, Phase);
+			}
+			if (TrackName == TEXT("mallet"))
+			{
+				return Eval(MalletKeys, Phase);
+			}
+			if (TrackName == TEXT("pickswing"))
+			{
+				return Eval(PickSwingKeys, Phase);
+			}
+			if (TrackName == TEXT("pickstrike"))
+			{
+				return Eval(PickStrikeKeys, Phase);
+			}
+			if (TrackName == TEXT("pickcharge"))
+			{
+				Result.ArmPos = PickChargeKey.ArmPos;
+				Result.ArmRot = PickChargeKey.ArmRot;
+				Result.WristRot = PickChargeKey.WristRot;
+				Result.CurlAdd = PickChargeKey.CurlAdd;
+				return Result;
+			}
+		}
+		return Result;
+	}
+
+	const bool bToolHeld = (AppliedStyle == EExoHeldStyle::ToolGrip);
+	const bool bIsPickaxe = (HeldItemId == FName(TEXT("tool_pickaxe")));
+	const bool bPickMining = bToolHeld && bIsPickaxe && !C->bAxeMode;
+	AExoPlayerController* PC = C ? C->GetExoController() : nullptr;
+	UExoBuildComponent* Build = PC ? PC->GetBuildSystem() : nullptr;
+	const bool bInBuildMode = Build && Build->IsInBuildMode();
+	const bool bMining = !C->bAxeMode && C->bMiningHeld && C->bTargetMineable;
+
+	// ---------------------------------------------------------------- pickaxe mining: charge pose + down-strike
+	if (bPickMining)
+	{
+		if (bMining)
+		{
+			// Start the down-strike slightly before the dig completes (MiningProgress crosses 0.92) so the pick lands
+			// on the target at the moment ToolKick fires (MiningProgress reaching 1 on the next frames).
+			if (PickStrikeTimer < 0.0f && C->MiningProgress >= 0.92f)
+			{
+				PickStrikeTimer = 0.0f;
+				UE_LOG(LogExoWorld, Log, TEXT("[ExoChar] pickaxe strike start (MiningProgress=%.2f)"), C->MiningProgress);
+			}
+			if (PickStrikeTimer >= 0.0f)
+			{
+				PickStrikeTimer += Dt;
+				const float T = PickStrikeTimer / PickStrikeDuration;
+				if (T >= 1.0f)
+				{
+					PickStrikeTimer = -1.0f;
+				}
+				else
+				{
+					Result = Eval(PickStrikeKeys, T);
+					OutLabel = TEXT("pick_strike");
+					return Result;
+				}
+			}
+			OutLabel = TEXT("pick_charge");
+			OutPickCharge = 1.0f;
+			return Result;
+		}
+		// not mining: release any pending strike/charge (the caller smooths back to rest)
+		PickStrikeTimer = -1.0f;
+		return Result;
+	}
+	PickStrikeTimer = -1.0f;
+
+	if (!bToolHeld || bInBuildMode)
+	{
+		return Result;
+	}
+
+	// ---------------------------------------------------------------- mouse-swing envelope (axe / mallet / tools swung in axe mode)
+	if (C->bAxeSwinging)
+	{
+		const float Duration = FMath::Max(C->AxeSwingDuration, 0.05f);
+		const float T = FMath::Clamp(C->AxeSwingTimer / Duration, 0.0f, 1.0f);
+		if (AppliedAxe)
+		{
+			Result = Eval(AxeKeys, T);
+			OutLabel = TEXT("axe_chop");
+		}
+		else if (bIsPickaxe)
+		{
+			Result = Eval(PickSwingKeys, T);
+			OutLabel = TEXT("pick_swing");
+		}
+		else
+		{
+			const float A = AppliedDrill ? 0.55f : 1.0f;
+			Result = Eval(MalletKeys, T);
+			Result.ArmPos *= A;
+			Result.ArmRot *= A;
+			Result.WristRot *= A;
+			OutLabel = AppliedDrill ? TEXT("drill_swing") : TEXT("mallet_tap");
+		}
+		return Result;
+	}
+
+	// ---------------------------------------------------------------- drills while mining: sustained push + recoil pulses
+	if (bMining && AppliedDrill)
+	{
+		OutLabel = TEXT("drill");
+		return Result;
+	}
+	return Result;
 }
 
 void UExoCharacterVisuals::ResolveHeld()
@@ -1655,6 +2301,7 @@ void UExoCharacterVisuals::RebuildHeld(const FHeldDesc& Desc)
 	AppliedDrill = Desc.bDrill;
 	AppliedBoundsOffset = FVector::ZeroVector;
 	AppliedBaseScale = FVector::OneVector;
+	AppliedHalfExtent = FVector::ZeroVector;
 
 	// Empty hand with the FP arm: no item mesh at all.
 	if (Desc.Key.IsEmpty())
@@ -1764,6 +2411,7 @@ void UExoCharacterVisuals::RebuildHeld(const FHeldDesc& Desc)
 		const float Scale = MaxDim > 0.01f ? Target / MaxDim : 1.0f;
 		AppliedBaseScale = FVector(Scale, Scale, Scale);
 		AppliedBoundsOffset = Bounds.Origin * Scale;
+		AppliedHalfExtent = Bounds.BoxExtent * Scale;
 	}
 
 	UE_LOG(LogExoWorld, Verbose, TEXT("[ExoChar] %s held viewmodel: %s [%s] mesh=%s size=(%.1f,%.1f,%.1f) scale=%.3f ghost=%d"),
@@ -1805,31 +2453,11 @@ void UExoCharacterVisuals::RefreshHeldVisual()
 	ResolveHeld();
 }
 
-void UExoCharacterVisuals::UpdateFpArmTransform(float DeltaSeconds, bool bViewmodelVisible)
-{
-	AExoPlayerCharacter* C = Owner;
-	if (!C)
-	{
-		return;
-	}
-	USkeletalMeshComponent* Arm = C->GetFpArmSkeletal();
-	UCameraComponent* Cam = C->Camera;
-	if (!Arm || !Cam)
-	{
-		return;
-	}
-	const bool bShowArm = bFpArmReady && CVarExoCharNoFpArm.GetValueOnGameThread() == 0;
-	if (Arm->IsVisible() != bShowArm)
-	{
-		Arm->SetVisibility(bShowArm, true);
-	}
-}
-
 void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 {
 	AExoPlayerCharacter* C = Owner;
 	UStaticMeshComponent* Tool = C ? C->ToolMesh.Get() : nullptr;
-	USkeletalMeshComponent* Arm = C ? C->GetFpArmSkeletal() : nullptr;
+	UExoFpArmComponent* Arm = C ? Cast<UExoFpArmComponent>(C->GetFpArmSkeletal()) : nullptr;
 	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
 	if (!C || !Tool)
 	{
@@ -1840,7 +2468,8 @@ void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 	ResolveHeld();
 
 	const bool bDebugTP = CVarExoCharDebugThirdPerson.GetValueOnGameThread() != 0;
-	const bool bShowArmSkel = bFpArmReady && Arm != nullptr && CVarExoCharNoFpArm.GetValueOnGameThread() == 0 && !bDebugTP;
+	const bool bUseFpArm = bFpArmReady && Arm != nullptr && CVarExoCharNoFpArm.GetValueOnGameThread() == 0;
+	const bool bShowArmSkel = bUseFpArm && !bDebugTP;
 	if (Arm)
 	{
 		if (Arm->IsVisible() != bShowArmSkel)
@@ -1858,33 +2487,7 @@ void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 		return;
 	}
 
-	// ------------------------------------------------------------------ motion envelopes
-	// Swing envelope s in [-1..1]: negative = wind-up (raised / back), positive = strike (down / forward).
-	float SwingS = 0.0f;
-	if (C->bAxeSwinging)
-	{
-		const float Duration = FMath::Max(C->AxeSwingDuration, 0.05f);
-		const float P = FMath::Clamp(C->AxeSwingTimer / Duration, 0.0f, 1.0f);
-		const float HitFrac = FMath::Clamp(C->AxeHitTime / Duration, 0.15f, 0.85f);
-		if (P < HitFrac)
-		{
-			const float A = FMath::Clamp(P / HitFrac, 0.0f, 1.0f);
-			SwingS = -FMath::SmoothStep(0.0f, 1.0f, A); // wind-up
-		}
-		else
-		{
-			const float Q = FMath::Clamp((P - HitFrac) / (1.0f - HitFrac), 0.0f, 1.0f);
-			if (Q < 0.42f)
-			{
-				SwingS = FMath::Lerp(-1.0f, 1.0f, FMath::SmoothStep(0.0f, 1.0f, Q / 0.42f)); // strike
-			}
-			else
-			{
-				SwingS = FMath::Lerp(1.0f, 0.0f, FMath::SmoothStep(0.0f, 1.0f, (Q - 0.42f) / 0.58f)); // recover
-			}
-		}
-	}
-
+	// ------------------------------------------------------------------ motion sources: swing track / mining / drills
 	const float Time = C->GetWorld() ? C->GetWorld()->GetTimeSeconds() : 0.0f;
 	const float Speed2D = static_cast<float>(C->GetVelocity().Size2D());
 	const float MoveAmount = FMath::Clamp(Speed2D / FMath::Max(1.0f, C->SprintSpeed), 0.0f, 1.0f);
@@ -1906,54 +2509,107 @@ void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 	float JitterRoll = Activity * 2.2f * FMath::Sin(JitterSeed * 0.83f);
 	if (bToolStyle && AppliedDrill && Activity > 0.0f)
 	{
-		// Drills: high-frequency bit recoil + barrel chatter.
+		// Drills: high-frequency barrel chatter + a backward recoil pulse every time a dig lands (ToolKick).
 		const float Fast = Time * 71.0f + C->ToolIndex;
-		JitterX += FMath::Sin(Fast) * 1.1f * Activity;
-		JitterY += FMath::Sin(Fast * 1.7f) * 0.55f * Activity;
-		JitterPitch += FMath::Sin(Fast * 2.3f) * 1.4f * Activity;
+		JitterX += FMath::Sin(Fast) * 1.3f * Activity - C->ToolKick * 4.5f;
+		JitterY += FMath::Sin(Fast * 1.7f) * 0.6f * Activity;
+		JitterPitch += FMath::Sin(Fast * 2.3f) * 1.5f * Activity + C->ToolKick * 3.0f;
+		JitterRoll += FMath::Sin(Fast * 1.3f + 0.4f) * 1.1f * Activity;
 	}
 
-	// ------------------------------------------------------------------ grip pose + per-style sway/dip
-	const FHeldGrip Grip = GetHeldGrip(AppliedStyle, AppliedAxe, AppliedDrill);
-	FVector ItemRotAdd = FVector::ZeroVector; // pitch, yaw, roll added to the grip rotation (item/arm sway)
-	const float SwingScale = AppliedSwingScale;
-	FVector ArmDeltaLoc = FVector::ZeroVector;
-	FRotator ArmDeltaRot = FRotator::ZeroRotator;
-	if (bToolStyle || !bFpArmReady || CVarExoCharNoFpArm.GetValueOnGameThread() != 0)
+	// ---- sampled swing track + smoothing (no snapping when a swing is interrupted / released)
+	const TCHAR* TrackLabel = TEXT("rest");
+	float PickChargeTarget = 0.0f;
+	FSwingSample Target = bToolStyle ? SampleActiveSwing(Dt, TrackLabel, PickChargeTarget) : FSwingSample();
+	SwingLabel = bToolStyle ? TrackLabel : TEXT("rest");
+	if (PickChargeTarget > 0.0f)
 	{
-		// Tools (or the static-mesh fallback): the whole arm swings with the axe/mallet envelope.
-		const float S = bToolStyle ? 1.0f : 0.8f;
-		ArmDeltaLoc.X += (SwingS * 4.5f - 1.6f) * SwingScale * S + JitterX * 0.55f;
-		ArmDeltaLoc.Y += BobY * 0.8f + SwingS * 2.2f * SwingScale * S + JitterY * 0.55f;
-		ArmDeltaLoc.Z += BobZ * 0.8f + (-FMath::Max(SwingS, 0.0f) * 4.0f + FMath::Max(-SwingS, 0.0f) * 4.5f) * SwingScale * S + JitterZ * 0.55f;
-		ArmDeltaRot.Pitch += SwingS * 27.0f * SwingScale * S + JitterPitch * 0.55f;
-		ArmDeltaRot.Yaw += -SwingS * 8.0f * SwingScale * S;
-		ArmDeltaRot.Roll += -SwingS * 16.0f * SwingScale * S + JitterRoll * 0.55f;
-		if (bToolStyle && AppliedDrill && Activity > 0.0f)
+		// Pickaxe raised / charging pose (poised over the shoulder while the dig charges).
+		Target.ArmPos += FVector(-3.0, 4.0, -6.0) * PickChargeTarget;
+		Target.ArmRot += FRotator(6.0, -8.0, 7.0) * PickChargeTarget;
+		Target.WristRot += FRotator(10.0, 0.0, 5.0) * PickChargeTarget;
+		Target.CurlAdd += 8.0f * PickChargeTarget;
+	}
+	const float SmoothRate = 26.0f;
+	SmoothArmPos = FMath::VInterpTo(SmoothArmPos, Target.ArmPos, Dt, SmoothRate);
+	SmoothArmRot = FMath::RInterpTo(SmoothArmRot, Target.ArmRot, Dt, SmoothRate);
+	SmoothWristRot = FMath::RInterpTo(SmoothWristRot, Target.WristRot, Dt, SmoothRate);
+	SmoothCurlAdd = FMath::FInterpTo(SmoothCurlAdd, Target.CurlAdd, Dt, SmoothRate);
+	SmoothPickCharge = FMath::FInterpTo(SmoothPickCharge, PickChargeTarget, Dt, 9.0f);
+
+	// ---- secondary motion: arm bob / breathing, tool jitter, item sway
+	FVector ArmDeltaLoc = SmoothArmPos;
+	FRotator ArmDeltaRot = SmoothArmRot;
+	FVector ItemRotAdd = FVector::ZeroVector; // palm-frame item rotation add (pitch, yaw, roll)
+	ArmDeltaLoc.Y += BobY * 0.8f;
+	ArmDeltaLoc.Z += BobZ * 0.8f + FMath::Sin(Time * 1.6f) * 0.35f;
+	ArmDeltaRot.Pitch += FMath::Sin(Time * 1.25f) * 0.55f;
+	if (bToolStyle)
+	{
+		if (bMining)
 		{
-			const float Fast = Time * 71.0f + C->ToolIndex;
-			ArmDeltaRot.Pitch += FMath::Sin(Fast * 2.3f) * 0.8f * Activity;
+			// mining vibration on top of the pickaxe tracks (weak during the charge pose, stronger for drills)
+			const float W = AppliedDrill ? 0.7f : (FCString::Stricmp(SwingLabel, TEXT("pick_strike")) == 0 ? 0.3f : 0.75f);
+			ArmDeltaLoc.X += JitterX * W;
+			ArmDeltaLoc.Y += JitterY * W;
+			ArmDeltaLoc.Z += JitterZ * W;
+			ArmDeltaRot.Pitch += JitterPitch * W;
+			ArmDeltaRot.Roll += JitterRoll * W;
 		}
+		ArmDeltaRot.Roll += Sway * 0.8f;
 	}
 	else
 	{
-		// Blocks / items: the arm holds steadier; the item dips on swing / dig kick and sways gently.
-		ArmDeltaLoc.X += -C->ToolKick * 1.2f - FMath::Abs(SwingS) * 1.0f;
-		ArmDeltaLoc.Y += BobY * 0.7f;
-		ArmDeltaLoc.Z += BobZ * 0.7f - C->ToolKick * 1.0f - FMath::Abs(SwingS) * 1.4f;
-		ArmDeltaRot.Pitch += C->ToolKick * 3.0f + SwingS * 4.0f;
-		ItemRotAdd.X += C->ToolKick * 6.0f + SwingS * 8.0f + Sway * 1.2f;
-		ItemRotAdd.Y += Sway2 * 1.6f + (AppliedGhostTint ? AppliedGhostYaw : 0.0f);
-		ItemRotAdd.Z += Sway * 1.0f - SwingS * 5.0f;
+		// Blocks / small items: the arm holds steadier; the item dips on dig/swing kick and sways gently.
+		ArmDeltaLoc.X += -C->ToolKick * 1.0f;
+		ArmDeltaLoc.Z += -C->ToolKick * 0.8f;
+		ArmDeltaRot.Pitch += C->ToolKick * 2.5f;
+		ItemRotAdd.X += C->ToolKick * 5.0f + Sway * 1.2f;
+		ItemRotAdd.Y += Sway2 * 1.6f;
+		ItemRotAdd.Z += Sway * 1.0f;
 	}
 
-	// ------------------------------------------------------------------ FP arm transform (base pose + envelope)
-	const bool bUseFpArm = bFpArmReady && Arm != nullptr && CVarExoCharNoFpArm.GetValueOnGameThread() == 0;
+	// ------------------------------------------------------------------ hand pose for the held category
+	const float GhostYaw = (AppliedGhostTint && AppliedStyle == EExoHeldStyle::Block) ? AppliedGhostYaw : 0.0f;
+	FHeldHandSpec Spec;
+	if (AppliedStyle == EExoHeldStyle::None)
+	{
+		// Empty hand: relaxed, slightly curled fingers.
+		Spec = FHeldHandSpec();
+		Spec.Hand.HandRot = FRotator(4.0, 0.0, 6.0);
+		Spec.Hand.Curl[0] = 12.0f;
+		Spec.Hand.Curl[1] = 22.0f;
+		Spec.Hand.Curl[2] = 26.0f;
+		Spec.Hand.Curl[3] = 28.0f;
+		Spec.Hand.Curl[4] = 30.0f;
+		Spec.Hand.ThumbOppose = 8.0f;
+		HandPoseLabel = TEXT("empty");
+	}
+	else
+	{
+		Spec = GetHeldHandSpec(AppliedStyle, AppliedAxe, AppliedDrill, AppliedGhostTint, GhostYaw);
+		HandPoseLabel = (AppliedStyle == EExoHeldStyle::ToolGrip) ? TEXT("grip") : (AppliedStyle == EExoHeldStyle::Block ? TEXT("palm") : TEXT("small"));
+	}
+	// swing wrist snap + grip tightening on top of the base hand pose (extra wrist rotation composed in arm-frame axes)
+	// wrist deltas are authored in camera-space axes; convert to the arm frame used by the hand pose
+	const FQuat WristCam = FRotator(SmoothWristRot.Pitch, SmoothWristRot.Yaw, SmoothWristRot.Roll).Quaternion();
+	const FQuat ExtraWrist = FpArmToCam.Inverse() * WristCam * FpArmToCam;
+	for (int32 g = 0; g < 5; ++g)
+	{
+		Spec.Hand.Curl[g] += SmoothCurlAdd * (g == 0 ? 0.5f : 1.0f);
+	}
+
+	// ------------------------------------------------------------------ apply arm transform + finger pose
+	// The swing rotation is applied about the SHOULDER joint (upperarm_r), not about the mesh origin (the root sits
+	// ~1.2 m behind the camera), so the arm arcs naturally around the shoulder and the sleeve stays in place.
 	if (bUseFpArm)
 	{
-		FpArmCurrentLoc = ArmRestLocation + ArmDeltaLoc;
-		FpArmCurrentRot = ArmRestRotation + ArmDeltaRot;
+		const FQuat QDelta = ArmDeltaRot.Quaternion();
+		FpArmCurrentRot = (QDelta * ArmRestRotation.Quaternion()).Rotator();
+		FpArmCurrentLoc = FpShoulderCam + QDelta.RotateVector(ArmRestLocation - FpShoulderCam) + ArmDeltaLoc;
 		Arm->SetRelativeLocationAndRotation(FpArmCurrentLoc, FpArmCurrentRot);
+		Spec.Hand.ExtraWristRot = ExtraWrist;
+		Arm->SetFingerPose(Spec.Hand);
 	}
 
 	if (!bShowItem)
@@ -1961,31 +2617,27 @@ void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 		return;
 	}
 
-	// ------------------------------------------------------------------ attach the held mesh to the hand bone
+	// ------------------------------------------------------------------ attach the held mesh to the palm frame
 	const float Scale = AppliedBaseScale.X;
 	if (bUseFpArm)
 	{
-		// Hand bone world transform = arm component transform × hand bone component-space transform (ref pose).
-		const FTransform ArmCompWorld = Arm->GetComponentTransform();
-		const FTransform HandWorld = FpHandCS * ArmCompWorld;
-		// Per-category grip in hand-bone space (arm frame: X along forearm, Z up) → world.
-		// FpArmFrameInHand = HandCS^-1 * QArmFrame already maps arm-frame vectors straight into hand-bone local space.
-		FQuat GripRotInHand = FpArmFrameInHand.GetRotation() * Grip.Rot.Quaternion();
-		FVector GripPosInHand = FpPalmAnchorHand + FpArmFrameInHand.GetRotation().RotateVector(Grip.Pos);
+		// PalmWorld = arm world × current palm frame (palm frame already includes the wrist rotation of Spec.Hand).
+		const FTransform ArmWorld = Arm->GetComponentTransform();
+		const FTransform PalmWorld = Arm->GetPalmFrameCS() * ArmWorld;
+		FTransform Grip = Spec.GripInPalm;
 		if (AppliedStyle != EExoHeldStyle::ToolGrip)
 		{
-			// Item sway / preview-yaw / swing dip expressed in the arm frame, applied to the grip rotation.
-			const FQuat AddRot = FRotator(ItemRotAdd.X, ItemRotAdd.Y, ItemRotAdd.Z).Quaternion();
-			GripRotInHand = GripRotInHand * AddRot;
+			// item sway / kick dip in the item's own frame
+			Grip.SetRotation(Grip.GetRotation() * FRotator(ItemRotAdd.X, ItemRotAdd.Y, ItemRotAdd.Z).Quaternion());
 		}
-		const FTransform GripWorld = FTransform(GripRotInHand, GripPosInHand) * HandWorld;
+		const FTransform GripWorld = Grip * PalmWorld;
 		const FVector BoundsOffset = GripWorld.GetRotation().RotateVector(AppliedBoundsOffset);
 		Tool->SetWorldLocationAndRotation(GripWorld.GetLocation() - BoundsOffset, GripWorld.GetRotation());
 		Tool->SetWorldScale3D(FVector(Scale, Scale, Scale));
 		return;
 	}
 
-	// ----- fallback (FP arm asset missing): old camera-space presentation on the ToolMesh component (child of Camera).
+	// ----- fallback (FP arm asset missing or Exo.Char.NoFpArm 1): camera-space rest poses on the ToolMesh component.
 	FVector RestLoc = GItemFallbackLoc;
 	FRotator RestRot = GItemFallbackRot;
 	if (AppliedStyle == EExoHeldStyle::Block)
@@ -1998,29 +2650,36 @@ void UExoCharacterVisuals::UpdateHeldVisual(float DeltaSeconds)
 		RestLoc = GHandFallbackLoc;
 		RestRot = GHandFallbackRot;
 	}
+	FVector Location = RestLoc + ArmDeltaLoc - FVector(C->ToolKick * 3.0f, 0.0f, C->ToolKick * 2.4f);
+	Location.Y += BobY;
+	Location.Z += BobZ;
+	FRotator Rotation = RestRot + ArmDeltaRot + FRotator(C->ToolKick * 8.0f, ItemRotAdd.Y + GhostYaw, Sway * 1.0f);
 	if (AppliedStyle == EExoHeldStyle::ToolGrip)
 	{
-		// Static-mesh hand fallback: camera-space axe-like envelope.
-		FVector Location = RestLoc;
-		Location.X += SwingS * 9.0f * SwingScale - 2.0f * SwingScale;
-		Location.Y += BobY + SwingS * 4.0f * SwingScale;
-		Location.Z += BobZ + (-FMath::Max(SwingS, 0.0f) * 7.5f + FMath::Max(-SwingS, 0.0f) * 7.5f) * SwingScale;
-		FRotator Rotation = RestRot;
-		Rotation.Pitch += SwingS * 50.0f * SwingScale;
-		Rotation.Yaw += -SwingS * 11.0f * SwingScale;
-		Rotation.Roll += -SwingS * 26.0f * SwingScale;
-		Tool->SetRelativeLocationAndRotation(Location, Rotation);
-		Tool->SetRelativeScale3D(FVector(Scale, Scale, Scale));
-		return;
+		// static hand fallback: camera-space swing envelope on top of the sampled track
+		float S = 0.0f;
+		if (C->bAxeSwinging)
+		{
+			const float Duration = FMath::Max(C->AxeSwingDuration, 0.05f);
+			const float P = FMath::Clamp(C->AxeSwingTimer / Duration, 0.0f, 1.0f);
+			const float HitFrac = FMath::Clamp(C->AxeHitTime / Duration, 0.15f, 0.85f);
+			if (P < HitFrac)
+			{
+				S = -FMath::SmoothStep(0.0f, 1.0f, P / HitFrac);
+			}
+			else
+			{
+				const float Q = (P - HitFrac) / (1.0f - HitFrac);
+				S = Q < 0.42f ? FMath::Lerp(-1.0f, 1.0f, FMath::SmoothStep(0.0f, 1.0f, Q / 0.42f)) : FMath::Lerp(1.0f, 0.0f, FMath::SmoothStep(0.0f, 1.0f, (Q - 0.42f) / 0.58f));
+			}
+		}
+		Location += FVector(S * 8.0f, S * 3.5f, -FMath::Abs(S) * 6.0f);
+		Rotation += FRotator(S * 46.0f, -S * 9.0f, -S * 22.0f);
 	}
-	FRotator Rotation = RestRot;
-	Rotation.Pitch += C->ToolKick * 8.0f + SwingS * 10.0f + Sway * 1.2f;
-	Rotation.Yaw += Sway2 * 1.6f + (AppliedGhostTint ? AppliedGhostYaw : 0.0f);
-	Rotation.Roll += Sway * 1.0f - SwingS * 6.0f;
-	FVector Location = RestLoc - Rotation.RotateVector(AppliedBoundsOffset);
-	Location.X += -C->ToolKick * 3.0f - FMath::Abs(SwingS) * 2.0f;
-	Location.Y += BobY;
-	Location.Z += BobZ - C->ToolKick * 2.4f - FMath::Abs(SwingS) * 3.0f;
+	else
+	{
+		Location -= Rotation.RotateVector(AppliedBoundsOffset);
+	}
 	Tool->SetRelativeLocationAndRotation(Location, Rotation);
 	Tool->SetRelativeScale3D(FVector(Scale, Scale, Scale));
 }

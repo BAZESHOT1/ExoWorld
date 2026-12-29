@@ -8,9 +8,11 @@ Prerequisite: SourceArt/Mist/T_MistNoise.png + SM_MistPuff.gltf from Scripts/mis
 
 Builds:
   /Game/Water/Mist/T_MistNoise    512 linear RGBA tiling cloud noise (R low cloud, G mid detail, B vertical wisps, A broad)
-  /Game/Water/Mist/M_MistSoft     Unlit + Translucent + TwoSided soft mist material:
+  /Game/Water/Mist/M_MistSoft     Stage 5.3 Unlit + Translucent + TwoSided soft LAKE mist material:
                                   radial limb softness from |dot(N, V)|, world-aligned noise breakup, DepthFade against
-                                  opaque geometry, near-camera fade (no clipping when inside), per-MID Alpha/Density/Color.
+                                  opaque geometry, near-camera fade (no clipping when inside), per-MID Alpha/Density,
+                                  neutral light-grey MistColor (0.79,0.81,0.83) * Brightness 2.0 with a hard MinEmissive
+                                  floor (1.25 linear, never black) and a hard MaxOpacity cap (0.40, never opaque smoke).
   /Game/Water/Mist/SM_MistPuff    1 m UV ellipsoid (radius 50 cm, origin centred), material slot -> M_MistSoft.
   SourceArt/Mist/build_report.json + Saved/mist_tools/build_report.json
 """
@@ -222,11 +224,11 @@ float3 V = normalize(CameraPos - WorldPos + float3(0.0, 0.0, 0.0001));
 float ndv = saturate(abs(dot(N, V)));
 return pow(ndv, SoftPower);"""
 
-HLSL_BREAKUP = """// Wispy density variation: two world-space noise layers (horizontal cloud + vertical-plane wisps), remapped so
-// the mist has soft holes instead of a uniform blob. The vertical slice gets the larger weight so low grazing
-// views over a lake/river show vertical wisps and soft gaps instead of horizontal bands. NoiseStrength = 0 -> 1.
+HLSL_BREAKUP = """// Stage 5.3: soft wispy density variation (two world-space noise layers, vertical slice weighted higher so low
+// grazing views over a lake show soft wisps instead of horizontal bands). Low contrast (0.42..1.10) so the mist
+// stays an even, soft veil. NoiseStrength = 0 -> 1.0.
 float c = saturate(nCloud * 0.45 + nVert * 0.55);
-float b = 0.30 + 0.84 * smoothstep(0.20, 0.86, c);
+float b = 0.42 + 0.68 * smoothstep(0.20, 0.86, c);
 return lerp(1.0, b, saturate(NoiseStrength));"""
 
 HLSL_NEAR = """// Near-camera fade: the surface fades out as it gets within a few tens of cm of the lens, so walking into / through
@@ -234,11 +236,17 @@ HLSL_NEAR = """// Near-camera fade: the surface fades out as it gets within a fe
 float t = saturate((PixDepth - Start) / max(End - Start, 1.0));
 return t * t * (3.0 - 2.0 * t);"""
 
-HLSL_OPACITY = """// Final opacity = soft limb * noise breakup * density * depth fade * near-camera fade * fade alpha.
-return saturate(Radial * Breakup * Density * DF * NearFade * Alpha);"""
+HLSL_OPACITY = """// Stage 5.3: opacity = soft limb * noise breakup * density * depth fade * near-camera fade * fade alpha, with a
+// HARD upper cap (MaxOpacity ~0.40) so stacked sub-puffs can never become an opaque grey/black smoke blob.
+return min(saturate(Radial * Breakup * Density * DF * NearFade * Alpha), MaxOpacity);"""
 
-HLSL_EMISSIVE = """// Unlit cool mist colour with subtle brightness variation (denser cores a bit brighter, never blooming).
-return Color * (Brightness * (0.64 + 0.40 * Breakup) * (0.72 + 0.28 * Radial));"""
+HLSL_EMISSIVE = """// Stage 5.3: neutral LIGHT-GREY unlit emissive. The Stage 5.2 formula emitted only ~0.5-1.0 linear grey, which
+// against the bright HDR sky / sunlit water was darker than the scene behind it and read as dark "black smoke".
+// Now: MistColor ~0.80 * Brightness ~2.0 * mild modulation, with a hard MinEmissive floor (>= 1.25 linear) that
+// no noise / limb value can push down. The result is always a light grey, lighter over dark forest and still
+// light grey (never black) over bright water and sky.
+float3 col = Color * (Brightness * (0.92 + 0.10 * Breakup) * (0.92 + 0.08 * Radial));
+return max(col, float3(MinEmissive, MinEmissive, MinEmissive));"""
 
 
 def build_material(tex, do_compile: bool):
@@ -289,8 +297,8 @@ def build_material(tex, do_compile: bool):
     pix = g.expr("PixelDepth", -3400, -420)
     scene_depth = g.expr("SceneDepth", -3400, -300)
 
-    # Parameters
-    P_density = g.scalar("Density", 0.62, -3400, -100)
+    # Parameters (Stage 5.3 soft light-grey defaults; C++ MIDs overwrite MistColor/Brightness/MaxOpacity/Alpha/Density)
+    P_density = g.scalar("Density", 0.56, -3400, -100)
     P_soft = g.scalar("SoftPower", 2.2, -3400, -30)
     P_near0 = g.scalar("NearFadeStartCm", 40.0, -3400, 40)
     P_near1 = g.scalar("NearFadeEndCm", 260.0, -3400, 110)
@@ -299,8 +307,10 @@ def build_material(tex, do_compile: bool):
     P_nspeed = g.scalar("NoiseSpeed", 0.025, -3400, 320)
     P_nstrength = g.scalar("NoiseStrength", 0.62, -3400, 390)
     P_alpha = g.scalar("Alpha", 1.0, -3400, 460)
-    P_bright = g.scalar("Brightness", 1.15, -3400, 530)
-    P_color = g.vector("MistColor", (0.58, 0.70, 0.82), -3400, 640)
+    P_bright = g.scalar("Brightness", 2.0, -3400, 530)
+    P_maxop = g.scalar("MaxOpacity", 0.40, -3400, 600)
+    P_minem = g.scalar("MinEmissive", 1.25, -3400, 670)
+    P_color = g.vector("MistColor", (0.79, 0.81, 0.83), -3400, 760)
 
     # UVs
     uv_a = g.custom(-2900, 280, HLSL_UV_A, ["WorldPos", "NoiseScale", "NoiseSpeed", "Time"], "FLOAT2", "Mist UV A")
@@ -348,26 +358,28 @@ def build_material(tex, do_compile: bool):
     except Exception as exc:  # noqa: BLE001
         warn(f"DepthFade FadeDistance pin not linked ({exc}); using default")
 
-    # Opacity
-    c_op = g.custom(-1300, -260, HLSL_OPACITY, ["Radial", "Breakup", "Density", "DF", "NearFade", "Alpha"], "FLOAT1", "Mist Opacity")
+    # Opacity (hard MaxOpacity cap)
+    c_op = g.custom(-1300, -260, HLSL_OPACITY, ["Radial", "Breakup", "Density", "DF", "NearFade", "Alpha", "MaxOpacity"], "FLOAT1", "Mist Opacity")
     g.link(c_rad, "", c_op, "Radial")
     g.link(c_brk, "", c_op, "Breakup")
     g.link(P_density, "", c_op, "Density")
     g.link(df, "", c_op, "DF")
     g.link(c_near, "", c_op, "NearFade")
     g.link(P_alpha, "", c_op, "Alpha")
+    g.link(P_maxop, "", c_op, "MaxOpacity")
     g.out(c_op, "", MP.MP_OPACITY)
 
-    # Emissive (unlit surface colour)
-    c_em = g.custom(-1300, 180, HLSL_EMISSIVE, ["Color", "Brightness", "Radial", "Breakup"], "FLOAT3", "Mist Emissive")
+    # Emissive (unlit surface colour, light-grey floor)
+    c_em = g.custom(-1300, 180, HLSL_EMISSIVE, ["Color", "Brightness", "Radial", "Breakup", "MinEmissive"], "FLOAT3", "Mist Emissive")
     g.link(P_color, ["RGB", "RGBA"], c_em, "Color")
     g.link(P_bright, "", c_em, "Brightness")
     g.link(c_rad, "", c_em, "Radial")
     g.link(c_brk, "", c_em, "Breakup")
+    g.link(P_minem, "", c_em, "MinEmissive")
     g.out(c_em, "", MP.MP_EMISSIVE_COLOR)
 
     # Base colour fallback (lit shading fallback, unlit ignores it)
-    c_bc = g.custom(-1300, 420, "return Color * 0.25;", ["Color"], "FLOAT3", "Mist BaseColor fallback")
+    c_bc = g.custom(-1300, 420, "return max(Color * 0.75, float3(0.5, 0.5, 0.5));", ["Color"], "FLOAT3", "Mist BaseColor fallback")
     g.link(P_color, ["RGB", "RGBA"], c_bc, "Color")
     g.out(c_bc, "", MP.MP_BASE_COLOR)
 
@@ -379,7 +391,18 @@ def build_material(tex, do_compile: bool):
     save_asset(mat, MAT_PATH)
     REPORT["material"] = {"path": MAT_PATH, "shading_model": str(prop_safe(mat, "shading_model")),
                           "blend_mode": str(prop_safe(mat, "blend_mode")), "two_sided": bool(prop_safe(mat, "two_sided")),
-                          "domain": str(prop_safe(mat, "material_domain"))}
+                          "domain": str(prop_safe(mat, "material_domain")),
+                          "stage": "5.3 light-grey soft lake mist (MinEmissive floor, MaxOpacity cap)"}
+    try:
+        params = {}
+        for n in ("Density", "Brightness", "MaxOpacity", "MinEmissive", "Alpha", "SoftPower", "NearFadeStartCm",
+                  "NearFadeEndCm", "DepthFadeDistance", "NoiseStrength"):
+            params[n] = float(MEL.get_material_default_scalar_parameter_value(mat, n))
+        col = MEL.get_material_default_vector_parameter_value(mat, "MistColor")
+        params["MistColor"] = [round(float(col.r), 3), round(float(col.g), 3), round(float(col.b), 3)]
+        REPORT["material"]["parameters"] = params
+    except Exception as exc:  # noqa: BLE001
+        warn(f"parameter snapshot failed: {exc}")
     if do_compile:
         try:
             MEL.recompile_material(mat)
