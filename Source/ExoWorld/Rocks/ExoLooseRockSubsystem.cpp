@@ -26,20 +26,20 @@ namespace
 	/** Throttled persistence write interval after a pick (real seconds). */
 	constexpr double RockPersistMinIntervalSeconds = 1.0;
 	/** Scatter attempts per regular rock before it is dropped from the chunk. */
-	constexpr int32 MaxScatterAttempts = 6;
+	constexpr int32 RockMaxScatterAttempts = 6;
 
 	// Hash salts (keep stable: changing them changes every rock id / position for existing saves).
-	constexpr uint32 SaltCount = 1;
-	constexpr uint32 SaltPosU = 2;
-	constexpr uint32 SaltPosV = 3;
-	constexpr uint32 SaltId = 4;
-	constexpr uint32 SaltVariant = 5;
-	constexpr uint32 SaltYaw = 6;
-	constexpr uint32 SaltScale = 7;
-	constexpr uint32 SaltEmbed = 8;
-	constexpr uint32 SaltSpawnAngle = 9;
-	constexpr uint32 SaltSpawnRadius = 10;
-	constexpr uint32 SaltSpawnId = 11;
+	constexpr uint32 RockSaltCount = 1;
+	constexpr uint32 RockSaltPosU = 2;
+	constexpr uint32 RockSaltPosV = 3;
+	constexpr uint32 RockSaltId = 4;
+	constexpr uint32 RockSaltVariant = 5;
+	constexpr uint32 RockSaltYaw = 6;
+	constexpr uint32 RockSaltScale = 7;
+	constexpr uint32 RockSaltEmbed = 8;
+	constexpr uint32 RockSaltSpawnAngle = 9;
+	constexpr uint32 RockSaltSpawnRadius = 10;
+	constexpr uint32 RockSaltSpawnId = 11;
 
 	/** Approximate mesh height (cm) of SM_LooseRock_1..5 at scale 1.0 (kept in sync with Scripts/rocks/gen_loose_rocks.py). */
 	constexpr float GRockVariantHeightCm[ExoLooseRocks::NumVariants] = { 10.0f, 9.4f, 15.5f, 11.5f, 18.0f };
@@ -173,22 +173,22 @@ namespace ExoLooseRocks
 		};
 
 		// ---- 1) Regular scatter: 1..3 rocks per chunk.
-		const int32 Count = MinRocksPerChunk + static_cast<int32>(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 0, SaltCount) % static_cast<uint64>(MaxRocksPerChunk - MinRocksPerChunk + 1));
+		const int32 Count = MinRocksPerChunk + static_cast<int32>(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 0, RockSaltCount) % static_cast<uint64>(MaxRocksPerChunk - MinRocksPerChunk + 1));
 		for (int32 RockIndex = 0; RockIndex < Count; ++RockIndex)
 		{
-			const uint64 VariantHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, SaltVariant);
-			const uint64 YawHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, SaltYaw);
-			const uint64 ScaleHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, SaltScale);
-			const uint64 EmbedHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, SaltEmbed);
-			for (int32 Attempt = 0; Attempt < MaxScatterAttempts; ++Attempt)
+			const uint64 VariantHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, RockSaltVariant);
+			const uint64 YawHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, RockSaltYaw);
+			const uint64 ScaleHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, RockSaltScale);
+			const uint64 EmbedHash = Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, RockSaltEmbed);
+			for (int32 Attempt = 0; Attempt < RockMaxScatterAttempts; ++Attempt)
 			{
 				const int32 Slot = 100 + RockIndex * 8 + Attempt;
-				const float U = Rand01(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, Slot, SaltPosU));
-				const float V = Rand01(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, Slot, SaltPosV));
+				const float U = Rand01(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, Slot, RockSaltPosU));
+				const float V = Rand01(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, Slot, RockSaltPosV));
 				// Keep a small margin from the chunk border so rocks never straddle chunk seams.
 				const double X = OriginX + (0.04 + 0.92 * static_cast<double>(U)) * Size;
 				const double Y = OriginY + (0.04 + 0.92 * static_cast<double>(V)) * Size;
-				const int32 Id = AllocateId(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, SaltId));
+				const int32 Id = AllocateId(Hash(Seed, ChunkCoord.X, ChunkCoord.Y, 100 + RockIndex, RockSaltId));
 				FExoLooseRockGen Rock;
 				if (TryPlace(X, Y, Id, 0, /*Source*/ 0, VariantHash, YawHash, ScaleHash, EmbedHash, Rock))
 				{
@@ -212,20 +212,20 @@ namespace ExoLooseRocks
 				for (int32 K = 0; K < NumSpawnRocks; ++K)
 				{
 					// Exactly one candidate per K: cardinal direction +-22 deg jitter, radius 7..13 m.
-					const float AngleJitter = (Rand01(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltSpawnAngle)) - 0.5f) * 44.0f;
+					const float AngleJitter = (Rand01(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltSpawnAngle)) - 0.5f) * 44.0f;
 					const float AngleRad = (static_cast<float>(K) * 90.0f + AngleJitter) * (PI / 180.0f);
-					const float Radius = SpawnRingMinCm + Rand01(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltSpawnRadius)) * (SpawnRingMaxCm - SpawnRingMinCm);
+					const float Radius = SpawnRingMinCm + Rand01(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltSpawnRadius)) * (SpawnRingMaxCm - SpawnRingMinCm);
 					const double X = SpawnPointCm.X + FMath::Cos(AngleRad) * static_cast<double>(Radius);
 					const double Y = SpawnPointCm.Y + FMath::Sin(AngleRad) * static_cast<double>(Radius);
 					if (WorldToChunk(FVector(X, Y, 0.0)) != ChunkCoord)
 					{
 						continue; // this candidate belongs to a neighbouring chunk (which runs the same loop)
 					}
-					const uint64 VariantHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltVariant);
-					const uint64 YawHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltYaw);
-					const uint64 ScaleHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltScale);
-					const uint64 EmbedHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltEmbed);
-					const int32 Id = AllocateId(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, SaltSpawnId));
+					const uint64 VariantHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltVariant);
+					const uint64 YawHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltYaw);
+					const uint64 ScaleHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltScale);
+					const uint64 EmbedHash = Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltEmbed);
+					const int32 Id = AllocateId(Hash(Seed, SpawnChunk.X, SpawnChunk.Y, 2000 + K, RockSaltSpawnId));
 					FExoLooseRockGen Rock;
 					if (TryPlace(X, Y, Id, 0, /*Source*/ 1, VariantHash, YawHash, ScaleHash, EmbedHash, Rock))
 					{
