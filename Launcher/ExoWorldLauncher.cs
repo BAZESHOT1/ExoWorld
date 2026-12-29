@@ -533,7 +533,9 @@ namespace ExoWorldLauncher
         {
             AppPaths.Log("Install start: version=" + rel.Version + " dir=" + installDir);
             Directory.CreateDirectory(installDir);
-            string tempRoot = Path.Combine(Path.GetTempPath(), "ExoWorldSetup-" + rel.Version);
+            // Per-process temp folder: two launcher instances (or a launcher + an automated install) downloading the same
+            // release at the same time must never write into the same part files.
+            string tempRoot = Path.Combine(Path.GetTempPath(), "ExoWorldSetup-" + rel.Version + "-" + Process.GetCurrentProcess().Id);
             Directory.CreateDirectory(tempRoot);
             long totalBytes = rel.ArchiveSize > 0 ? rel.ArchiveSize : 0;
             if (totalBytes <= 0)
@@ -1430,7 +1432,13 @@ namespace ExoWorldLauncher
             string dirArg = null;
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == "--check-only" || args[i] == "--selftest-update")
+                if (args[i] == "--check-only")
+                {
+                    cli = true;
+                    cliMode = args[i];
+                    if (i + 1 < args.Length) { cliOut = args[i + 1]; i++; }
+                }
+                else if (args[i] == "--selftest-update")
                 {
                     cli = true;
                     cliMode = args[i];

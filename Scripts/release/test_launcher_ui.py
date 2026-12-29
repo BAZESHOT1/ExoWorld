@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import capture_window as cap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-EXE = os.path.join(ROOT, "Launcher", "ExoWorldLauncher.exe")
+REL_EXE = os.path.join(ROOT, "Release", "v0.10.0", "ExoWorldLauncher.exe")
+EXE = REL_EXE if os.path.exists(REL_EXE) else os.path.join(ROOT, "Launcher", "ExoWorldLauncher.exe")
 OUT = os.path.join(ROOT, "Saved", "QA", "launcher_test")
 SHOTS = os.path.join(ROOT, "Docs", "Screenshots")
 os.makedirs(OUT, exist_ok=True)
