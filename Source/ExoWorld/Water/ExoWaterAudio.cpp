@@ -127,19 +127,19 @@ namespace
 	{
 		TArray<FExoWaterAudioVoiceDesc> D;
 		D.SetNum(static_cast<int32>(EExoWaterAudioVoice::Count));
-		// Stage 5.5 base volumes: Stage 3 value -> new value (dB change):
-		//   stream 0.55 -> 0.34 (-4.2 dB) | lake 0.42 -> 0.25 (-4.5 dB) | waterfall 0.85 -> 0.46 (-5.3 dB)
-		//   underwater 0.58 -> 0.34 (-4.6 dB) | ear-pressure 0.65 -> 0.40 (-4.2 dB) | splash 0.85 -> 0.60 (-3.0 dB)
-		//   frogs 0.25 -> 0.16 (-3.9 dB)
-		D[static_cast<int32>(EExoWaterAudioVoice::Stream)] = { TEXT("stream"), ExoWaterAudio::StreamLoopName, true, 1500.0f, 0.34f };
-		D[static_cast<int32>(EExoWaterAudioVoice::LakeWaves)] = { TEXT("lake"), ExoWaterAudio::LakeWavesLoopName, true, 2000.0f, 0.25f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Waterfall)] = { TEXT("waterfall"), ExoWaterAudio::WaterfallLoopName, true, 4600.0f, 0.46f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Underwater)] = { TEXT("underwater"), ExoWaterAudio::UnderwaterLoopName, false, 0.0f, 0.34f };
-		D[static_cast<int32>(EExoWaterAudioVoice::EarPressure)] = { TEXT("earpressure"), ExoWaterAudio::EarPressureLoopName, false, 0.0f, 0.40f };
-		D[static_cast<int32>(EExoWaterAudioVoice::DiveSplash)] = { TEXT("splash"), ExoWaterAudio::DiveSplashName, false, 0.0f, 0.60f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog0)] = { TEXT("frog0"), ExoWaterAudio::FrogCroakNames[0], true, 1800.0f, 0.16f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog1)] = { TEXT("frog1"), ExoWaterAudio::FrogCroakNames[1], true, 1800.0f, 0.16f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog2)] = { TEXT("frog2"), ExoWaterAudio::FrogCroakNames[2], true, 1800.0f, 0.16f };
+		// Stage 5.5 base volumes were 0.34 / 0.25 / 0.46 / 0.34 / 0.40 / 0.60 / 0.16 (stream / lake / waterfall /
+		// underwater / ear-pressure / splash / frogs). Stage 5.6 follow-up (user feedback "water is still too loud"):
+		// every water voice is another 8x quieter (x0.125, -18.06 dB).
+		constexpr float WaterMaster = 0.125f; // 1/8
+		D[static_cast<int32>(EExoWaterAudioVoice::Stream)] = { TEXT("stream"), ExoWaterAudio::StreamLoopName, true, 1500.0f, 0.34f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::LakeWaves)] = { TEXT("lake"), ExoWaterAudio::LakeWavesLoopName, true, 2000.0f, 0.25f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::Waterfall)] = { TEXT("waterfall"), ExoWaterAudio::WaterfallLoopName, true, 4600.0f, 0.46f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::Underwater)] = { TEXT("underwater"), ExoWaterAudio::UnderwaterLoopName, false, 0.0f, 0.34f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::EarPressure)] = { TEXT("earpressure"), ExoWaterAudio::EarPressureLoopName, false, 0.0f, 0.40f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::DiveSplash)] = { TEXT("splash"), ExoWaterAudio::DiveSplashName, false, 0.0f, 0.60f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog0)] = { TEXT("frog0"), ExoWaterAudio::FrogCroakNames[0], true, 1800.0f, 0.16f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog1)] = { TEXT("frog1"), ExoWaterAudio::FrogCroakNames[1], true, 1800.0f, 0.16f * WaterMaster };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog2)] = { TEXT("frog2"), ExoWaterAudio::FrogCroakNames[2], true, 1800.0f, 0.16f * WaterMaster };
 		return D;
 	}
 
@@ -625,7 +625,7 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 		if (FMath::Abs(RawPressure - LastLoggedUnderwaterPressure) >= 0.08f)
 		{
 			LastLoggedUnderwaterPressure = RawPressure;
-			const float EarPressureBaseVol = 0.40f; // Stage 5.5: ear-pressure layer base (was 0.65)
+			const float EarPressureBaseVol = 0.40f * 0.125f; // Stage 5.5: ear-pressure layer base (was 0.65); Stage 5.6: 8x quieter (0.05)
 			UE_LOG(LogExoWaterAudio, Log,
 				TEXT("DEPTH: camera submersion %.0f cm (column %.0f cm) -> ear pressure %.2f | ear layer target vol %.2f pitch %.2f, underwater loop pitch %.2f"),
 				Submersion, ColumnDepth, RawPressure,
