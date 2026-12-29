@@ -9,6 +9,7 @@
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "Stage4/ExoPickupRules.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
@@ -28,6 +29,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
+#include "InputCoreTypes.h"
 
 #include <type_traits>
 
@@ -143,6 +145,8 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 	{
 		return Info;
 	}
+	// Stage 5.6: Shift held at this frame switches the pickup / trunk / stick-pile prompt to the take-all variant.
+	const bool bAllPickup = ExoPickups::IsPickupAllModifierHeld(PC->IsInputKeyDown(EKeys::LeftShift), PC->IsInputKeyDown(EKeys::RightShift));
 
 	FVector ViewLoc = FVector::ZeroVector;
 	FRotator ViewRot = FRotator::ZeroRotator;
@@ -272,10 +276,11 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 		if (BestPickup)
 		{
+			// Stage 5.6: [F] takes ONE item from the stack; [Shift+F] takes the whole stack.
 			Info.bValid = true;
 			Info.Kind = EExoInteractKind::Pickup;
-			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Подобрать", "Pick up");
+			Info.KeyLabel = bAllPickup ? TEXT("Shift+F") : TEXT("F");
+			Info.Action = bAllPickup ? EXOLOC("Забрать всё", "Take all") : EXOLOC("Подобрать", "Pick up");
 			Info.Target = ExoItems::DisplayName(BestPickup->ItemId);
 			if (BestPickup->Count > 1)
 			{
@@ -316,11 +321,11 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 		if (BestPile)
 		{
-			// Stage 5.5: one F press takes the whole pile ("Забрать все" / "Take all").
+			// Stage 5.6: [F] Подобрать палку ×N (one stick); [Shift+F] Забрать все ×N (whole pile).
 			Info.bValid = true;
 			Info.Kind = EExoInteractKind::Pickup;
-			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Забрать все", "Take all");
+			Info.KeyLabel = bAllPickup ? TEXT("Shift+F") : TEXT("F");
+			Info.Action = bAllPickup ? EXOLOC("Забрать все", "Take all") : EXOLOC("Подобрать", "Pick up");
 			Info.Target = ExoItems::DisplayName(FName(TEXT("stick")));
 			Info.SubTarget = FString::Printf(TEXT("×%d"), BestPile->GetStickCount());
 			Info.WorldLocation = BestPile->GetActorLocation();
@@ -330,7 +335,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 2c) felled Black Alder trunk: [F] take ALL remaining logs
+	// ---------------------------------------------------------------- 2c) felled Black Alder trunk: [F] one log / [Shift+F] ALL remaining logs
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 	{
 		FExoTreeInfo TreeInfo;
@@ -339,8 +344,8 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		{
 			Info.bValid = true;
 			Info.Kind = EExoInteractKind::HarvestLog;
-			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Забрать всё", "Take all");
+			Info.KeyLabel = bAllPickup ? TEXT("Shift+F") : TEXT("F");
+			Info.Action = bAllPickup ? EXOLOC("Забрать всё", "Take all") : EXOLOC("Забрать бревно", "Take log");
 			Info.Target = ExoLoc::Tr(TEXT("Ольха чёрная"), TEXT("Black Alder"));
 			Info.SubTarget = FString::Printf(TEXT("%s %u/%u"), *EXOLOC("брёвна", "logs"), static_cast<uint32>(TreeInfo.LogsRemaining), static_cast<uint32>(TreeInfo.LogsTotal));
 			Info.WorldLocation = TreeInfo.RestLoc;
@@ -432,6 +437,17 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 	{
 		return false;
 	}
+	// Stage 5.6: read Shift at the moment of the F press (LeftShift or RightShift held -> take all).
+	const bool bAll = ExoPickups::IsPickupAllModifierHeld(PC->IsInputKeyDown(EKeys::LeftShift), PC->IsInputKeyDown(EKeys::RightShift));
+	return Execute(PC, bAll);
+}
+
+bool ExoInteraction::Execute(AExoPlayerController* PC, bool bAll)
+{
+	if (!PC)
+	{
+		return false;
+	}
 	const FExoInteractionInfo Info = Compute(PC);
 	if (!Info.bValid)
 	{
@@ -501,7 +517,8 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 		{
 			if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 			{
-				Trees->RequestPickupStickPile(PC, Pile->GetTreeId());
+				// Stage 5.6: bAll (Shift+F) takes the whole pile; plain F takes one stick and keeps the pile.
+				Trees->RequestPickupStickPile(PC, Pile->GetTreeId(), bAll);
 				return true;
 			}
 			return false;
@@ -512,22 +529,30 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 		{
 			return false;
 		}
-		Inventory->RequestPickup(Pickup);
+		// Stage 5.6: bAll (Shift+F) takes the whole stack; plain F takes exactly one item.
+		Inventory->RequestPickup(Pickup, bAll);
 		return true;
 	}
 	case EExoInteractKind::HarvestLog:
 	{
-		// Stage 5.5: one F press takes ALL remaining logs from the felled trunk (host: directly; client: via RPC
-		// Server_RequestTreeHarvest -> ServerHarvestLogsAll).
+		// Stage 5.6: plain F takes ONE log (ServerHarvestLog); Shift+F takes ALL remaining logs + sticks
+		// (ServerHarvestLogsAll); clients route through Server_RequestTreeHarvest(TreeId, bAll).
 		if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 		{
 			if (PC->HasAuthority())
 			{
-				Trees->ServerHarvestLogsAll(PC, Info.TargetId);
+				if (bAll)
+				{
+					Trees->ServerHarvestLogsAll(PC, Info.TargetId);
+				}
+				else
+				{
+					Trees->ServerHarvestLog(PC, Info.TargetId);
+				}
 			}
 			else
 			{
-				Trees->RequestHarvestLog(PC, Info.TargetId);
+				Trees->RequestHarvestLog(PC, Info.TargetId, bAll);
 			}
 			return true;
 		}

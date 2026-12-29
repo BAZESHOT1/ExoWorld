@@ -177,6 +177,8 @@ private:
 
 	FName LoadedGhostBlockId;
 	bool bGhostUsingFallback = false;
+	/** Stage 5.6 hotfix: true while the ghost uses the block's own finished materials (Creative finished-block preview). */
+	bool bGhostShowingComplete = false;
 
 	/** Transient world actor hosting the ghost preview (spawned in the active world, never replicated). */
 	UPROPERTY(Transient)
@@ -184,6 +186,10 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMeshComponent> GhostMesh;
+
+	/** Stage 5.6 hotfix: second ghost component for wheel blocks - the tire/rim/hub mesh (MeshCompletePath) drawn at the wheel centre (neutral pose) under the suspension (GhostMesh = VehicleMountMeshPath). */
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMeshComponent> GhostMesh2;
 
 	/** Valid-preview material: MID of M_Con_FrameGhost (orange translucent) or BasicShapeMaterial fallback (orange Color). */
 	UPROPERTY(Transient)

@@ -33,6 +33,8 @@ public:
 	bool IsLooted() const { return bLooted; }
 	/** Server: marks the pile as looted and removes the actor (replicated destroy). */
 	void LootAndDestroy();
+	/** Stage 5.6: server: shrinks the pile after a single-stick pickup (rebuilds the visual; loots/destroys at 0). */
+	void SetStickCountServer(int32 NewCount);
 
 private:
 	UFUNCTION()

@@ -1,4 +1,5 @@
-// ExoWorld UI — in-game HUD widget (compass, network pill, stats, interaction prompt, hotbar, build HUD, chat panel).
+// ExoWorld UI — in-game HUD widget (compass, network pill, stats, interaction prompt, hotbar, build HUD, chat panel,
+// floating multiplayer nametags — Stage 5.6 follow-up, cvars Exo.UI.NameTags / Exo.UI.NameTagDistance).
 // "ExoWorld Minimal Dark Glass": dark graphite translucent panels, thin white@10% borders, Roboto text, single orange
 // accent. Custom-painted SLeafWidget that fills the viewport; every size is in 1920x1080 reference pixels * S where
 // S = ExoUI::Scale(LocalSize).
@@ -37,6 +38,7 @@
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionTypes.h"
 #include "Construction/ExoConstructionSubsystem.h"
+#include "Core/ExoDisplayName.h"
 #include "Geology/ExoMaterialRegistry.h"
 #include "Stage4/ExoBuildComponent.h"
 #include "Stage4/ExoChatComponent.h"
@@ -47,12 +49,16 @@
 #include "Vegetation/ExoVegetationSpecies.h"
 #include "World/ExoWorldManager.h"
 
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/GameStateBase.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "Misc/Char.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Widgets/SLeafWidget.h"
@@ -83,6 +89,21 @@ static FAutoConsoleVariableRef CVarExoUIQABarLabel(
 	TEXT("Exo.UI.QABarLabel"), GExoUIQABarLabel,
 	TEXT("ExoWorld UI QA: label for the Exo.UI.QABar preview bar (default: Постройка / Construction)."),
 	ECVF_Cheat);
+
+// Stage 5.6 follow-up (Agent NAMETAGS): floating nicknames above other players' characters (listen host + clients).
+//   Exo.UI.NameTags 1|0               draw nametags (default 1; 0 hides them completely)
+//   Exo.UI.NameTagDistance <cm>       max camera-to-head distance in cm (default 5000 = 50 m; fades out over the last 30%)
+static int32 GExoUINameTags = 1;
+static FAutoConsoleVariableRef CVarExoUINameTags(
+	TEXT("Exo.UI.NameTags"), GExoUINameTags,
+	TEXT("ExoWorld UI: 1 = floating nicknames above other players in multiplayer (default), 0 = off."),
+	ECVF_Default);
+
+static float GExoUINameTagDistance = 5000.0f;
+static FAutoConsoleVariableRef CVarExoUINameTagDistance(
+	TEXT("Exo.UI.NameTagDistance"), GExoUINameTagDistance,
+	TEXT("ExoWorld UI: max distance in cm at which player nametags are drawn (default 5000 = 50 m; alpha fades out over the last 30% of the range)."),
+	ECVF_Default);
 
 DEFINE_LOG_CATEGORY_STATIC(LogExoHud, Log, All);
 
@@ -1067,6 +1088,228 @@ void SExoHud::ExecuteQAOp(const FString& Op, AExoPlayerController* PC, UExoUISub
 	Invalidate(EInvalidateWidgetReason::Paint);
 }
 
+// ============================================================================ Stage 5.6 follow-up: floating player nametags
+// Painted inside the HUD pipeline (after hotbar / prompts / build panel, under the chat panel) while the HUD is visible.
+// Works on the listen host AND on clients: remote APlayerControllers only replicate to their own connection
+// (APlayerController::IsNetRelevantFor) so players are enumerated through AGameStateBase::PlayerArray (replicated to
+// everyone) and each player's pawn comes from APlayerState::GetPawn(); the controller (and its UExoProfileComponent) is
+// looked up when it exists locally (listen host / standalone), otherwise the replicated PlayerState name is used.
+namespace ExoHudPrivate
+{
+	constexpr int32 NameTagMaxChars = 28;
+	constexpr float NameTagHeadClearanceCm = 28.0f; // gap between the top of the capsule and the tag anchor
+	constexpr float NameTagFallbackHalfHeightCm = 90.0f;
+	constexpr float NameTagNearFadeStartCm = 1200.0f; // full size within 12 m, shrinking to 80% at the max distance
+	constexpr float NameTagMinDistScale = 0.80f;
+	constexpr int32 NameTagMaxDrawn = 32;
+
+	struct FNameTagDraw
+	{
+		FString Name;
+		FLinearColor Accent = FLinearColor(1.0f, 0.43f, 0.06f, 1.0f);
+		FVector2D Screen = FVector2D::ZeroVector;
+		float DistCm = 0.0f;
+		float Alpha = 1.0f;
+		float DistScale = 1.0f;
+	};
+
+	/**
+	 * Picks the nametag text for another player (sanitising lives in Core/ExoDisplayName.h, shared with the name sync).
+	 *  1. Replicated APlayerState name when it is a real nickname (not empty and not the engine placeholder "Player<N>").
+	 *     AExoPlayerController::Server_SetDisplayName writes the owner's chosen nickname into PlayerState->SetPlayerName
+	 *     on the server and PlayerNamePrivate replicates to every connection, so the listen host and all clients agree.
+	 *  2. Placeholder / empty PlayerState name (player never chose a nickname, or the sync has not arrived yet): fall back
+	 *     to the profile-name heuristic when the remote controller exists locally (listen host) — a personalised profile
+	 *     name that is neither the "Выживший"/"Survivor" placeholder nor identical to the local player's own name (the
+	 *     server-side profile of a remote PC loads the host's shared profile.exop, so that name would be the host's own).
+	 *  3. Last resort: localised "Игрок N" / "Player N" from the replicated PlayerState id.
+	 */
+	void ResolveNameTag(const APlayerState* PS, const AExoPlayerController* OtherPC, const FString& LocalProfileName, FString& OutName, FLinearColor& OutAccent)
+	{
+		OutName.Reset();
+		const int32 PlayerId = FMath::Max(0, PS ? PS->GetPlayerId() : 0);
+		// Stable per-player accent colour derived from the replicated PlayerState id (0 = orange, then cyan/green/...).
+		OutAccent = ExoUI::AccentForIndex(static_cast<uint8>(PlayerId % 6));
+
+		const FString PSName = ExoNameTag::SanitizeDisplayName(PS ? PS->GetPlayerName() : FString(), NameTagMaxChars);
+		if (!PSName.IsEmpty() && !ExoNameTag::IsPlaceholderName(PSName))
+		{
+			OutName = PSName;
+			return;
+		}
+		if (OtherPC)
+		{
+			if (const UExoProfileComponent* Prof = OtherPC->GetProfile())
+			{
+				const FString ProfName = ExoNameTag::SanitizeDisplayName(Prof->GetEffectiveName(), NameTagMaxChars);
+				if (!ProfName.IsEmpty() && !ExoNameTag::IsDefaultProfileName(ProfName) && !ProfName.Equals(LocalProfileName, ESearchCase::IgnoreCase))
+				{
+					OutName = ProfName;
+					OutAccent = ExoUI::AccentForIndex(Prof->AccentIndex);
+					return;
+				}
+			}
+		}
+		OutName = FString::Printf(TEXT("%s %d"), *EXOLOC("Игрок", "Player"), PlayerId);
+	}
+
+	void PaintNameTags(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, const AExoPlayerController* PC)
+	{
+		if (GExoUINameTags == 0 || !PC)
+		{
+			return;
+		}
+		UWorld* World = PC->GetWorld();
+		if (!World || World->GetNetMode() == NM_DedicatedServer)
+		{
+			return;
+		}
+		AGameStateBase* GameState = World->GetGameState();
+		if (!GameState || GameState->PlayerArray.Num() <= 1)
+		{
+			return; // standalone / nobody else connected: nothing to draw
+		}
+
+		const float MaxDist = FMath::Clamp(GExoUINameTagDistance, 500.0f, 100000.0f);
+		const float FadeStartDist = MaxDist * 0.7f; // default 3500..5000 cm
+
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		PC->GetPlayerViewPoint(ViewLoc, ViewRot);
+
+		const APlayerState* LocalPS = PC->PlayerState;
+		const APawn* LocalPawn = PC->GetPawn();
+		FString LocalProfileName;
+		if (const UExoProfileComponent* LocalProf = PC->GetProfile())
+		{
+			LocalProfileName = LocalProf->GetEffectiveName();
+		}
+
+		TArray<FNameTagDraw> Tags;
+		for (APlayerState* PS : GameState->PlayerArray)
+		{
+			if (!PS || PS == LocalPS)
+			{
+				continue;
+			}
+			APawn* Pawn = PS->GetPawn();
+			if (!IsValid(Pawn) || Pawn == LocalPawn || Pawn->IsHidden())
+			{
+				continue;
+			}
+			if (const AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(Pawn))
+			{
+				if (ExoChar->IsDeadState())
+				{
+					continue;
+				}
+			}
+
+			// Remote controller (profile name / accent / authoritative dead flag) exists only where the PC is local to this
+			// machine: on the listen host for every client, and on clients only for the local player (already skipped).
+			const AExoPlayerController* OtherPC = nullptr;
+			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				const AExoPlayerController* Candidate = Cast<AExoPlayerController>(It->Get());
+				if (Candidate && Candidate != PC && !Candidate->IsLocalController() && Candidate->PlayerState == PS)
+				{
+					OtherPC = Candidate;
+					break;
+				}
+			}
+			if (OtherPC && OtherPC->IsDead())
+			{
+				continue; // authoritative dead flag on the listen host (mirrored to the owner only, so not usable on clients)
+			}
+
+			// Anchor above the head: capsule half height + clearance.
+			float HalfHeight = NameTagFallbackHalfHeightCm;
+			if (const ACharacter* Char = Cast<ACharacter>(Pawn))
+			{
+				if (const UCapsuleComponent* Capsule = Char->GetCapsuleComponent())
+				{
+					HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+				}
+			}
+			const FVector Head = Pawn->GetActorLocation() + FVector(0.0f, 0.0f, HalfHeight + NameTagHeadClearanceCm);
+			const float DistCm = static_cast<float>(FVector::Dist(ViewLoc, Head));
+			if (DistCm > MaxDist)
+			{
+				continue;
+			}
+
+			// Project through the local player's own camera/viewport; false behind the camera or with no local player.
+			FVector2D Screen;
+			if (!PC->ProjectWorldLocationToScreen(Head, Screen, true))
+			{
+				continue;
+			}
+			if (Screen.X < 0.0f || Screen.X > W || Screen.Y < 0.0f || Screen.Y > H)
+			{
+				continue; // outside the viewport
+			}
+
+			FNameTagDraw& Tag = Tags.AddDefaulted_GetRef();
+			ResolveNameTag(PS, OtherPC, LocalProfileName, Tag.Name, Tag.Accent);
+			Tag.Screen = Screen;
+			Tag.DistCm = DistCm;
+			Tag.Alpha = (MaxDist > FadeStartDist) ? Clamp01((MaxDist - DistCm) / (MaxDist - FadeStartDist)) : 1.0f;
+			const float ScaleT = Clamp01((DistCm - NameTagNearFadeStartCm) / FMath::Max(1.0f, MaxDist - NameTagNearFadeStartCm));
+			Tag.DistScale = FMath::Lerp(1.0f, NameTagMinDistScale, ScaleT);
+		}
+		if (Tags.Num() == 0)
+		{
+			return;
+		}
+
+		// Far -> near so the closest player's tag is drawn on top when tags overlap.
+		Tags.Sort([](const FNameTagDraw& A, const FNameTagDraw& B) { return A.DistCm > B.DistCm; });
+
+		const int32 NumDrawn = FMath::Min(Tags.Num(), NameTagMaxDrawn);
+		for (int32 i = 0; i < NumDrawn; ++i)
+		{
+			const FNameTagDraw& Tag = Tags[i];
+			const float A = Clamp01(Tag.Alpha);
+			if (A <= 0.01f)
+			{
+				continue;
+			}
+			const float DS = Tag.DistScale;
+
+			// Dark-glass pill: accent bar on the left + white semibold name, thin border, soft shadow.
+			const float FontPx = 13.5f * S * DS;
+			const FVector2D TextSize = ExoUI::MeasureText(Tag.Name, FontPx, true);
+			const float PadL = 11.0f * S * DS; // also offsets the accent bar from the left edge
+			const float PadR = 12.0f * S * DS;
+			const float BarW = 3.0f * S * DS;
+			const float Gap = 7.0f * S * DS;
+			const float PillH = FMath::Max(TextSize.Y + 11.0f * S * DS, 26.0f * S * DS);
+			const float PillW = PadL + BarW + Gap + TextSize.X + PadR;
+			const float Radius = FMath::Min(11.0f * S * DS, PillH * 0.5f);
+
+			// Pixel-snapped placement above the head, clamped so the whole pill stays inside the viewport near edges.
+			const float Margin = 4.0f * S;
+			const float RawX = FMath::RoundToFloat(Tag.Screen.X - PillW * 0.5f);
+			const float RawY = FMath::RoundToFloat(Tag.Screen.Y - PillH - 6.0f * S * DS);
+			const float X = FMath::Clamp(RawX, Margin, FMath::Max(Margin, W - PillW - Margin));
+			const float Y = FMath::Clamp(RawY, Margin, FMath::Max(Margin, H - PillH - Margin));
+
+			ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), Radius, 6.0f * S * DS, 0.30f * A);
+			ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), Radius,
+				Fade(FLinearColor(0.045f, 0.050f, 0.060f, 0.82f), A), Fade(ExoUI::ColBorder, A), 1.0f * S);
+
+			const float BarH = FMath::Max(6.0f * S, PillH - 12.0f * S * DS);
+			const float BarX = FMath::RoundToFloat(X + PadL);
+			const float BarY = FMath::RoundToFloat(Y + (PillH - BarH) * 0.5f);
+			ExoUI::DrawRounded(Out, LT, Geo, FVector2D(BarX, BarY), FVector2D(BarW, BarH), BarW * 0.5f, Fade(Tag.Accent, A));
+
+			const float TextX = FMath::RoundToFloat(X + PadL + BarW + Gap);
+			const float TextY = FMath::RoundToFloat(Y + (PillH - TextSize.Y) * 0.5f);
+			ExoUI::DrawText(Out, LT, Geo, FVector2D(TextX, TextY), Tag.Name, FontPx, Fade(ExoUI::ColText, A), true, 0.0f, false);
+		}
+	}
+}
+
 // ============================================================================ paint
 int32 SExoHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
@@ -1103,6 +1346,7 @@ int32 SExoHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry
 	PaintInteractionPrompt(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
 	PaintProgressBar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
 	PaintBuildPanel(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
+	PaintNameTags(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
 	PaintChat(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC, U, bChatOpen);
 
 	return LT + 1;

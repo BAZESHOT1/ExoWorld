@@ -80,16 +80,17 @@ public:
 	bool FindHarvestTarget(const FVector& ViewLoc, const FVector& ViewDir, float ReachCm, FExoTreeInfo& OutInfo, uint64& OutTreeId) const;
 	/** View-independent check used by the server: closest point on the lying trunk to Pos and its distance. */
 	bool ComputeTrunkNearPoint(uint64 TreeId, const FVector& Pos, FVector& OutPoint, float& OutDistCm) const;
-	/** Client entry point: harvests one log (server-authoritative). */
-	void RequestHarvestLog(AExoPlayerController* PC, uint64 TreeId);
+	/** Client entry point: harvests one log (bAll = false, plain F) or all remaining logs + sticks (bAll = true, Shift+F); server-authoritative. */
+	void RequestHarvestLog(AExoPlayerController* PC, uint64 TreeId, bool bAll = false);
 	/** Server: validates reach / cooldown / inventory, grants wood_log x1 + stick x1..2, removes the trunk after the last log and leaves a stick pile. */
 	bool ServerHarvestLog(AExoPlayerController* PC, uint64 TreeId);
 	/** Stage 5.5 (Agent PICKUPS): server take-all — grants ALL remaining logs (+ sticks) in one press (partial take when the inventory fills up), removes the trunk after the last log and leaves the stick pile. */
 	bool ServerHarvestLogsAll(AExoPlayerController* PC, uint64 TreeId);
-	/** Client entry point: picks up the stick pile left by a fully harvested tree. */
-	void RequestPickupStickPile(AExoPlayerController* PC, uint64 TreeId);
-	/** Server: grants `stick` x StickCount, marks the pile looted, destroys the pile actor. */
-	bool ServerPickupStickPile(AExoPlayerController* PC, uint64 TreeId);
+	/** Client entry point: picks up the whole stick pile (bAll = true, default / Shift+F) or one stick (bAll = false, plain F). */
+	void RequestPickupStickPile(AExoPlayerController* PC, uint64 TreeId, bool bAll = true);
+	/** Server: bAll = true grants `stick` x StickCount, marks the pile looted and destroys the actor; bAll = false grants
+	 *  `stick` x1 and decrements the pile (looted/destroyed only when it reaches 0). */
+	bool ServerPickupStickPile(AExoPlayerController* PC, uint64 TreeId, bool bAll = true);
 	AExoStickPileActor* FindStickPile(uint64 TreeId) const;
 	/** Deterministic world position of the stick pile of a harvested tree (near the butt end). */
 	FVector ComputePileLocation(const FExoTreeMod& Mod) const;

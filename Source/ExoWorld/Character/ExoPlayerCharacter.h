@@ -486,6 +486,8 @@ protected:
 		float WallDistCm = 0.0f;
 		/** Horizontal wall normal at the contact (points away from the wall). */
 		FVector WallNormal = FVector::ZeroVector;
+		/** Stage 5.6: height of the lip above the anchor (feet on land, WATER SURFACE for a water-anchored mantle). */
+		float LipAboveAnchorCm = 0.0f;
 	};
 
 	/** Advances an active mantle or detects a new ledge while pushing into a wall (WishDir = world-space move input). */
@@ -495,13 +497,23 @@ protected:
 	 *  1) blocking non-walkable wall right in front of the capsule along Dir (pressed against it);
 	 *  2) drop a capsule onto the top surface just inside the wall (walkable normal, ledge height within reach);
 	 *  3) headroom above the current feet (pull-up column) and a free landing capsule on top.
+	 * Stage 5.6, bFromWater: the reach is anchored at the WATER SURFACE instead of the feet - the wall probes are taken
+	 * above the waterline and the top must lie in [surface + MinHeightCm, surface + MaxReachCm], so a swimmer at the
+	 * surface can pull onto ledges up to ~1.2 m above the water even though the feet are ~1.1 m under water.
 	 */
-	bool FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget) const;
-	void StartMantle(const FExoMantleTarget& Target, bool bFromAir);
+	bool FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget, bool bFromWater = false) const;
+	void StartMantle(const FExoMantleTarget& Target, bool bFromAir, bool bFromWater = false);
 	void AdvanceMantle(float DeltaSeconds);
 	void FinishMantle();
 	/** Drops an in-progress / cooling-down mantle (freeze, seat, death, teleport, respawn) without touching the movement mode. */
 	void ResetMantleState();
+	/**
+	 * Stage 5.6: consumes a pending water Space press (bWaterLeapPressed) as a one-shot surface leap when the pawn is
+	 * swimming / chest-deep wading near the water surface with headroom and the leap cooldown elapsed (deep underwater
+	 * nothing happens: Space keeps swimming up). Also used as the "water leap" half of the water -> ledge mantle: the
+	 * mantle runs first in Tick; if it grabbed a lip this does nothing.
+	 */
+	void UpdateWaterLeap(float DeltaSeconds, const FVector& WishDir);
 
 	bool CanProcessInput() const;
 	void PerformRespawn();
@@ -805,6 +817,47 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water", meta = (ClampMin = "0.0"))
 	float SwimReentryCooldownSeconds = 0.35f;
 
+	// ---- Stage 5.6: jumps out of the water + water -> ledge mantle
+	/** One-shot surface leap: vertical take-off velocity (cm/s); 470 -> apex 112.7 cm above the take-off point. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapVelocityCmS = 470.0f;
+
+	/** One-shot surface leap: small forward boost (cm/s) along the input / facing direction. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapForwardBoostCmS = 90.0f;
+
+	/** Minimum time between two leaps (s). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapCooldownSeconds = 0.45f;
+
+	/** Leap allowed while the head (capsule top) is at most this deep below the surface (cm; negative = above water). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapMaxHeadDepthCm = 55.0f;
+
+	/** Leap allowed while the feet are at most this deep below the surface (cm): float equilibrium is ~110 cm. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapMaxFeetDepthCm = 135.0f;
+
+	/** Free space required above the head for a leap (cm): no leaping under a low ceiling / bridge. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapMinHeadroomCm = 120.0f;
+
+	/** Safety timeout of the leap state (s): after this the swim controller takes over again. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterLeapMaxDurationSeconds = 2.5f;
+
+	/** Water -> ledge mantle: the lip may be at most this high above the WATER SURFACE (cm). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterMantleReachAboveSurfaceCm = 122.0f;
+
+	/** Water -> ledge mantle: the lip must be at least this high above the water surface (cm; lower banks are walked out). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterMantleMinLipAboveSurfaceCm = 35.0f;
+
+	/** Water-anchored mantle only while wading at least this deep (cm); shallower wading uses the ground-anchored mantle. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Water")
+	float WaterMantleMinWadingDepthCm = 50.0f;
+
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Headlamp")
 	float HeadlampIntensityCandelas = 7000.0f;
 
@@ -938,6 +991,18 @@ protected:
 	float SwimBobPhase = 0.0f;
 	float SwimBobOffsetCm = 0.0f;
 	float SwimReentryCooldown = 0.0f;
+
+	// Stage 5.6: one-shot surface leap state.
+	/** True while the pawn is flying out of the water on a leap impulse: the swim velocity controller is bypassed and
+	 *  normal Falling physics (gravity + air control) runs until the pawn falls back to the float line, lands, dives or
+	 *  the safety timeout expires. WaterState may still read Swimming during this phase. */
+	bool bWaterLeaping = false;
+	/** Edge-triggered Space press in deep water (set by JumpPressed, cleared after the Tick that consumed it). */
+	bool bWaterLeapPressed = false;
+	/** Seconds spent in the current leap (safety timeout). */
+	float WaterLeapTime = 0.0f;
+	/** World time of the last leap (cooldown). */
+	double LastWaterLeapTime = -1000.0;
 
 	// Land movement parameters captured from CharacterMovement in the constructor (restored when not in water).
 	float BaseGroundFriction = 8.0f;

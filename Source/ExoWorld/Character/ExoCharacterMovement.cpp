@@ -101,6 +101,64 @@ namespace ExoMovement
 		return static_cast<float>(FVector::Dist2D(StartFeet, EndFeet));
 	}
 
+	// ------------------------------------------------------------------ Stage 5.6: water leaps / water -> ledge mantle
+
+	bool CanWaterLeap(bool bInWater, float HeadDepthBelowSurfaceCm, float FeetDepthBelowSurfaceCm, bool bUnderCeiling, double Now, double LastLeapTime,
+		float MaxHeadDepthCm, float MaxFeetDepthCm, float CooldownSeconds)
+	{
+		if (!bInWater || bUnderCeiling)
+		{
+			return false;
+		}
+		// At / near the surface: either the head is above or at most MaxHeadDepthCm under water, or the feet are at most
+		// MaxFeetDepthCm under water (feet at float equilibrium sit ~110 cm under the surface). Deep underwater: no leap.
+		const bool bNearSurface = (HeadDepthBelowSurfaceCm <= MaxHeadDepthCm) || (FeetDepthBelowSurfaceCm <= MaxFeetDepthCm);
+		if (!bNearSurface)
+		{
+			return false;
+		}
+		// Cooldown (a negative or future LastLeapTime from a world restart never blocks the leap).
+		const double Since = Now - LastLeapTime;
+		const float Window = FMath::Max(CooldownSeconds, 0.0f);
+		return Since < 0.0 || Since >= static_cast<double>(Window);
+	}
+
+	FVector ComputeWaterLeapVelocity(const FVector& DirXY, float ForwardSpeedCmS, float UpSpeedCmS)
+	{
+		const FVector Dir = FVector(DirXY.X, DirXY.Y, 0.0).GetSafeNormal();
+		const float Forward = FMath::Max(ForwardSpeedCmS, 0.0f);
+		return FVector(Dir.X * Forward, Dir.Y * Forward, FMath::Max(UpSpeedCmS, 0.0f));
+	}
+
+	float WaterLeapApexHeightCm(float UpSpeedCmS, float GravityCmS2)
+	{
+		return JumpApexHeightCm(UpSpeedCmS, GravityCmS2);
+	}
+
+	bool WaterMantleReachOk(float LipAboveSurfaceCm, float FeetDepthBelowSurfaceCm, float MaxReachAboveSurfaceCm, float MinLipCm, float MaxFeetDepthCm)
+	{
+		if (FeetDepthBelowSurfaceCm > MaxFeetDepthCm)
+		{
+			return false; // deep underwater: no water-anchored mantle (Space only swims up / leaps when near the surface)
+		}
+		return LipAboveSurfaceCm >= MinLipCm && LipAboveSurfaceCm <= MaxReachAboveSurfaceCm;
+	}
+
+	float ComputeWaterMantleDurationSeconds(float HeightCm)
+	{
+		return FMath::Clamp(Water::MantleBaseDurationSeconds + Water::MantleDurationPerCm * FMath::Max(HeightCm, 0.0f),
+			Water::MantleMinDurationSeconds, Water::MantleMaxDurationSeconds);
+	}
+
+	float ComputeWadingJumpVelocity(float JumpZVelocityCmS, float WadingDepthCm, float MinScaleDepthCm, float Scale)
+	{
+		if (WadingDepthCm < MinScaleDepthCm)
+		{
+			return JumpZVelocityCmS;
+		}
+		return JumpZVelocityCmS * FMath::Clamp(Scale, 0.3f, 1.0f);
+	}
+
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
 	{
 		auto Check = [&OutPass, &OutFail](bool bCondition, const FString& Label)
@@ -223,6 +281,53 @@ namespace ExoMovement
 		const FVector PRot = EvaluateMantleFeet(0.5f, Start, Stage, EndRot, Arc);
 		Check(FVector::CrossProduct(FVector(PRot.X, PRot.Y, 0.0f), Dir).Size() < 0.01f && PRot.X > 0.0f,
 			TEXT("Movement math: mantle path follows an arbitrary approach direction (no axis-aligned assumption)"));
+
+		// ---- Stage 5.6: water leaps / water -> ledge mantle
+		// Floating at the surface: head 70 cm above the surface (-70), feet 110 cm below it -> leap allowed.
+		Check(CanWaterLeap(true, -70.0f, 110.0f, false, 10.0, -1000.0), TEXT("Water math: surface float (head -70 cm, feet +110 cm) can leap"));
+		Check(CanWaterLeap(true, 30.0f, 210.0f, false, 10.0, -1000.0), TEXT("Water math: head 30 cm under the surface (just submerged) can still leap"));
+		Check(!CanWaterLeap(true, 90.0f, 270.0f, false, 10.0, -1000.0) && !CanWaterLeap(true, 150.0f, 330.0f, false, 10.0, -1000.0),
+			TEXT("Water math: deep underwater (head 90 / 150 cm under, feet 270 / 330 cm) cannot leap - Space only swims up"));
+		Check(!CanWaterLeap(true, -70.0f, 110.0f, true, 10.0, -1000.0) && !CanWaterLeap(false, -70.0f, 110.0f, false, 10.0, -1000.0),
+			TEXT("Water math: no leap under a ceiling (headroom trace blocked) and no leap outside water"));
+		Check(!CanWaterLeap(true, -70.0f, 110.0f, false, 10.30, 10.0) && !CanWaterLeap(true, -70.0f, 110.0f, false, 10.44, 10.0)
+			&& CanWaterLeap(true, -70.0f, 110.0f, false, 10.45, 10.0) && CanWaterLeap(true, -70.0f, 110.0f, false, 1.0, 10.0),
+			TEXT("Water math: leap cooldown 0.45 s (blocked at 0.30 / 0.44 s, allowed at 0.45 s; world-time reset never blocks)"));
+
+		const float LeapApex = WaterLeapApexHeightCm();
+		Check(LeapApex >= 100.0f && LeapApex <= 120.0f && FMath::IsNearlyEqual(LeapApex, 470.0f * 470.0f / (2.0f * 980.0f), 0.1f),
+			FString::Printf(TEXT("Water math: leap impulse %.0f cm/s -> apex %.1f cm above the take-off point (~1.1 m)"), Water::LeapVelocityCmS, LeapApex));
+		const FVector LeapVel = ComputeWaterLeapVelocity(FVector(3.0f, 4.0f, 0.0f));
+		Check(FMath::IsNearlyEqual(static_cast<float>(LeapVel.Z), Water::LeapVelocityCmS, 0.01f) && FMath::IsNearlyEqual(static_cast<float>(LeapVel.Size2D()), Water::LeapForwardBoostCmS, 0.01f)
+			&& FMath::IsNearlyEqual(static_cast<float>(LeapVel.X), 0.6f * Water::LeapForwardBoostCmS, 0.01f) && FMath::IsNearlyEqual(static_cast<float>(LeapVel.Y), 0.8f * Water::LeapForwardBoostCmS, 0.01f),
+			FString::Printf(TEXT("Water math: leap velocity = %.0f cm/s up + %.0f cm/s along the normalised facing/input direction"), Water::LeapVelocityCmS, Water::LeapForwardBoostCmS));
+		const FVector LeapStill = ComputeWaterLeapVelocity(FVector::ZeroVector);
+		Check(FMath::IsNearlyZero(static_cast<float>(LeapStill.Size2D())) && FMath::IsNearlyEqual(static_cast<float>(LeapStill.Z), Water::LeapVelocityCmS, 0.01f),
+			TEXT("Water math: leap with no input/facing is purely vertical (0 horizontal, no direction -> no boost)"));
+		Check(Water::LeapForwardBoostCmS <= 120.0f && LeapApex > JumpApexHeightCm(Defaults::JumpZVelocity),
+			TEXT("Water math: leap boost stays small (<= 120 cm/s) and the leap apex exceeds the normal 430 cm/s jump apex"));
+
+		// Water -> ledge mantle reach, measured from the WATER SURFACE (feet ~110 cm under at float equilibrium).
+		Check(WaterMantleReachOk(100.0f, 110.0f), TEXT("Water math: a 1 m block lip (100 cm above the surface) is a valid water-mantle target for a floating swimmer"));
+		Check(WaterMantleReachOk(35.0f, 110.0f) && WaterMantleReachOk(122.0f, 110.0f) && !WaterMantleReachOk(34.0f, 110.0f) && !WaterMantleReachOk(123.0f, 110.0f),
+			TEXT("Water math: water-mantle lip range is 35 .. 122 cm above the surface (34 / 123 cm rejected; lower banks are walked out of)"));
+		Check(!WaterMantleReachOk(100.0f, 170.0f) && WaterMantleReachOk(100.0f, 135.0f) && !WaterMantleReachOk(300.0f, 110.0f) && !WaterMantleReachOk(100.0f, 190.0f) && WaterMantleReachOk(100.0f, 60.0f),
+			TEXT("Water math: no water mantle from deep underwater (feet 170 cm under) / for a 3 m wall (300 cm lip); chest-deep wading (feet 60 cm under) qualifies"));
+		const float WaterDur210 = ComputeWaterMantleDurationSeconds(210.0f);
+		const float LandDur100 = ComputeMantleDurationSeconds(100.0f);
+		Check(WaterDur210 >= 0.46f && WaterDur210 <= 0.66f && WaterDur210 > LandDur100 && WaterDur210 < 0.66f
+			&& FMath::IsNearlyEqual(ComputeWaterMantleDurationSeconds(0.0f), Water::MantleMinDurationSeconds, 0.001f)
+			&& FMath::IsNearlyEqual(ComputeWaterMantleDurationSeconds(9999.0f), Water::MantleMaxDurationSeconds, 0.001f),
+			FString::Printf(TEXT("Water math: water pull-up duration for 110 cm feet depth + 100 cm lip = %.3f s (slower than the 0.40 s land mantle 100 cm, clamped 0.46..0.66 s)"), WaterDur210));
+
+		// Wading jump: slightly reduced take-off while the feet are under water; still reaches a 1 m lip through the air mantle.
+		const float WadingJumpV = ComputeWadingJumpVelocity(Defaults::JumpZVelocity, 60.0f);
+		const float WadingApex = JumpApexHeightCm(WadingJumpV);
+		Check(FMath::IsNearlyEqual(WadingJumpV, 387.0f, 0.01f) && FMath::IsNearlyEqual(WadingApex, 76.4f, 0.2f) && WadingApex >= 60.0f && WadingApex <= 90.0f,
+			FString::Printf(TEXT("Water math: wading jump (60 cm deep) = 430 x 0.90 = %.0f cm/s -> apex %.1f cm"), WadingJumpV, WadingApex));
+		Check(FMath::IsNearlyEqual(ComputeWadingJumpVelocity(Defaults::JumpZVelocity, 5.0f), Defaults::JumpZVelocity, 0.01f)
+			&& IsLedgeMantleReachable(100.0f, true) && WaterMantleReachOk(100.0f, 60.0f),
+			TEXT("Water math: dry feet keep the full 430 cm/s jump; a 1 m lip is reachable from wading by jump + air mantle (100 <= 118) and by the water-anchored mantle"));
 	}
 }
 
@@ -309,6 +414,14 @@ bool UExoCharacterMovementComponent::DoJump(bool bReplayingMoves, float DeltaTim
 		CoyoteRemaining = 0.0f;
 		JumpBufferRemaining = 0.0f;
 		bJumpCutAvailable = true;
+		// Stage 5.6: shallow-wading jump is slightly weaker (water drag on the legs) - the 1 m lip is still cleared by the
+		// air mantle (apex ~76 cm, lip 100 cm <= 118 cm air reach and <= 125 cm grounded reach).
+		if (Char && Char->GetWaterState() == EExoPlayerWaterState::Wading && Char->GetWaterSubmersionCm() > 0.0f)
+		{
+			const float FullVz = static_cast<float>(Velocity.Z);
+			const float WadingVz = ExoMovement::ComputeWadingJumpVelocity(FullVz, Char->GetWaterSubmersionCm(), 10.0f, WadingJumpScale);
+			Velocity.Z = WadingVz;
+		}
 		if (const UWorld* World = GetWorld())
 		{
 			const float HH = Char && Char->GetCapsuleComponent() ? Char->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 90.0f;

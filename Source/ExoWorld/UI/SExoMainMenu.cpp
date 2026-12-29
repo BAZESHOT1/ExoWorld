@@ -1,6 +1,7 @@
 // ExoWorld UI — full-screen main menu / pause overlay widget (custom painted SLeafWidget).
 // Pages: Root (logo + Continue/Load/Network/Settings/Character/Exit), Saves, Settings (Graphics/Sound/Controls/
-// Network/Interface), Network (host/join), Character (name + accent), Pause. The live 3D world is the backdrop
+// Network/Interface), Network (host new world / host a saved local world / join), Character (name + accent), Pause
+// (Stage 5.6: + «Открыть мир для сети» / LAN status pill). The live 3D world is the backdrop
 // (UExoUISubsystem owns the drifting menu camera); everything is drawn with the ExoUI design system.
 #include "CoreMinimal.h"
 
@@ -40,12 +41,12 @@
 static FString GExoUIQASliderDrag;
 static FAutoConsoleVariableRef CVarExoUIQASliderDrag(
 	TEXT("Exo.UI.QASliderDrag"), GExoUIQASliderDrag,
-	TEXT("ExoWorld UI QA: '<sliderId>:<0..1>' simulates dragging a Settings slider to that track position (0 View distance, 1 FOV, 2 Volume, 3 Mouse sensitivity)."),
+	TEXT("ExoWorld UI QA: '<sliderId>:<0..1>' simulates dragging a Settings slider to that track position (0 View distance, 1 FOV, 2 Volume, 3 Mouse sensitivity, 4 Resolution scale (screen percentage), 5 Far terrain distance, 6 Grass & shrubs density)."),
 	ECVF_Cheat);
 static FString GExoUIQASettingsAction;
 static FAutoConsoleVariableRef CVarExoUIQASettingsAction(
 	TEXT("Exo.UI.QASettingsAction"), GExoUIQASettingsAction,
-	TEXT("ExoWorld UI QA: 'apply' | 'reset' triggers the Settings page Apply / Reset button handler once per value change."),
+	TEXT("ExoWorld UI QA: 'apply' | 'reset' | 'minimum' triggers the Settings page Apply / Reset / «Минимум (слабый ПК)» handler once per value change."),
 	ECVF_Cheat);
 
 // Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers.
@@ -437,14 +438,21 @@ private:
 	enum class EHit : uint8
 	{
 		None, RootBtn, CloseBtn, BackBtn, SaveEntry, SaveDelete, SavePrimary, SettingsCat, QualityChip,
+		PresetMin, // Stage 5.6: one-click «Минимум (слабый ПК)» graphics preset chip
 		CyclerPrev, CyclerNext, Slider, Toggle, LangChip, SettingsReset, SettingsApply, TextField,
 		HostBtn, JoinBtn, AccentSwatch, CharSave, PauseBtn,
-		SeedRandom // Stage 5.3: Saves page «Случайный» / "Random" seed button
-	
+		SeedRandom, // Stage 5.3: Saves page «Случайный» / "Random" seed button
+		NetSaveEntry, NetHostSavedBtn // Stage 5.6: Multiplayer page saved-world list row + «Открыть для сети» button
 	};
 
 	enum class EField : uint8 { None = 0, Seed = 1, Slot = 2, IP = 3, Name = 4 };
-	enum class ESlider : int32 { None = -1, ViewDistance = 0, FOV = 1, Volume = 2, MouseSensitivity = 3 };
+	enum class ESlider : int32 { None = -1, ViewDistance = 0, FOV = 1, Volume = 2, MouseSensitivity = 3, ScreenPercentage = 4, FarTerrainDistance = 5, GrassDensity = 6 };
+	// Stage 5.6: Graphics page toggle ids (EHit::Toggle Param).
+	enum EToggle : int32
+	{
+		TgVSync = 0, TgLumenGI = 1, TgReflections = 2, TgBloom = 3, TgMotionBlur = 4, TgLensFlare = 5,
+		TgMountainFog = 6, TgSkyBodies = 7, TgWaterMist = 8, TgFarTerrain = 9, TgAnimations = 10
+	};
 
 	struct FHit
 	{
@@ -471,6 +479,8 @@ private:
 	void ApplyDraft();
 	void SyncDraftFromUI();
 	void BuildResList(int32 CurX, int32 CurY);
+	/** Stage 5.6: fills every graphics draft value from the preset defaults (bMinimum = one-click weak-PC preset, Quality = Low). */
+	void ApplyPresetToDraft(int32 PresetIndex, bool bMinimum);
 	void SetNotice(const FString& Text, bool bError, double Seconds = 3.2);
 	void SubmitActiveField();
 	// Stage 5.3: Saves-page world seed (shared SeedText with the Network page).
@@ -500,7 +510,7 @@ private:
 	void DrawField(const FCtx& C, float X, float Y, float Wd, float Ht, EField Field, const FString& Value, const FString& Placeholder, float FontPx);
 	void DrawCycler(const FCtx& C, float X, float Y, float Wd, float Ht, int32 ControlId, const FString& Value, float FontPx);
 	void DrawSliderRow(const FCtx& C, float LabelX, float TrackX, float TrackW, float ValueRightX, float CenterY, ESlider SliderId, const FString& Label, float Value01, const FString& ValueText);
-	void DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText);
+	void DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText, int32 ToggleId);
 	void DrawChipButton(const FCtx& C, float X, float Y, float Wd, float Ht, const FString& Label, bool bActive, bool bHover, float FontPx);
 	FString GetNetStatus(FLinearColor& OutDot) const;
 	FString GetProfileName() const;
@@ -530,16 +540,42 @@ private:
 	float SaveScroll = 0.f; // pixel scroll offset of the entry list (the first row is taller: it embeds the seed editor)
 	bool bSeedInit = false; // SeedText initialised from UExoWorldSettings::WorldSeed on first use
 
-	// settings draft
+	// Stage 5.6: Multiplayer page «Создать сервер из сохранённого мира» (index into U->GetSaves(), -1 = none selected)
+	int32 SelectedNetSave = -1;
+	float NetSaveScroll = 0.f; // pixel scroll offset of the compact saved-world list
+
+	// Stage 5.6: Settings → Graphics content scroll (pixel offset; only the Graphics page overflows the dialog).
+	mutable float SettingsScroll = 0.f;
+	mutable float SettingsScrollMax = 0.f;
+
+	// settings draft (defaults = Medium preset + borderless fullscreen at the desktop resolution)
 	struct FSettingsDraft
 	{
 		int32 Category = 0;
 		int32 Quality = 1;
+		bool bMinimumPreset = false; // Stage 5.6: «Минимум (слабый ПК)» chip active (Quality stays Low)
 		int32 ResIdx = 0;
-		int32 WindowMode = 1;
-		int32 Shadow = 2;
-		float ViewDistance = 1.0f;
-		int32 AA = 0;
+		int32 WindowMode = 1;        // 0 windowed, 1 borderless fullscreen (default), 2 exclusive fullscreen
+		float ViewDistance = 0.6f;   // Stage 5.6: r.ViewDistanceScale 0.20..1.50
+		int32 Shadow = 2;            // Stage 5.6: 0 off, 1 low, 2 medium, 3 high
+		int32 AA = 2;                // Stage 5.6: 0 off, 1 FXAA, 2 TAA, 3 TSR
+		int32 VSync = 0;
+		int32 MaxFPS = 0;            // 0 = unlimited, or 30/60/75/90/120/144/165/240
+		int32 ScreenPercentage = 100;
+		int32 LumenGI = 1;
+		int32 Reflections = 0;
+		int32 Bloom = 1;
+		int32 MotionBlur = 0;
+		int32 LensFlare = 0;
+		int32 Clouds = 2;            // 0 off, 1 lite, 2 full
+		int32 MountainFog = 1;
+		int32 SkyBodies = 1;         // stars + moon
+		int32 WaterQuality = 1;      // 0..3
+		int32 WaterMist = 1;
+		int32 FarTerrain = 1;
+		float FarTerrainDistance = 2800.0f; // meters 400..4000
+		float GrassDensity = 1.0f;   // grass + shrubs 0..1
+		int32 Animations = 1;        // spawn-in growth animations + wind
 		float FOV = 92.0f;
 		float Volume = 80.0f;
 		float MouseSensitivity = 1.0f; // Stage 5.1: Controls slider, 0.2..3.0 (default 1.0)
@@ -741,6 +777,26 @@ FReply SExoMainMenu::OnMouseWheel(const FGeometry& MyGeometry, const FPointerEve
 		const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH);
 		const float Step = RowH + RowGap;
 		SaveScroll = FMath::Clamp(SaveScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -Step : Step), 0.0f, MaxScroll);
+		return FReply::Handled();
+	}
+	if (U->GetMenuPage() == EExoMainMenuPage::Network && U->GetState() != EExoUIState::Paused)
+	{
+		// Stage 5.6: compact saved-world list of the Multiplayer page (5 visible rows, 30 high, 4 gap).
+		const float S = FMath::Max(0.5f, LastScale);
+		const float Step = 34.0f * S;
+		const float ViewH = 5.0f * Step - 4.0f * S;
+		const float TotalH = U->GetSaves().Num() > 0 ? U->GetSaves().Num() * Step - 4.0f * S : 0.0f;
+		const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH);
+		NetSaveScroll = FMath::Clamp(NetSaveScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -Step : Step), 0.0f, MaxScroll);
+		return FReply::Handled();
+	}
+	if (U->GetMenuPage() == EExoMainMenuPage::Settings)
+	{
+		// Stage 5.6: the Graphics settings page is longer than the dialog; the wheel scrolls its content (other
+		// categories never overflow, so their SettingsScrollMax is 0 and the wheel is a no-op there).
+		const float S = FMath::Max(0.5f, LastScale);
+		const float Step = 72.0f * S;
+		SettingsScroll = FMath::Clamp(SettingsScroll + (MouseEvent.GetWheelDelta() > 0.0f ? -Step : Step), 0.0f, FMath::Max(0.0f, SettingsScrollMax));
 		return FReply::Handled();
 	}
 	return FReply::Unhandled();
@@ -1031,15 +1087,60 @@ void SExoMainMenu::SyncDraftFromUI()
 	}
 	Draft.ResIdx = ResIdx;
 	Draft.Quality = FMath::Clamp(static_cast<int32>(U->GetQualityPreset()), 0, 3);
-	const int32 DefShadowQ = Draft.Quality <= 1 ? 0 : 2; // Medium/Low: VSM bias 2.0; High/Ultra: 0
-	const int32 DefAA = Draft.Quality <= 1 ? 1 : 0;      // Medium/Low: TAA; High/Ultra: TSR
+	Draft.bMinimumPreset = U->GetSettingInt(TEXT("MinPreset"), 0) != 0 && Draft.Quality == 0;
+	// Stage 5.6: every expanded graphics value comes from [ExoWorld.Settings] (defaults follow the active preset).
+	const ExoGraphics::FValues V = U->GetStoredGraphicsValues();
 	Draft.WindowMode = FMath::Clamp(U->GetSettingInt(TEXT("WindowMode"), 1), 0, 2);
-	Draft.Shadow = FMath::Clamp(U->GetSettingInt(TEXT("ShadowQuality"), DefShadowQ), 0, 2);
-	Draft.ViewDistance = FMath::Clamp(U->GetSettingFloat(TEXT("ViewDistance"), Draft.Quality <= 1 ? 0.6f : 1.0f), 0.6f, 1.5f);
-	Draft.AA = U->GetSettingInt(TEXT("AA"), DefAA) ? 1 : 0;
+	Draft.Shadow = V.ShadowLevel;
+	Draft.AA = V.AntiAliasing;
+	Draft.ViewDistance = FMath::Clamp(V.ViewDistance, 0.2f, 1.5f);
+	Draft.VSync = V.VSync;
+	Draft.MaxFPS = V.MaxFPS;
+	Draft.ScreenPercentage = V.ScreenPercentage;
+	Draft.LumenGI = V.LumenGI;
+	Draft.Reflections = V.Reflections;
+	Draft.Bloom = V.Bloom;
+	Draft.MotionBlur = V.MotionBlur;
+	Draft.LensFlare = V.LensFlare;
+	Draft.Clouds = V.Clouds;
+	Draft.MountainFog = V.MountainFog;
+	Draft.SkyBodies = V.SkyBodies;
+	Draft.WaterQuality = V.WaterQuality;
+	Draft.WaterMist = V.WaterMist;
+	Draft.FarTerrain = V.FarTerrain;
+	Draft.FarTerrainDistance = FMath::Clamp(V.FarTerrainDistance, 400.0f, 4000.0f);
+	Draft.GrassDensity = FMath::Clamp(V.GrassDensity, 0.0f, 1.0f);
+	Draft.Animations = V.Animations;
 	Draft.FOV = FMath::Clamp(U->GetSettingFloat(TEXT("FOV"), 92.0f), 80.0f, 110.0f);
 	Draft.Volume = FMath::Clamp(U->GetSettingFloat(TEXT("Volume"), 80.0f), 0.0f, 100.0f);
 	Draft.MouseSensitivity = FMath::Clamp(U->GetSettingFloat(TEXT("MouseSensitivity"), 1.0f), 0.2f, 3.0f);
+}
+
+void SExoMainMenu::ApplyPresetToDraft(int32 PresetIndex, bool bMinimum)
+{
+	const ExoGraphics::FValues V = ExoGraphics::DefaultsForPreset(PresetIndex, bMinimum);
+	Draft.Quality = FMath::Clamp(PresetIndex, 0, 3);
+	Draft.bMinimumPreset = bMinimum;
+	Draft.ViewDistance = V.ViewDistance;
+	Draft.Shadow = V.ShadowLevel;
+	Draft.AA = V.AntiAliasing;
+	Draft.VSync = V.VSync;
+	Draft.MaxFPS = V.MaxFPS;
+	Draft.ScreenPercentage = V.ScreenPercentage;
+	Draft.LumenGI = V.LumenGI;
+	Draft.Reflections = V.Reflections;
+	Draft.Bloom = V.Bloom;
+	Draft.MotionBlur = V.MotionBlur;
+	Draft.LensFlare = V.LensFlare;
+	Draft.Clouds = V.Clouds;
+	Draft.MountainFog = V.MountainFog;
+	Draft.SkyBodies = V.SkyBodies;
+	Draft.WaterQuality = V.WaterQuality;
+	Draft.WaterMist = V.WaterMist;
+	Draft.FarTerrain = V.FarTerrain;
+	Draft.FarTerrainDistance = V.FarTerrainDistance;
+	Draft.GrassDensity = V.GrassDensity;
+	Draft.Animations = V.Animations;
 }
 
 void SExoMainMenu::BuildResList(int32 CurX, int32 CurY)
@@ -1058,18 +1159,23 @@ void SExoMainMenu::BuildResList(int32 CurX, int32 CurY)
 void SExoMainMenu::ResetDraft()
 {
 	const int32 KeepCategory = Draft.Category;
+	UExoUISubsystem* U = UI.Get();
 	// Resets every draft value to its default (incl. Stage 5.1 MouseSensitivity = 1.0f, FOV, Volume, ...). Like FOV and
 	// Volume, the reset only takes effect in the config when the user presses Apply (ApplyDraft → SaveUserSettings).
+	// Stage 5.6 defaults: Medium preset values + display = borderless fullscreen at the desktop resolution.
 	Draft = FSettingsDraft();
 	Draft.Category = KeepCategory;
+	const FIntPoint Desk = U ? U->GetDesktopResolution() : FIntPoint(1920, 1080);
+	BuildResList(Desk.X, Desk.Y);
 	for (int32 i = 0; i < ResList.Num(); ++i)
 	{
-		if (ResList[i].X == 1920 && ResList[i].Y == 1080)
+		if (ResList[i].X == Desk.X && ResList[i].Y == Desk.Y)
 		{
 			Draft.ResIdx = i;
 			break;
 		}
 	}
+	ApplyPresetToDraft(1, false); // Medium
 	ExoLoc::SetLanguage(EExoLanguage::Russian);
 	SetNotice(LocalizedKey(TEXT("Сброшено. Нажмите «Применить», чтобы сохранить."), TEXT("Reset. Press Apply to save.")), false);
 }
@@ -1083,8 +1189,29 @@ void SExoMainMenu::ApplyDraft()
 	}
 	const FIntPoint Res = ResList.IsValidIndex(Draft.ResIdx) ? ResList[Draft.ResIdx] : FIntPoint(1920, 1080);
 	U->ApplyQualityPreset(static_cast<EExoQualityPreset>(FMath::Clamp(Draft.Quality, 0, 3)));
+	// Stage 5.6: persist every expanded graphics key first; ApplyDisplaySettings (resolution, window mode, VSync,
+	// view distance, shadow level, FOV) then calls ApplyGraphicsSettings which applies all renderer cvars.
+	U->SetSettingInt(TEXT("MinPreset"), Draft.bMinimumPreset ? 1 : 0);
+	U->SetSettingInt(TEXT("ShadowQuality"), ExoGraphics::ClampShadowLevel(Draft.Shadow));
+	U->SetSettingInt(TEXT("AntiAliasing"), ExoGraphics::ClampAntiAliasing(Draft.AA));
+	U->SetSettingInt(TEXT("VSync"), Draft.VSync ? 1 : 0);
+	U->SetSettingInt(TEXT("MaxFPS"), ExoGraphics::ClampMaxFPS(Draft.MaxFPS));
+	U->SetSettingInt(TEXT("ScreenPercentage"), FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(Draft.ScreenPercentage))));
+	U->SetSettingInt(TEXT("LumenGI"), Draft.LumenGI ? 1 : 0);
+	U->SetSettingInt(TEXT("Reflections"), Draft.Reflections ? 1 : 0);
+	U->SetSettingInt(TEXT("Bloom"), Draft.Bloom ? 1 : 0);
+	U->SetSettingInt(TEXT("MotionBlur"), Draft.MotionBlur ? 1 : 0);
+	U->SetSettingInt(TEXT("LensFlare"), Draft.LensFlare ? 1 : 0);
+	U->SetSettingInt(TEXT("Clouds"), ExoGraphics::ClampClouds(Draft.Clouds));
+	U->SetSettingInt(TEXT("MountainFog"), Draft.MountainFog ? 1 : 0);
+	U->SetSettingInt(TEXT("SkyBodies"), Draft.SkyBodies ? 1 : 0);
+	U->SetSettingInt(TEXT("WaterQuality"), ExoGraphics::ClampWaterQuality(Draft.WaterQuality));
+	U->SetSettingInt(TEXT("WaterMist"), Draft.WaterMist ? 1 : 0);
+	U->SetSettingInt(TEXT("FarTerrain"), Draft.FarTerrain ? 1 : 0);
+	U->SetSettingFloat(TEXT("FarTerrainDistance"), ExoGraphics::ClampFarTerrainMeters(Draft.FarTerrainDistance));
+	U->SetSettingFloat(TEXT("GrassDensity"), ExoGraphics::ClampGrassDensity(Draft.GrassDensity));
+	U->SetSettingInt(TEXT("Animations"), Draft.Animations ? 1 : 0);
 	U->ApplyDisplaySettings(Res.X, Res.Y, Draft.WindowMode, Draft.ViewDistance, Draft.Shadow, Draft.FOV);
-	U->SetSettingInt(TEXT("AA"), Draft.AA ? 1 : 0);
 	U->SetSettingFloat(TEXT("Volume"), Draft.Volume);
 	// Stage 5.1: Controls → mouse sensitivity (persisted to [ExoWorld.Settings] MouseSensitivity by SaveUserSettings).
 	U->SetSettingFloat(TEXT("MouseSensitivity"), FMath::Clamp(Draft.MouseSensitivity, 0.2f, 3.0f));
@@ -1146,6 +1273,7 @@ void SExoMainMenu::OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage)
 	else if (NewPage == EExoMainMenuPage::Settings)
 	{
 		SyncDraftFromUI();
+		SettingsScroll = 0.0f; // Stage 5.6: Graphics page opens scrolled to the top
 	}
 	else if (NewPage == EExoMainMenuPage::Network)
 	{
@@ -1158,6 +1286,10 @@ void SExoMainMenu::OnPageEntered(EExoUIState NewState, EExoMainMenuPage NewPage)
 		}
 		SlotText = TEXT("MP_Server");
 		ActiveField = EField::None;
+		// Stage 5.6: refresh the local save list for «Создать сервер из сохранённого мира».
+		U->RefreshSaves();
+		SelectedNetSave = -1;
+		NetSaveScroll = 0.0f;
 	}
 	else if (NewPage == EExoMainMenuPage::Character)
 	{
@@ -1187,11 +1319,30 @@ void SExoMainMenu::CycleControl(int32 ControlId, int32 Dir)
 	case 1: // window mode
 		Draft.WindowMode = (Draft.WindowMode + Dir + 3) % 3;
 		break;
-	case 2: // shadow quality
-		Draft.Shadow = (Draft.Shadow + Dir + 3) % 3;
+	case 2: // Stage 5.6: shadow level 0 Off / 1 Low / 2 Medium / 3 High
+		Draft.Shadow = (Draft.Shadow + Dir + 4) % 4;
+		Draft.bMinimumPreset = false;
 		break;
-	case 3: // anti-aliasing toggle
-		Draft.AA = Draft.AA ? 0 : 1;
+	case 3: // Stage 5.6: FPS cap (Off / 30 / 60 / 75 / 90 / 120 / 144 / 165 / 240)
+	{
+		const TArray<int32>& Opts = ExoGraphics::MaxFPSOptions();
+		int32 Idx = Opts.IndexOfByKey(Draft.MaxFPS);
+		Idx = (FMath::Max(0, Idx) + Dir + Opts.Num()) % Opts.Num();
+		Draft.MaxFPS = Opts[Idx];
+		Draft.bMinimumPreset = false;
+		break;
+	}
+	case 4: // Stage 5.6: anti-aliasing mode 0 Off / 1 FXAA / 2 TAA / 3 TSR
+		Draft.AA = (Draft.AA + Dir + 4) % 4;
+		Draft.bMinimumPreset = false;
+		break;
+	case 5: // Stage 5.6: clouds 0 Off / 1 Lite / 2 Full
+		Draft.Clouds = (Draft.Clouds + Dir + 3) % 3;
+		Draft.bMinimumPreset = false;
+		break;
+	case 6: // Stage 5.6: water quality 0..3
+		Draft.WaterQuality = (Draft.WaterQuality + Dir + 4) % 4;
+		Draft.bMinimumPreset = false;
 		break;
 	default:
 		break;
@@ -1204,7 +1355,9 @@ void SExoMainMenu::ApplySliderValue(int32 SliderId, float T)
 	switch (static_cast<ESlider>(SliderId))
 	{
 	case ESlider::ViewDistance:
-		Draft.ViewDistance = FMath::Clamp(FMath::RoundToFloat((0.6f + ClampedT * 0.9f) * 100.0f) / 100.0f, 0.6f, 1.5f);
+		// Stage 5.6: 0.20..1.50 (0.20 = 20 % view distance scale for weak PCs).
+		Draft.ViewDistance = FMath::Clamp(FMath::RoundToFloat((0.2f + ClampedT * 1.3f) * 100.0f) / 100.0f, 0.2f, 1.5f);
+		Draft.bMinimumPreset = false;
 		break;
 	case ESlider::FOV:
 		Draft.FOV = static_cast<float>(FMath::Clamp(FMath::RoundToInt(80.0f + ClampedT * 30.0f), 80, 110));
@@ -1215,6 +1368,21 @@ void SExoMainMenu::ApplySliderValue(int32 SliderId, float T)
 	case ESlider::MouseSensitivity:
 		// 0.20..3.00 in 0.05 steps (40 steps across the track).
 		Draft.MouseSensitivity = FMath::Clamp(FMath::RoundToFloat((0.2f + ClampedT * 2.8f) * 20.0f) / 20.0f, 0.2f, 3.0f);
+		break;
+	case ESlider::ScreenPercentage:
+		// Stage 5.6: 50..100 % render scale.
+		Draft.ScreenPercentage = FMath::Clamp(FMath::RoundToInt(50.0f + ClampedT * 50.0f), 50, 100);
+		Draft.bMinimumPreset = false;
+		break;
+	case ESlider::FarTerrainDistance:
+		// Stage 5.6: 400..4000 m in 100 m steps.
+		Draft.FarTerrainDistance = static_cast<float>(FMath::Clamp(FMath::RoundToInt((400.0f + ClampedT * 3600.0f) / 100.0f) * 100, 400, 4000));
+		Draft.bMinimumPreset = false;
+		break;
+	case ESlider::GrassDensity:
+		// Stage 5.6: grass + shrubs density 0..100 % (0 = fully off).
+		Draft.GrassDensity = FMath::Clamp(FMath::RoundToFloat(ClampedT * 100.0f) / 100.0f, 0.0f, 1.0f);
+		Draft.bMinimumPreset = false;
 		break;
 	default:
 		break;
@@ -1268,9 +1436,33 @@ void SExoMainMenu::HandleClick(const FHit& Hit)
 		case 2: U->SetMainMenuPage(EExoMainMenuPage::Character); break;
 		case 3: U->QuitToMainMenu(); break;
 		case 4: U->QuitToDesktop(); break;
+		case 5: U->HostCurrentWorldAsLan(); break; // Stage 5.6: standalone only (button is hidden in network sessions)
 		default: break;
 		}
 		break;
+
+	case EHit::NetSaveEntry: // Stage 5.6: select a saved local world on the Multiplayer page
+	{
+		const int32 NumSaves = U->GetSaves().Num();
+		SelectedNetSave = (Hit.Param >= 0 && Hit.Param < NumSaves) ? Hit.Param : -1;
+		break;
+	}
+	case EHit::NetHostSavedBtn: // Stage 5.6: host the selected saved world as a listen server
+	{
+		const TArray<FExoSaveInfo>& Saves = U->GetSaves();
+		if (SelectedNetSave >= 0 && Saves.IsValidIndex(SelectedNetSave))
+		{
+			const FString Slot = Saves[SelectedNetSave].Slot;
+			ActiveField = EField::None;
+			SetNotice(LocalizedKey(TEXT("Запуск сервера…"), TEXT("Starting server…")), false);
+			U->HostSavedWorld(Slot);
+		}
+		else
+		{
+			SetNotice(LocalizedKey(TEXT("Выберите сохранённый мир из списка"), TEXT("Select a saved world from the list")), true);
+		}
+		break;
+	}
 
 	case EHit::SaveEntry:
 	{
@@ -1311,15 +1503,17 @@ void SExoMainMenu::HandleClick(const FHit& Hit)
 
 	case EHit::SettingsCat:
 		Draft.Category = FMath::Clamp(Hit.Param, 0, 4);
+		SettingsScroll = 0.0f;
 		ActiveField = EField::None;
 		break;
 	case EHit::QualityChip:
-		Draft.Quality = FMath::Clamp(Hit.Param, 0, 3);
-		// Follow the preset's base renderer values (view distance / shadows / AA) until the user tunes them manually.
-		// Low 0.5→0.6 (slider floor), Medium 0.6 / shadow cheap(bias 2.0) / TAA, High & Ultra 1.0 / high shadows / TSR.
-		Draft.ViewDistance = Draft.Quality <= 1 ? 0.6f : 1.0f;
-		Draft.Shadow = Draft.Quality <= 1 ? 0 : 2;
-		Draft.AA = Draft.Quality <= 1 ? 1 : 0;
+		// Stage 5.6: the chip fills every graphics draft value with that preset's defaults (Low 0.5 / TAA / low shadows,
+		// Medium 0.6 / TAA / medium shadows, High & Ultra 1.0 / TSR / high shadows, ...); controls can be tuned afterwards.
+		ApplyPresetToDraft(FMath::Clamp(Hit.Param, 0, 3), false);
+		break;
+	case EHit::PresetMin:
+		// Stage 5.6: one-click «Минимум (слабый ПК)» — everything off / minimum except resolution (Quality = Low).
+		ApplyPresetToDraft(0, true);
 		break;
 	case EHit::CyclerPrev:
 		CycleControl(Hit.Param, -1);
@@ -1328,10 +1522,22 @@ void SExoMainMenu::HandleClick(const FHit& Hit)
 		CycleControl(Hit.Param, 1);
 		break;
 	case EHit::Toggle:
-		if (Hit.Param == 0)
+		switch (Hit.Param)
 		{
-			Draft.AA = Draft.AA ? 0 : 1;
+		case TgVSync:      Draft.VSync = Draft.VSync ? 0 : 1; break;
+		case TgLumenGI:    Draft.LumenGI = Draft.LumenGI ? 0 : 1; break;
+		case TgReflections: Draft.Reflections = Draft.Reflections ? 0 : 1; break;
+		case TgBloom:      Draft.Bloom = Draft.Bloom ? 0 : 1; break;
+		case TgMotionBlur: Draft.MotionBlur = Draft.MotionBlur ? 0 : 1; break;
+		case TgLensFlare:  Draft.LensFlare = Draft.LensFlare ? 0 : 1; break;
+		case TgMountainFog: Draft.MountainFog = Draft.MountainFog ? 0 : 1; break;
+		case TgSkyBodies:  Draft.SkyBodies = Draft.SkyBodies ? 0 : 1; break;
+		case TgWaterMist:  Draft.WaterMist = Draft.WaterMist ? 0 : 1; break;
+		case TgFarTerrain: Draft.FarTerrain = Draft.FarTerrain ? 0 : 1; break;
+		case TgAnimations: Draft.Animations = Draft.Animations ? 0 : 1; break;
+		default: break;
 		}
+		Draft.bMinimumPreset = false;
 		break;
 	case EHit::LangChip:
 		ExoLoc::SetLanguage(Hit.Param == 1 ? EExoLanguage::English : EExoLanguage::Russian);
@@ -1616,7 +1822,7 @@ void SExoMainMenu::DrawSubpageBackdrop(const FCtx& C)
 
 	// Bottom-left hint: [Esc] Назад + version.
 	const float VY = H - 46.0f * S;
-	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.10.1"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.10.2"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	const FString Back = LocalizedKey(TEXT("Назад"), TEXT("Back"));
 	const float EscH = 30.0f * S;
@@ -1750,7 +1956,7 @@ void SExoMainMenu::DrawSliderRow(const FCtx& C, float LabelX, float TrackX, floa
 	AddHit(TrackX - 12.0f * S, CenterY - 18.0f * S, TrackW + 24.0f * S, 36.0f * S, EHit::Slider, static_cast<int32>(SliderId));
 }
 
-void SExoMainMenu::DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText)
+void SExoMainMenu::DrawToggle(const FCtx& C, float RightX, float CenterY, bool bOn, const FString& ValueText, int32 ToggleId)
 {
 	const float S = C.S;
 	const int32 FgLayer = C.Layer + 2;
@@ -1769,7 +1975,7 @@ void SExoMainMenu::DrawToggle(const FCtx& C, float RightX, float CenterY, bool b
 	const float KnobX = bOn ? (PX + PW - PH * 0.5f) : (PX + PH * 0.5f);
 	DlgCircle(F, KnobX, CenterY, 11.0f * S, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
 	DlgTextMid(F, PX - 16.0f * S, CenterY, 18.0f * S, ValueText, bHover ? ExoUI::ColText : ExoUI::ColTextDim, true, 1.0f);
-	AddHit(PX - 130.0f * S, CenterY - 20.0f * S, 130.0f * S + PW, 40.0f * S, EHit::Toggle, 0);
+	AddHit(PX - 130.0f * S, CenterY - 20.0f * S, 130.0f * S + PW, 40.0f * S, EHit::Toggle, ToggleId);
 }
 
 void SExoMainMenu::DrawChipButton(const FCtx& C, float X, float Y, float Wd, float Ht, const FString& Label, bool bActive, bool bHover, float FontPx)
@@ -1828,7 +2034,7 @@ void SExoMainMenu::PaintRoot(const FCtx& C)
 	DlgCircle(F, X0 + 14.0f * S, Pyr, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.12f), 1.0f);
 	DlgIcon(F, X0 + 14.0f * S, Pyr, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
 	DlgTextMid(F, X0 + 38.0f * S, Pyr, 16.0f * S, ProfileName, ExoUI::ColTextDim, true, 0.0f, true);
-	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.10.1"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.10.2"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	// ---- network status pill (top-right)
 	{
@@ -2245,6 +2451,11 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 			{
 				Fake.Type = EHit::SettingsReset;
 			}
+			else if (Act == TEXT("minimum") || Act == TEXT("min"))
+			{
+				// Stage 5.6 QA: same handler as the «Минимум (слабый ПК)» preset chip.
+				Fake.Type = EHit::PresetMin;
+			}
 			if (Fake.Type != EHit::None)
 			{
 				HandleClick(Fake);
@@ -2262,73 +2473,269 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 
 	if (Cat == 0)
 	{
-		// Graphics
-		DlgText(F, ConX0, Top, 17.0f * S, LocalizedKey(TEXT("Пресеты графики"), TEXT("Graphics presets")), ExoUI::ColTextDim);
+		// ==================================================================== Graphics (Stage 5.6)
+		// Preset chips (Low / Medium / High / Ultra + one-click «Минимум (слабый ПК)») stay pinned at the top; the
+		// 20+ individual controls below are a clipped, wheel-scrollable list (PushClip + slim scrollbar, same pattern
+		// as the Saves list). Every control has a full "off / minimum" choice.
+		const float ChipY = Top - 2.0f * S;
+		const float ChipH = 38.0f * S;
 		const FString PresetNames[4] = {
 			LocalizedKey(TEXT("Низкий"), TEXT("Low")), LocalizedKey(TEXT("Средний"), TEXT("Medium")),
 			LocalizedKey(TEXT("Высокий"), TEXT("High")), LocalizedKey(TEXT("Ультра"), TEXT("Ultra")),
 		};
-		const float ChipW = 158.0f * S, ChipH = 44.0f * S, ChipGap = 12.0f * S;
-		const float ChipY = Top + 32.0f * S;
+		const float MinW = 218.0f * S;
+		const float ChipGap = 10.0f * S;
+		const float ChipW = FMath::Max(70.0f * S, (ConW - MinW - 4.0f * ChipGap) / 4.0f);
 		for (int32 i = 0; i < 4; ++i)
 		{
 			const float X = ConX0 + i * (ChipW + ChipGap);
-			DrawChipButton(F, X, ChipY, ChipW, ChipH, PresetNames[i], Draft.Quality == i, IsHover(X, ChipY, ChipW, ChipH), 18.0f * S);
+			DrawChipButton(F, X, ChipY, ChipW, ChipH, PresetNames[i], Draft.Quality == i && !Draft.bMinimumPreset, IsHover(X, ChipY, ChipW, ChipH), 17.0f * S);
 			AddHit(X, ChipY, ChipW, ChipH, EHit::QualityChip, i);
 		}
-
-		float Y = ChipY + ChipH + 22.0f * S;
-		DlgRect(F, ConX0, Y, ConW, 1.0f, WhiteA(0.07f));
-		Y += 12.0f * S;
-		const float RowH = 58.0f * S;
-		const float CtrlW = 360.0f * S;
-		const float CtrlX = ConX1 - CtrlW;
-
-		auto RowLabel = [&](int32 Row, const FString& Label)
 		{
-			const float Cy = Y + Row * RowH + RowH * 0.5f;
-			DlgTextMid(F, ConX0, Cy, 19.0f * S, Label, ExoUI::ColText);
-			return Cy;
+			const float X = ConX0 + ConW - MinW;
+			DrawChipButton(F, X, ChipY, MinW, ChipH, LocalizedKey(TEXT("Минимум (слабый ПК)"), TEXT("Minimum (weak PC)")), Draft.bMinimumPreset, IsHover(X, ChipY, MinW, ChipH), 17.0f * S);
+			AddHit(X, ChipY, MinW, ChipH, EHit::PresetMin, 0);
+		}
+		DlgText(F, ConX0, ChipY + ChipH + 5.0f * S, 13.5f * S, LocalizedKey(
+			TEXT("«Минимум» — для слабого ПК: тени, Lumen, эффекты, туман, звёзды, вода-дымка, трава, анимации и дальний план выключены, 50% разрешения, 20% дальности, 60 FPS. Остальные строки можно менять по одной; всё применяется кнопкой «Применить»."),
+			TEXT("\"Minimum\" is for weak PCs: shadows, Lumen, effects, fog, stars, water mist, grass, animations and far terrain off, 50% resolution, 20% view distance, 60 FPS. Tune any row individually; everything is applied with Apply.")),
+			ExoUI::ColTextFaint);
+		const float DivY = ChipY + ChipH + 27.0f * S;
+		DlgRect(F, ConX0, DivY, ConW, 1.0f, WhiteA(0.07f));
+
+		// ---- scrollable list layout
+		enum ERow : int32
+		{
+			R_Res = 0, R_Window, R_VSync, R_MaxFPS, R_FOV, R_ScreenPct,
+			R_Shadow, R_AA, R_Lumen, R_Reflections,
+			R_Bloom, R_MotionBlur, R_LensFlare, R_Clouds, R_MountainFog, R_SkyBodies, R_WaterQ, R_WaterMist,
+			R_ViewDist, R_FarTerrain, R_FarDist, R_Grass, R_Animations
 		};
+		struct FItem { int32 bSection; int32 Id; };
+		static const FItem Items[] = {
+			{ 1, 0 }, { 0, R_Res }, { 0, R_Window }, { 0, R_VSync }, { 0, R_MaxFPS }, { 0, R_FOV }, { 0, R_ScreenPct },
+			{ 1, 1 }, { 0, R_Shadow }, { 0, R_AA }, { 0, R_Lumen }, { 0, R_Reflections },
+			{ 1, 2 }, { 0, R_Bloom }, { 0, R_MotionBlur }, { 0, R_LensFlare }, { 0, R_Clouds }, { 0, R_MountainFog }, { 0, R_SkyBodies }, { 0, R_WaterQ }, { 0, R_WaterMist },
+			{ 1, 3 }, { 0, R_ViewDist }, { 0, R_FarTerrain }, { 0, R_FarDist }, { 0, R_Grass }, { 0, R_Animations },
+		};
+		const FString SectionTitles[4] = {
+			LocalizedKey(TEXT("Экран и производительность"), TEXT("Display & performance")),
+			LocalizedKey(TEXT("Тени и освещение"), TEXT("Shadows & lighting")),
+			LocalizedKey(TEXT("Эффекты, небо и вода"), TEXT("Effects, sky & water")),
+			LocalizedKey(TEXT("Дальность, мир и анимации"), TEXT("Distance, world & animations")),
+		};
+		const float ViewTop = DivY + 8.0f * S;
+		const float ViewBottom = FY - 6.0f * S;
+		const float ViewH = FMath::Max(40.0f * S, ViewBottom - ViewTop);
+		const float RowH = 50.0f * S;
+		const float SecH = 34.0f * S;
+		float TotalH = 0.0f;
+		for (const FItem& It : Items)
+		{
+			TotalH += It.bSection ? SecH : RowH;
+		}
+		const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH);
+		SettingsScrollMax = MaxScroll;
+		SettingsScroll = FMath::Clamp(SettingsScroll, 0.0f, MaxScroll);
 
-		// 0 — resolution
+		const float CtrlW = 340.0f * S;
+		const float CtrlX = ConX1 - CtrlW - 14.0f * S;
+		const float SliderW = 250.0f * S;
+		const FString OnTxt = LocalizedKey(TEXT("Вкл"), TEXT("On"));
+		const FString OffTxt = LocalizedKey(TEXT("Выкл"), TEXT("Off"));
+
+		const int32 ListHitStart = Hits.Num();
+		C.Out.PushClip(FSlateClippingZone(C.Geo.ToPaintGeometry(FVector2D(ConW + 18.0f * S, ViewH + 1.0f * S), FSlateLayoutTransform(FVector2D(ConX0, ViewTop)))));
+		float RowY = ViewTop - SettingsScroll;
+		for (const FItem& It : Items)
 		{
-			const float Cy = RowLabel(0, LocalizedKey(TEXT("Разрешение"), TEXT("Resolution")));
-			const FIntPoint Res = ResList.IsValidIndex(Draft.ResIdx) ? ResList[Draft.ResIdx] : FIntPoint(1920, 1080);
-			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 0, FString::Printf(TEXT("%d×%d"), Res.X, Res.Y), 18.0f * S);
+			const float ThisH = It.bSection ? SecH : RowH;
+			const float Y = RowY;
+			RowY += ThisH;
+			if (Y + ThisH < ViewTop - 1.0f || Y > ViewTop + ViewH + 1.0f)
+			{
+				continue;
+			}
+			const float Cy = Y + ThisH * 0.5f;
+			if (It.bSection)
+			{
+				DlgIcon(F, ConX0 + 9.0f * S, Cy + 2.0f * S, 14.0f * S, TEXT("chevron_right"), ExoUI::ColAccent, 2.2f * S);
+				DlgTextMid(F, ConX0 + 28.0f * S, Cy + 2.0f * S, 15.0f * S, SectionTitles[FMath::Clamp(It.Id, 0, 3)], ExoUI::ColAccent, true);
+				DlgRect(F, ConX0 + 28.0f * S, Y + ThisH - 5.0f * S, ConW - 20.0f * S, 1.0f, WhiteA(0.06f));
+				continue;
+			}
+			auto Label = [&](const FString& Txt)
+			{
+				DlgTextMid(F, ConX0, Cy, 18.0f * S, Txt, ExoUI::ColText);
+			};
+			const float CycY = Cy - 19.0f * S;
+			const float CycH = 38.0f * S;
+			switch (It.Id)
+			{
+			case R_Res:
+			{
+				Label(LocalizedKey(TEXT("Разрешение"), TEXT("Resolution")));
+				const FIntPoint Res = ResList.IsValidIndex(Draft.ResIdx) ? ResList[Draft.ResIdx] : FIntPoint(1920, 1080);
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 0, FString::Printf(TEXT("%d×%d"), Res.X, Res.Y), 17.0f * S);
+				break;
+			}
+			case R_Window:
+			{
+				Label(LocalizedKey(TEXT("Режим экрана"), TEXT("Window mode")));
+				const FString Modes[3] = {
+					LocalizedKey(TEXT("Оконный"), TEXT("Windowed")),
+					LocalizedKey(TEXT("Без рамок (полный экран)"), TEXT("Borderless fullscreen")),
+					LocalizedKey(TEXT("Эксклюзивный полный экран"), TEXT("Exclusive fullscreen")) };
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 1, Modes[FMath::Clamp(Draft.WindowMode, 0, 2)], 16.0f * S);
+				break;
+			}
+			case R_VSync:
+				Label(LocalizedKey(TEXT("Вертикальная синхронизация (VSync)"), TEXT("Vertical sync (VSync)")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.VSync != 0, Draft.VSync ? OnTxt : OffTxt, TgVSync);
+				break;
+			case R_MaxFPS:
+			{
+				Label(LocalizedKey(TEXT("Ограничение FPS"), TEXT("FPS limit")));
+				const int32 Cap = FMath::Clamp(Draft.MaxFPS, 0, 1000);
+				const FString CapTxt = Cap <= 0 ? LocalizedKey(TEXT("Выкл. (без ограничения)"), TEXT("Off (unlimited)")) : FString::Printf(TEXT("%d FPS"), Cap);
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 3, CapTxt, 17.0f * S);
+				break;
+			}
+			case R_FOV:
+			{
+				const float T = FMath::Clamp((Draft.FOV - 80.0f) / 30.0f, 0.0f, 1.0f);
+				DrawSliderRow(F, ConX0, CtrlX, SliderW, CtrlX + CtrlW, Cy, ESlider::FOV, LocalizedKey(TEXT("Угол обзора (FOV)"), TEXT("Field of view (FOV)")), T, FString::Printf(TEXT("%d°"), FMath::RoundToInt(Draft.FOV)));
+				break;
+			}
+			case R_ScreenPct:
+			{
+				const float T = FMath::Clamp((static_cast<float>(Draft.ScreenPercentage) - 50.0f) / 50.0f, 0.0f, 1.0f);
+				DrawSliderRow(F, ConX0, CtrlX, SliderW, CtrlX + CtrlW, Cy, ESlider::ScreenPercentage, LocalizedKey(TEXT("Масштаб разрешения"), TEXT("Resolution scale")), T, FString::Printf(TEXT("%d%%"), FMath::Clamp(Draft.ScreenPercentage, 50, 100)));
+				break;
+			}
+			case R_Shadow:
+			{
+				Label(LocalizedKey(TEXT("Тени"), TEXT("Shadows")));
+				const FString Q[4] = { OffTxt, LocalizedKey(TEXT("Низкое"), TEXT("Low")), LocalizedKey(TEXT("Среднее"), TEXT("Medium")), LocalizedKey(TEXT("Высокое"), TEXT("High")) };
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 2, Q[FMath::Clamp(Draft.Shadow, 0, 3)], 17.0f * S);
+				break;
+			}
+			case R_AA:
+			{
+				Label(LocalizedKey(TEXT("Сглаживание"), TEXT("Anti-aliasing")));
+				const FString Q[4] = { OffTxt, FString(TEXT("FXAA")), FString(TEXT("TAA")), FString(TEXT("TSR")) };
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 4, Q[FMath::Clamp(Draft.AA, 0, 3)], 17.0f * S);
+				break;
+			}
+			case R_Lumen:
+				Label(LocalizedKey(TEXT("Глобальное освещение (Lumen)"), TEXT("Global illumination (Lumen)")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.LumenGI != 0, Draft.LumenGI ? OnTxt : OffTxt, TgLumenGI);
+				break;
+			case R_Reflections:
+				Label(LocalizedKey(TEXT("Отражения (Lumen)"), TEXT("Reflections (Lumen)")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.Reflections != 0, Draft.Reflections ? OnTxt : OffTxt, TgReflections);
+				break;
+			case R_Bloom:
+				Label(LocalizedKey(TEXT("Свечение (Bloom)"), TEXT("Bloom")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.Bloom != 0, Draft.Bloom ? OnTxt : OffTxt, TgBloom);
+				break;
+			case R_MotionBlur:
+				Label(LocalizedKey(TEXT("Размытие в движении"), TEXT("Motion blur")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.MotionBlur != 0, Draft.MotionBlur ? OnTxt : OffTxt, TgMotionBlur);
+				break;
+			case R_LensFlare:
+				Label(LocalizedKey(TEXT("Блики объектива"), TEXT("Lens flare")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.LensFlare != 0, Draft.LensFlare ? OnTxt : OffTxt, TgLensFlare);
+				break;
+			case R_Clouds:
+			{
+				Label(LocalizedKey(TEXT("Облака"), TEXT("Clouds")));
+				const FString Q[3] = { OffTxt, LocalizedKey(TEXT("Облегчённые"), TEXT("Lite")), LocalizedKey(TEXT("Полные"), TEXT("Full")) };
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 5, Q[FMath::Clamp(Draft.Clouds, 0, 2)], 17.0f * S);
+				break;
+			}
+			case R_MountainFog:
+				Label(LocalizedKey(TEXT("Туман в горах"), TEXT("Mountain fog")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.MountainFog != 0, Draft.MountainFog ? OnTxt : OffTxt, TgMountainFog);
+				break;
+			case R_SkyBodies:
+				Label(LocalizedKey(TEXT("Звёзды и луна"), TEXT("Stars & moon")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.SkyBodies != 0, Draft.SkyBodies ? OnTxt : OffTxt, TgSkyBodies);
+				break;
+			case R_WaterQ:
+			{
+				Label(LocalizedKey(TEXT("Качество воды"), TEXT("Water quality")));
+				const FString Q[4] = { LocalizedKey(TEXT("Низкое"), TEXT("Low")), LocalizedKey(TEXT("Среднее"), TEXT("Medium")), LocalizedKey(TEXT("Высокое"), TEXT("High")), LocalizedKey(TEXT("Ультра"), TEXT("Ultra")) };
+				DrawCycler(F, CtrlX, CycY, CtrlW, CycH, 6, Q[FMath::Clamp(Draft.WaterQuality, 0, 3)], 17.0f * S);
+				break;
+			}
+			case R_WaterMist:
+				Label(LocalizedKey(TEXT("Дымка над водой"), TEXT("Water mist")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.WaterMist != 0, Draft.WaterMist ? OnTxt : OffTxt, TgWaterMist);
+				break;
+			case R_ViewDist:
+			{
+				const float T = FMath::Clamp((Draft.ViewDistance - 0.2f) / 1.3f, 0.0f, 1.0f);
+				DrawSliderRow(F, ConX0, CtrlX, SliderW, CtrlX + CtrlW, Cy, ESlider::ViewDistance, LocalizedKey(TEXT("Дальность прорисовки"), TEXT("View distance")), T, FString::Printf(TEXT("%d%%"), FMath::RoundToInt(FMath::Clamp(Draft.ViewDistance, 0.2f, 1.5f) * 100.0f)));
+				break;
+			}
+			case R_FarTerrain:
+				Label(LocalizedKey(TEXT("Дальний план"), TEXT("Far terrain")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.FarTerrain != 0, Draft.FarTerrain ? OnTxt : OffTxt, TgFarTerrain);
+				break;
+			case R_FarDist:
+			{
+				const float Dist = FMath::Clamp(Draft.FarTerrainDistance, 400.0f, 4000.0f);
+				const float T = (Dist - 400.0f) / 3600.0f;
+				DrawSliderRow(F, ConX0, CtrlX, SliderW, CtrlX + CtrlW, Cy, ESlider::FarTerrainDistance, LocalizedKey(TEXT("Дистанция дальнего плана"), TEXT("Far terrain distance")), T, LocInt(TEXT("%d м"), TEXT("%d m"), FMath::RoundToInt(Dist)));
+				break;
+			}
+			case R_Grass:
+			{
+				const float G = FMath::Clamp(Draft.GrassDensity, 0.0f, 1.0f);
+				const FString ValTxt = G <= 0.005f ? OffTxt : FString::Printf(TEXT("%d%%"), FMath::RoundToInt(G * 100.0f));
+				DrawSliderRow(F, ConX0, CtrlX, SliderW, CtrlX + CtrlW, Cy, ESlider::GrassDensity, LocalizedKey(TEXT("Трава и кусты"), TEXT("Grass & shrubs")), G, ValTxt);
+				break;
+			}
+			case R_Animations:
+				Label(LocalizedKey(TEXT("Анимации (ветер, появление)"), TEXT("Animations (wind, spawn-in)")));
+				DrawToggle(F, CtrlX + CtrlW, Cy, Draft.Animations != 0, Draft.Animations ? OnTxt : OffTxt, TgAnimations);
+				break;
+			default:
+				break;
+			}
 		}
-		// 1 — window mode
+		C.Out.PopClip();
+
+		// Clamp every hit created by the list to the visible viewport (scrolled rows extend above/below it).
+		for (int32 i = ListHitStart; i < Hits.Num(); ++i)
 		{
-			const float Cy = RowLabel(1, LocalizedKey(TEXT("Режим экрана"), TEXT("Window mode")));
-			const FString Modes[3] = { LocalizedKey(TEXT("Оконный"), TEXT("Windowed")), LocalizedKey(TEXT("Без рамки"), TEXT("Borderless")), LocalizedKey(TEXT("Полноэкранный"), TEXT("Fullscreen")) };
-			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 1, Modes[FMath::Clamp(Draft.WindowMode, 0, 2)], 18.0f * S);
-		}
-		// 2 — shadow quality
-		{
-			const float Cy = RowLabel(2, LocalizedKey(TEXT("Качество теней"), TEXT("Shadow quality")));
-			const FString Q[3] = { LocalizedKey(TEXT("Низкое"), TEXT("Low")), LocalizedKey(TEXT("Среднее"), TEXT("Medium")), LocalizedKey(TEXT("Высокое"), TEXT("High")) };
-			DrawCycler(F, CtrlX, Cy - 20.0f * S, CtrlW, 40.0f * S, 2, Q[FMath::Clamp(Draft.Shadow, 0, 2)], 18.0f * S);
-		}
-		// 3 — view distance
-		{
-			const float Cy = RowLabel(3, LocalizedKey(TEXT("Дальность прорисовки"), TEXT("View distance")));
-			const float T = FMath::Clamp((Draft.ViewDistance - 0.6f) / 0.9f, 0.0f, 1.0f);
-			DrawSliderRow(F, ConX0, CtrlX, 300.0f * S, ConX1, Cy, ESlider::ViewDistance, LocalizedKey(TEXT("Дальность прорисовки"), TEXT("View distance")), T, FString::Printf(TEXT("%d%%"), FMath::RoundToInt(Draft.ViewDistance * 100.0f)));
-		}
-		// 4 — anti-aliasing
-		{
-			const float Cy = RowLabel(4, LocalizedKey(TEXT("Сглаживание (TAA / TSR)"), TEXT("Anti-aliasing (TAA / TSR)")));
-			DrawToggle(F, ConX1, Cy, Draft.AA != 0, Draft.AA != 0 ? FString(TEXT("TAA")) : FString(TEXT("TSR")));
-			(void)Cy;
-		}
-		// 5 — FOV
-		{
-			const float Cy = RowLabel(5, LocalizedKey(TEXT("Угол обзора (FOV)"), TEXT("Field of view (FOV)")));
-			const float T = FMath::Clamp((Draft.FOV - 80.0f) / 30.0f, 0.0f, 1.0f);
-			DrawSliderRow(F, ConX0, CtrlX, 300.0f * S, ConX1, Cy, ESlider::FOV, LocalizedKey(TEXT("Угол обзора (FOV)"), TEXT("Field of view (FOV)")), T, FString::Printf(TEXT("%d°"), FMath::RoundToInt(Draft.FOV)));
+			FHit& H = Hits[i];
+			const float L = FMath::Max(H.Rect.Left, ConX0);
+			const float T2 = FMath::Max(H.Rect.Top, ViewTop);
+			const float R = FMath::Min(H.Rect.Right, ConX1 + 14.0f * S);
+			const float B = FMath::Min(H.Rect.Bottom, ViewTop + ViewH);
+			if (R > L + 1.0f && B > T2 + 1.0f)
+			{
+				H.Rect = FSlateRect(L, T2, R, B);
+			}
+			else
+			{
+				H.Type = EHit::None;
+			}
 		}
 
-		DlgText(F, ConX0, FY - 46.0f * S, 15.0f * S, LocalizedKey(TEXT("Пресет качества меняет детализацию мира, теней, воды и освещения. Остальные параметры применяются сразу."), TEXT("The quality preset changes world detail, shadows, water and lighting. Other options apply immediately.")), ExoUI::ColTextFaint);
+		// Slim scrollbar on the right edge of the list (same style as the Saves list).
+		if (MaxScroll > 0.5f)
+		{
+			const float BarX = ConX1 + 2.0f * S;
+			const float TrackW = 5.0f * S;
+			DlgRound(C, BarX, ViewTop, TrackW, ViewH, TrackW * 0.5f, WhiteA(0.06f));
+			const float ThumbH = FMath::Clamp(ViewH * ViewH / FMath::Max(TotalH, 1.0f), 36.0f * S, ViewH);
+			const float ThumbY = ViewTop + (ViewH - ThumbH) * (MaxScroll > 0.0f ? SettingsScroll / MaxScroll : 0.0f);
+			DlgRound(C, BarX, ThumbY, TrackW, ThumbH, TrackW * 0.5f, MulA(ExoUI::ColAccent, 0.85f));
+		}
 	}
 	else if (Cat == 1)
 	{
@@ -2465,7 +2872,8 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 			Y += 54.0f * S;
 		}
 		const TArray<FString> Hints = {
-			LocalizedKey(TEXT("Создать сервер или подключиться к другу можно в главном меню: «Сетевая игра»."), TEXT("Hosting a server or joining a friend is available from the main menu: \"Multiplayer\".")),
+			LocalizedKey(TEXT("Создать сервер или подключиться к другу можно в главном меню: «Сетевая игра», а также в игре: Esc, затем «Открыть мир для сети»."), TEXT("Hosting or joining a friend is available in the main menu: \"Multiplayer\", and in-game via Esc, then \"Open world to LAN\".")),
+			LocalizedKey(TEXT("В «Сетевая игра» можно поднять новый сервер или открыть для сети сохранённый локальный мир — прогресс и слот сохраняются."), TEXT("In \"Multiplayer\" you can host a new server or open a saved local world to LAN — progress and the slot are kept.")),
 			LocalizedKey(TEXT("Для игры через интернет используйте RadminVPN или локальную сеть и указывайте адрес хоста: 7777."), TEXT("For online play use RadminVPN or a LAN and connect to the host address on port 7777.")),
 			LocalizedKey(TEXT("Выделенный сервер запускается скриптом Scripts/run_server.ps1 (порт 7777 по умолчанию)."), TEXT("A dedicated server runs via Scripts/run_server.ps1 (port 7777 by default).")),
 		};
@@ -2571,8 +2979,11 @@ void SExoMainMenu::PaintNetwork(const FCtx& C, float PX, float PY, float PW, flo
 	const int32 Fg = C.Layer + 1;
 	const FCtx F{ C.Out, C.Geo, C.S, C.W, C.H, Fg };
 
-	const float CardY = PY + 104.0f * S;
-	const float CardH = 404.0f * S;
+	// Stage 5.6: the two action cards are slightly shorter than before so the «Создать сервер из сохранённого мира»
+	// block fits between them and the notice line. Every coordinate is panel-relative and scaled by S (1280×720 and
+	// 1920×1080 both fit inside the 1420×830 dialog).
+	const float CardY = PY + 100.0f * S;
+	const float CardH = 372.0f * S;
 	const float CardW = (PW - 52.0f * S - 24.0f * S) * 0.5f;
 	const float CardLX = PX + 26.0f * S;
 	const float CardRX = CardLX + CardW + 24.0f * S;
@@ -2580,31 +2991,32 @@ void SExoMainMenu::PaintNetwork(const FCtx& C, float PX, float PY, float PW, flo
 	auto DrawCard = [&](float X, const FString& Title, const TCHAR* IconId)
 	{
 		DlgRound(C, X, CardY, CardW, CardH, 16.0f * S, FLinearColor(0.058f, 0.066f, 0.082f, 0.72f), WhiteA(0.09f), 1.0f);
-		DlgRound(F, X + 26.0f * S, CardY + 28.0f * S, 40.0f * S, 40.0f * S, 11.0f * S, MulA(ExoUI::ColAccent, 0.16f), MulA(ExoUI::ColAccentLine, 0.55f), 1.0f);
-		DlgIcon(F, X + 46.0f * S, CardY + 48.0f * S, 22.0f * S, IconId, ExoUI::ColAccent, 2.0f * S);
-		DlgTextMid(F, X + 80.0f * S, CardY + 48.0f * S, 24.0f * S, Title, ExoUI::ColText, true);
+		DlgRound(F, X + 26.0f * S, CardY + 24.0f * S, 40.0f * S, 40.0f * S, 11.0f * S, MulA(ExoUI::ColAccent, 0.16f), MulA(ExoUI::ColAccentLine, 0.55f), 1.0f);
+		DlgIcon(F, X + 46.0f * S, CardY + 44.0f * S, 22.0f * S, IconId, ExoUI::ColAccent, 2.0f * S);
+		DlgTextMid(F, X + 80.0f * S, CardY + 44.0f * S, 24.0f * S, Title, ExoUI::ColText, true);
 	};
 
-	// ---- host card
+	// ---- host card (new world)
 	DrawCard(CardLX, LocalizedKey(TEXT("Создать сервер"), TEXT("Host a server")), TEXT("globe"));
 	{
 		const float IX = CardLX + 28.0f * S;
 		const float IW = CardW - 56.0f * S;
-		DlgText(F, IX, CardY + 88.0f * S, 17.0f * S, LocalizedKey(TEXT("Откройте свой мир для друзей по RadminVPN или локальной сети."), TEXT("Open your world to friends over RadminVPN or LAN.")), ExoUI::ColTextDim);
-		DlgText(F, IX, CardY + 114.0f * S, 17.0f * S, LocalizedKey(TEXT("Сервер запустится в отдельном слоте с новым миром."), TEXT("The server starts in its own slot with a fresh world.")), ExoUI::ColTextDim);
+		const float BtnY = CardY + CardH - 48.0f * S - 22.0f * S;
+		DlgText(F, IX, CardY + 84.0f * S, 17.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Откройте свой мир для друзей по RadminVPN или локальной сети."), TEXT("Open your world to friends over RadminVPN or LAN.")), 17.0f * S, false, IW), ExoUI::ColTextDim);
+		DlgText(F, IX, CardY + 108.0f * S, 17.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Сервер запустится в отдельном слоте с новым миром."), TEXT("The server starts in its own slot with a fresh world.")), 17.0f * S, false, IW), ExoUI::ColTextDim);
 
-		const float FieldY = CardY + 178.0f * S;
+		const float FieldY = CardY + 168.0f * S;
 		const float SeedW = 248.0f * S;
 		const float SlotW = IW - SeedW - 18.0f * S;
-		DlgText(F, IX, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Сид мира"), TEXT("World seed")), ExoUI::ColTextDim);
-		DrawField(F, IX, FieldY, SeedW, 48.0f * S, EField::Seed, SeedText, TEXT("12346"), 19.0f * S);
-		DlgText(F, IX + SeedW + 18.0f * S, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Слот сохранения"), TEXT("Save slot")), ExoUI::ColTextDim);
-		DrawField(F, IX + SeedW + 18.0f * S, FieldY, SlotW, 48.0f * S, EField::Slot, SlotText, TEXT("MP_Server"), 19.0f * S);
+		DlgText(F, IX, CardY + 142.0f * S, 15.0f * S, LocalizedKey(TEXT("Сид мира"), TEXT("World seed")), ExoUI::ColTextDim);
+		DrawField(F, IX, FieldY, SeedW, 46.0f * S, EField::Seed, SeedText, TEXT("12346"), 19.0f * S);
+		DlgText(F, IX + SeedW + 18.0f * S, CardY + 142.0f * S, 15.0f * S, LocalizedKey(TEXT("Слот сохранения"), TEXT("Save slot")), ExoUI::ColTextDim);
+		DrawField(F, IX + SeedW + 18.0f * S, FieldY, SlotW, 46.0f * S, EField::Slot, SlotText, TEXT("MP_Server"), 19.0f * S);
 
-		const bool bHover = IsHover(IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S);
-		DrawFooterButton(F, IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S, TEXT("play"), LocalizedKey(TEXT("Запустить сервер"), TEXT("Start server")), true, true, bHover, 18.0f * S);
-		AddHit(IX, CardY + CardH - 48.0f * S - 26.0f * S, 280.0f * S, 48.0f * S, EHit::HostBtn, 0);
-		DlgText(F, IX, CardY + 246.0f * S, 15.0f * S, LocalizedKey(TEXT("Слот: латиница, цифры, «_» и «-». Мир создаётся заново."), TEXT("Slot: letters, digits, \"_\" and \"-\". The world is regenerated.")), ExoUI::ColTextFaint);
+		DlgText(F, IX, CardY + 228.0f * S, 15.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Слот: латиница, цифры, «_» и «-». Мир создаётся заново."), TEXT("Slot: letters, digits, \"_\" and \"-\". The world is regenerated.")), 15.0f * S, false, IW), ExoUI::ColTextFaint);
+		const bool bHover = IsHover(IX, BtnY, 280.0f * S, 48.0f * S);
+		DrawFooterButton(F, IX, BtnY, 280.0f * S, 48.0f * S, TEXT("play"), LocalizedKey(TEXT("Запустить сервер"), TEXT("Start server")), true, true, bHover, 18.0f * S);
+		AddHit(IX, BtnY, 280.0f * S, 48.0f * S, EHit::HostBtn, 0);
 	}
 
 	// ---- join card
@@ -2612,39 +3024,153 @@ void SExoMainMenu::PaintNetwork(const FCtx& C, float PX, float PY, float PW, flo
 	{
 		const float IX = CardRX + 28.0f * S;
 		const float IW = CardW - 56.0f * S;
-		DlgText(F, IX, CardY + 88.0f * S, 17.0f * S, LocalizedKey(TEXT("Введите адрес сервера в формате IP:порт."), TEXT("Enter the server address as IP:port.")), ExoUI::ColTextDim);
-		DlgText(F, IX, CardY + 114.0f * S, 17.0f * S, LocalizedKey(TEXT("Хост должен заранее запустить сервер или игру по сети."), TEXT("The host must already be running a server or LAN game.")), ExoUI::ColTextDim);
+		const float BtnY = CardY + CardH - 48.0f * S - 22.0f * S;
+		DlgText(F, IX, CardY + 84.0f * S, 17.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Введите адрес сервера в формате IP:порт."), TEXT("Enter the server address as IP:port.")), 17.0f * S, false, IW), ExoUI::ColTextDim);
+		DlgText(F, IX, CardY + 108.0f * S, 17.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Хост должен заранее запустить сервер или игру по сети."), TEXT("The host must already be running a server or LAN game.")), 17.0f * S, false, IW), ExoUI::ColTextDim);
 
-		DlgText(F, IX, CardY + 150.0f * S, 15.0f * S, LocalizedKey(TEXT("Адрес сервера"), TEXT("Server address")), ExoUI::ColTextDim);
-		DrawField(F, IX, CardY + 178.0f * S, IW, 48.0f * S, EField::IP, IpText, TEXT("127.0.0.1:7777"), 19.0f * S);
+		DlgText(F, IX, CardY + 142.0f * S, 15.0f * S, LocalizedKey(TEXT("Адрес сервера"), TEXT("Server address")), ExoUI::ColTextDim);
+		DrawField(F, IX, CardY + 168.0f * S, IW, 46.0f * S, EField::IP, IpText, TEXT("127.0.0.1:7777"), 19.0f * S);
 
-		const bool bHover = IsHover(IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S);
-		DrawFooterButton(F, IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S, TEXT("globe"), LocalizedKey(TEXT("Подключиться"), TEXT("Connect")), true, true, bHover, 18.0f * S);
-		AddHit(IX, CardY + CardH - 48.0f * S - 26.0f * S, 260.0f * S, 48.0f * S, EHit::JoinBtn, 0);
-		DlgText(F, IX, CardY + 246.0f * S, 15.0f * S, LocalizedKey(TEXT("Пример: 192.168.0.10:7777 или 26.12.34.56:7777 (RadminVPN)."), TEXT("Example: 192.168.0.10:7777 or 26.12.34.56:7777 (RadminVPN).")), ExoUI::ColTextFaint);
+		DlgText(F, IX, CardY + 228.0f * S, 15.0f * S, ExoUI::Ellipsize(LocalizedKey(TEXT("Пример: 192.168.0.10:7777 или 26.12.34.56:7777 (RadminVPN)."), TEXT("Example: 192.168.0.10:7777 or 26.12.34.56:7777 (RadminVPN).")), 15.0f * S, false, IW), ExoUI::ColTextFaint);
+		const bool bHover = IsHover(IX, BtnY, 260.0f * S, 48.0f * S);
+		DrawFooterButton(F, IX, BtnY, 260.0f * S, 48.0f * S, TEXT("globe"), LocalizedKey(TEXT("Подключиться"), TEXT("Connect")), true, true, bHover, 18.0f * S);
+		AddHit(IX, BtnY, 260.0f * S, 48.0f * S, EHit::JoinBtn, 0);
 	}
 
-	// ---- hints block
-	const float HintY = CardY + CardH + 22.0f * S;
-	const float HintH = FY - 12.0f * S - HintY;
-	DlgRound(C, PX + 26.0f * S, HintY, PW - 52.0f * S, HintH, 16.0f * S, FLinearColor(0.03f, 0.035f, 0.045f, 0.55f), WhiteA(0.07f), 1.0f);
-	const FString Hints[4] = {
-		LocalizedKey(TEXT("Для игры через интернет используйте RadminVPN: создайте сеть, подключитесь к ней и введите IP-адрес хоста."), TEXT("For online play use RadminVPN: create a network, join it and enter the host's IP address.")),
-		LocalizedKey(TEXT("Хост нажимает «Запустить сервер», друзья подключаются по адресу <IP хоста>:7777 (порт по умолчанию)."), TEXT("The host presses \"Start server\"; friends connect to <host IP>:7777 (default port).")),
-		LocalizedKey(TEXT("Выделенный сервер запускается скриптом Scripts/run_server.ps1 в режиме -server (без окна, порт 7777)."), TEXT("A dedicated server runs via Scripts/run_server.ps1 in -server mode (headless, port 7777).")),
-		LocalizedKey(TEXT("Прогресс сохраняется в слоте MP_Server; при каждом запуске сервера мир создаётся заново."), TEXT("Progress is saved in the MP_Server slot; each server start generates the world anew.")),
-	};
-	const TCHAR* HintIcons[4] = { TEXT("warning"), TEXT("globe"), TEXT("signal"), TEXT("save") };
-	float HY = HintY + 22.0f * S;
-	for (int32 i = 0; i < 4; ++i)
+	// ---- Stage 5.6: «Создать сервер из сохранённого мира» (host a saved local world as a listen server)
 	{
-		if (HY + 20.0f * S > HintY + HintH - 10.0f * S)
+		const TArray<FExoSaveInfo>& Saves = U->GetSaves();
+		const float BlockX = PX + 26.0f * S;
+		const float BlockY = CardY + CardH + 16.0f * S;
+		const float BlockW = PW - 52.0f * S;
+		const float BlockH = FY - 10.0f * S - BlockY;
+		DlgRound(C, BlockX, BlockY, BlockW, BlockH, 16.0f * S, FLinearColor(0.058f, 0.066f, 0.082f, 0.72f), WhiteA(0.09f), 1.0f);
+
+		// header: icon tile + title + subtitle (right aligned)
+		DlgRound(F, BlockX + 18.0f * S, BlockY + 12.0f * S, 34.0f * S, 34.0f * S, 10.0f * S, MulA(ExoUI::ColAccent, 0.16f), MulA(ExoUI::ColAccentLine, 0.55f), 1.0f);
+		DlgIcon(F, BlockX + 35.0f * S, BlockY + 29.0f * S, 19.0f * S, TEXT("save"), ExoUI::ColAccent, 1.9f * S);
+		DlgTextMid(F, BlockX + 62.0f * S, BlockY + 29.0f * S, 21.0f * S, LocalizedKey(TEXT("Создать сервер из сохранённого мира"), TEXT("Host a saved local world")), ExoUI::ColText, true);
+		DlgTextMid(F, BlockX + BlockW - 20.0f * S, BlockY + 29.0f * S, 14.0f * S,
+			ExoUI::Ellipsize(LocalizedKey(TEXT("Мир загрузится как есть · прогресс и слот сохраняются"), TEXT("The world loads as-is · progress and slot are kept")), 14.0f * S, false, BlockW * 0.42f),
+			ExoUI::ColTextFaint, false, 1.0f);
+
+		// list (left): 5 compact rows, 30 high, 4 gap → viewport 166 * S
+		const float ListX = BlockX + 18.0f * S;
+		const float ListY = BlockY + 52.0f * S;
+		const float ColW = 316.0f * S; // right column (selection summary + «Открыть для сети»)
+		const float ListW = BlockW - 36.0f * S - ColW - 16.0f * S;
+		const float RowH = 30.0f * S;
+		const float RowGap = 4.0f * S;
+		const int32 VisibleRows = 5;
+		const float ViewH = VisibleRows * RowH + (VisibleRows - 1) * RowGap;
+		const float Step = RowH + RowGap;
+		const int32 NumSaves = Saves.Num();
+		const float TotalH = NumSaves > 0 ? NumSaves * Step - RowGap : 0.0f;
+		const float MaxScroll = FMath::Max(0.0f, TotalH - ViewH);
+		NetSaveScroll = FMath::Clamp(NetSaveScroll, 0.0f, MaxScroll);
+		if (SelectedNetSave >= NumSaves)
 		{
-			break;
+			SelectedNetSave = -1;
 		}
-		DlgIcon(F, PX + 26.0f * S + 34.0f * S, HY + 11.0f * S, 20.0f * S, HintIcons[i], i == 0 ? ExoUI::ColAccent : ExoUI::ColTextDim, 1.9f * S);
-		DlgTextMid(F, PX + 26.0f * S + 58.0f * S, HY + 11.0f * S, 17.0f * S, ExoUI::Ellipsize(Hints[i], 17.0f * S, false, PW - 52.0f * S - 90.0f * S), i == 0 ? ExoUI::ColText : ExoUI::ColTextDim);
-		HY += 34.0f * S;
+
+		if (NumSaves == 0)
+		{
+			const float MidX = ListX + ListW * 0.5f;
+			const float MidY = ListY + ViewH * 0.5f - 10.0f * S;
+			DlgIcon(F, MidX - 104.0f * S, MidY, 24.0f * S, TEXT("save"), WhiteA(0.24f), 2.0f * S);
+			DlgTextMid(F, MidX - 84.0f * S, MidY, 18.0f * S, LocalizedKey(TEXT("Сохранённых миров нет"), TEXT("No saved worlds yet")), ExoUI::ColTextDim, true);
+			DlgTextMid(F, MidX, MidY + 26.0f * S, 14.0f * S,
+				ExoUI::Ellipsize(LocalizedKey(TEXT("Создайте мир на странице «Сохранения» или запустите новый сервер выше."), TEXT("Create a world on the \"Saves\" page or start a new server above.")), 14.0f * S, false, ListW),
+				ExoUI::ColTextFaint, false, 0.5f);
+		}
+		else
+		{
+			const int32 ListHitStart = Hits.Num();
+			C.Out.PushClip(FSlateClippingZone(C.Geo.ToPaintGeometry(FVector2D(ListW + 1.0f * S, ViewH + 1.0f * S), FSlateLayoutTransform(FVector2D(ListX, ListY)))));
+			for (int32 Idx = 0; Idx < NumSaves; ++Idx)
+			{
+				const float Y = ListY + Idx * Step - NetSaveScroll;
+				if (Y + RowH < ListY - 1.0f || Y > ListY + ViewH + 1.0f)
+				{
+					continue;
+				}
+				const FExoSaveInfo& Save = Saves[Idx];
+				const bool bSel = Idx == SelectedNetSave;
+				const bool bHover = IsHover(ListX, Y, ListW, RowH);
+				if (bSel)
+				{
+					DlgRound(C, ListX, Y, ListW, RowH, 8.0f * S, FLinearColor(0.125f, 0.138f, 0.165f, 0.94f), ExoUI::ColAccent, 1.6f * S);
+				}
+				else
+				{
+					DlgRound(C, ListX, Y, ListW, RowH, 8.0f * S,
+						bHover ? FLinearColor(0.10f, 0.11f, 0.135f, 0.86f) : FLinearColor(0.045f, 0.052f, 0.066f, 0.78f),
+						bHover ? WhiteA(0.20f) : WhiteA(0.07f), 1.0f);
+				}
+				const float MidY = Y + RowH * 0.5f;
+				DlgCircle(F, ListX + 14.0f * S, MidY, 3.5f * S, bSel ? ExoUI::ColAccent : WhiteA(0.22f));
+				const float NameX = ListX + 26.0f * S;
+				const float NameW = 200.0f * S;
+				DlgTextMid(F, NameX, MidY, 16.0f * S, ExoUI::Ellipsize(Save.DisplayName, 16.0f * S, true, NameW), ExoUI::ColText, true);
+				DlgTextMid(F, NameX + NameW + 10.0f * S, MidY, 14.0f * S, LocUInt(TEXT("сид %u"), TEXT("seed %u"), Save.Seed), ExoUI::ColAccent, false);
+				const FString DateStr = Save.Modified.GetTicks() > 0 ? Save.Modified.ToString(TEXT("%d.%m.%Y  %H:%M")) : FString(TEXT("—"));
+				DlgTextMid(F, NameX + NameW + 112.0f * S, MidY, 14.0f * S, DateStr, ExoUI::ColTextDim, false);
+				DlgTextMid(F, ListX + ListW - 12.0f * S, MidY, 14.0f * S, FormatBytes(Save.SizeBytes), ExoUI::ColTextDim, false, 1.0f);
+				AddHit(ListX, Y, ListW, RowH, EHit::NetSaveEntry, Idx);
+			}
+			C.Out.PopClip();
+
+			// Clamp every hit created by the list to the list viewport (scrolled rows can extend above/below it).
+			for (int32 i = ListHitStart; i < Hits.Num(); ++i)
+			{
+				FHit& H = Hits[i];
+				const float L = FMath::Max(H.Rect.Left, ListX);
+				const float T = FMath::Max(H.Rect.Top, ListY);
+				const float R = FMath::Min(H.Rect.Right, ListX + ListW);
+				const float B = FMath::Min(H.Rect.Bottom, ListY + ViewH);
+				if (R > L + 1.0f && B > T + 1.0f)
+				{
+					H.Rect = FSlateRect(L, T, R, B);
+				}
+				else
+				{
+					H.Type = EHit::None;
+				}
+			}
+
+			// scrollbar when the list overflows
+			if (MaxScroll > 0.5f)
+			{
+				const float BarX = ListX + ListW + 5.0f * S;
+				const float TrackW = 4.0f * S;
+				DlgRound(C, BarX, ListY, TrackW, ViewH, TrackW * 0.5f, WhiteA(0.06f));
+				const float ThumbH = FMath::Clamp(ViewH * ViewH / FMath::Max(TotalH, 1.0f), 28.0f * S, ViewH);
+				const float ThumbY = ListY + (ViewH - ThumbH) * (NetSaveScroll / MaxScroll);
+				DlgRound(C, BarX, ThumbY, TrackW, ThumbH, TrackW * 0.5f, MulA(ExoUI::ColAccent, 0.85f));
+			}
+		}
+
+		// right column: selection summary + «Открыть для сети» button + hints
+		const float RX = BlockX + BlockW - 18.0f * S - ColW;
+		const FExoSaveInfo* SelSave = (SelectedNetSave >= 0 && Saves.IsValidIndex(SelectedNetSave)) ? &Saves[SelectedNetSave] : nullptr;
+		DlgText(F, RX, BlockY + 56.0f * S, 17.0f * S,
+			ExoUI::Ellipsize(SelSave ? LocStr(TEXT("Выбран: %s"), TEXT("Selected: %s"), SelSave->Slot) : FString(LocalizedKey(TEXT("Сохранение не выбрано"), TEXT("No saved world selected"))), 17.0f * S, true, ColW),
+			SelSave ? ExoUI::ColText : ExoUI::ColTextFaint, true);
+		DlgText(F, RX, BlockY + 80.0f * S, 14.0f * S,
+			SelSave ? ExoUI::Ellipsize(LocUInt(TEXT("Сид мира: %u · мир откроется для друзей по вашему IP:7777"), TEXT("World seed: %u · friends join via your IP:7777"), SelSave->Seed), 14.0f * S, false, ColW)
+				: FString(LocalizedKey(TEXT("Нажмите на строку слева, затем «Открыть для сети»"), TEXT("Click a row on the left, then \"Host selected world\""))),
+			ExoUI::ColTextDim);
+		const float BtnY = BlockY + 110.0f * S;
+		const bool bCanHost = SelSave != nullptr;
+		const bool bHoverHost = IsHover(RX, BtnY, ColW, 46.0f * S);
+		DrawFooterButton(F, RX, BtnY, ColW, 46.0f * S, TEXT("globe"), LocalizedKey(TEXT("Открыть для сети"), TEXT("Host selected world")), true, bCanHost, bHoverHost && bCanHost, 18.0f * S);
+		AddHit(RX, BtnY, ColW, 46.0f * S, EHit::NetHostSavedBtn, 0);
+		DlgText(F, RX, BlockY + 166.0f * S, 14.0f * S,
+			ExoUI::Ellipsize(LocalizedKey(TEXT("Друзья подключатся по адресу <ваш IP>:7777 в «Подключиться»"), TEXT("Friends connect to <your IP>:7777 via \"Connect\"")), 14.0f * S, false, ColW),
+			ExoUI::ColTextFaint);
+		DlgText(F, RX, BlockY + 187.0f * S, 14.0f * S,
+			ExoUI::Ellipsize(LocalizedKey(TEXT("Прогресс сохраняется · слот не меняется · Radmin VPN / LAN"), TEXT("Progress is kept · slot unchanged · Radmin VPN / LAN")), 14.0f * S, false, ColW),
+			ExoUI::ColTextFaint);
 	}
 
 	DrawNotice(C, PX + PW * 0.5f, PY + PH - 40.0f * S);
@@ -2849,7 +3375,13 @@ void SExoMainMenu::PaintPause(const FCtx& C)
 	}
 
 	// Subtitle with the pause state
-	DlgTextMid(F, PX + 38.0f * S, PY + 128.0f * S, 17.0f * S, LocalizedKey(TEXT("ПАУЗА"), TEXT("PAUSED")), ExoUI::ColAccent, true);
+	const UWorld* World = U->GetWorld();
+	const ENetMode NetMode = World ? World->GetNetMode() : NM_Standalone;
+	const bool bLanHost = NetMode == NM_ListenServer;
+	const FString PauseTag = bLanHost
+		? LocalizedKey(TEXT("ПАУЗА · МИР ОТКРЫТ ДЛЯ СЕТИ"), TEXT("PAUSED · WORLD OPEN TO LAN"))
+		: LocalizedKey(TEXT("ПАУЗА"), TEXT("PAUSED"));
+	DlgTextMid(F, PX + 38.0f * S, PY + 128.0f * S, 17.0f * S, ExoUI::Ellipsize(PauseTag, 17.0f * S, true, PanelW - 76.0f * S), bLanHost ? ExoUI::ColAccentHi : ExoUI::ColAccent, true);
 	DlgRect(F, PX + 36.0f * S, PY + 150.0f * S, PanelW - 72.0f * S, 1.0f, WhiteA(0.08f));
 
 	// Buttons
@@ -2857,7 +3389,7 @@ void SExoMainMenu::PaintPause(const FCtx& C)
 	const float BtnW = PanelW - 72.0f * S;
 	const float BtnH = 52.0f * S;
 	const float Gap = 10.0f * S;
-	const float StartY = PY + 170.0f * S;
+	const float StartY = PY + 166.0f * S;
 	struct FPauseBtn { const TCHAR* Icon; FString Label; bool bPrimary; };
 	const FPauseBtn Btns[5] = {
 		{ TEXT("play"), LocalizedKey(TEXT("Продолжить"), TEXT("Resume")), true },
@@ -2872,6 +3404,44 @@ void SExoMainMenu::PaintPause(const FCtx& C)
 		const bool bHover = IsHover(BtnX, Y, BtnW, BtnH);
 		DrawMenuButton(F, BtnX, Y, BtnW, BtnH, Btns[i].Icon, Btns[i].Label, Btns[i].bPrimary, true, bHover, 19.0f * S);
 		AddHit(BtnX, Y, BtnW, BtnH, EHit::PauseBtn, i);
+	}
+
+	// ---- Stage 5.6: local-world LAN slot (6th row below the 5 standard buttons)
+	{
+		const float LY = StartY + 5.0f * (BtnH + Gap);
+		const float HintX = BtnX + BtnW * 0.5f;
+		const float HintY = LY + BtnH + 15.0f * S;
+		if (NetMode == NM_Standalone)
+		{
+			// Local single-player world: offer «Открыть мир для сети» (reloads the same world + slot as a listen server).
+			const bool bHover = IsHover(BtnX, LY, BtnW, BtnH);
+			DrawMenuButton(F, BtnX, LY, BtnW, BtnH, TEXT("globe"), LocalizedKey(TEXT("Открыть мир для сети"), TEXT("Open world to LAN")), false, true, bHover, 19.0f * S);
+			AddHit(BtnX, LY, BtnW, BtnH, EHit::PauseBtn, 5);
+			DlgTextMid(F, HintX, HintY, 14.0f * S,
+				ExoUI::Ellipsize(LocalizedKey(TEXT("Друзья подключатся по вашему IP:7777 (LAN / Radmin VPN)"), TEXT("Friends join via your IP:7777 (LAN / Radmin VPN)")), 14.0f * S, false, BtnW),
+				ExoUI::ColTextFaint, false, 0.5f);
+		}
+		else if (bLanHost)
+		{
+			// Listen host: show the status pill with the address friends should type («Мир открыт для сети · <ip>:<port>»),
+			// no button (already open).
+			const FString Addr = U->GetLanHostAddress();
+			const FString Pill = LocStr(TEXT("Мир открыт для сети · %s"), TEXT("World is open to LAN · %s"), Addr);
+			DlgRound(F, BtnX, LY, BtnW, BtnH, 12.0f * S, MulA(ExoUI::ColAccent, 0.14f), MulA(ExoUI::ColAccentLine, 0.60f), 1.0f);
+			DlgCircle(F, BtnX + 24.0f * S, LY + BtnH * 0.5f, 9.0f * S, MulA(ExoUI::ColAccent, 0.22f));
+			DlgCircle(F, BtnX + 24.0f * S, LY + BtnH * 0.5f, 4.5f * S, ExoUI::ColAccent);
+			DlgTextMid(F, BtnX + 44.0f * S, LY + BtnH * 0.5f, 17.0f * S, ExoUI::Ellipsize(Pill, 17.0f * S, true, BtnW - 58.0f * S), ExoUI::ColText, true);
+			DlgTextMid(F, HintX, HintY, 14.0f * S,
+				ExoUI::Ellipsize(LocalizedKey(TEXT("Друзья вводят этот адрес в «Сетевая игра» · «Подключиться»"), TEXT("Friends enter this address in \"Multiplayer\" · \"Connect\"")), 14.0f * S, false, BtnW),
+				ExoUI::ColTextFaint, false, 0.5f);
+		}
+		else
+		{
+			// Client / dedicated: the session is owned by the host.
+			DlgTextMid(F, HintX, HintY, 14.0f * S,
+				ExoUI::Ellipsize(LocalizedKey(TEXT("Вы подключены к серверу · сессией управляет хост"), TEXT("Connected to a server · the host manages the session")), 14.0f * S, false, BtnW),
+				ExoUI::ColTextFaint, false, 0.5f);
+		}
 	}
 
 	// World info line at the bottom of the panel

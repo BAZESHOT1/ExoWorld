@@ -18,6 +18,8 @@
 #include "Containers/Ticker.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
+#include "IPAddress.h"
+#include "SocketSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -27,8 +29,10 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/App.h"
+#include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Rendering/ExoQualitySubsystem.h"
 #include "Serialization/MemoryReader.h"
@@ -37,6 +41,7 @@
 #include "Stage4/ExoProfileComponent.h"
 #include "Widgets/SWidget.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Vegetation/ExoVegetationSubsystem.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 
@@ -122,6 +127,150 @@ static FAutoConsoleVariableRef CVarExoUIQAPilotStruct(
 	TEXT("ExoWorld UI QA: structure id for Exo.UI.QAPilot (0 = auto)."),
 	ECVF_Cheat);
 
+// ============================================================================ Stage 5.6 expanded graphics settings helpers
+// Pure mappings shared by the persisted settings, the Settings page draft and the self-tests.
+
+namespace ExoGraphics
+{
+	FValues DefaultsForPreset(int32 PresetIndex, bool bMinimum)
+	{
+		FValues V;
+		if (bMinimum)
+		{
+			// «Минимум (слабый ПК)»: everything off / lowest except the resolution and a 60 FPS cap.
+			V.ViewDistance = 0.20f;
+			V.ShadowLevel = ShadowOff;
+			V.AntiAliasing = AAOff;
+			V.LumenGI = 0;
+			V.Reflections = 0;
+			V.Bloom = 0;
+			V.MotionBlur = 0;
+			V.LensFlare = 0;
+			V.Clouds = CloudsOff;
+			V.MountainFog = 0;
+			V.SkyBodies = 0;
+			V.WaterQuality = 0;
+			V.WaterMist = 0;
+			V.FarTerrain = 0;
+			V.FarTerrainDistance = 400.0f;
+			V.GrassDensity = 0.0f;
+			V.Animations = 0;
+			V.ScreenPercentage = 50;
+			V.MaxFPS = 60;
+			V.VSync = 0;
+			return V;
+		}
+		switch (static_cast<EExoQualityPreset>(FMath::Clamp(PresetIndex, 0, 3)))
+		{
+		case EExoQualityPreset::Low:
+			// Mirrors GCVarsLow: Lumen GI off, TAA, VSM half-density bias, 50 % view distance, water Low without mist, clouds auto=off.
+			V.ViewDistance = 0.5f; V.ShadowLevel = ShadowLow; V.AntiAliasing = AATAA;
+			V.LumenGI = 0; V.Reflections = 0; V.Bloom = 1; V.Clouds = CloudsOff;
+			V.WaterQuality = 0; V.WaterMist = 0;
+			break;
+		case EExoQualityPreset::High:
+			V.ViewDistance = 1.0f; V.ShadowLevel = ShadowHigh; V.AntiAliasing = AATSR;
+			V.LumenGI = 1; V.Reflections = 1; V.Bloom = 1; V.Clouds = CloudsFull;
+			V.WaterQuality = 2; V.WaterMist = 1;
+			break;
+		case EExoQualityPreset::Ultra:
+			V.ViewDistance = 1.0f; V.ShadowLevel = ShadowHigh; V.AntiAliasing = AATSR;
+			V.LumenGI = 1; V.Reflections = 1; V.Bloom = 1; V.Clouds = CloudsFull;
+			V.WaterQuality = 3; V.WaterMist = 1;
+			break;
+		case EExoQualityPreset::Medium:
+		default:
+			// Mirrors GCVarsMedium: Lumen GI (IFG) on, Lumen reflections off (SSR), TAA, VSM bias 2.0, 60 % view distance, water Medium.
+			V.ViewDistance = 0.6f; V.ShadowLevel = ShadowMedium; V.AntiAliasing = AATAA;
+			V.LumenGI = 1; V.Reflections = 0; V.Bloom = 1; V.Clouds = CloudsFull;
+			V.WaterQuality = 1; V.WaterMist = 1;
+			break;
+		}
+		return V;
+	}
+
+	int32 ClampShadowLevel(int32 In) { return FMath::Clamp(In, 0, 3); }
+	int32 ClampAntiAliasing(int32 In) { return FMath::Clamp(In, 0, 3); }
+	int32 ClampWaterQuality(int32 In) { return FMath::Clamp(In, 0, 3); }
+	int32 ClampClouds(int32 In) { return FMath::Clamp(In, 0, 2); }
+
+	const TArray<int32>& MaxFPSOptions()
+	{
+		static const TArray<int32> Options = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };
+		return Options;
+	}
+
+	int32 ClampMaxFPS(int32 In)
+	{
+		if (In <= 0)
+		{
+			return 0;
+		}
+		// Positive values snap to the nearest allowed cap >= 30; they never collapse to 0 ("unlimited").
+		const TArray<int32>& Options = MaxFPSOptions();
+		int32 Best = Options[1];
+		int32 BestDist = MAX_int32;
+		for (int32 i = 1; i < Options.Num(); ++i)
+		{
+			const int32 Dist = FMath::Abs(Options[i] - In);
+			if (Dist < BestDist)
+			{
+				BestDist = Dist;
+				Best = Options[i];
+			}
+		}
+		return Best;
+	}
+
+	int32 AAMethodForMode(int32 Mode)
+	{
+		switch (ClampAntiAliasing(Mode))
+		{
+		case AAFXAA: return 1;
+		case AATAA:  return 2;
+		case AATSR:  return 4;
+		case AAOff:
+		default:     return 0;
+		}
+	}
+
+	int32 LegacyAAForMode(int32 Mode) { return ClampAntiAliasing(Mode) == AATAA ? 1 : 0; }
+	int32 ModeFromLegacyAA(int32 LegacyAA) { return LegacyAA != 0 ? AATAA : AATSR; }
+
+	int32 ShadowCVarQualityForLevel(int32 Level) { return ClampShadowLevel(Level); }
+	int32 ShadowDistanceFieldForLevel(int32 Level) { return ClampShadowLevel(Level) <= 0 ? 0 : 1; }
+	int32 ShadowContactForLevel(int32 Level) { return ClampShadowLevel(Level) >= 2 ? 1 : 0; }
+
+	const TCHAR* ShadowBiasForLevel(int32 Level)
+	{
+		switch (ClampShadowLevel(Level))
+		{
+		case ShadowMedium: return TEXT("0.5");
+		case ShadowHigh:   return TEXT("0");
+		case ShadowLow:
+		case ShadowOff:
+		default:           return TEXT("2.0");
+		}
+	}
+
+	int32 BloomQualityForPreset(int32 PresetIndex)
+	{
+		switch (static_cast<EExoQualityPreset>(FMath::Clamp(PresetIndex, 0, 3)))
+		{
+		case EExoQualityPreset::Low:   return 2;
+		case EExoQualityPreset::High:  return 4;
+		case EExoQualityPreset::Ultra: return 5;
+		case EExoQualityPreset::Medium:
+		default:                       return 3;
+		}
+	}
+
+	float ClampViewDistance(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 0.20f, 1.50f) : 0.6f; }
+	float ClampScreenPercentage(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 50.0f, 100.0f) : 100.0f; }
+	float ClampGrassDensity(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 0.0f, 1.0f) : 1.0f; }
+	float ClampFarTerrainMeters(float In) { return FMath::IsFinite(In) ? FMath::Clamp(In, 400.0f, 4000.0f) : 2800.0f; }
+}
+
 // Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers.
 namespace ExoUIFilePrivate
 {
@@ -132,18 +281,15 @@ namespace ExoUIFilePrivate
  * Low: viewScale 0.5, TAA, VSM bias 2.0 | Medium: 0.6, TAA, 2.0 | High: 1.0, TSR, 0 | Ultra: 1.0, TSR, -0.5.
  * Settings defaults therefore FOLLOW the active preset — otherwise the UI display overrides undo Medium
  * (0.6 / TAA / bias 2.0) at StartGameplay and FPS drops from ~100 to ~55.
- * ShadowQuality index: 0 = bias 2.0 (cheap), 1 = 0.5, 2 = 0 (high). AA: 0 = TSR (r.AntiAliasingMethod 4), 1 = TAA (2).
+ * Stage 5.6: OutShadowQ is the ShadowLevel index (0 = off, 1 = low/bias 2.0, 2 = medium/0.5, 3 = high/0);
+ * OutAA is the legacy binary AA key (0 = TSR-like, 1 = TAA).
  */
 void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int32& OutShadowQ, int32& OutAA)
 {
-	switch (Preset)
-	{
-	case EExoQualityPreset::Low:    OutViewDist = 0.5f; OutShadowQ = 0; OutAA = 1; break;
-	case EExoQualityPreset::High:   OutViewDist = 1.0f; OutShadowQ = 2; OutAA = 0; break;
-	case EExoQualityPreset::Ultra:  OutViewDist = 1.0f; OutShadowQ = 2; OutAA = 0; break;
-	case EExoQualityPreset::Medium:
-	default:                        OutViewDist = 0.6f; OutShadowQ = 0; OutAA = 1; break;
-	}
+	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(static_cast<int32>(Preset), false);
+	OutViewDist = D.ViewDistance;
+	OutShadowQ = D.ShadowLevel;
+	OutAA = ExoGraphics::LegacyAAForMode(D.AntiAliasing);
 }
 	const TCHAR* const GUISection = TEXT("ExoWorld.UI");
 	const TCHAR* const GLastSaveKey = TEXT("LastSaveSlot");
@@ -235,6 +381,146 @@ void ExoPresetDisplayDefaults(EExoQualityPreset Preset, float& OutViewDist, int3
 			}
 		}
 		return Out.IsEmpty() ? Fallback : Out;
+	}
+
+	// ---- Stage 5.6 (Agent NET-UI): listen-host bookkeeping, save manifest seed lookup and local IPv4 detection ----
+
+	/** Set when the UI starts a listen-server travel; consumed once by the host after the level reload. */
+	bool GExoHostInfoPending = false;
+
+	/** Reads Seed (+ Version) from a slot's world.exom manifest header without opening the persistence layer. */
+	bool ReadSaveManifestHeader(const FString& CleanSlot, uint32& OutSeed, int32* OutVersion = nullptr)
+	{
+		OutSeed = 0;
+		if (OutVersion)
+		{
+			*OutVersion = 0;
+		}
+		const FString ManifestPath = FPaths::Combine(FPaths::ProjectSavedDir(), GSaveRootDir, CleanSlot, TEXT("world.exom"));
+		TArray<uint8> Header;
+		if (!FFileHelper::LoadFileToArray(Header, *ManifestPath) || Header.Num() < 12)
+		{
+			return false;
+		}
+		FMemoryReader Reader(Header);
+		uint32 Magic = 0;
+		uint32 Version = 0;
+		uint32 Seed = 0;
+		Reader << Magic << Version << Seed;
+		if (Magic != GManifestMagic)
+		{
+			return false;
+		}
+		OutSeed = Seed;
+		if (OutVersion)
+		{
+			*OutVersion = static_cast<int32>(Version);
+		}
+		return true;
+	}
+
+	/** Cached result of the local IPv4 probe (needed every frame by the pause/network pages). */
+	struct FLanAddressCache
+	{
+		bool bDone = false;
+		FString Primary;
+		FString FirstPrivate;
+		FString FirstOther;
+		TArray<FString> Candidates;
+	};
+
+	FLanAddressCache& GetLanAddressCache()
+	{
+		static FLanAddressCache Cache;
+		return Cache;
+	}
+
+	void AddLanCandidate(FLanAddressCache& Cache, const TSharedPtr<FInternetAddr>& Addr)
+	{
+		if (!Addr.IsValid())
+		{
+			return;
+		}
+		const TArray<uint8> Raw = Addr->GetRawIp();
+		if (Raw.Num() != 4)
+		{
+			return; // IPv4 only (IPv6 / mapped raw addresses are skipped)
+		}
+		const uint8 A = Raw[0];
+		const uint8 B = Raw[1];
+		if (A == 0 || A == 127 || A >= 224)
+		{
+			return; // unspecified / loopback / multicast
+		}
+		if (A == 169 && B == 254)
+		{
+			return; // link-local (APIPA)
+		}
+		const FString Str = FString::Printf(TEXT("%u.%u.%u.%u"), Raw[0], Raw[1], Raw[2], Raw[3]);
+		if (Cache.Candidates.Contains(Str))
+		{
+			return;
+		}
+		Cache.Candidates.Add(Str);
+		const bool bPrivate = (A == 10) || (A == 192 && B == 168) || (A == 172 && B >= 16 && B <= 31);
+		if (bPrivate)
+		{
+			if (Cache.FirstPrivate.IsEmpty())
+			{
+				Cache.FirstPrivate = Str;
+			}
+		}
+		else if (Cache.FirstOther.IsEmpty())
+		{
+			Cache.FirstOther = Str;
+		}
+	}
+
+	/**
+	 * Local IPv4 that the listen host should give to friends. Enumerates the platform adapters through
+	 * ISocketSubsystem::GetLocalAdapterAddresses, keeps non-loopback IPv4 addresses and prefers RFC1918 LAN ranges
+	 * (192.168/16, 10/8, 172.16-31/12); other routable IPv4 addresses (e.g. a Radmin VPN adapter) come next, then
+	 * GetLocalHostAddr() and finally 127.0.0.1. The probe runs once per process and is cached (OutCandidates = all
+	 * non-loopback IPv4 candidates found, in adapter order).
+	 */
+	const FString& DetectLanIPv4(TArray<FString>* OutCandidates = nullptr)
+	{
+		FLanAddressCache& Cache = GetLanAddressCache();
+		if (!Cache.bDone)
+		{
+			Cache.bDone = true;
+			Cache.Primary.Reset();
+			Cache.FirstPrivate.Reset();
+			Cache.FirstOther.Reset();
+			Cache.Candidates.Reset();
+			if (ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
+			{
+				TArray<TSharedPtr<FInternetAddr>> Adapters;
+				if (Sockets->GetLocalAdapterAddresses(Adapters))
+				{
+					for (const TSharedPtr<FInternetAddr>& Adapter : Adapters)
+					{
+						AddLanCandidate(Cache, Adapter);
+					}
+				}
+				if (Cache.Candidates.Num() == 0 && GLog)
+				{
+					bool bCanBindAll = false;
+					const TSharedRef<FInternetAddr> HostAddr = Sockets->GetLocalHostAddr(*GLog, bCanBindAll);
+					TSharedPtr<FInternetAddr> HostPtr = HostAddr;
+					AddLanCandidate(Cache, HostPtr);
+				}
+			}
+			Cache.Primary = !Cache.FirstPrivate.IsEmpty() ? Cache.FirstPrivate
+				: (!Cache.FirstOther.IsEmpty() ? Cache.FirstOther : FString(TEXT("127.0.0.1")));
+			UE_LOG(LogExoWorld, Log, TEXT("ExoUI: detected local IPv4 '%s' (candidates: %s)."),
+				*Cache.Primary, Cache.Candidates.Num() > 0 ? *FString::Join(Cache.Candidates, TEXT(", ")) : TEXT("none"));
+		}
+		if (OutCandidates)
+		{
+			*OutCandidates = Cache.Candidates;
+		}
+		return Cache.Primary;
 	}
 
 	void SyncOneWidget(const TSharedPtr<SWidget>& Widget, bool bWant, int32 ZOrder, bool& bAdded)
@@ -1095,6 +1381,57 @@ static FAutoConsoleCommandWithWorldAndArgs GExoPilotDynDemoCmd(
 		QAAddPilotSeat(W, Sid);
 	}));
 
+// ============================================================================ Stage 5.6 QA console commands (Agent NET-UI)
+//   ExoOpenLan            — pause menu «Открыть мир для сети»: reload the current standalone world as a listen server
+//   ExoHostSaved <slot>   — multiplayer page «Открыть для сети»: load a saved local world as a listen server
+//   ExoHostInfo           — log the host address (<ip>:<port>) + every detected local IPv4 candidate
+static FAutoConsoleCommandWithWorldAndArgs GExoOpenLanCmd(
+	TEXT("ExoOpenLan"),
+	TEXT("QA: ExoOpenLan - open the current local (standalone) world to LAN as a listen server; same slot/seed, progress kept."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UExoUISubsystem* UI = World ? UExoUISubsystem::Get(World) : FindUIAnyWorld();
+		if (!UI)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoUI QA: ExoOpenLan - UI subsystem is not available."));
+			return;
+		}
+		UI->HostCurrentWorldAsLan();
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GExoHostSavedCmd(
+	TEXT("ExoHostSaved"),
+	TEXT("QA: ExoHostSaved <slot> - host a saved local world as a listen server; same slot/seed, progress kept."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UExoUISubsystem* UI = World ? UExoUISubsystem::Get(World) : FindUIAnyWorld();
+		if (!UI)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoUI QA: ExoHostSaved - UI subsystem is not available."));
+			return;
+		}
+		if (Args.Num() < 1 || Args[0].TrimStartAndEnd().IsEmpty())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoUI QA: ExoHostSaved <slot> - missing save slot."));
+			return;
+		}
+		UI->HostSavedWorld(Args[0]);
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GExoHostInfoCmd(
+	TEXT("ExoHostInfo"),
+	TEXT("QA: ExoHostInfo - log the LAN host address (<ip>:<port>) and all detected local IPv4 candidates."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UWorld* W = World ? World : FindGameWorldAny();
+		TArray<FString> Candidates;
+		const FString& Ip = DetectLanIPv4(&Candidates);
+		UExoUISubsystem* UI = W ? UExoUISubsystem::Get(W) : nullptr;
+		const FString Address = UI ? UI->GetLanHostAddress() : FString::Printf(TEXT("%s:7777"), *Ip);
+		const int32 NetMode = W ? static_cast<int32>(W->GetNetMode()) : -1;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoUI QA: ExoHostInfo address=%s netMode=%d candidates=[%s]"), *Address, NetMode, *FString::Join(Candidates, TEXT(", ")));
+	}));
+
 // ============================================================================ lifecycle
 
 UExoUISubsystem* UExoUISubsystem::Get(const UObject* WorldContext)
@@ -1137,6 +1474,7 @@ void UExoUISubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	bMenuCameraActive = false;
 	bSavesDirty = true;
 	RuntimeOf(this);
+	bGraphicsSettingsPending = true;
 	LoadUserSettings();
 	RebuildSaves();
 }
@@ -1272,6 +1610,14 @@ void UExoUISubsystem::Tick(float DeltaTime)
 	}
 	AExoPlayerController* PC = GetExoPC();
 	AExoWorldManager* Manager = GetWorldManager();
+
+	// Stage 5.6: re-apply the persisted expanded graphics settings once the world has begun play, so the user's
+	// individual overrides land on top of the quality preset cvars applied by UExoQualitySubsystem::OnWorldBeginPlay.
+	if (bGraphicsSettingsPending && World->HasBegunPlay())
+	{
+		bGraphicsSettingsPending = false;
+		ApplyGraphicsSettings();
+	}
 
 	// Stage 5.5: drop expired pickup-feed lines.
 	PrunePickupFeed();
@@ -1541,6 +1887,9 @@ void UExoUISubsystem::HandleWorldReady(bool bSkipMenu)
 	{
 		StartMainMenu();
 	}
+
+	// Stage 5.6: after a listen-server travel started from the UI, tell the host once which address to give friends.
+	AnnounceHostInfoIfPending();
 }
 
 void UExoUISubsystem::StartMainMenu()
@@ -1657,26 +2006,11 @@ void UExoUISubsystem::StartGameplay()
 	SyncViewportWidgets(this);
 	ApplyInputMode();
 
-	// Apply persisted display settings (FOV on the pawn camera, view distance, shadows, AA, volume).
-	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(PC->GetPawn()))
-	{
-		if (UCameraComponent* CamComp = Char->GetCamera())
-		{
-			CamComp->SetFieldOfView(FMath::Clamp(GetSettingFloat(TEXT("FOV"), 92.0f), 60.0f, 120.0f));
-		}
-	}
-	float DefVD = 0.6f;
-	int32 DefShadow = 0;
-	int32 DefAA = 1;
-	ExoPresetDisplayDefaults(GetQualityPreset(), DefVD, DefShadow, DefAA);
-	const float ViewDist = FMath::Clamp(GetSettingFloat(TEXT("ViewDistance"), DefVD), 0.5f, 2.0f);
-	const int32 ShadowQ = FMath::Clamp(GetSettingInt(TEXT("ShadowQuality"), DefShadow), 0, 2);
-	const TCHAR* Bias = ShadowQ <= 0 ? TEXT("2.0") : (ShadowQ == 1 ? TEXT("0.5") : TEXT("0"));
-	PC->ConsoleCommand(FString::Printf(TEXT("r.ViewDistanceScale %0.2f"), ViewDist), true);
-	PC->ConsoleCommand(TEXT("r.Shadow.Virtual.Enable 1"), true);
-	PC->ConsoleCommand(FString::Printf(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional %s"), Bias), true);
-	PC->ConsoleCommand(FString::Printf(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving %s"), Bias), true);
-	PC->ConsoleCommand(FString::Printf(TEXT("r.AntiAliasingMethod %d"), GetSettingInt(TEXT("AA"), DefAA) == 1 ? 2 : 4), true);
+	// Apply persisted graphics settings (FOV on the pawn camera, view distance, shadows, AA, GI, sky, water, far
+	// terrain, vegetation density, wind/spawn animations, FPS cap, VSync) and master volume. Stage 5.6: one shared
+	// path for startup, Apply and gameplay start.
+	ApplyGraphicsSettings();
+	bGraphicsSettingsPending = false;
 	FApp::SetVolumeMultiplier(FMath::Clamp(GetSettingFloat(TEXT("Volume"), 80.0f) / 100.0f, 0.0f, 1.0f));
 	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: gameplay started (HUD widget %s)."), HudWidget.IsValid() ? TEXT("ready") : TEXT("missing"));
 }
@@ -2808,7 +3142,141 @@ void UExoUISubsystem::HostGame(uint32 Seed, const FString& Slot)
 	const FString Options = FString::Printf(TEXT("Seed=%u&SaveSlot=%s&ResetSave=1&SkipMenu=1&Quality=%s"),
 		Seed, *CleanSlot, UExoQualitySubsystem::PresetName(GetQualityPreset()));
 	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: hosting listen server (seed=%u, slot=%s)."), Seed, *CleanSlot);
+	GExoHostInfoPending = true; // Stage 5.6: show the host address once after the reload as a listen server
 	ReopenLevelWithOptions(Options, true);
+}
+
+// ---- Stage 5.6 (Agent NET-UI): open the current local world to LAN / host a saved local world -------------------
+
+void UExoUISubsystem::HostCurrentWorldAsLan()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const ENetMode NetMode = World->GetNetMode();
+	if (NetMode != NM_Standalone)
+	{
+		// Already a network session (listen host, client or dedicated): there is no local world to re-open.
+		UE_LOG(LogExoWorld, Log, TEXT("ExoUI: HostCurrentWorldAsLan ignored (netMode=%s; world is already networked)."),
+			NetMode == NM_ListenServer ? TEXT("ListenServer") : (NetMode == NM_Client ? TEXT("Client") : TEXT("DedicatedServer")));
+		return;
+	}
+	AExoWorldManager* Manager = GetWorldManager();
+	if (!Manager || !Manager->IsWorldReady())
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoUI: HostCurrentWorldAsLan ignored (world manager not ready)."));
+		return;
+	}
+	const uint32 Seed = Manager->GetWorldSeed();
+	const FString CleanSlot = SanitizeSlotName(Manager->GetSaveSlot(), TEXT("Stage1"));
+
+	// Same world, same slot, progress kept. ResetSave=0 is explicit: AExoGameMode::ResolveConfiguration would otherwise
+	// fall back to !UExoWorldSettings::bAutoLoadSave (a config override could wipe the save on travel). The game mode
+	// parses Seed/SaveSlot/ResetSave/SkipMenu/Quality from the travel URL (ResolveConfiguration), boots the existing
+	// slot with bResetSave=false, skips the main menu and becomes a listen server because of "?listen".
+	const FString Options = FString::Printf(TEXT("Seed=%u&SaveSlot=%s&ResetSave=0&SkipMenu=1&Quality=%s"),
+		Seed, *CleanSlot, UExoQualitySubsystem::PresetName(GetQualityPreset()));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: HostCurrentWorldAsLan slot=%s seed=%u -> ServerTravel /Game/Maps/%s?listen?%s"),
+		*CleanSlot, Seed, GMapPackage, *Options);
+	GExoHostInfoPending = true;
+	ReopenLevelWithOptions(Options, true);
+}
+
+void UExoUISubsystem::HostSavedWorld(const FString& Slot)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const ENetMode NetMode = World->GetNetMode();
+	if (NetMode == NM_Client || NetMode == NM_DedicatedServer)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoUI: HostSavedWorld is only available on a standalone/listen host."));
+		return;
+	}
+	const FString CleanSlot = SanitizeSlotName(Slot, FString());
+	if (CleanSlot.IsEmpty())
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoUI: HostSavedWorld ignored (invalid save slot '%s')."), *Slot);
+		return;
+	}
+
+	// Resolve the saved world's seed. UExoChunkSubsystem::InitializeWorld → FExoWorldPersistence::Open rejects a slot
+	// whose manifest seed differs from the requested Seed (it would silently fall back to a "<slot>_seed<seed>" copy),
+	// so the seed MUST come from the save itself — not from the settings default. FExoSaveInfo.Seed already holds the
+	// manifest seed; when the list is not built yet we read the manifest header directly.
+	uint32 Seed = 0;
+	int32 Version = 0;
+	bool bFound = ReadSaveManifestHeader(CleanSlot, Seed, &Version);
+	if (!bFound)
+	{
+		// Manifest not readable directly (unexpected): fall back to the cached save list (same header is parsed there).
+		for (const FExoSaveInfo& Info : Saves)
+		{
+			if (Info.Slot == CleanSlot && Info.Version > 0)
+			{
+				Seed = Info.Seed;
+				Version = Info.Version;
+				bFound = true;
+				break;
+			}
+		}
+	}
+	if (!bFound)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoUI: HostSavedWorld ignored (no local save in slot '%s')."), *CleanSlot);
+		return;
+	}
+
+	// Mirrors LoadSave's URL (existing slot, no regeneration) + explicit ResetSave=0 + "?listen" via ReopenLevelWithOptions.
+	const FString Options = FString::Printf(TEXT("Seed=%u&SaveSlot=%s&ResetSave=0&SkipMenu=1&Quality=%s"),
+		Seed, *CleanSlot, UExoQualitySubsystem::PresetName(GetQualityPreset()));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: HostSavedWorld slot=%s seed=%u (manifest v%d) -> ServerTravel /Game/Maps/%s?listen?%s"),
+		*CleanSlot, Seed, Version, GMapPackage, *Options);
+	GExoHostInfoPending = true;
+	ReopenLevelWithOptions(Options, true);
+}
+
+FString UExoUISubsystem::GetLanHostAddress() const
+{
+	const UWorld* World = GetWorld();
+	int32 Port = World ? World->URL.Port : 0;
+	if (Port <= 0)
+	{
+		Port = 7777; // UE default listen port (ServerTravel "?listen" without an explicit port)
+	}
+	return FString::Printf(TEXT("%s:%d"), *DetectLanIPv4(), Port);
+}
+
+void UExoUISubsystem::AnnounceHostInfoIfPending()
+{
+	if (!GExoHostInfoPending)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World || World->GetNetMode() != NM_ListenServer)
+	{
+		// Travel did not end up as a listen host (failed / dedicated / client): drop the notice.
+		GExoHostInfoPending = false;
+		return;
+	}
+	GExoHostInfoPending = false;
+	const FString Address = GetLanHostAddress();
+	const FString Notice = FString::Printf(TEXT("%s %s (Radmin VPN / LAN)"),
+		*ExoLoc::Tr(TEXT("Мир открыт для сети · адрес для подключения:"), TEXT("World is open to LAN · friends connect to:")), *Address);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: HostInfo: %s"), *Notice);
+	if (AExoPlayerController* PC = GetExoPC())
+	{
+		PC->ShowToast(Notice, 6.0f);
+		if (UExoChatComponent* Chat = PC->GetChat())
+		{
+			Chat->AddLocalNotice(Notice);
+		}
+	}
 }
 
 void UExoUISubsystem::JoinGame(const FString& Address)
@@ -2988,6 +3456,55 @@ void UExoUISubsystem::SetSettingString(const TCHAR* Key, const FString& Value)
 	}
 }
 
+FIntPoint UExoUISubsystem::GetDesktopResolution() const
+{
+	if (GEngine)
+	{
+		if (UGameUserSettings* GUS = GEngine->GetGameUserSettings())
+		{
+			const FIntPoint Desk = GUS->GetDesktopResolution();
+			if (Desk.X >= 640 && Desk.Y >= 360)
+			{
+				return Desk;
+			}
+			const FIntPoint Res = GUS->GetScreenResolution();
+			if (Res.X >= 640 && Res.Y >= 360)
+			{
+				return Res;
+			}
+		}
+	}
+	return FIntPoint(1920, 1080);
+}
+
+ExoGraphics::FValues UExoUISubsystem::GetStoredGraphicsValues() const
+{
+	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
+	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(PresetIdx, false);
+	ExoGraphics::FValues V;
+	V.ViewDistance = ExoGraphics::ClampViewDistance(GetSettingFloat(TEXT("ViewDistance"), D.ViewDistance));
+	V.ShadowLevel = ExoGraphics::ClampShadowLevel(GetSettingInt(TEXT("ShadowQuality"), D.ShadowLevel));
+	V.AntiAliasing = ExoGraphics::ClampAntiAliasing(GetSettingInt(TEXT("AntiAliasing"), D.AntiAliasing));
+	V.LumenGI = GetSettingInt(TEXT("LumenGI"), D.LumenGI) ? 1 : 0;
+	V.Reflections = GetSettingInt(TEXT("Reflections"), D.Reflections) ? 1 : 0;
+	V.Bloom = GetSettingInt(TEXT("Bloom"), D.Bloom) ? 1 : 0;
+	V.MotionBlur = GetSettingInt(TEXT("MotionBlur"), D.MotionBlur) ? 1 : 0;
+	V.LensFlare = GetSettingInt(TEXT("LensFlare"), D.LensFlare) ? 1 : 0;
+	V.Clouds = ExoGraphics::ClampClouds(GetSettingInt(TEXT("Clouds"), D.Clouds));
+	V.MountainFog = GetSettingInt(TEXT("MountainFog"), D.MountainFog) ? 1 : 0;
+	V.SkyBodies = GetSettingInt(TEXT("SkyBodies"), D.SkyBodies) ? 1 : 0;
+	V.WaterQuality = ExoGraphics::ClampWaterQuality(GetSettingInt(TEXT("WaterQuality"), D.WaterQuality));
+	V.WaterMist = GetSettingInt(TEXT("WaterMist"), D.WaterMist) ? 1 : 0;
+	V.FarTerrain = GetSettingInt(TEXT("FarTerrain"), D.FarTerrain) ? 1 : 0;
+	V.FarTerrainDistance = ExoGraphics::ClampFarTerrainMeters(GetSettingFloat(TEXT("FarTerrainDistance"), D.FarTerrainDistance));
+	V.GrassDensity = ExoGraphics::ClampGrassDensity(GetSettingFloat(TEXT("GrassDensity"), D.GrassDensity));
+	V.Animations = GetSettingInt(TEXT("Animations"), D.Animations) ? 1 : 0;
+	V.ScreenPercentage = FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(GetSettingInt(TEXT("ScreenPercentage"), D.ScreenPercentage))));
+	V.MaxFPS = ExoGraphics::ClampMaxFPS(GetSettingInt(TEXT("MaxFPS"), D.MaxFPS));
+	V.VSync = GetSettingInt(TEXT("VSync"), D.VSync) ? 1 : 0;
+	return V;
+}
+
 void UExoUISubsystem::LoadUserSettings()
 {
 	if (!GConfig)
@@ -2995,6 +3512,12 @@ void UExoUISubsystem::LoadUserSettings()
 		return;
 	}
 	bool bWroteDefaults = false;
+	auto HasKey = [&](const TCHAR* Key)
+	{
+		int32 I = 0;
+		float F = 0.0f;
+		return GConfig->GetInt(GSettingsSection, Key, I, GGameUserSettingsIni) || GConfig->GetFloat(GSettingsSection, Key, F, GGameUserSettingsIni);
+	};
 	auto EnsureFloat = [&](const TCHAR* Key, float Default)
 	{
 		float Value = 0.0f;
@@ -3014,35 +3537,40 @@ void UExoUISubsystem::LoadUserSettings()
 		}
 	};
 
-	// First run: seed resolution / window mode from the engine's current user settings.
-	int32 ResX = 1920;
-	int32 ResY = 1080;
-	int32 WindowMode = 1;
-	if (GEngine)
+	// Stage 5.6 migration from the pre-5.6 layout (SettingsVersion < 2):
+	//  * old ShadowQuality 0..2 (0 = cheap VSM bias, 1 = 0.5, 2 = high) -> new 1..3 (0 is now "Off").
+	//  * old binary AA (0 = TSR, 1 = TAA) -> AntiAliasing mode 0 Off / 1 FXAA / 2 TAA / 3 TSR.
+	const int32 SettingsVersion = GetSettingInt(TEXT("SettingsVersion"), 1);
+	if (SettingsVersion < 2)
 	{
-		if (UGameUserSettings* GUS = GEngine->GetGameUserSettings())
+		if (!HasKey(TEXT("AntiAliasing")) && HasKey(TEXT("AA")))
 		{
-			// Prefer the desktop resolution for the persisted display mode (the window may be booted at any size).
-			const FIntPoint Desk = GUS->GetDesktopResolution();
-			const FIntPoint Res = Desk.X >= 640 && Desk.Y >= 360 ? Desk : GUS->GetScreenResolution();
-			if (Res.X >= 640 && Res.Y >= 360)
-			{
-				ResX = Res.X;
-				ResY = Res.Y;
-			}
-			const EWindowMode::Type Mode = GUS->GetFullscreenMode();
-			WindowMode = Mode == EWindowMode::Windowed ? 0 : (Mode == EWindowMode::WindowedFullscreen ? 1 : 2);
+			const int32 LegacyAA = GetSettingInt(TEXT("AA"), 0);
+			GConfig->SetInt(GSettingsSection, TEXT("AntiAliasing"), ExoGraphics::ModeFromLegacyAA(LegacyAA), GGameUserSettingsIni);
 		}
+		int32 OldShadow = 0;
+		if (GConfig->GetInt(GSettingsSection, TEXT("ShadowQuality"), OldShadow, GGameUserSettingsIni) && OldShadow >= 0 && OldShadow <= 2)
+		{
+			// Only shift values that came from the old 3-step scale; a fresh key is written below from the preset.
+			GConfig->SetInt(GSettingsSection, TEXT("ShadowQuality"), OldShadow + 1, GGameUserSettingsIni);
+		}
+		GConfig->SetInt(GSettingsSection, TEXT("SettingsVersion"), 2, GGameUserSettingsIni);
+		bWroteDefaults = true;
 	}
 
-	float PresetVD = 0.6f;
-	int32 PresetShadow = 0;
-	int32 PresetAA = 1;
-	ExoPresetDisplayDefaults(UExoWorldSettings::Get()->Quality, PresetVD, PresetShadow, PresetAA);
+	// First run defaults (Stage 5.6): borderless fullscreen at the desktop resolution. Saved keys always win.
+	const FIntPoint Desk = GetDesktopResolution();
+	int32 ResX = Desk.X;
+	int32 ResY = Desk.Y;
+	int32 WindowMode = 1; // borderless fullscreen
+
+	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(UExoWorldSettings::Get()->Quality), 0, 3);
+	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(PresetIdx, false);
 	EnsureFloat(TEXT("FOV"), 92.0f);
-	EnsureFloat(TEXT("ViewDistance"), PresetVD);
-	EnsureInt(TEXT("ShadowQuality"), PresetShadow);
-	EnsureInt(TEXT("AA"), PresetAA); // followed the active preset on first run (Medium: TAA = 1)
+	EnsureFloat(TEXT("ViewDistance"), D.ViewDistance);
+	EnsureInt(TEXT("ShadowQuality"), D.ShadowLevel);
+	EnsureInt(TEXT("AntiAliasing"), D.AntiAliasing);
+	EnsureInt(TEXT("AA"), ExoGraphics::LegacyAAForMode(GetSettingInt(TEXT("AntiAliasing"), D.AntiAliasing)));
 	EnsureFloat(TEXT("Volume"), 80.0f);
 	// Stage 5.1: mouse look sensitivity (Settings → Controls slider, 0.2..3.0, default 1.0). The character reads it
 	// straight from [ExoWorld.Settings] MouseSensitivity, so it only needs to exist here (and be persisted on Apply).
@@ -3050,12 +3578,49 @@ void UExoUISubsystem::LoadUserSettings()
 	EnsureInt(TEXT("ResX"), ResX);
 	EnsureInt(TEXT("ResY"), ResY);
 	EnsureInt(TEXT("WindowMode"), WindowMode);
-	EnsureInt(TEXT("QualityPreset"), static_cast<int32>(UExoWorldSettings::Get()->Quality));
+	EnsureInt(TEXT("QualityPreset"), PresetIdx);
+	// Stage 5.6 expanded graphics keys.
+	EnsureInt(TEXT("VSync"), D.VSync);
+	EnsureInt(TEXT("MaxFPS"), D.MaxFPS);
+	EnsureInt(TEXT("ScreenPercentage"), D.ScreenPercentage);
+	EnsureInt(TEXT("LumenGI"), D.LumenGI);
+	EnsureInt(TEXT("Reflections"), D.Reflections);
+	EnsureInt(TEXT("Bloom"), D.Bloom);
+	EnsureInt(TEXT("MotionBlur"), D.MotionBlur);
+	EnsureInt(TEXT("LensFlare"), D.LensFlare);
+	EnsureInt(TEXT("Clouds"), D.Clouds);
+	EnsureInt(TEXT("MountainFog"), D.MountainFog);
+	EnsureInt(TEXT("SkyBodies"), D.SkyBodies);
+	EnsureInt(TEXT("WaterQuality"), D.WaterQuality);
+	EnsureInt(TEXT("WaterMist"), D.WaterMist);
+	EnsureInt(TEXT("FarTerrain"), D.FarTerrain);
+	EnsureFloat(TEXT("FarTerrainDistance"), D.FarTerrainDistance);
+	EnsureFloat(TEXT("GrassDensity"), D.GrassDensity);
+	EnsureInt(TEXT("Animations"), D.Animations);
+	EnsureInt(TEXT("MinPreset"), 0);
 
 	if (bWroteDefaults)
 	{
 		GConfig->Flush(false, GGameUserSettingsIni);
 	}
+
+	// Apply the persisted display settings right away: the first-run default is borderless fullscreen at the desktop
+	// resolution and saved user choices (window mode + resolution + VSync + all graphics keys) are restored on every
+	// launch. ApplyDisplaySettings also calls ApplyGraphicsSettings.
+	// Dev/QA override: an explicit -windowed on the command line (e.g. Scripts/run_game.ps1) keeps the windowed mode
+	// and only the graphics keys are restored.
+	const ExoGraphics::FValues V = GetStoredGraphicsValues();
+	const float FOV = FMath::Clamp(GetSettingFloat(TEXT("FOV"), 92.0f), 60.0f, 120.0f);
+	if (FParse::Param(FCommandLine::Get(), TEXT("windowed")) || FParse::Param(FCommandLine::Get(), TEXT("WinWindowed")))
+	{
+		ApplyGraphicsSettings();
+	}
+	else
+	{
+		ApplyDisplaySettings(GetSettingInt(TEXT("ResX"), ResX), GetSettingInt(TEXT("ResY"), ResY), GetSettingInt(TEXT("WindowMode"), 1),
+			V.ViewDistance, V.ShadowLevel, FOV);
+	}
+	bGraphicsSettingsPending = true; // re-apply on the first tick after world begin play (preset cvars land later)
 }
 
 void UExoUISubsystem::SaveUserSettings()
@@ -3065,22 +3630,49 @@ void UExoUISubsystem::SaveUserSettings()
 		return;
 	}
 	// Keep the persisted quality preset aligned with what is applied right now.
-	GConfig->SetInt(GSettingsSection, TEXT("QualityPreset"), static_cast<int32>(GetQualityPreset()), GGameUserSettingsIni);
+	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
+	GConfig->SetInt(GSettingsSection, TEXT("QualityPreset"), PresetIdx, GGameUserSettingsIni);
 	// Stage 5.1: keep the mouse sensitivity inside the Controls slider range (0.2..3.0) whenever settings are saved.
 	GConfig->SetFloat(GSettingsSection, TEXT("MouseSensitivity"), FMath::Clamp(GetSettingFloat(TEXT("MouseSensitivity"), 1.0f), 0.2f, 3.0f), GGameUserSettingsIni);
+
+	// Stage 5.6: normalise + persist every expanded graphics key, then write the legacy binary AA key for
+	// compatibility with older tools that still read 'AA' (1 = TAA, 0 = TSR-like).
+	ExoGraphics::FValues V = GetStoredGraphicsValues();
+	V.ViewDistance = ExoGraphics::ClampViewDistance(V.ViewDistance);
+	V.ShadowLevel = ExoGraphics::ClampShadowLevel(V.ShadowLevel);
+	V.AntiAliasing = ExoGraphics::ClampAntiAliasing(V.AntiAliasing);
+	V.Clouds = ExoGraphics::ClampClouds(V.Clouds);
+	V.WaterQuality = ExoGraphics::ClampWaterQuality(V.WaterQuality);
+	V.ScreenPercentage = FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(V.ScreenPercentage)));
+	V.MaxFPS = ExoGraphics::ClampMaxFPS(V.MaxFPS);
+	V.FarTerrainDistance = ExoGraphics::ClampFarTerrainMeters(V.FarTerrainDistance);
+	V.GrassDensity = ExoGraphics::ClampGrassDensity(V.GrassDensity);
+	GConfig->SetFloat(GSettingsSection, TEXT("ViewDistance"), V.ViewDistance, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("ShadowQuality"), V.ShadowLevel, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("AntiAliasing"), V.AntiAliasing, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("AA"), ExoGraphics::LegacyAAForMode(V.AntiAliasing), GGameUserSettingsIni);
+	GConfig->SetFloat(GSettingsSection, TEXT("FOV"), FMath::Clamp(GetSettingFloat(TEXT("FOV"), 92.0f), 60.0f, 120.0f), GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("VSync"), V.VSync, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("MaxFPS"), V.MaxFPS, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("ScreenPercentage"), V.ScreenPercentage, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("LumenGI"), V.LumenGI, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("Reflections"), V.Reflections, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("Bloom"), V.Bloom, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("MotionBlur"), V.MotionBlur, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("LensFlare"), V.LensFlare, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("Clouds"), V.Clouds, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("MountainFog"), V.MountainFog, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("SkyBodies"), V.SkyBodies, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("WaterQuality"), V.WaterQuality, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("WaterMist"), V.WaterMist, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("FarTerrain"), V.FarTerrain, GGameUserSettingsIni);
+	GConfig->SetFloat(GSettingsSection, TEXT("FarTerrainDistance"), V.FarTerrainDistance, GGameUserSettingsIni);
+	GConfig->SetFloat(GSettingsSection, TEXT("GrassDensity"), V.GrassDensity, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("Animations"), V.Animations, GGameUserSettingsIni);
+	GConfig->SetInt(GSettingsSection, TEXT("SettingsVersion"), 2, GGameUserSettingsIni);
 	GConfig->Flush(false, GGameUserSettingsIni);
 
-	// Anti-aliasing mode (0 = TSR, 1 = TAA) and master volume.
-	const int32 AA = GetSettingInt(TEXT("AA"), 0);
-	const FString AACmd = FString::Printf(TEXT("r.AntiAliasingMethod %d"), AA == 1 ? 2 : 4);
-	if (AExoPlayerController* PC = GetExoPC())
-	{
-		PC->ConsoleCommand(AACmd, true);
-	}
-	else if (GEngine && GetWorld())
-	{
-		GEngine->Exec(GetWorld(), *AACmd);
-	}
+	// Master volume; renderer cvars are applied by ApplyGraphicsSettings().
 	FApp::SetVolumeMultiplier(FMath::Clamp(GetSettingFloat(TEXT("Volume"), 80.0f) / 100.0f, 0.0f, 1.0f));
 }
 
@@ -3110,28 +3702,42 @@ void UExoUISubsystem::ApplyQualityPreset(EExoQualityPreset Preset)
 		Settings->Quality = Clamped;
 	}
 	SetSettingInt(TEXT("QualityPreset"), static_cast<int32>(Clamped));
-	// Re-align the advanced display overrides with the newly chosen preset's base values (the settings page can
-	// then tune them individually; ApplyDisplaySettings runs right after with the same preset defaults).
-	float PresetVD = 0.6f;
-	int32 PresetShadow = 0;
-	int32 PresetAA = 1;
-	ExoPresetDisplayDefaults(Clamped, PresetVD, PresetShadow, PresetAA);
-	SetSettingFloat(TEXT("ViewDistance"), PresetVD);
-	SetSettingInt(TEXT("ShadowQuality"), PresetShadow);
-	SetSettingInt(TEXT("AA"), PresetAA);
+	// Re-align the advanced overrides with the newly chosen preset's base values (the settings page can then tune
+	// them individually; the draft / ApplyDisplaySettings + ApplyGraphicsSettings run right after and win).
+	const ExoGraphics::FValues D = ExoGraphics::DefaultsForPreset(static_cast<int32>(Clamped), false);
+	SetSettingFloat(TEXT("ViewDistance"), D.ViewDistance);
+	SetSettingInt(TEXT("ShadowQuality"), D.ShadowLevel);
+	SetSettingInt(TEXT("AntiAliasing"), D.AntiAliasing);
+	SetSettingInt(TEXT("AA"), ExoGraphics::LegacyAAForMode(D.AntiAliasing));
+	SetSettingInt(TEXT("LumenGI"), D.LumenGI);
+	SetSettingInt(TEXT("Reflections"), D.Reflections);
+	SetSettingInt(TEXT("Bloom"), D.Bloom);
+	SetSettingInt(TEXT("MotionBlur"), D.MotionBlur);
+	SetSettingInt(TEXT("LensFlare"), D.LensFlare);
+	SetSettingInt(TEXT("Clouds"), D.Clouds);
+	SetSettingInt(TEXT("MountainFog"), D.MountainFog);
+	SetSettingInt(TEXT("SkyBodies"), D.SkyBodies);
+	SetSettingInt(TEXT("WaterQuality"), D.WaterQuality);
+	SetSettingInt(TEXT("WaterMist"), D.WaterMist);
+	SetSettingInt(TEXT("FarTerrain"), D.FarTerrain);
+	SetSettingFloat(TEXT("FarTerrainDistance"), D.FarTerrainDistance);
+	SetSettingFloat(TEXT("GrassDensity"), D.GrassDensity);
+	SetSettingInt(TEXT("Animations"), D.Animations);
+	SetSettingInt(TEXT("ScreenPercentage"), D.ScreenPercentage);
+	SetSettingInt(TEXT("MinPreset"), 0);
 	if (GConfig)
 	{
 		GConfig->Flush(false, GGameUserSettingsIni);
 	}
 }
 
-void UExoUISubsystem::ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowMode, float ViewDistanceScale, int32 ShadowQuality, float FieldOfView)
+void UExoUISubsystem::ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowMode, float ViewDistanceScale, int32 ShadowLevel, float FieldOfView)
 {
 	const int32 ClampedX = FMath::Clamp(ResX, 640, 7680);
 	const int32 ClampedY = FMath::Clamp(ResY, 360, 4320);
 	const int32 ClampedWM = FMath::Clamp(WindowMode, 0, 2);
-	const float ClampedVD = FMath::Clamp(ViewDistanceScale, 0.5f, 2.0f);
-	const int32 ClampedShadow = FMath::Clamp(ShadowQuality, 0, 2);
+	const float ClampedVD = ExoGraphics::ClampViewDistance(ViewDistanceScale);
+	const int32 ClampedShadow = ExoGraphics::ClampShadowLevel(ShadowLevel);
 	const float ClampedFOV = FMath::Clamp(FieldOfView, 60.0f, 120.0f);
 
 	SetSettingInt(TEXT("ResX"), ClampedX);
@@ -3141,55 +3747,206 @@ void UExoUISubsystem::ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowM
 	SetSettingInt(TEXT("ShadowQuality"), ClampedShadow);
 	SetSettingFloat(TEXT("FOV"), ClampedFOV);
 
-	// Resolution + window mode through the engine user settings.
-	if (GEngine)
+	// Resolution + window mode + VSync through the engine user settings. Works in standalone / listen host / client;
+	// dedicated servers never create the UI subsystem (no player controller / viewport there), and editor PIE
+	// sessions (GIsEditor) keep the editor window untouched.
+	if (GEngine && !IsRunningDedicatedServer() && !GIsEditor)
 	{
 		if (UGameUserSettings* GUS = GEngine->GetGameUserSettings())
 		{
 			GUS->SetScreenResolution(FIntPoint(ClampedX, ClampedY));
 			const EWindowMode::Type Mode = ClampedWM == 0 ? EWindowMode::Windowed : (ClampedWM == 1 ? EWindowMode::WindowedFullscreen : EWindowMode::Fullscreen);
 			GUS->SetFullscreenMode(Mode);
+			GUS->SetVSyncEnabled(GetSettingInt(TEXT("VSync"), 0) != 0);
 			GUS->ApplyResolutionSettings(false);
+			GUS->ApplyNonResolutionSettings();
 			GUS->SaveSettings();
 		}
 	}
+	UE_LOG(LogExoWorld, Log, TEXT("ExoUI: display settings applied: %dx%d windowMode=%d (%s) vsync=%d."),
+		ClampedX, ClampedY, ClampedWM,
+		ClampedWM == 0 ? TEXT("windowed") : (ClampedWM == 1 ? TEXT("borderless fullscreen") : TEXT("exclusive fullscreen")),
+		GetSettingInt(TEXT("VSync"), 0));
 
-	// Renderer cvars: view distance, shadows, FOV. AA + master volume are applied in SaveUserSettings().
-	UWorld* World = GetWorld();
-	AExoPlayerController* PC = GetExoPC();
-	auto Exec = [&](const FString& Cmd)
+	// All renderer cvars (view distance, shadows, AA, GI, sky, water, far terrain, veg, wind, FPS cap, VSync) + FOV.
+	ApplyGraphicsSettings();
+	if (GConfig)
 	{
-		if (PC)
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+}
+
+void UExoUISubsystem::ApplyGraphicsSettings()
+{
+	UWorld* World = GetWorld();
+	const ExoGraphics::FValues V = GetStoredGraphicsValues();
+	// Preset index for the few cvars whose "on" value scales with the quality preset (bloom).
+	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
+
+	// Cheapest possible cvar write: works at Initialize() time too (no world / player controller needed), console
+	// priority so it wins over scalability groups and the quality preset tables.
+	auto SetCVar = [](const TCHAR* Name, const FString& Value)
+	{
+		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(Name))
 		{
-			PC->ConsoleCommand(Cmd, true);
-		}
-		else if (GEngine && World)
-		{
-			GEngine->Exec(World, *Cmd);
+			CVar->Set(*Value, ECVF_SetByConsole);
 		}
 	};
-	Exec(FString::Printf(TEXT("r.ViewDistanceScale %0.2f"), ClampedVD));
-	const TCHAR* Bias = ClampedShadow <= 0 ? TEXT("2.0") : (ClampedShadow == 1 ? TEXT("0.5") : TEXT("0"));
-	Exec(TEXT("r.Shadow.Virtual.Enable 1"));
-	Exec(FString::Printf(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional %s"), Bias));
-	Exec(FString::Printf(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving %s"), Bias));
 
+	// ---- view distance (0.20..1.50)
+	SetCVar(TEXT("r.ViewDistanceScale"), FString::Printf(TEXT("%.2f"), ExoGraphics::ClampViewDistance(V.ViewDistance)));
+
+	// ---- shadows: Off / Low / Medium / High. Off disables VSM + classic dynamic shadows + contact shadows.
+	const int32 ShadowLevel = ExoGraphics::ClampShadowLevel(V.ShadowLevel);
+	const bool bShadows = ShadowLevel > ExoGraphics::ShadowOff;
+	SetCVar(TEXT("r.Shadow.Virtual.Enable"), bShadows ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("r.ShadowQuality"), FString::FromInt(ExoGraphics::ShadowCVarQualityForLevel(ShadowLevel)));
+	SetCVar(TEXT("r.DistanceFieldShadowing"), FString::FromInt(ExoGraphics::ShadowDistanceFieldForLevel(ShadowLevel)));
+	SetCVar(TEXT("r.ContactShadows"), FString::FromInt(ExoGraphics::ShadowContactForLevel(ShadowLevel)));
+	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional"), ExoGraphics::ShadowBiasForLevel(ShadowLevel));
+	SetCVar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectionalMoving"), ExoGraphics::ShadowBiasForLevel(ShadowLevel));
+
+	// ---- anti-aliasing: Off / FXAA / TAA / TSR -> r.AntiAliasingMethod 0/1/2/4
+	SetCVar(TEXT("r.AntiAliasingMethod"), FString::FromInt(ExoGraphics::AAMethodForMode(V.AntiAliasing)));
+
+	// ---- global illumination (Lumen) + reflections
+	SetCVar(TEXT("r.DynamicGlobalIlluminationMethod"), V.LumenGI ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("r.Lumen.DiffuseIndirect.Allow"), V.LumenGI ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("r.Lumen.Reflections.Allow"), V.Reflections ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("r.ReflectionMethod"), V.Reflections ? TEXT("1") : TEXT("2")); // 1 = Lumen, 2 = Screen Space (falls back when Lumen reflections are off)
+	SetCVar(TEXT("r.SSR.Quality"), V.Reflections ? TEXT("3") : TEXT("2"));
+
+	// ---- post-processing toggles
+	SetCVar(TEXT("r.BloomQuality"), V.Bloom ? FString::FromInt(ExoGraphics::BloomQualityForPreset(PresetIdx)) : TEXT("0"));
+	SetCVar(TEXT("r.MotionBlurQuality"), V.MotionBlur ? TEXT("2") : TEXT("0"));
+	SetCVar(TEXT("r.LensFlareQuality"), V.LensFlare ? TEXT("2") : TEXT("0"));
+
+	// ---- sky: clouds Off / Lite / Full, mountain fog, stars + moon
+	SetCVar(TEXT("Exo.Sky.Clouds"), V.Clouds <= 0 ? TEXT("0") : (V.Clouds == 1 ? TEXT("1") : TEXT("2")));
+	SetCVar(TEXT("Exo.Sky.MountainFog"), V.MountainFog ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.Sky.Stars"), V.SkyBodies ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.Sky.Moon"), V.SkyBodies ? TEXT("1") : TEXT("0"));
+
+	// ---- water quality (0..3; the water renderer polls Exo.Water.Quality every frame) + water mist
+	SetCVar(TEXT("Exo.Water.Quality"), FString::FromInt(ExoGraphics::ClampWaterQuality(V.WaterQuality)));
+	SetCVar(TEXT("Exo.Water.Mist"), V.WaterMist ? TEXT("1") : TEXT("0"));
+
+	// ---- far terrain layer + distance (meters -> cm)
+	SetCVar(TEXT("Exo.FarTerrain"), V.FarTerrain ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.FarTerrain.Distance"), FString::Printf(TEXT("%.0f"), ExoGraphics::ClampFarTerrainMeters(V.FarTerrainDistance) * 100.0f));
+
+	// ---- screen percentage (50..100)
+	const int32 ScreenPct = FMath::RoundToInt(ExoGraphics::ClampScreenPercentage(static_cast<float>(V.ScreenPercentage)));
+	SetCVar(TEXT("r.ScreenPercentage"), FString::FromInt(ScreenPct));
+	SetCVar(TEXT("r.ScreenPercentage.Default"), FString::FromInt(ScreenPct));
+
+	// ---- grass & shrubs density (0 = fully off). Trees are gameplay resources: their density scale stays 1.
+	// Only after world begin play (Initialize() runs while the subsystem collection is still being built; the
+	// pending one-shot re-apply in Tick covers the startup case).
+	if (World && World->HasBegunPlay())
+	{
+		if (UVegetationSubsystem* Veg = World->GetSubsystem<UVegetationSubsystem>())
+		{
+			const float Grass = ExoGraphics::ClampGrassDensity(V.GrassDensity);
+			Veg->SetDensityScales(1.0f, Grass, Grass);
+		}
+	}
+
+	// ---- animations: vegetation/tree/rock spawn-in growth + wind sway and player push
+	SetCVar(TEXT("Exo.Veg.SpawnAnim"), V.Animations ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.Tree.SpawnAnim"), V.Animations ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.Rock.SpawnAnim"), V.Animations ? TEXT("1") : TEXT("0"));
+	SetCVar(TEXT("Exo.Wind.Enable"), V.Animations ? TEXT("1") : TEXT("0"));
+
+	// ---- FPS cap + VSync
+	const int32 MaxFPS = ExoGraphics::ClampMaxFPS(V.MaxFPS);
+	SetCVar(TEXT("t.MaxFPS"), FString::FromInt(MaxFPS));
+	if (GEngine)
+	{
+		GEngine->SetMaxFPS(static_cast<float>(MaxFPS));
+	}
+	SetCVar(TEXT("r.VSync"), V.VSync ? TEXT("1") : TEXT("0"));
+
+	// ---- camera FOV (main menu / pre-pawn: applied on StartGameplay and on the next Apply)
+	const float FOV = FMath::Clamp(GetSettingFloat(TEXT("FOV"), 92.0f), 60.0f, 120.0f);
+	AExoPlayerController* PC = GetExoPC();
 	if (PC)
 	{
 		if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(PC->GetPawn()))
 		{
 			if (UCameraComponent* CamComp = Char->GetCamera())
 			{
-				CamComp->SetFieldOfView(ClampedFOV);
+				CamComp->SetFieldOfView(FOV);
 			}
 		}
 	}
+}
 
-	if (GConfig)
+void UExoUISubsystem::LogGraphicsSettingsReport(const TCHAR* Reason) const
+{
+	auto Cvar = [](const TCHAR* Name) -> FString
 	{
-		GConfig->Flush(false, GGameUserSettingsIni);
+		if (const IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			return CV->GetString();
+		}
+		return TEXT("<unset>");
+	};
+	const ExoGraphics::FValues V = GetStoredGraphicsValues();
+	const int32 PresetIdx = FMath::Clamp(static_cast<int32>(GetQualityPreset()), 0, 3);
+	const float EngineMaxFps = GEngine ? GEngine->GetMaxFPS() : -1.0f;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport[%s]: preset=%s(%d) minPreset=%d | display: ResX=%d ResY=%d WindowMode=%d Vsync=%d MaxFPS=%d | viewDist=%.2f shadowLevel=%d aaMode=%d lumenGI=%d reflections=%d bloom=%d motionBlur=%d lensFlare=%d clouds=%d mountainFog=%d skyBodies=%d waterQ=%d waterMist=%d farTerrain=%d farDist=%.0fm grassDensity=%.2f anim=%d screenPct=%d"),
+		Reason ? Reason : TEXT("?"), UExoQualitySubsystem::PresetName(static_cast<EExoQualityPreset>(PresetIdx)), PresetIdx,
+		GetSettingInt(TEXT("MinPreset"), 0),
+		GetSettingInt(TEXT("ResX"), 1920), GetSettingInt(TEXT("ResY"), 1080), GetSettingInt(TEXT("WindowMode"), 1),
+		V.VSync, V.MaxFPS, V.ViewDistance, V.ShadowLevel, V.AntiAliasing, V.LumenGI, V.Reflections, V.Bloom, V.MotionBlur,
+		V.LensFlare, V.Clouds, V.MountainFog, V.SkyBodies, V.WaterQuality, V.WaterMist, V.FarTerrain, V.FarTerrainDistance,
+		V.GrassDensity, V.Animations, V.ScreenPercentage);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport[%s]: cvars: r.ViewDistanceScale=%s r.ShadowQuality=%s r.Shadow.Virtual.Enable=%s r.DistanceFieldShadowing=%s r.ContactShadows=%s r.Shadow.Virtual.ResolutionLodBiasDirectional=%s r.AntiAliasingMethod=%s r.DynamicGlobalIlluminationMethod=%s r.Lumen.DiffuseIndirect.Allow=%s r.Lumen.Reflections.Allow=%s r.ReflectionMethod=%s r.BloomQuality=%s r.MotionBlurQuality=%s r.LensFlareQuality=%s r.ScreenPercentage=%s"),
+		Reason ? Reason : TEXT("?"),
+		*Cvar(TEXT("r.ViewDistanceScale")), *Cvar(TEXT("r.ShadowQuality")), *Cvar(TEXT("r.Shadow.Virtual.Enable")),
+		*Cvar(TEXT("r.DistanceFieldShadowing")), *Cvar(TEXT("r.ContactShadows")),
+		*Cvar(TEXT("r.Shadow.Virtual.ResolutionLodBiasDirectional")), *Cvar(TEXT("r.AntiAliasingMethod")),
+		*Cvar(TEXT("r.DynamicGlobalIlluminationMethod")), *Cvar(TEXT("r.Lumen.DiffuseIndirect.Allow")),
+		*Cvar(TEXT("r.Lumen.Reflections.Allow")), *Cvar(TEXT("r.ReflectionMethod")), *Cvar(TEXT("r.BloomQuality")),
+		*Cvar(TEXT("r.MotionBlurQuality")), *Cvar(TEXT("r.LensFlareQuality")), *Cvar(TEXT("r.ScreenPercentage")));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport[%s]: cvars: Exo.Sky.Clouds=%s Exo.Sky.MountainFog=%s Exo.Sky.Stars=%s Exo.Sky.Moon=%s Exo.Water.Quality=%s Exo.Water.Mist=%s Exo.FarTerrain=%s Exo.FarTerrain.Distance=%s Exo.Veg.SpawnAnim=%s Exo.Tree.SpawnAnim=%s Exo.Rock.SpawnAnim=%s Exo.Wind.Enable=%s t.MaxFPS=%s r.VSync=%s engineMaxFps=%.0f"),
+		Reason ? Reason : TEXT("?"),
+		*Cvar(TEXT("Exo.Sky.Clouds")), *Cvar(TEXT("Exo.Sky.MountainFog")), *Cvar(TEXT("Exo.Sky.Stars")), *Cvar(TEXT("Exo.Sky.Moon")),
+		*Cvar(TEXT("Exo.Water.Quality")), *Cvar(TEXT("Exo.Water.Mist")), *Cvar(TEXT("Exo.FarTerrain")), *Cvar(TEXT("Exo.FarTerrain.Distance")),
+		*Cvar(TEXT("Exo.Veg.SpawnAnim")), *Cvar(TEXT("Exo.Tree.SpawnAnim")), *Cvar(TEXT("Exo.Rock.SpawnAnim")), *Cvar(TEXT("Exo.Wind.Enable")),
+		*Cvar(TEXT("t.MaxFPS")), *Cvar(TEXT("r.VSync")), EngineMaxFps);
+}
+
+static void HandleExoGraphicsReportCommand(const TArray<FString>& Args, UWorld* World)
+{
+	UWorld* TargetWorld = World;
+	if (!TargetWorld && GEngine)
+	{
+		for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+		{
+			if (Ctx.World() && Ctx.World()->IsGameWorld())
+			{
+				TargetWorld = Ctx.World();
+				break;
+			}
+		}
+	}
+	UExoUISubsystem* UI = TargetWorld ? TargetWorld->GetSubsystem<UExoUISubsystem>() : nullptr;
+	if (UI)
+	{
+		UI->LogGraphicsSettingsReport(TEXT("ExoGraphicsReport"));
+	}
+	else
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoGraphicsReport: no UExoUISubsystem in the current world."));
 	}
 }
+
+static FAutoConsoleCommandWithWorldAndArgs GExoGraphicsReportCmd(
+	TEXT("ExoGraphicsReport"),
+	TEXT("Stage 5.6: log the persisted graphics settings ([ExoWorld.Settings]) and the effective renderer cvar values."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&HandleExoGraphicsReportCommand));
 
 // ============================================================================ character profile
 

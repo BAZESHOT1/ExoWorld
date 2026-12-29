@@ -434,11 +434,13 @@ namespace ExoWorldLauncher
                 AppPaths.Log("LaunchGame: missing " + exe);
                 return false;
             }
-            ProcessStartInfo psi = new ProcessStartInfo(exe, "-windowed -ResX=1600 -ResY=900 -WinX=40 -WinY=40");
+            // Stage 5.6: no forced -windowed / -ResX / -WinX args. The game starts in borderless fullscreen at the
+            // desktop resolution by default and restores the user's saved display settings (GameUserSettings.ini).
+            ProcessStartInfo psi = new ProcessStartInfo(exe);
             psi.WorkingDirectory = installDir;
             psi.UseShellExecute = true;
             Process.Start(psi);
-            AppPaths.Log("LaunchGame: started " + exe);
+            AppPaths.Log("LaunchGame: started " + exe + " (no windowed override; game uses saved/default borderless fullscreen)");
             return true;
         }
 
@@ -708,7 +710,7 @@ namespace ExoWorldLauncher
             }
             File.WriteAllText(Path.Combine(installDir, "ExoWorld.version"), rel.Version + "\r\n" + rel.Tag + "\r\n", Encoding.UTF8);
             File.WriteAllText(Path.Combine(installDir, "Play_ExoWorld.bat"),
-                "@echo off\r\nrem ExoWorld launcher (installed by ExoWorldLauncher)\r\ncd /d \"%~dp0\"\r\nstart \"\" \"ExoWorld.exe\" -windowed -ResX=1600 -ResY=900 -WinX=40 -WinY=40\r\n", Encoding.ASCII);
+                "@echo off\r\nrem ExoWorld launcher (installed by ExoWorldLauncher)\r\nrem Stage 5.6: starts without -windowed/-ResX so the game uses its saved settings (default: borderless fullscreen)\r\ncd /d \"%~dp0\"\r\nstart \"\" \"ExoWorld.exe\"\r\n", Encoding.ASCII);
             DeleteDirSafe(staging);
             DeleteDirSafe(tempRoot);
             AppPaths.Log("Install done: version=" + rel.Version + " dir=" + installDir);

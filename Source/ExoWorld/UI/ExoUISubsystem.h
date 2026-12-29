@@ -28,6 +28,74 @@ class AExoWorldManager;
 class UExoInventoryComponent;
 class ACameraActor;
 
+// ---------------------------------------------------------------------------- Stage 5.6 expanded graphics settings helpers
+// Pure, engine-independent mappings shared by UExoUISubsystem, SExoMainMenu and the self-tests.
+namespace ExoGraphics
+{
+	/** Shadow level: 0 = Off, 1 = Low, 2 = Medium, 3 = High. */
+	enum EShadowLevel : int32 { ShadowOff = 0, ShadowLow = 1, ShadowMedium = 2, ShadowHigh = 3 };
+	/** Anti-aliasing mode: 0 = Off, 1 = FXAA, 2 = TAA, 3 = TSR. */
+	enum EAntiAliasing : int32 { AAOff = 0, AAFXAA = 1, AATAA = 2, AATSR = 3 };
+	/** Clouds: 0 = Off, 1 = Lite, 2 = Full. */
+	enum EClouds : int32 { CloudsOff = 0, CloudsLite = 1, CloudsFull = 2 };
+
+	/** A full set of Graphics-page values (draft / persisted / preset defaults). Every toggle has a full "off" value. */
+	struct FValues
+	{
+		float ViewDistance = 0.6f;           // r.ViewDistanceScale 0.20..1.50
+		int32 ShadowLevel = 2;               // 0 off, 1 low, 2 medium, 3 high
+		int32 AntiAliasing = 2;              // 0 off, 1 FXAA, 2 TAA, 3 TSR
+		int32 LumenGI = 1;                   // 0/1 (r.DynamicGlobalIlluminationMethod + r.Lumen.DiffuseIndirect.Allow)
+		int32 Reflections = 0;               // 0/1 (r.Lumen.Reflections.Allow)
+		int32 Bloom = 1;                     // 0/1 (r.BloomQuality)
+		int32 MotionBlur = 0;                // 0/1 (r.MotionBlurQuality)
+		int32 LensFlare = 0;                 // 0/1 (r.LensFlareQuality)
+		int32 Clouds = 2;                    // 0 off, 1 lite, 2 full (Exo.Sky.Clouds)
+		int32 MountainFog = 1;               // 0/1 (Exo.Sky.MountainFog)
+		int32 SkyBodies = 1;                 // 0/1 stars + moon (Exo.Sky.Stars / Exo.Sky.Moon)
+		int32 WaterQuality = 1;              // 0..3 (Exo.Water.Quality)
+		int32 WaterMist = 1;                 // 0/1 (Exo.Water.Mist)
+		int32 FarTerrain = 1;                // 0/1 (Exo.FarTerrain)
+		float FarTerrainDistance = 2800.0f;  // meters 400..4000 (Exo.FarTerrain.Distance cm)
+		float GrassDensity = 1.0f;           // 0..1 grass + shrubs density scale (0 = off)
+		int32 Animations = 1;                // 0/1 spawn grow animations + wind (Exo.Veg/Tree/Rock.SpawnAnim, Exo.Wind.Enable)
+		int32 ScreenPercentage = 100;        // 50..100 (r.ScreenPercentage)
+		int32 MaxFPS = 0;                    // 0 = unlimited, or 30/60/75/90/120/144/165/240 (t.MaxFPS)
+		int32 VSync = 0;                     // 0/1 (r.VSync + GUS)
+	};
+
+	/** Preset defaults: PresetIndex matches EExoQualityPreset (0 Low, 1 Medium, 2 High, 3 Ultra); bMinimum = one-click weak-PC preset. */
+	EXOWORLD_API FValues DefaultsForPreset(int32 PresetIndex, bool bMinimum);
+	EXOWORLD_API int32 ClampShadowLevel(int32 In);
+	EXOWORLD_API int32 ClampAntiAliasing(int32 In);
+	/** 0 = unlimited, otherwise snaps to the nearest allowed cap (30/60/75/90/120/144/165/240). */
+	EXOWORLD_API int32 ClampMaxFPS(int32 In);
+	/** r.AntiAliasingMethod for a mode: 0 None, 1 FXAA, 2 TAA, 4 TSR. */
+	EXOWORLD_API int32 AAMethodForMode(int32 Mode);
+	/** Legacy binary 'AA' key value (1 = TAA, 0 = TSR-like) for a mode. */
+	EXOWORLD_API int32 LegacyAAForMode(int32 Mode);
+	/** Legacy 'AA' key (0 = TSR, 1 = TAA) -> mode. */
+	EXOWORLD_API int32 ModeFromLegacyAA(int32 LegacyAA);
+	/** r.ShadowQuality for a level (0 Off, 1, 2, 3). */
+	EXOWORLD_API int32 ShadowCVarQualityForLevel(int32 Level);
+	/** r.DistanceFieldShadowing for a level (off only when shadows are off). */
+	EXOWORLD_API int32 ShadowDistanceFieldForLevel(int32 Level);
+	/** r.ContactShadows for a level (on for Medium/High). */
+	EXOWORLD_API int32 ShadowContactForLevel(int32 Level);
+	/** VSM directional LOD bias for a level: "2.0" (Off/Low), "0.5" (Medium), "0" (High). */
+	EXOWORLD_API const TCHAR* ShadowBiasForLevel(int32 Level);
+	/** r.BloomQuality used when Bloom is on (Low 2, Medium 3, High 4, Ultra 5). */
+	EXOWORLD_API int32 BloomQualityForPreset(int32 PresetIndex);
+	EXOWORLD_API float ClampViewDistance(float In);             // 0.20..1.50
+	EXOWORLD_API float ClampScreenPercentage(float In);         // 50..100
+	EXOWORLD_API float ClampGrassDensity(float In);             // 0..1
+	EXOWORLD_API float ClampFarTerrainMeters(float In);         // 400..4000
+	EXOWORLD_API int32 ClampWaterQuality(int32 In);             // 0..3
+	EXOWORLD_API int32 ClampClouds(int32 In);                   // 0..2
+	/** Allowed FPS caps in display order (the first entry 0 = unlimited). */
+	EXOWORLD_API const TArray<int32>& MaxFPSOptions();
+}
+
 UENUM()
 enum class EExoUIState : uint8
 {
@@ -230,6 +298,25 @@ public:
 	void JoinGame(const FString& Address);
 	void QuitToMainMenu();
 	void QuitToDesktop();
+
+	// ------------------------------------------------------------------ Stage 5.6 multiplayer UI (pause LAN + host saved world)
+	/**
+	 * Pause menu «Открыть мир для сети» / "Open world to LAN": reopens the CURRENT local standalone world as a listen
+	 * server without touching its save (same seed + slot, progress kept):
+	 *   ServerTravel("/Game/Maps/ExoWorld?listen?Seed=<current>&SaveSlot=<current>&ResetSave=0&SkipMenu=1&Quality=<preset>")
+	 * Ignored (log + return) when the world is not NM_Standalone (already a client / listen server / dedicated server).
+	 * After the reload the host gets a one-shot chat system notice + toast + log with the address to share.
+	 */
+	void HostCurrentWorldAsLan();
+	/**
+	 * Multiplayer page «Открыть для сети» / "Host selected world": loads a SAVED local world (existing slot, saved seed
+	 * from the manifest, progress kept) as a listen server:
+	 *   ServerTravel("/Game/Maps/ExoWorld?listen?Seed=<save seed>&SaveSlot=<slot>&ResetSave=0&SkipMenu=1&Quality=<preset>")
+	 * Ignored when the slot has no local save or the caller is a client / dedicated server.
+	 */
+	void HostSavedWorld(const FString& Slot);
+	/** "ip:port" the listen host shares with friends (detected local IPv4 + World->URL.Port, else 7777). */
+	FString GetLanHostAddress() const;
 	/** Play sound/UI feedback? (no-op hook; optional). */
 	void PlayUISound(FName SoundId) {}
 
@@ -252,9 +339,18 @@ public:
 	// ------------------------------------------------------------------ settings (persisted in GameUserSettings.ini [ExoWorld.Settings])
 	void ApplyQualityPreset(EExoQualityPreset Preset);
 	EExoQualityPreset GetQualityPreset() const;
-	void ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowMode /*0 windowed,1 borderless fullscreen,2 exclusive*/, float ViewDistanceScale, int32 ShadowQuality /*0 low,1 med,2 high*/, float FieldOfView);
+	/** Stage 5.6: ShadowLevel is 0 Off / 1 Low / 2 Medium / 3 High; also applies VSync, all renderer cvars and the camera FOV. */
+	void ApplyDisplaySettings(int32 ResX, int32 ResY, int32 WindowMode /*0 windowed,1 borderless fullscreen,2 exclusive*/, float ViewDistanceScale, int32 ShadowLevel /*0 off,1 low,2 med,3 high*/, float FieldOfView);
 	void SaveUserSettings();
 	void LoadUserSettings();
+	/** Stage 5.6: reads every expanded graphics key from [ExoWorld.Settings] (with safe defaults) into one value set. */
+	ExoGraphics::FValues GetStoredGraphicsValues() const;
+	/** Stage 5.6: applies all persisted graphics keys now (renderer cvars, sky/water/far terrain, veg density, wind, FPS cap, VSync, FOV). */
+	void ApplyGraphicsSettings();
+	/** Stage 5.6: logs the persisted graphics keys + effective cvar values (console command ExoGraphicsReport). */
+	void LogGraphicsSettingsReport(const TCHAR* Reason) const;
+	/** Stage 5.6: primary desktop resolution (fallback 1920x1080) — default resolution for borderless fullscreen. */
+	FIntPoint GetDesktopResolution() const;
 	int32 GetSettingInt(const TCHAR* Key, int32 Default) const;
 	float GetSettingFloat(const TCHAR* Key, float Default) const;
 	FString GetSettingString(const TCHAR* Key, const FString& Default) const;
@@ -284,6 +380,8 @@ private:
 	void DestroyMenuCamera();
 	void ReopenLevelWithOptions(const FString& Options, bool bListen);
 	void RebuildSaves();
+	/** Stage 5.6: after a UI-started listen-server travel, posts the host address notice once (chat system line + toast + log). */
+	void AnnounceHostInfoIfPending();
 
 	EExoUIState State = EExoUIState::Boot;
 	EExoMainMenuPage MenuPage = EExoMainMenuPage::Root;
@@ -338,4 +436,9 @@ private:
 
 	// Stage 5.5 pickup feed (oldest first, max 4 lines).
 	TArray<FExoPickupFeedEntry> PickupFeed;
+
+	// Stage 5.6: one-shot re-apply of the persisted graphics settings on the first tick after the world began play
+	// (UExoQualitySubsystem::OnWorldBeginPlay applies its preset cvars after our Initialize(), so this restores the
+	// user's individual overrides on top of the preset).
+	bool bGraphicsSettingsPending = true;
 };

@@ -27,6 +27,11 @@ namespace ExoInteraction
 	 */
 	EXOWORLD_API FExoInteractionInfo Compute(AExoPlayerController* PC);
 
-	/** Executes the F-key interaction computed above (routes through the server-authoritative requests). */
+	/** Executes the F-key interaction computed above (routes through the server-authoritative requests).
+	 *  Stage 5.6: reads LeftShift/RightShift at the moment of the press — plain F picks ONE item/log/stick,
+	 *  Shift+F takes the whole stack / all remaining logs / the whole stick pile. */
 	EXOWORLD_API bool Execute(AExoPlayerController* PC);
+
+	/** Explicit variant (QA / demo): bAll = true forces the Shift+F take-all path, bAll = false forces single pickup. */
+	EXOWORLD_API bool Execute(AExoPlayerController* PC, bool bAll);
 }

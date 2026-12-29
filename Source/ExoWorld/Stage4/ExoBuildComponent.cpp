@@ -224,9 +224,11 @@ void UExoBuildComponent::EnsureGhost()
 	}
 	GhostActor = nullptr;
 	GhostMesh = nullptr;
+	GhostMesh2 = nullptr;
 	GhostMID = nullptr;
 	GhostInvalidMID = nullptr;
 	ActiveGhostMat = nullptr;
+	bGhostShowingComplete = false;
 
 	// The preview lives on its own transient actor with a rooted static mesh component: a component owned by the
 	// PlayerController actor is not reliably rendered in the world scene.
@@ -270,6 +272,24 @@ void UExoBuildComponent::EnsureGhost()
 
 	GhostActor = Actor;
 	GhostMesh = Comp;
+
+	// ---- Stage 5.6 hotfix: second component for the wheel assembly (tire/rim/hub at the wheel centre); hidden unless a wheel ghost is active
+	UStaticMeshComponent* Comp2 = NewObject<UStaticMeshComponent>(Actor, TEXT("GhostMesh2"), RF_Transient);
+	if (Comp2)
+	{
+		Comp2->SetMobility(EComponentMobility::Movable);
+		Comp2->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp2->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Comp2->SetGenerateOverlapEvents(false);
+		Comp2->SetCastShadow(false);
+		Comp2->SetCanEverAffectNavigation(false);
+		Comp2->bUseAsOccluder = false;
+		Comp2->SetVisibility(false);
+		Comp2->SetupAttachment(Root);
+		Actor->AddInstanceComponent(Comp2);
+		Comp2->RegisterComponent();
+		GhostMesh2 = Comp2;
+	}
 }
 
 void UExoBuildComponent::DestroyGhost()
@@ -280,12 +300,14 @@ void UExoBuildComponent::DestroyGhost()
 	}
 	GhostActor = nullptr;
 	GhostMesh = nullptr;
+	GhostMesh2 = nullptr;
 	GhostMID = nullptr;
 	GhostInvalidMID = nullptr;
 	ActiveGhostMat = nullptr;
 	GhostStaticMesh = nullptr;
 	LoadedGhostBlockId = NAME_None;
 	bGhostUsingFallback = false;
+	bGhostShowingComplete = false;
 }
 
 void UExoBuildComponent::ApplyGhostMesh()
@@ -306,7 +328,26 @@ void UExoBuildComponent::ApplyGhostMesh()
 	LoadedGhostBlockId = SelectedBlockId;
 
 	// ---- mesh: the block's complete mesh, or the engine cube when the asset is not available
-	UStaticMesh* Mesh = ExoConVisuals::LoadMeshAsset(Def->MeshCompletePath);
+	// Stage 5.6 hotfix: a WHEEL block is an assembly - suspension mount (VehicleMountMeshPath, cell space, pivot at the
+	// cell min corner) + wheel tire/rim/hub (MeshCompletePath, pivot at the wheel centre). The ghost draws the same two
+	// meshes as AExoStructureActor does for a complete wheel block: mount at the cell min corner, wheel at the cell
+	// centre (neutral pose: ride height 0, no steer/spin). Tracks keep their single cell-space complete mesh.
+	UStaticMesh* Mesh = nullptr;
+	UStaticMesh* WheelMesh = nullptr;
+	if (Def->Family == EExoBlockFamily::Wheel)
+	{
+		Mesh = ExoConVisuals::LoadMeshAsset(Def->VehicleMountMeshPath);
+		WheelMesh = ExoConVisuals::LoadMeshAsset(Def->MeshCompletePath);
+		if (!Mesh)
+		{
+			Mesh = WheelMesh;
+			WheelMesh = nullptr;
+		}
+	}
+	else
+	{
+		Mesh = ExoConVisuals::LoadMeshAsset(Def->MeshCompletePath);
+	}
 	bGhostUsingFallback = (Mesh == nullptr);
 	if (!Mesh)
 	{
@@ -314,6 +355,18 @@ void UExoBuildComponent::ApplyGhostMesh()
 	}
 	GhostStaticMesh = Mesh;
 	GhostMesh->SetStaticMesh(Mesh);
+	if (GhostMesh2)
+	{
+		if (bGhostUsingFallback || !WheelMesh)
+		{
+			GhostMesh2->SetStaticMesh(nullptr);
+			GhostMesh2->SetVisibility(false);
+		}
+		else
+		{
+			GhostMesh2->SetStaticMesh(WheelMesh);
+		}
+	}
 
 	// ---- valid material: translucent orange M_Con_FrameGhost (no colour parameters: used as-is) or BasicShapeMaterial fallback (orange Color)
 	// ---- invalid material: BasicShapeMaterial MID tinted red, because M_Con_FrameGhost is a constant-colour material.
@@ -325,6 +378,7 @@ void UExoBuildComponent::ApplyGhostMesh()
 	GhostMID = nullptr;
 	GhostInvalidMID = nullptr;
 	ActiveGhostMat = nullptr;
+	bGhostShowingComplete = false;
 	if (ValidParent)
 	{
 		GhostMID = UMaterialInstanceDynamic::Create(ValidParent, GhostMesh);
@@ -353,6 +407,10 @@ void UExoBuildComponent::UpdateGhostTransform()
 		{
 			GhostMesh->SetVisibility(false);
 		}
+		if (GhostMesh2 && GhostMesh2->IsVisible())
+		{
+			GhostMesh2->SetVisibility(false);
+		}
 		return;
 	}
 
@@ -371,30 +429,84 @@ void UExoBuildComponent::UpdateGhostTransform()
 		GhostMesh->SetWorldScale3D(FVector(Scale));
 	}
 
-	// ---- valid: orange translucent ghost; invalid: opaque red tint MID
-	UMaterialInstanceDynamic* ActiveMID = (bPreviewValid || !GhostInvalidMID) ? GhostMID.Get() : GhostInvalidMID.Get();
-	if (ActiveMID)
+	// ---- Stage 5.6 hotfix: wheel assembly - tire/rim/hub mesh (MeshCompletePath) at the neutral wheel centre
+	//      = cell min corner + (D/2, D/2, D/2), D = VehicleSizeBlocks * 100 cm, scale 1 (identical to
+	//      AExoStructureActor::ComputeWheelTransform at ride height 0 / no steer / no spin). GhostMesh holds the suspension
+	//      mount mesh (VehicleMountMeshPath) in cell space at the cell min corner, as the built block does.
+	const bool bWheelMeshActive = GhostMesh2 && GhostMesh2->GetStaticMesh() != nullptr && !bGhostUsingFallback;
+	if (bWheelMeshActive)
 	{
-		if (ActiveGhostMat.Get() != ActiveMID)
+		const double RadiusCm = static_cast<double>(FMath::Max(1, Def->VehicleSizeBlocks)) * 50.0;
+		const FVector WheelCentre = PreviewLocation + PreviewRotation.RotateVector(FVector(RadiusCm, RadiusCm, RadiusCm));
+		GhostMesh2->SetWorldLocationAndRotation(WheelCentre, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		GhostMesh2->SetWorldScale3D(FVector::OneVector);
+	}
+	else if (GhostMesh2 && GhostMesh2->IsVisible())
+	{
+		GhostMesh2->SetVisibility(false);
+	}
+
+	auto ApplyMatToComp = [](UStaticMeshComponent* Comp, UMaterialInterface* Mat)
+	{
+		if (!Comp)
 		{
-			ActiveGhostMat = ActiveMID;
-			const int32 NumSlots = FMath::Max(1, GhostStaticMesh ? GhostStaticMesh->GetStaticMaterials().Num() : 1);
-			for (int32 Slot = 0; Slot < NumSlots; ++Slot)
-			{
-				GhostMesh->SetMaterial(Slot, ActiveMID);
-			}
+			return;
 		}
-		const FLinearColor Color = bPreviewValid ? FLinearColor(1.0f, 0.45f, 0.10f, 1.0f) : FLinearColor(0.92f, 0.06f, 0.04f, 1.0f);
-		// BasicShapeMaterial reads the vector parameter "Color"; the other names are harmless aliases for fallback materials.
-		ActiveMID->SetVectorParameterValue(FName(TEXT("Color")), Color);
-		ActiveMID->SetVectorParameterValue(FName(TEXT("Tint")), Color);
-		ActiveMID->SetVectorParameterValue(FName(TEXT("BaseColor")), Color);
-		ActiveMID->SetVectorParameterValue(FName(TEXT("EmissiveColor")), bPreviewValid ? FLinearColor(0.25f, 0.10f, 0.02f) : FLinearColor(0.35f, 0.02f, 0.01f));
-		ActiveMID->SetScalarParameterValue(FName(TEXT("Opacity")), bPreviewValid ? 0.45f : 0.75f);
+		const UStaticMesh* CompMesh = Comp->GetStaticMesh();
+		const int32 NumSlots = FMath::Max(1, CompMesh ? CompMesh->GetStaticMaterials().Num() : 1);
+		for (int32 Slot = 0; Slot < NumSlots; ++Slot)
+		{
+			Comp->SetMaterial(Slot, Mat);
+		}
+	};
+
+	// ---- Stage 5.6 hotfix: Creative preview shows the FINISHED block (the block's own PBR materials) because creative
+	//      placement creates a complete Progress 100 block; survival keeps the orange translucent frame ghost.
+	const AExoPlayerController* OwnerPC = GetOwnerController();
+	const bool bCreativeCompletePreview = OwnerPC && OwnerPC->IsCreative() && bPreviewValid && !bGhostUsingFallback;
+	if (bCreativeCompletePreview)
+	{
+		if (!bGhostShowingComplete)
+		{
+			bGhostShowingComplete = true;
+			ActiveGhostMat = nullptr;
+			ApplyMatToComp(GhostMesh, nullptr); // nullptr = drop the override, use the finished mesh materials
+			ApplyMatToComp(GhostMesh2, nullptr);
+		}
+	}
+	else
+	{
+		if (bGhostShowingComplete)
+		{
+			bGhostShowingComplete = false;
+			ActiveGhostMat = nullptr; // force the MID override to be re-applied below
+		}
+		// ---- valid: orange translucent ghost; invalid: opaque red tint MID
+		UMaterialInstanceDynamic* ActiveMID = (bPreviewValid || !GhostInvalidMID) ? GhostMID.Get() : GhostInvalidMID.Get();
+		if (ActiveMID)
+		{
+			if (ActiveGhostMat.Get() != ActiveMID)
+			{
+				ActiveGhostMat = ActiveMID;
+				ApplyMatToComp(GhostMesh, ActiveMID);
+				ApplyMatToComp(GhostMesh2, ActiveMID);
+			}
+			const FLinearColor Color = bPreviewValid ? FLinearColor(1.0f, 0.45f, 0.10f, 1.0f) : FLinearColor(0.92f, 0.06f, 0.04f, 1.0f);
+			// BasicShapeMaterial reads the vector parameter "Color"; the other names are harmless aliases for fallback materials.
+			ActiveMID->SetVectorParameterValue(FName(TEXT("Color")), Color);
+			ActiveMID->SetVectorParameterValue(FName(TEXT("Tint")), Color);
+			ActiveMID->SetVectorParameterValue(FName(TEXT("BaseColor")), Color);
+			ActiveMID->SetVectorParameterValue(FName(TEXT("EmissiveColor")), bPreviewValid ? FLinearColor(0.25f, 0.10f, 0.02f) : FLinearColor(0.35f, 0.02f, 0.01f));
+			ActiveMID->SetScalarParameterValue(FName(TEXT("Opacity")), bPreviewValid ? 0.45f : 0.75f);
+		}
 	}
 	if (!GhostMesh->IsVisible())
 	{
 		GhostMesh->SetVisibility(true);
+	}
+	if (bWheelMeshActive && !GhostMesh2->IsVisible())
+	{
+		GhostMesh2->SetVisibility(true);
 	}
 }
 
@@ -755,57 +867,118 @@ void UExoBuildComponent::RefreshPreview()
 		const int32 TSid = TargetStructure->Id;
 		PreviewGridKind = TargetStructure->GridKind;
 		const FExoBlockDef* AimedDef = ExoBlocks::Find(TargetBlock->DefId);
-		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind)), UserRot);
+		// Stage 5.6 hotfix (BUILD-ROT): the face/cell snap uses the UNROTATED footprint and local identity, so the chosen
+		// face/cell depends only on the crosshair - pressing rotate never jumps the ghost to another face. The user rotation
+		// is applied around the block's visual centre afterwards and the cell is re-derived (centre-preserving).
+		const FIntVector SizeBase = BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind));
 		const double CellCm = ExoGrid::CellCm(TargetStructure->GridKind);
+		if (Def->VehiclePart != EExoVehiclePart::None)
+		{
+			// ---- Stage 5.6 hotfix (vehicles): wheels/tracks mount UNDER the aimed structure block: upright with the
+			//      structure rotation (LocalRot = Identity), centred in X/Y under the aimed block, top face flush with
+			//      its bottom face. Handled before the generic face snap so pitch/roll/face orientation never applies.
+			TargetStructureId = TSid;
+			bHasPreview = false;
+			PreviewFaceAxis = -1;
+			PreviewFaceSign = 0;
+			PreviewSnapKind = static_cast<int32>(ExoGrid::ESnapKind::FaceAligned);
+			PreviewRotation = TargetStructure->Rotation;
+			const FIntVector AimedSize = ExoStructureOps::BlockSizeCells(AimedDef, TargetStructure->GridKind);
+			FIntVector MountCell = FIntVector::ZeroValue;
+			if (!ExoGrid::VehicleMountCell(TargetBlock->Cell, AimedSize, SizeBase, MountCell))
+			{
+				InvalidReason = EXOLOC("Колёса и гусеницы крепятся только под блоком постройки", "Wheels and tracks attach only under a structure block");
+			}
+			else
+			{
+				PreviewCell = MountCell;
+				PreviewLocation = TargetStructure->CellToWorldCm(MountCell);
+				bHasPreview = true;
+				const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(FVector(SizeBase.X, SizeBase.Y, SizeBase.Z) * (CellCm * 0.5));
+				const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+				const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
+				if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
+				{
+					SetInvalidReasonIfEmpty(EXOLOC("РќРµС‚ РґРѕСЃС‚СѓРїР°", "Access denied"));
+				}
+				if (CenterDist > ReachLimit)
+				{
+					SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
+				}
+				if (!TargetStructure->IsCellFree(MountCell, SizeBase))
+				{
+					SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
+				}
+			}
+		}
+		else
+		{
+			FIntVector SnapCell = FIntVector::ZeroValue;
+			int32 SnapKind = 0;
+			int32 FaceAxis = -1;
+			int32 FaceSign = 0;
+			bool bSnapped = false;
+			if (SnapMode != EExoBuildSnap::Free)
+			{
+				bSnapped = ExoGrid::SnapMagneticFace(*TargetStructure, BlockPick.BlockIndex, BlockPick, SizeBase, bHorizontalSnap,
+					static_cast<int32>(SnapMode), SnapCell, SnapKind, FaceAxis, FaceSign);
+			}
+			if (!bSnapped)
+			{
+				// Free snap mode / fallback: legacy lattice projection around the hit point.
+				const FVector AimNormal = BlockPick.NormalCm.IsNearlyZero()
+					? ExoGrid::EstimateBlockFaceNormalWorld(*TargetStructure, *TargetBlock, BlockPick.HitCm, AimedDef) : BlockPick.NormalCm;
+				ExoGrid::SnapPreviewToStructureMode(*TargetStructure, BlockPick.HitCm, AimNormal, SizeBase, FQuat::Identity, bHorizontalSnap,
+					static_cast<int32>(SnapMode), SnapCell, SnapKind);
+				FaceAxis = -1;
+				FaceSign = 0;
+			}
 
-		FIntVector SnapCell = FIntVector::ZeroValue;
-		int32 SnapKind = 0;
-		int32 FaceAxis = -1;
-		int32 FaceSign = 0;
-		bool bSnapped = false;
-		if (SnapMode != EExoBuildSnap::Free)
-		{
-			bSnapped = ExoGrid::SnapMagneticFace(*TargetStructure, BlockPick.BlockIndex, BlockPick, SizeCells, bHorizontalSnap,
-				static_cast<int32>(SnapMode), SnapCell, SnapKind, FaceAxis, FaceSign);
-		}
-		if (!bSnapped)
-		{
-			// Free snap mode / fallback: legacy lattice projection around the hit point.
-			const FVector AimNormal = BlockPick.NormalCm.IsNearlyZero()
-				? ExoGrid::EstimateBlockFaceNormalWorld(*TargetStructure, *TargetBlock, BlockPick.HitCm, AimedDef) : BlockPick.NormalCm;
-			ExoGrid::SnapPreviewToStructureMode(*TargetStructure, BlockPick.HitCm, AimNormal, SizeCells, UserRot, bHorizontalSnap,
-				static_cast<int32>(SnapMode), SnapCell, SnapKind);
-			FaceAxis = -1;
-			FaceSign = 0;
-		}
+			// ---- BUILD-ROT: anchor = visual centre of the unrotated placement; the rotated preview keeps this centre and
+			//      the cell is re-derived on the lattice (nearest free neighbour when the rounded cell is occupied).
+			const FVector SizeLocalCm(SizeBase.X * CellCm, SizeBase.Y * CellCm, SizeBase.Z * CellCm);
+			const FVector AnchorCentre = ExoGrid::BlockVisualCentreWorld(*TargetStructure, SnapCell, FQuat::Identity, SizeLocalCm);
+			const FQuat NewLocalRot = UserRot.GetNormalized();
+			const FIntVector PlaceCell = NewLocalRot.IsIdentity(1e-5)
+				? SnapCell
+				: ExoGrid::CentrePreservingFreeCell(*TargetStructure, AnchorCentre, NewLocalRot, SizeLocalCm, SizeBase);
 
-		TargetStructureId = TSid;
-		PreviewCell = SnapCell;
-		PreviewSnapKind = SnapKind;
-		PreviewFaceAxis = FaceAxis;
-		PreviewFaceSign = FaceSign;
-		PreviewLocation = TargetStructure->CellToWorldCm(SnapCell);
-		PreviewRotation = (TargetStructure->Rotation * UserRot).GetNormalized();
-		bHasPreview = true;
+			TargetStructureId = TSid;
+			PreviewCell = PlaceCell;
+			PreviewSnapKind = SnapKind;
+			PreviewFaceAxis = FaceAxis;
+			PreviewFaceSign = FaceSign;
+			PreviewLocation = TargetStructure->CellToWorldCm(PlaceCell);
+			PreviewRotation = (TargetStructure->Rotation * NewLocalRot).GetNormalized();
+			bHasPreview = true;
 
-		const FVector LocalCenter = FVector(SnapCell.X + SizeCells.X * 0.5, SnapCell.Y + SizeCells.Y * 0.5, SnapCell.Z + SizeCells.Z * 0.5) * CellCm;
-		const FVector WorldCenter = TargetStructure->OriginCm + TargetStructure->Rotation.RotateVector(LocalCenter);
-		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
-		const double ReachLimit = BuildReachLimit(SizeCells, CellCm);
+			const FVector WorldCenter = ExoGrid::BlockVisualCentreWorld(*TargetStructure, PlaceCell, NewLocalRot, SizeLocalCm);
+			const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
+			const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
 
-		// Server enforces access; the local preview only warns when the PlayerState is already known.
-		if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
-		{
-			SetInvalidReasonIfEmpty(EXOLOC("РќРµС‚ РґРѕСЃС‚СѓРїР°", "Access denied"));
+			// Server enforces access; the local preview only warns when the PlayerState is already known.
+			if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
+			{
+				SetInvalidReasonIfEmpty(EXOLOC("РќРµС‚ РґРѕСЃС‚СѓРїР°", "Access denied"));
+			}
+			if (CenterDist > ReachLimit)
+			{
+				SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
+			}
+			// Server validates and occupies the unrotated base footprint (ExoStructureOps::BlockSizeCells) at the cell.
+			if (!TargetStructure->IsCellFree(PlaceCell, SizeBase))
+			{
+				SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
+			}
 		}
-		if (CenterDist > ReachLimit)
-		{
-			SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
-		}
-		if (!TargetStructure->IsCellFree(SnapCell, SizeCells))
-		{
-			SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
-		}
+	}
+	else if (Def->VehiclePart != EExoVehiclePart::None)
+	{
+		// ---- Stage 5.6 hotfix (vehicles): wheels/tracks can never start a new structure (server rejects Req.C == 0)
+		TargetStructureId = 0;
+		PreviewGridKind = GridKind;
+		bHasPreview = false;
+		InvalidReason = EXOLOC("Колёса и гусеницы крепятся только под блоком постройки", "Wheels and tracks attach only under a structure block");
 	}
 	else
 	{
@@ -828,8 +1001,10 @@ void UExoBuildComponent::RefreshPreview()
 		const bool bGroundWithinProjection = bWorldHit && Hit.bBlockingHit && TerrainDist <= ProjDist + 0.5;
 		const bool bUseAir = ExoGrid::ShouldUseAirProjection(ViewPitchDeg, TerrainDist, ProjectionDistanceCm, bGroundWithinProjection);
 
-		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind)), UserRot);
+		// BUILD-ROT: base (unrotated) footprint; the user rotation is applied around the block centre afterwards.
+		const FIntVector SizeBase = BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind));
 		const double CellCm = ExoGrid::CellCm(GridKind);
+		const FVector SizeLocalCm(SizeBase.X * CellCm, SizeBase.Y * CellCm, SizeBase.Z * CellCm);
 
 		ExoGrid::FBasis Basis;
 		if (bUseAir)
@@ -847,17 +1022,24 @@ void UExoBuildComponent::RefreshPreview()
 			Basis = ExoGrid::ComputeFirstBasis(TerrainLoc, TerrainNormal, ViewQ, EffectiveAlign, GridKind);
 		}
 
+		// BUILD-ROT: anchor = centre of the unrotated first block; the rotated block keeps this centre (origin derived
+		// from the centre and rounded on the basis lattice, never rotated around the min corner).
+		const FVector AnchorCentre = Basis.OriginCm + Basis.Rotation.RotateVector(SizeLocalCm * 0.5);
+		const FQuat FinalRot = (Basis.Rotation * UserRot).GetNormalized();
+
 		TargetStructureId = 0;
 		PreviewGridKind = GridKind;
 		PreviewCell = FIntVector::ZeroValue;
-		PreviewLocation = Basis.OriginCm;
-		PreviewRotation = (Basis.Rotation * UserRot).GetNormalized();
+		PreviewLocation = UserRot.GetNormalized().IsIdentity(1e-5)
+			? Basis.OriginCm
+			: ExoGrid::FirstBlockOriginForCentre(AnchorCentre, FinalRot, SizeLocalCm, CellCm, Basis.Rotation);
+		PreviewRotation = FinalRot;
 		bHasPreview = true;
 
-		const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
+		const FVector WorldCenter = PreviewLocation + PreviewRotation.RotateVector(SizeLocalCm * 0.5);
 		const double CenterDist = FVector::Dist(ViewLoc, WorldCenter);
-		const FBox BlockBox = MakeBlockWorldBox(PreviewLocation, PreviewRotation, SizeCells, CellCm);
-		const double ReachLimit = BuildReachLimit(SizeCells, CellCm);
+		const FBox BlockBox = MakeBlockWorldBox(PreviewLocation, PreviewRotation, SizeBase, CellCm);
+		const double ReachLimit = BuildReachLimit(SizeBase, CellCm);
 
 		if (CenterDist > ReachLimit)
 		{
@@ -890,8 +1072,10 @@ void UExoBuildComponent::RefreshPreview()
 		}
 	}
 
-	// ---- frame placement rule: the player needs at least 1 unit of the frame ingredient (first cost entry)
-	if (InvalidReason.IsEmpty())
+	// ---- frame placement rule: the player needs at least 1 unit of the frame ingredient (first cost entry).
+	// Stage 5.6 hotfix: Creative places blocks finished for free (server HandlePlaceBlock uses Progress 100 and consumes
+	// nothing), so the client-side preview must not reject the placement for missing frame materials either.
+	if (InvalidReason.IsEmpty() && !PC->IsCreative())
 	{
 		const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, PreviewGridKind);
 		const int32 FrameIdx = ExoStructureOps::FrameIngredientIndex(Cost);

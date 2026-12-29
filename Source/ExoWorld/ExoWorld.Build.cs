@@ -24,7 +24,8 @@ public class ExoWorld : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"ApplicationCore"
+			"ApplicationCore",
+			"Sockets" // Stage 5.6: ISocketSubsystem::GetLocalAdapterAddresses for the listen-host address hint
 		});
 
 		PublicIncludePaths.AddRange(new string[]

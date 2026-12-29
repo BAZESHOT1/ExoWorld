@@ -1940,7 +1940,7 @@ bool UExoTreeSubsystem::FindHarvestTarget(const FVector& ViewLoc, const FVector&
 	return true;
 }
 
-void UExoTreeSubsystem::RequestHarvestLog(AExoPlayerController* PC, uint64 TreeId)
+void UExoTreeSubsystem::RequestHarvestLog(AExoPlayerController* PC, uint64 TreeId, bool bAll)
 {
 	if (!PC || TreeId == 0)
 	{
@@ -1948,10 +1948,17 @@ void UExoTreeSubsystem::RequestHarvestLog(AExoPlayerController* PC, uint64 TreeI
 	}
 	if (PC->HasAuthority())
 	{
-		ServerHarvestLog(PC, TreeId);
+		if (bAll)
+		{
+			ServerHarvestLogsAll(PC, TreeId);
+		}
+		else
+		{
+			ServerHarvestLog(PC, TreeId);
+		}
 		return;
 	}
-	PC->Server_RequestTreeHarvest(TreeId);
+	PC->Server_RequestTreeHarvest(TreeId, bAll);
 }
 
 bool UExoTreeSubsystem::ServerHarvestLog(AExoPlayerController* PC, uint64 TreeId)
@@ -2169,7 +2176,7 @@ bool UExoTreeSubsystem::ServerHarvestLogsAll(AExoPlayerController* PC, uint64 Tr
 	return true;
 }
 
-void UExoTreeSubsystem::RequestPickupStickPile(AExoPlayerController* PC, uint64 TreeId)
+void UExoTreeSubsystem::RequestPickupStickPile(AExoPlayerController* PC, uint64 TreeId, bool bAll)
 {
 	if (!PC || TreeId == 0)
 	{
@@ -2177,13 +2184,13 @@ void UExoTreeSubsystem::RequestPickupStickPile(AExoPlayerController* PC, uint64 
 	}
 	if (PC->HasAuthority())
 	{
-		ServerPickupStickPile(PC, TreeId);
+		ServerPickupStickPile(PC, TreeId, bAll);
 		return;
 	}
-	PC->Server_RequestStickPilePickup(TreeId);
+	PC->Server_RequestStickPilePickup(TreeId, bAll);
 }
 
-bool UExoTreeSubsystem::ServerPickupStickPile(AExoPlayerController* PC, uint64 TreeId)
+bool UExoTreeSubsystem::ServerPickupStickPile(AExoPlayerController* PC, uint64 TreeId, bool bAll)
 {
 	if (!bAuthoritative || !bWorldInitialized || !PC || TreeId == 0)
 	{
@@ -2205,7 +2212,9 @@ bool UExoTreeSubsystem::ServerPickupStickPile(AExoPlayerController* PC, uint64 T
 	{
 		return false;
 	}
-	const int32 Sticks = FMath::Max(1, Pile->GetStickCount());
+	// Stage 5.6: plain F (bAll = false) takes ONE stick and keeps the pile; Shift+F (bAll = true) takes the whole pile.
+	const int32 PileSticks = FMath::Max(1, Pile->GetStickCount());
+	const int32 Sticks = bAll ? PileSticks : 1;
 	if (InventoryCapacityFor(*Inv, FName(TEXT("stick"))) < Sticks)
 	{
 		UE_LOG(LogExoNet, Verbose, TEXT("Stick pile pickup rejected: inventory full for stick."));
@@ -2216,11 +2225,22 @@ bool UExoTreeSubsystem::ServerPickupStickPile(AExoPlayerController* PC, uint64 T
 	{
 		return false;
 	}
-	Mod->bPileLooted = true;
-	Pile->LootAndDestroy();
-	StickPiles.Remove(TreeId);
-	MarkDirty();
-	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx stick pile picked up by %s: stick +%d."), static_cast<unsigned long long>(TreeId), *PC->GetName(), Sticks);
+	const bool bEmptied = bAll || PileSticks <= 1;
+	if (bEmptied)
+	{
+		Mod->bPileLooted = true;
+		Pile->LootAndDestroy();
+		StickPiles.Remove(TreeId);
+		MarkDirty();
+	}
+	else
+	{
+		// Single-stick pickup: keep the pile (and its persistence flag) alive with one stick fewer.
+		Pile->SetStickCountServer(PileSticks - 1);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx stick pile %s picked up by %s: stick +%d (pile %d -> %d, mode=%s)."),
+		static_cast<unsigned long long>(TreeId), bEmptied ? TEXT("fully") : TEXT("partially"), *PC->GetName(), Sticks, PileSticks,
+		bEmptied ? 0 : PileSticks - 1, bAll ? TEXT("all") : TEXT("single"));
 	Inv->NotifyOwnerPickup(FName(TEXT("stick")), Sticks); // Stage 5.5: pickup feed line
 	return true;
 }

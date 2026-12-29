@@ -5,6 +5,7 @@
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "Construction/ExoBaseSummary.h"
+#include "Core/ExoDisplayName.h"
 #include "Core/ExoLog.h"
 #include "UI/ExoLocalization.h"
 #include "Water/ExoWaterSimulation.h"
@@ -200,6 +201,14 @@ void UExoProfileComponent::RequestSetProfile(const FString& NewName, uint8 NewAc
 {
 	const FString CleanName = SanitizeDisplayName(NewName);
 	const uint8 ClampedAccent = static_cast<uint8>(FMath::Clamp<int32>(NewAccent, 0, GMaxAccentIndex));
+	AExoPlayerController* PC = GetOwnerController();
+	// Stage 5.6 follow-up (Agent NAMETAGS): remember the nickname this local player chose on THIS machine. A remote
+	// client's replicated profile belongs to the host's save (LoadFromDisk on the server loads the host's profile.exop for
+	// every PC), so the controller advertises this stored nickname to the server after joining (Server_SetDisplayName).
+	if (PC && PC->IsLocalController())
+	{
+		ExoNameTag::SetLocalProfileName(CleanName);
+	}
 	if (IsAuthority())
 	{
 		ApplyProfileServer(CleanName, ClampedAccent);
@@ -207,6 +216,11 @@ void UExoProfileComponent::RequestSetProfile(const FString& NewName, uint8 NewAc
 	else
 	{
 		Server_SetProfile(CleanName, ClampedAccent);
+	}
+	// Push the new nickname into the replicated PlayerState name right away (the 0.5 s controller poll is the safety net).
+	if (PC && PC->IsLocalController())
+	{
+		PC->SyncDisplayNameToServer();
 	}
 }
 
@@ -235,11 +249,29 @@ void UExoProfileComponent::ApplyProfileServer(const FString& NewName, uint8 NewA
 	AccentIndex = ClampedAccent;
 	bDirty = true;
 	BroadcastChanged();
+	// Listen host / standalone: the local player's own profile changed -> keep the replicated PlayerState name in sync
+	// (remote client PCs on the host are not local controllers and never advertise from here; their owner client does).
+	if (AExoPlayerController* PC = GetOwnerController())
+	{
+		if (PC->IsLocalController())
+		{
+			PC->SyncDisplayNameToServer();
+		}
+	}
 }
 
 void UExoProfileComponent::OnRep_Profile()
 {
 	BroadcastChanged();
+	// Client: the replicated profile arrived / changed. Sync (on a client this advertises the locally stored nickname;
+	// harmless if nothing changed).
+	if (AExoPlayerController* PC = GetOwnerController())
+	{
+		if (PC->IsLocalController())
+		{
+			PC->SyncDisplayNameToServer();
+		}
+	}
 }
 
 void UExoProfileComponent::OnRep_Stats()

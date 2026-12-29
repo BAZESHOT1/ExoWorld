@@ -119,6 +119,51 @@ namespace ExoGrid
 	/** Snaps a world point into the cell lattice of Basis (floor per local axis, CellCm(GridKind) step) -> cell min corner. */
 	EXOWORLD_API FVector SnapPointToLattice(const FVector& WorldPointCm, const FBasis& Basis, int32 GridKind);
 
+	// ============================================================================================ Stage 5.6 hotfix (BUILD-ROT)
+	// Rotation-in-place: the mesh pivot of every placed block is the CELL MIN CORNER (CellToWorldCm(Cell)),
+	// the visual centre is CellToWorldCm(Cell) + S.Rotation * LocalRot * (SizeLocalCm * 0.5).
+	// Changing LocalRot must keep that visual centre (the anchor) fixed and only re-derive the cell/origin.
+
+	/** Visual centre (world cm) of a block with local dimensions SizeLocalCm at Cell/LocalRot inside structure S. */
+	EXOWORLD_API FVector BlockVisualCentreWorld(const FExoStructure& S, const FIntVector& Cell, const FQuat& LocalRot, const FVector& SizeLocalCm);
+
+	/**
+	 * Cell for the SAME visual centre after changing the local rotation to NewLocalRot:
+	 *   Cell' = round((Unrotate(CentreWorldCm - S.OriginCm) - NewLocalRot * (SizeLocalCm * 0.5)) / CellCm) per axis.
+	 * The centre error of the returned cell is <= half a cell per structure axis (zero for 1x1x1 cubes and for footprints
+	 * whose half extents map onto the lattice, e.g. 3x3 yaw 90).
+	 */
+	EXOWORLD_API FIntVector CentrePreservingCell(const FExoStructure& S, const FVector& CentreWorldCm, const FQuat& NewLocalRot, const FVector& SizeLocalCm);
+
+	/** Convenience overload: takes the old cell/orientation, returns the new cell for NewLocalRot (SizeCells = base footprint in cells). */
+	EXOWORLD_API FIntVector CentrePreservingCell(const FExoStructure& S, const FIntVector& OldCell, const FQuat& OldLocalRot, const FQuat& NewLocalRot, const FIntVector& SizeCells);
+
+	/**
+	 * Same as CentrePreservingCell, but when the rounded cell is occupied by S it searches the 26 neighbouring cells
+	 * (offset -1..1 per axis) and returns the FREE cell with the smallest centre error; returns the rounded cell when
+	 * no neighbour is free (the caller reports "Occupied"). FootprintCells is the occupancy footprint tested with IsCellFree.
+	 */
+	EXOWORLD_API FIntVector CentrePreservingFreeCell(const FExoStructure& S, const FVector& CentreWorldCm, const FQuat& NewLocalRot, const FVector& SizeLocalCm, const FIntVector& FootprintCells);
+
+	/**
+	 * Origin of a new (first-block) structure so that the block's visual centre sits at CentreWorldCm with rotation Rotation:
+	 *   origin = CentreWorldCm - Rotation * (SizeLocalCm * 0.5)
+	 * When CellCm > 0 the origin is rounded to the nearest lattice point (multiples of CellCm along the LatticeRotation axes),
+	 * so rotating the preview pivots around the block centre (never the min corner) while the origin stays on the lattice.
+	 * Centre error <= half a cell per lattice axis (zero for a 1x1x1 cube and for 90 deg yaw of a 3x3 block; rotation = Identity
+	 * returns the exact unrotated origin for a centre on the lattice).
+	 */
+	EXOWORLD_API FVector FirstBlockOriginForCentre(const FVector& CentreWorldCm, const FQuat& Rotation, const FVector& SizeLocalCm, double CellCm, const FQuat& LatticeRotation = FQuat::Identity);
+
+	/**
+	 * Stage 5.6 hotfix (vehicles): target cell for a wheel/track mounted UNDER an aimed structure block.
+	 * Centred in X/Y under the aimed block footprint (aimed centre = AimedBlockCell + (AimedBlockSize - 1) / 2, integer),
+	 * top face flush with the aimed block's bottom face: OutCell.Z = AimedBlockCell.Z - VehicleSizeCells.Z, so the cell
+	 * directly above the vehicle footprint at Z = AimedBlockCell.Z is the aimed block itself (server mounting rule).
+	 * Returns false for non-positive sizes.
+	 */
+	EXOWORLD_API bool VehicleMountCell(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells, FIntVector& OutCell);
+
 	/** Selftest helper: fills Pass/Fail lines. */
 	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }

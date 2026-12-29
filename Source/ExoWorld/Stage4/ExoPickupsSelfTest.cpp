@@ -2,6 +2,7 @@
 #include "Stage4/ExoPickupsSelfTest.h"
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "Stage4/ExoPickupRules.h"
 
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
@@ -104,4 +105,12 @@ void ExoPickups::SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
 	bool bCubeUnknown = false;
 	const FString UnknownPath = AExoItemPickupActor::ResolveVisualPath(FName(TEXT("no_such_item_xyz")), bCubeUnknown);
 	Check(bCubeUnknown && UnknownPath.IsEmpty(), TEXT("Stage 5.5 pickups: unknown item id falls back to the tinted cube"), OutPass, OutFail);
+
+	// 5) Stage 5.6 manual pickup rule: plain F = single item, LeftShift/RightShift held = take all
+	const bool bRulesOk = !ExoPickups::ShouldPickupAll(false) && ExoPickups::ShouldPickupAll(true)
+		&& !ExoPickups::IsPickupAllModifierHeld(false, false)
+		&& ExoPickups::IsPickupAllModifierHeld(true, false)
+		&& ExoPickups::IsPickupAllModifierHeld(false, true)
+		&& ExoPickups::IsPickupAllModifierHeld(true, true);
+	Check(bRulesOk, TEXT("Stage 5.6 pickups: F (no Shift) takes one item, Shift+F (LeftShift or RightShift) takes all"), OutPass, OutFail);
 }

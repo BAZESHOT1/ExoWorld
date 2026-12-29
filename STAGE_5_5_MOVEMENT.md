@@ -273,3 +273,30 @@ interactive runs.
   (`Stage4/ExoBuildComponent.cpp` duplicate `SafeSize`, `World/ExoFarTerrainActor.cpp`,
   `Rendering/ExoMountainFog.cpp / ExoSkyVisuals.cpp / ExoTimeSubsystem.cpp`); all were resolved by their owners and the
   final `Scripts/build.ps1 -Target Editor` at 18:36 **Succeeded** (DLL newer than every Character source file).
+
+---
+
+## 8. Stage 5.6: прыжки из воды и подъём на постройки из воды (water jumps + water -> ledge mantle)
+
+Follow-up request: *«Так же добавь возможность реалистичных прыжков из воды, чтобы игроки могли взбираться на постройки даже если они в воде»*. Full design, constants, state machine, self-tests and limitations: **`Docs/STAGE_5_6_WATER_MOVEMENT.md`**. Summary:
+
+**Summary:**
+
+* **Wading (feet <= 55 cm under)**: normal buffered / coyote / variable-height jump; take-off scaled x0.90 while the
+  feet are under water (430 -> 387 cm/s, apex 76.4 cm). The 1 m lip is reachable by grounded mantle (<= 125 cm),
+  water-anchored mantle or jump + air mantle (<= 118 cm).
+* **Chest-deep wading (feet > 55 cm under)** and **swimming**: a fresh Space press is edge-triggered
+  (`bWaterLeapPressed`). First the **water -> ledge mantle** runs (reach anchored at the WATER SURFACE: lip 35-122 cm
+  above the surface, wall probes 14-118 cm above the surface, feet depth <= 135 cm, free pull-up column + landing
+  capsule; arc 0.46-0.66 s in `MOVE_None`; `FinishMantle` resets the water state and hands back to `MOVE_Falling` on
+  top). If no lip is grabbed, `UpdateWaterLeap` fires the one-shot **surface leap**: impulse 470 cm/s up
+  (apex 112.7 cm) + 90 cm/s forward along input / facing, cooldown 0.45 s, only at the surface (head <= 55 cm under OR
+  feet <= 135 cm under) and with >= 120 cm headroom; deep underwater Space still only swims up. `bWaterLeaping` makes
+  `UpdateWaterMovement` skip the swim buoyancy controller while flying (normal gravity / air control); the leap ends at
+  the float line, on dive, on timeout (2.5 s) or when the water state leaves Swimming. A leap next to a wall chains into
+  the air / water-anchored mantle at the apex.
+* Logs: `ExoMove: waterleap ...`, `ExoMove: mantle start ... fromWater=1 lip=...`.
+* Self-tests: +20 `ExoMovement` checks (water leap gate / cooldown / velocities / apex, water mantle reach + duration,
+  wading jump). `ExoSelfTest`: **614 checks, 0 failures**; Editor build **Succeeded**.
+* **Runtime (windowed) verification was not performed** for Stage 5.6 (no game windows launched - the packaged game may
+  be in use); the runtime paths are unverified in-game.

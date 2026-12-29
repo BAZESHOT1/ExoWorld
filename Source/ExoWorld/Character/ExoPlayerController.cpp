@@ -4,6 +4,7 @@
 #include "Trees/ExoStickPileActor.h"
 #include "Trees/ExoTreeRegistry.h"
 #include "Trees/ExoTreeSubsystem.h"
+#include "Core/ExoDisplayName.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
 #include "Gameplay/ExoGameMode.h"
@@ -221,6 +222,11 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	UpdatePing(DeltaSeconds);
+	// Stage 5.6 follow-up (Agent NAMETAGS): keep the replicated PlayerState name in sync with the player's nickname.
+	if (IsLocalController())
+	{
+		UpdateDisplayNameSync(DeltaSeconds);
+	}
 
 	// Stage 5.5 (Agent COMMANDS): remote client proxies on the server follow the owner's gamemode movement mode
 	// (Spectator flight / noclip, Creative flight) so the server-side CharacterMovement accepts the client's moves.
@@ -280,6 +286,110 @@ void AExoPlayerController::UpdatePing(float DeltaSeconds)
 		JitterSeconds = FMath::Lerp(JitterSeconds, Delta, FMath::Clamp(DeltaSeconds * 1.5f, 0.0f, 1.0f));
 	}
 	PingSeconds = NewPing;
+}
+
+// ============================================================================ Stage 5.6 follow-up: display-name sync (Agent NAMETAGS)
+// The replicated PlayerState name is the single source for the HUD nametags (and anything else that wants a player's
+// nickname on every machine). The local controller advertises its nickname; the server validates it and writes it into
+// PlayerState->SetPlayerName(), whose PlayerNamePrivate replicates to every connection.
+void AExoPlayerController::UpdateDisplayNameSync(float DeltaSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	NameSyncPollTimer -= DeltaSeconds;
+	if (NameSyncPollTimer > 0.0f)
+	{
+		return;
+	}
+	NameSyncPollTimer = 0.5f;
+	SyncDisplayNameToServer();
+}
+
+void AExoPlayerController::ApplyDisplayNameServer(const FString& CleanName)
+{
+	if (!HasAuthority() || !PlayerState || CleanName.IsEmpty())
+	{
+		return;
+	}
+	if (PlayerState->GetPlayerName() == CleanName)
+	{
+		return; // already advertised: no redundant rep notify / log
+	}
+	const int32 PlayerId = PlayerState->GetPlayerId();
+	PlayerState->SetPlayerName(CleanName);
+	UE_LOG(LogExoWorld, Log, TEXT("ProfileNameSync: player %d display name '%s'."), PlayerId, *CleanName);
+}
+
+void AExoPlayerController::Server_SetDisplayName_Implementation(const FString& Name)
+{
+	if (!HasAuthority() || !PlayerState)
+	{
+		return;
+	}
+	// Never trust the client: trim, strip control chars, collapse whitespace, cap at 24 chars.
+	FString Clean = ExoNameTag::SanitizeDisplayName(Name, ExoNameTag::MaxDisplayNameChars);
+	// Empty / placeholder ("Выживший", "Survivor", "Player<N>") -> unique engine-style fallback "Player<id>".
+	if (!ExoNameTag::IsCustomNickname(Clean))
+	{
+		Clean = ExoNameTag::FallbackName(PlayerState->GetPlayerId());
+	}
+	ApplyDisplayNameServer(Clean);
+}
+
+void AExoPlayerController::SyncDisplayNameToServer()
+{
+	if (!IsLocalController())
+	{
+		return; // only the local player's own controller advertises a nickname (remote PCs on the host are driven by their owner)
+	}
+	APlayerState* PS = PlayerState;
+	if (!PS)
+	{
+		NameSyncPlayerState = nullptr;
+		return;
+	}
+	FString Desired;
+	if (HasAuthority())
+	{
+		// Listen host / standalone: this PC's profile is the local player's own profile.
+		Desired = ExoNameTag::SanitizeDisplayName(Profile ? Profile->GetEffectiveName() : FString(), ExoNameTag::MaxDisplayNameChars);
+	}
+	else
+	{
+		// Remote client: this PC's replicated profile is the host's shared profile.exop (the server-side profile component
+		// loads it for every PC), so advertise the nickname stored on THIS machine (written by RequestSetProfile when the
+		// local player saves a profile) instead of echoing the host's name back to the server.
+		Desired = ExoNameTag::GetLocalProfileName();
+	}
+	if (!ExoNameTag::IsCustomNickname(Desired))
+	{
+		Desired = ExoNameTag::FallbackName(PS->GetPlayerId());
+	}
+	const bool bNewPlayerState = (NameSyncPlayerState.Get() != PS);
+	const bool bDesiredChanged = (Desired != NameSyncLastDesired);
+	const bool bMismatch = (PS->GetPlayerName() != Desired);
+	if (!bNewPlayerState && !bDesiredChanged && !bMismatch)
+	{
+		return; // already synced and nothing changed
+	}
+	const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+	if (!bNewPlayerState && !bDesiredChanged && bMismatch && (Now - NameSyncLastTime) < 2.0)
+	{
+		return; // pending mismatch (RPC in flight / replication delay): retry at most every 2 s
+	}
+	NameSyncPlayerState = PS;
+	NameSyncLastDesired = Desired;
+	NameSyncLastTime = Now;
+	if (HasAuthority())
+	{
+		ApplyDisplayNameServer(Desired);
+	}
+	else
+	{
+		Server_SetDisplayName(Desired);
+	}
 }
 
 void AExoPlayerController::UpdateWorldSync(float DeltaSeconds)
@@ -1146,29 +1256,37 @@ void AExoPlayerController::Client_ReceiveTreeSync_Implementation(const TArray<FE
 	UE_LOG(LogExoNet, Log, TEXT("Client_ReceiveTreeSync: %d modified tree record(s) applied (seed %u)."), Events.Num(), InWorldSeed);
 }
 
-void AExoPlayerController::Server_RequestTreeHarvest_Implementation(uint64 TreeId)
+void AExoPlayerController::Server_RequestTreeHarvest_Implementation(uint64 TreeId, bool bAll)
 {
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
 	{
-		// Stage 5.5: one F press takes ALL remaining logs + sticks from a felled trunk.
-		Trees->ServerHarvestLogsAll(this, TreeId);
+		// Stage 5.6: plain F takes ONE log (ServerHarvestLog); Shift+F takes ALL remaining logs + sticks (ServerHarvestLogsAll).
+		if (bAll)
+		{
+			Trees->ServerHarvestLogsAll(this, TreeId);
+		}
+		else
+		{
+			Trees->ServerHarvestLog(this, TreeId);
+		}
 	}
 }
 
-bool AExoPlayerController::Server_RequestTreeHarvest_Validate(uint64 TreeId)
+bool AExoPlayerController::Server_RequestTreeHarvest_Validate(uint64 TreeId, bool bAll)
 {
 	return TreeId != 0;
 }
 
-void AExoPlayerController::Server_RequestStickPilePickup_Implementation(uint64 TreeId)
+void AExoPlayerController::Server_RequestStickPilePickup_Implementation(uint64 TreeId, bool bAll)
 {
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
 	{
-		Trees->ServerPickupStickPile(this, TreeId);
+		// Stage 5.6: plain F takes ONE stick; Shift+F takes the whole pile (ServerPickupStickPile handles both via bAll).
+		Trees->ServerPickupStickPile(this, TreeId, bAll);
 	}
 }
 
-bool AExoPlayerController::Server_RequestStickPilePickup_Validate(uint64 TreeId)
+bool AExoPlayerController::Server_RequestStickPilePickup_Validate(uint64 TreeId, bool bAll)
 {
 	return TreeId != 0;
 }
@@ -2552,7 +2670,7 @@ void AExoPlayerController::TickTreeTakeAllTest()
 		TreeTakeAllWoodBefore = Inv->CountItem(FName(TEXT("wood_log")));
 		TreeTakeAllSticksBefore = Inv->CountItem(FName(TEXT("stick")));
 		TreeTakeAllPromptOk = Info.bValid && Info.Kind == EExoInteractKind::HarvestLog && Info.TargetId == TreeTakeAllId && !Info.Action.IsEmpty();
-		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: prompt valid=%d kind=%d key='%s' action='%s' target='%s' sub='%s' logs=%d/%d (expect HarvestLog + Take all)."),
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: prompt valid=%d kind=%d key='%s' action='%s' target='%s' sub='%s' logs=%d/%d (expect HarvestLog; execute uses explicit bAll=true / Shift+F)."),
 			Info.bValid ? 1 : 0, static_cast<int32>(Info.Kind), *Info.KeyLabel, *Info.Action, *Info.Target, *Info.SubTarget,
 			TreeTakeAllLogsBefore, static_cast<int32>(TreeTakeAllLogsBefore));
 		TreeTakeAllPhase = 2;
@@ -2566,7 +2684,8 @@ void AExoPlayerController::TickTreeTakeAllTest()
 		{
 			return;
 		}
-		const bool bExec = ExoInteraction::Execute(this);
+		// Stage 5.6: explicit take-all (Shift+F) path; plain F would only take one log.
+		const bool bExec = ExoInteraction::Execute(this, true);
 		const int32 LogsAfter = FindLogs();
 		const int32 DWood = Inv->CountItem(FName(TEXT("wood_log"))) - TreeTakeAllWoodBefore;
 		const int32 DSticks = Inv->CountItem(FName(TEXT("stick"))) - TreeTakeAllSticksBefore;
@@ -2600,7 +2719,8 @@ void AExoPlayerController::TickTreeTakeAllTest()
 		const AExoStickPileActor* Pile = Cast<AExoStickPileActor>(Info.Actor.Get());
 		const bool bPromptOk = Info.bValid && Info.Kind == EExoInteractKind::Pickup && Pile != nullptr && Pile->GetTreeId() == TreeTakeAllId;
 		const int32 Before = Inv->CountItem(FName(TEXT("stick")));
-		const bool bExec = bPromptOk ? ExoInteraction::Execute(this) : false;
+		// Stage 5.6: explicit take-all (Shift+F) path for the stick pile; plain F takes one stick and keeps the pile.
+		const bool bExec = bPromptOk ? ExoInteraction::Execute(this, true) : false;
 		const int32 After = Inv->CountItem(FName(TEXT("stick")));
 		const bool bOk = bPromptOk && bExec && (After - Before) >= 1 && !Trees->FindStickPile(TreeTakeAllId);
 		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: stick pile %s prompt action='%s' target='%s' sub='%s' execute=%d stick +%d."),
@@ -5381,6 +5501,8 @@ void AExoPlayerController::SetGamemodeServer(uint8 NewMode)
 		// Standalone / listen host: OnRep does not fire on the authority, so apply the local side effects directly.
 		ApplyLocalGamemodeEffects();
 		UpdateGamemodeFlight(0.0f);
+		// Stage 5.6 hotfix: a mode switch refresh must never chain into the double-tap toggle.
+		LastSpaceTapTime = -100.0;
 	}
 	else
 	{
@@ -5402,6 +5524,8 @@ void AExoPlayerController::OnRep_Gamemode()
 	}
 	ApplyLocalGamemodeEffects();
 	UpdateGamemodeFlight(0.0f);
+	// Stage 5.6 hotfix: a replication refresh must never chain into the double-tap toggle.
+	LastSpaceTapTime = -100.0;
 }
 
 void AExoPlayerController::SetSpectatorNoClipLocal(bool bDisable)
@@ -5534,15 +5658,20 @@ void AExoPlayerController::Server_SetCreativeFlying_Implementation(bool bFly)
 
 void AExoPlayerController::ToggleCreativeFlight()
 {
-	if (!IsLocalController() || !IsCreative())
+	if (!IsLocalController() || !IsCreative() || bInCreativeFlightToggle)
 	{
 		return;
 	}
 	bCreativeFlying = !bCreativeFlying;
+	// Stage 5.6 hotfix (EXCEPTION_STACK_OVERFLOW on creative double-tap Space):
+	//  - clear the double-tap window BEFORE the refresh so the still-pressed Space edge cannot arm/toggle again;
+	//  - the re-entrancy guard makes the refresh skip double-tap detection entirely (the engine's just-pressed state
+	//    cannot be cleared from here) while still applying the flight state.
+	LastSpaceTapTime = -100.0;
+	bInCreativeFlightToggle = true;
 	// Refresh immediately so the movement mode flips in the same frame as the double-tap.
 	UpdateGamemodeFlight(0.0f);
-	// UpdateGamemodeFlight sees the still-pressed Space edge and would arm a new double-tap window: clear it.
-	LastSpaceTapTime = -100.0;
+	bInCreativeFlightToggle = false;
 	if (!HasAuthority())
 	{
 		Server_SetCreativeFlying(bCreativeFlying);
@@ -5588,22 +5717,28 @@ void AExoPlayerController::UpdateGamemodeFlight(float DeltaSeconds)
 	const bool bUiBlocked = IsGameplayBlockedByUI();
 
 	// Creative: two Space presses within 0.35 s toggle flight.
-	if (IsCreative() && !bDeadNow && !bSeatedNow && !bUiBlocked)
+	// Stage 5.6 hotfix: skip double-tap detection while ToggleCreativeFlight refreshes the flight state (guard), otherwise
+	// the still-just-pressed Space edge would call ToggleCreativeFlight again -> infinite mutual recursion.
+	if (!bInCreativeFlightToggle)
 	{
-		if (WasInputKeyJustPressed(EKeys::SpaceBar))
+		if (IsCreative() && !bDeadNow && !bSeatedNow && !bUiBlocked)
 		{
-			const double Now = FPlatformTime::Seconds();
-			if (Now - LastSpaceTapTime <= ExoGamemodePrivate::GDoubleTapSeconds)
+			if (WasInputKeyJustPressed(EKeys::SpaceBar))
 			{
-				ToggleCreativeFlight();
-				return;
+				const double Now = FPlatformTime::Seconds();
+				if (Now - LastSpaceTapTime <= ExoGamemodePrivate::GDoubleTapSeconds)
+				{
+					LastSpaceTapTime = -100.0;
+					ToggleCreativeFlight();
+					return;
+				}
+				LastSpaceTapTime = Now;
 			}
-			LastSpaceTapTime = Now;
 		}
-	}
-	else
-	{
-		LastSpaceTapTime = -100.0;
+		else
+		{
+			LastSpaceTapTime = -100.0;
+		}
 	}
 
 	if (bDeadNow || bSeatedNow)

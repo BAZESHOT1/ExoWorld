@@ -102,8 +102,9 @@ public:
 	void ClearHotbar_Server(int32 HotbarIndex);
 	void SwapHotbar_Server(int32 A, int32 B);
 	void SelectHotbar_Server(int32 HotbarIndex);
-	/** Server-side pickup validation + grant (destroys the pickup on success). */
-	bool Pickup_Server(AExoItemPickupActor* Pickup);
+	/** Server-side pickup validation + grant. bAll = true (default: auto-pickup / Shift+F) takes the whole stack;
+	 *  bAll = false (manual F) takes exactly 1 item and leaves the remaining stack on the ground. */
+	bool Pickup_Server(AExoItemPickupActor* Pickup, bool bAll = true);
 
 	// ------------------------------------------------------------------ Stage 5.5 pickup feed (Agent PICKUPS)
 	/** Server: notifies the owning player's UI that Count x ItemId were picked up (host pushes directly, remote clients via Client_ReceivePickupFeed). */
@@ -150,7 +151,7 @@ public:
 	void Server_SelectHotbar(int32 HotbarIndex);
 
 	UFUNCTION(Server, Reliable)
-	void Server_Pickup(AActor* PickupActor);
+	void Server_Pickup(AActor* PickupActor, bool bAll);
 
 	/** Client -> server request wrappers (call these from UI on any machine). */
 	void RequestMoveSlot(int32 FromSlot, int32 ToSlot);
@@ -163,7 +164,7 @@ public:
 	/** Client -> server: clear a hotbar cell (item binding and pinned block). */
 	void RequestClearHotbar(int32 HotbarIndex);
 	void RequestSwapHotbar(int32 A, int32 B);
-	void RequestPickup(AExoItemPickupActor* Pickup);
+	void RequestPickup(AExoItemPickupActor* Pickup, bool bAll = true);
 
 	// ------------------------------------------------------------------ persistence (player_<n>.exop in the save slot folder, server only)
 	void SaveToDisk();

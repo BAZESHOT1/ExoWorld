@@ -72,6 +72,22 @@ void AExoStickPileActor::LootAndDestroy()
 	Destroy();
 }
 
+void AExoStickPileActor::SetStickCountServer(int32 NewCount)
+{
+	if (!HasAuthority() || bLooted)
+	{
+		return;
+	}
+	if (NewCount <= 0)
+	{
+		LootAndDestroy();
+		return;
+	}
+	StickCount = NewCount;
+	BuildVisual();
+	ForceNetUpdate();
+}
+
 void AExoStickPileActor::BuildVisual()
 {
 	if (!Sticks)

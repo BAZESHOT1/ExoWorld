@@ -14,7 +14,10 @@ struct FExoFarTerrainStats
 {
 	int32 CachedTiles = 0;
 	int32 WantedTiles = 0;
+	/** Wanted tiles that contributed geometry (visible + partially covered tiles). */
 	int32 VisibleTiles = 0;
+	/** Wanted tiles skipped completely because every chunk column under them is loaded (Stage 5.6). */
+	int32 CoveredTiles = 0;
 	int32 PendingTiles = 0;
 	int32 ActiveBakes = 0;
 	int32 Triangles = 0;
@@ -144,3 +147,17 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FarMID;
 };
+
+/**
+ * Stage 5.6 (phantom brown sheets fix) — pure self-tests of the far-terrain chunk-column coverage rules:
+ * no far quad, water quad or border skirt may overlap a streamed (visible) chunk column; quads outside the
+ * loaded footprint are kept (void outside the streamed world stays filled). No world / asset access.
+ *
+ * Integrator wiring (optional, Tests/ExoSelfTestCommandlet.cpp is owned by the integrator):
+ *   #include "World/ExoFarTerrainSubsystem.h"
+ *   ExoFar::SelfTests(P55, F55);   // alongside ExoAudio::SelfTests / ExoMovement::SelfTests ...
+ */
+namespace ExoFar
+{
+	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+}

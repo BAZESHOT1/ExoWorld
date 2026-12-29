@@ -1010,7 +1010,7 @@ void UExoInventoryComponent::SelectHotbar_Server(int32 HotbarIndex)
 	NotifyChanged();
 }
 
-bool UExoInventoryComponent::Pickup_Server(AExoItemPickupActor* Pickup)
+bool UExoInventoryComponent::Pickup_Server(AExoItemPickupActor* Pickup, bool bAll)
 {
 	if (!IsAuthority() || !IsValid(Pickup) || Pickup->bClaimed || Pickup->Count <= 0 || Pickup->ItemId.IsNone())
 	{
@@ -1036,7 +1036,8 @@ bool UExoInventoryComponent::Pickup_Server(AExoItemPickupActor* Pickup)
 		return false;
 	}
 
-	const int32 Count = FMath::Min(Pickup->Count, GMaxPickupCount);
+	// Stage 5.6: manual F (bAll = false) takes exactly ONE item from the stack; Shift+F / auto-pickup take the whole stack.
+	const int32 Count = bAll ? FMath::Min(Pickup->Count, GMaxPickupCount) : 1;
 	const int32 Remainder = GrantItem(Pickup->ItemId, Count);
 	if (Remainder >= Count)
 	{
@@ -1053,8 +1054,8 @@ bool UExoInventoryComponent::Pickup_Server(AExoItemPickupActor* Pickup)
 	}
 	// Stage 5.5: top-of-screen pickup feed for the actually granted amount (partial grant included).
 	NotifyOwnerPickup(Pickup->ItemId, Granted);
-	UE_LOG(LogExoWorld, Log, TEXT("Granted pickup: %s x%d to %s (pickup remainder %d, claimed=%d)."),
-		*Pickup->ItemId.ToString(), Granted, *PC->GetName(), FMath::Max(0, Remainder), Remainder <= 0 ? 1 : 0);
+	UE_LOG(LogExoWorld, Log, TEXT("Granted pickup: %s x%d to %s (pickup remainder %d, claimed=%d, mode=%s)."),
+		*Pickup->ItemId.ToString(), Granted, *PC->GetName(), FMath::Max(0, Remainder), Remainder <= 0 ? 1 : 0, bAll ? TEXT("all") : TEXT("single"));
 	return true;
 }
 
@@ -1155,11 +1156,11 @@ void UExoInventoryComponent::Server_SelectHotbar_Implementation(int32 HotbarInde
 	SelectHotbar_Server(HotbarIndex);
 }
 
-void UExoInventoryComponent::Server_Pickup_Implementation(AActor* PickupActor)
+void UExoInventoryComponent::Server_Pickup_Implementation(AActor* PickupActor, bool bAll)
 {
 	if (AExoItemPickupActor* Pickup = Cast<AExoItemPickupActor>(PickupActor))
 	{
-		Pickup_Server(Pickup);
+		Pickup_Server(Pickup, bAll);
 	}
 }
 
@@ -1290,7 +1291,7 @@ void UExoInventoryComponent::PreviewSelectHotbar(int32 HotbarIndex)
 	Server_SelectHotbar(HotbarIndex);
 }
 
-void UExoInventoryComponent::RequestPickup(AExoItemPickupActor* Pickup)
+void UExoInventoryComponent::RequestPickup(AExoItemPickupActor* Pickup, bool bAll)
 {
 	if (!Pickup)
 	{
@@ -1298,11 +1299,11 @@ void UExoInventoryComponent::RequestPickup(AExoItemPickupActor* Pickup)
 	}
 	if (IsAuthority())
 	{
-		Pickup_Server(Pickup);
+		Pickup_Server(Pickup, bAll);
 	}
 	else
 	{
-		Server_Pickup(Pickup);
+		Server_Pickup(Pickup, bAll);
 	}
 }
 

@@ -619,18 +619,23 @@ void AExoPlayerCharacter::JumpPressed()
 		return;
 	}
 	bJumpHeld = true;
+	// Stage 5.6: in deep water a fresh Space press is edge-triggered for the surface leap / water -> ledge mantle
+	// (UpdateMantle runs first: a mantlable lip right in front of the swimmer is pulled up onto; otherwise
+	// UpdateWaterLeap fires the one-shot leap when at the surface; deep underwater Space keeps swimming up).
 	if (WaterState == EExoPlayerWaterState::Swimming)
 	{
-		// Space swims up (handled in UpdateWaterMovement); CharacterMovement jumping stays off in water.
+		bWaterLeapPressed = true;
 		return;
 	}
 	if (WaterState == EExoPlayerWaterState::Wading && WaterFeetSubmersionCm > WadingNoJumpSubmersionCm)
 	{
-		// Too deep to jump: the water absorbs the push-off.
+		// Chest-deep wading: no push-off from the bed, but a Space press still leaps / pulls onto a lip at the surface.
+		bWaterLeapPressed = true;
 		return;
 	}
 	// Stage 5.5 jump feel: the press is buffered by the movement component (fires immediately on the ground / inside the
-	// coyote window, or on touchdown when pressed shortly before landing). Deep wading / swimming never reach here.
+	// coyote window, or on touchdown when pressed shortly before landing). Shallow wading (feet <= 55 cm under) jumps
+	// normally (the movement component scales the take-off by x0.90 while the feet are under water).
 	UExoCharacterMovementComponent* Move = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
 	if (Move && !bMantling)
 	{
@@ -1509,7 +1514,10 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 	if (IsLocallyControlled())
 	{
 		UpdateMantle(DeltaSeconds, FrameMoveInput);
+		// Stage 5.6: a pending water Space press that did not start a water -> ledge mantle becomes a one-shot surface leap.
+		UpdateWaterLeap(DeltaSeconds, FrameMoveInput);
 	}
+	bWaterLeapPressed = false;
 	UpdateMovementSpeed();
 
 	if (IsLocallyControlled() || HasAuthority())
@@ -1694,35 +1702,86 @@ void AExoPlayerCharacter::UpdateMantle(float DeltaSeconds, const FVector& WishDi
 		return;
 	}
 
-	// ---- detection (only while actively pushing into something; never in deep water, while crouched or frozen)
-	if (!bMantleEnabled || MantleCooldownRemaining > 0.0f || WaterState == EExoPlayerWaterState::Swimming)
+	// ---- detection (only while actively pushing into something; never while crouched or frozen)
+	if (!bMantleEnabled || MantleCooldownRemaining > 0.0f)
 	{
 		return;
 	}
-	if (bIsCrouched || ExoMove->IsFlying() || ExoMove->MovementMode == MOVE_None)
-	{
-		return;
-	}
-	const FVector Dir = FVector(WishDir.X, WishDir.Y, 0.0).GetSafeNormal();
-	if (Dir.IsNearlyZero())
+	if (bIsCrouched || ExoMove->MovementMode == MOVE_None)
 	{
 		return;
 	}
 
+	const UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	const float HH = CapsuleComp ? CapsuleComp->GetScaledCapsuleHalfHeight() : 90.0f;
+	const FVector Loc = GetActorLocation();
+	const float FeetZ = static_cast<float>(Loc.Z) - HH;
+
+	// Stage 5.6: in water the mantle may be triggered by pushing into the wall OR by a fresh Space press while facing
+	// it ("swim to the wall and press Space pulls you up").
+	const bool bSwimming = (WaterState == EExoPlayerWaterState::Swimming);
+	const bool bWading = (WaterState == EExoPlayerWaterState::Wading);
+	const bool bInWater = bSwimming || bWading;
+	FVector Dir = FVector(WishDir.X, WishDir.Y, 0.0).GetSafeNormal();
+	if (Dir.IsNearlyZero() && bInWater && bWaterLeapPressed)
+	{
+		const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
+		Dir = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	}
+	if (Dir.IsNearlyZero())
+	{
+		return;
+	}
+	FExoMantleTarget Target;
+
+	// ---- Stage 5.6: water -> ledge mantle, reach measured from the WATER SURFACE (chest / shoulders at the waterline).
+	// Swimming (surface float, leaping out of deep water) or chest-deep wading: the lip may be up to
+	// WaterMantleReachAboveSurfaceCm above the surface (a 1 m block lip standing in the water qualifies; a 3 m wall
+	// does not). The pull-up column above the head and the landing capsule are verified by FindMantleTarget.
+	if (bInWater && WaterColumnDepthCm > 1.0f && FMath::IsFinite(WaterSurfaceZcm))
+	{
+		const bool bDeepEnoughWade = bWading && WaterFeetSubmersionCm >= WaterMantleMinWadingDepthCm;
+		const float FeetDepth = WaterSurfaceZcm - FeetZ;
+		const float HeadDepth = WaterSurfaceZcm - (static_cast<float>(Loc.Z) + HH);
+		const bool bAtSurface = bSwimming ? (HeadDepth <= WaterLeapMaxHeadDepthCm) : true;
+		if ((bSwimming || bDeepEnoughWade) && bAtSurface)
+		{
+			// Deep underwater: Space only swims up until the head reaches the surface zone.
+			FExoMantleTarget WaterTarget;
+			if (FindMantleTarget(Dir, WaterMantleReachAboveSurfaceCm, WaterMantleMinLipAboveSurfaceCm, WaterTarget, /*bFromWater*/ true)
+				&& ExoMovement::WaterMantleReachOk(WaterTarget.LipAboveAnchorCm, FeetDepth, WaterMantleReachAboveSurfaceCm, WaterMantleMinLipAboveSurfaceCm, WaterLeapMaxFeetDepthCm))
+			{
+				StartMantle(WaterTarget, /*bFromAir*/ false, /*bFromWater*/ true);
+				return;
+			}
+			if (bSwimming)
+			{
+				return; // the feet are ~1 m under water: the land-style (feet-anchored) probe makes no sense while swimming
+			}
+		}
+		else if (bSwimming)
+		{
+			return; // too deep under the surface for a water-anchored mantle
+		}
+	}
+	if (ExoMove->IsFlying())
+	{
+		return; // defensively never run the land-style probe in MOVE_Flying
+	}
+
+	// ---- land-style mantle (grounded / airborne / shallow wading): the reach is measured from the feet.
 	// Grounded (blocked while walking): automatic low mantle up to MantleReachGroundCm.
 	// Airborne (jumping against the wall): the feet are higher, so the remaining reach to the ledge is measured from
 	// the current feet position up to MantleReachAirCm -> a jump reaches ledges up to ~2.1 m above the take-off ground.
 	const bool bFromAir = ExoMove->IsFalling();
 	const float MaxReachCm = bFromAir ? MantleReachAirCm : MantleReachGroundCm;
-
-	FExoMantleTarget Target;
 	if (FindMantleTarget(Dir, MaxReachCm, MantleMinHeightCm, Target))
 	{
 		StartMantle(Target, bFromAir);
 	}
 }
 
-bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget) const
+bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget, bool bFromWater) const
 {
 	const UWorld* World = GetWorld();
 	const UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
@@ -1731,33 +1790,44 @@ bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm,
 	{
 		return false;
 	}
+	if (bFromWater && !FMath::IsFinite(WaterSurfaceZcm))
+	{
+		return false;
+	}
 
 	const FVector Loc = GetActorLocation();
 	const float R = CapsuleComp->GetScaledCapsuleRadius();      // 36 cm
 	const float HH = CapsuleComp->GetScaledCapsuleHalfHeight(); // 90 cm standing (crouched never calls this)
 	const float FeetZ = static_cast<float>(Loc.Z) - HH;
+	const float AnchorZ = bFromWater ? WaterSurfaceZcm : FeetZ; // Stage 5.6: water mantles are anchored at the water surface
 	const float WalkableZ = ExoMove->GetWalkableFloorZ();       // cos(MaxWalkableFloorAngle): 0.616 at 52 degrees
 
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(ExoMantle), /*bTraceComplex*/ false, this);
 	const FCollisionObjectQueryParams ObjParams(ECC_WorldStatic);
 
 	// ---------------------------------------------------------------- 1) blocking wall right in front of the capsule
-	// Horizontal line probes at several body heights. A flat wall hits at every height; a rounded boulder only near
+	// Horizontal line probes at several heights. A flat wall hits at every height; a rounded boulder only near
 	// the height where the capsule touches it -> keep the probe with the smallest surface gap.
+	// Land probes: 18..136 cm above the feet (inside the capsule body). Water probes: 14..118 cm above the WATER
+	// SURFACE (the part of the wall that sticks out of the water) - a 1 m block lip is hit up to 84 cm, a 1.22 m lip
+	// up to 118 cm, a 35 cm lip at 14 / 30 cm.
 	const float ProbeHeights[] = { 18.0f, 46.0f, 76.0f, 106.0f, 136.0f };
+	const float WaterProbeHeights[] = { 14.0f, 30.0f, 48.0f, 66.0f, 84.0f, 102.0f, 118.0f };
 	const float MaxWallGapCm = 12.0f;
 	const float ProbeReachCm = R + 28.0f;
 	float BestGapCm = TNumericLimits<float>::Max();
 	float WallDistCm = 0.0f;
 	bool bFoundWall = false;
 	FVector WallNormal = FVector::ZeroVector;
-	for (const float H : ProbeHeights)
+	const int32 NumProbes = bFromWater ? UE_ARRAY_COUNT(WaterProbeHeights) : UE_ARRAY_COUNT(ProbeHeights);
+	for (int32 ProbeIndex = 0; ProbeIndex < NumProbes; ++ProbeIndex)
 	{
-		if (H > 2.0f * HH - 12.0f)
+		const float H = bFromWater ? WaterProbeHeights[ProbeIndex] : ProbeHeights[ProbeIndex];
+		if (!bFromWater && H > 2.0f * HH - 12.0f)
 		{
-			continue; // stay inside the capsule body
+			continue; // stay inside the capsule body (land probes only)
 		}
-		const FVector Start(Loc.X, Loc.Y, FeetZ + H);
+		const FVector Start(Loc.X, Loc.Y, AnchorZ + H);
 		const FVector End = Start + Dir * ProbeReachCm;
 		FHitResult Hit;
 		if (!World->LineTraceSingleByObjectType(Hit, Start, End, ObjParams, Params))
@@ -1794,8 +1864,8 @@ bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm,
 	}
 
 	// ---------------------------------------------------------------- 2)+3) standable top within reach + free capsule
-	const float MaxTopZ = FeetZ + MaxReachCm;
-	const float MinTopZ = FeetZ + MinHeightCm;
+	const float MaxTopZ = AnchorZ + MaxReachCm;
+	const float MinTopZ = AnchorZ + MinHeightCm;
 	const float SweepHalfHeight = FMath::Max(HH - 2.5f, 8.0f);
 	const float SweepRadius = FMath::Max(R - 1.5f, 8.0f);
 	const FCollisionShape ProbeShape = FCollisionShape::MakeCapsule(SweepRadius, SweepHalfHeight);
@@ -1827,8 +1897,9 @@ bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm,
 		}
 		// Capsule feet when resting on that surface (the swept shape is slightly shrunk: HH - 2.5).
 		const float TopZ = static_cast<float>(DropHit.Location.Z) - SweepHalfHeight;
-		const float HeightCm = TopZ - FeetZ;
-		if (HeightCm < MinHeightCm || HeightCm > MaxReachCm)
+		const float LipAboveAnchorCm = TopZ - AnchorZ; // water: lip above the water surface
+		const float HeightCm = TopZ - FeetZ;           // true climb height from the feet (water: feet + depth)
+		if (LipAboveAnchorCm < MinHeightCm || LipAboveAnchorCm > MaxReachCm)
 		{
 			continue;
 		}
@@ -1855,12 +1926,13 @@ bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm,
 		OutTarget.ForwardCm = ForwardCm;
 		OutTarget.WallDistCm = WallDistCm;
 		OutTarget.WallNormal = WallNormal;
+		OutTarget.LipAboveAnchorCm = LipAboveAnchorCm;
 		return true;
 	}
 	return false;
 }
 
-void AExoPlayerCharacter::StartMantle(const FExoMantleTarget& Target, bool bFromAir)
+void AExoPlayerCharacter::StartMantle(const FExoMantleTarget& Target, bool bFromAir, bool bFromWater)
 {
 	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
 	UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
@@ -1875,10 +1947,14 @@ void AExoPlayerCharacter::StartMantle(const FExoMantleTarget& Target, bool bFrom
 	MantleEndFeet = Target.EndFeet;
 	MantleHeightCm = Target.HeightCm;
 	MantleForwardCm = Target.ForwardCm;
-	MantleDuration = ExoMovement::ComputeMantleDurationSeconds(Target.HeightCm);
+	// Stage 5.6: a pull-up out of the water climbs ~2.1 m (feet ~1.1 m under the surface + lip) and uses a slightly
+	// longer, smoother arc than the land mantle.
+	MantleDuration = bFromWater ? ExoMovement::ComputeWaterMantleDurationSeconds(Target.HeightCm) : ExoMovement::ComputeMantleDurationSeconds(Target.HeightCm);
 	MantleElapsed = 0.0f;
 	MantleCooldownRemaining = 0.0f;
 	bMantling = true;
+	bWaterLeaping = false; // a water leap that reached a lip is replaced by the pull-up arc
+	WaterLeapTime = 0.0f;
 
 	// Lock normal falling / walking for the duration of the arc: MOVE_None clears the velocity and gravity, Tick moves
 	// the capsule along EvaluateMantleFeet(). GravityScale is left to the water logic (MOVE_None ignores it anyway).
@@ -1887,9 +1963,9 @@ void AExoPlayerCharacter::StartMantle(const FExoMantleTarget& Target, bool bFrom
 	ExoMove->SetMovementMode(MOVE_None);
 	LandingDipCm = 0.0f;
 
-	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle start t=%.3f height=%.0f cm air=%d dur=%.3fs forward=%.0f cm wallDist=%.0f water=%d fromFeet=(%.0f,%.0f,%.0f) topZ=%.1f endFeet=(%.0f,%.0f,%.0f)"),
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle start t=%.3f height=%.0f cm air=%d dur=%.3fs forward=%.0f cm wallDist=%.0f water=%d fromWater=%d lip=%.0f fromFeet=(%.0f,%.0f,%.0f) topZ=%.1f endFeet=(%.0f,%.0f,%.0f)"),
 		GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, MantleHeightCm, bFromAir ? 1 : 0, MantleDuration, MantleForwardCm, Target.WallDistCm,
-		static_cast<int32>(WaterState), MantleStartFeet.X, MantleStartFeet.Y, MantleStartFeet.Z, Target.TopZ, MantleEndFeet.X, MantleEndFeet.Y, MantleEndFeet.Z);
+		static_cast<int32>(WaterState), bFromWater ? 1 : 0, Target.LipAboveAnchorCm, MantleStartFeet.X, MantleStartFeet.Y, MantleStartFeet.Z, Target.TopZ, MantleEndFeet.X, MantleEndFeet.Y, MantleEndFeet.Z);
 }
 
 void AExoPlayerCharacter::AdvanceMantle(float DeltaSeconds)
@@ -1934,13 +2010,99 @@ void AExoPlayerCharacter::FinishMantle()
 		ExoMove->MoveUpdatedComponent(TargetCenter - GetActorLocation(), GetActorQuat(), false, nullptr, ETeleportType::None);
 		ExoMove->Velocity = FVector::ZeroVector;
 		ExoMove->ResetJumpAssist();
-		if (!bMovementFrozen && !bDeadState && !bSeatedState && WaterState != EExoPlayerWaterState::Swimming)
+		if (WaterState != EExoPlayerWaterState::Dry)
+		{
+			// Stage 5.6: pulled out of the water onto the ledge: drop the swim / wading state cleanly (gravity, ground
+			// friction, acceleration, leap flags are restored from Base*); the next water tick re-samples the new spot.
+			ResetWaterState(false);
+		}
+		if (!bMovementFrozen && !bDeadState && !bSeatedState)
 		{
 			ExoMove->SetMovementMode(MOVE_Falling);
 		}
 	}
 	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle done t=%.3f height=%.0f cm dur=%.3fs forward=%.0f cm feetZ=%.1f cooldown=%.2fs"),
 		GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Height, Elapsed, Forward, static_cast<float>(GetActorLocation().Z) - HH, MantleCooldownRemaining);
+}
+
+// ============================================================================ Stage 5.6: one-shot leap out of the water
+
+void AExoPlayerCharacter::UpdateWaterLeap(float DeltaSeconds, const FVector& WishDir)
+{
+	if (!bWaterLeapPressed || bMantling || bDeadState || bSeatedState || bMovementFrozen)
+	{
+		return;
+	}
+	const bool bSwimming = (WaterState == EExoPlayerWaterState::Swimming);
+	const bool bWading = (WaterState == EExoPlayerWaterState::Wading);
+	if (!bSwimming && !bWading)
+	{
+		return; // dry / land jumps are handled by the jump assist in the movement component
+	}
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	const UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	const UWorld* World = GetWorld();
+	if (!ExoMove || !CapsuleComp || !World || ExoMove->MovementMode == MOVE_None)
+	{
+		return;
+	}
+	if (bSwimming && !ExoMove->IsFlying() && !ExoMove->IsFalling())
+	{
+		return;
+	}
+
+	const float HH = CapsuleComp->GetScaledCapsuleHalfHeight();
+	const FVector Loc = GetActorLocation();
+	const float HeadZ = static_cast<float>(Loc.Z) + HH;
+	const float FeetZ = static_cast<float>(Loc.Z) - HH;
+	const float SurfaceZ = WaterSurfaceZcm;
+	const float HeadDepth = SurfaceZ - HeadZ; // negative = head above the surface
+	const float FeetDepth = SurfaceZ - FeetZ;
+
+	// Headroom: trace up from the top of the capsule; a low bridge / ceiling blocks the leap (Space then only swims up).
+	bool bUnderCeiling = false;
+	{
+		const FVector Start(Loc.X, Loc.Y, HeadZ - 4.0f);
+		const FVector End(Loc.X, Loc.Y, HeadZ + FMath::Max(WaterLeapMinHeadroomCm, 1.0f));
+		FHitResult CeilHit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ExoWaterLeapCeiling), /*bTraceComplex*/ false, this);
+		bUnderCeiling = World->LineTraceSingleByObjectType(CeilHit, Start, End, FCollisionObjectQueryParams(ECC_WorldStatic), Params);
+	}
+
+	const double Now = World->GetTimeSeconds();
+	if (!ExoMovement::CanWaterLeap(true, HeadDepth, FeetDepth, bUnderCeiling, Now, LastWaterLeapTime, WaterLeapMaxHeadDepthCm, WaterLeapMaxFeetDepthCm, WaterLeapCooldownSeconds))
+	{
+		return; // deep underwater / under a ceiling / cooldown: Space keeps swimming up (bJumpHeld)
+	}
+
+	// Direction of the small forward boost: the movement input, else the view (control) yaw facing the wall.
+	FVector Dir = FVector(WishDir.X, WishDir.Y, 0.0).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
+		Dir = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	}
+	const FVector LeapVel = ExoMovement::ComputeWaterLeapVelocity(Dir, WaterLeapForwardBoostCmS, WaterLeapVelocityCmS);
+
+	// Leave the swim controller / wading ground for normal falling physics: MOVE_Falling, GravityScale 1.0 and a clean
+	// velocity impulse (mostly vertical + small forward boost). bWaterLeaping keeps UpdateWaterMovement from letting
+	// the swim buoyancy controller overwrite the velocity while WaterState still reads Swimming over deep water.
+	ExoMove->ResetJumpAssist();
+	ExoMove->Velocity = LeapVel;
+	ExoMove->GravityScale = 1.0f;
+	ExoMove->BrakingDecelerationFlying = BaseBrakingDecelerationFlying;
+	ExoMove->MaxFlySpeed = BaseMaxFlySpeed;
+	ExoMove->SetMovementMode(MOVE_Falling);
+	// The leap is not a land jump: no variable-height cut while rising (Space release must not halve the impulse).
+	ExoMove->ResetJumpAssist();
+	ExoMove->Velocity = LeapVel;
+	bWaterLeaping = bSwimming; // wading already runs normal Falling physics once MOVE_Falling is set
+	WaterLeapTime = 0.0f;
+	LastWaterLeapTime = Now;
+	LandingDipCm = 0.0f;
+
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: waterleap t=%.3f water=%d vz=%.0f vy=%.0f vx=%.0f apex=%.0f cm headDepth=%.0f feetDepth=%.0f surfaceZ=%.1f feetZ=%.1f"),
+		Now, static_cast<int32>(WaterState), LeapVel.Z, LeapVel.Y, LeapVel.X, ExoMovement::WaterLeapApexHeightCm(WaterLeapVelocityCmS), HeadDepth, FeetDepth, SurfaceZ, FeetZ);
 }
 
 // ============================================================================ World readiness gate
@@ -2054,6 +2216,11 @@ void AExoPlayerCharacter::ResetWaterState(bool bRestoreMovementMode)
 	SwimBobOffsetCm = 0.0f;
 	SwimReentryCooldown = 0.0f;
 	bCrouchToggled = false;
+	// Stage 5.6: no leap / pending water Space press survives a teleport, respawn, freeze, seat or death.
+	bWaterLeaping = false;
+	bWaterLeapPressed = false;
+	WaterLeapTime = 0.0f;
+	LastWaterLeapTime = -1000.0;
 
 	if (Move)
 	{
@@ -2242,6 +2409,10 @@ void AExoPlayerCharacter::UpdateWaterMovement(float DeltaSeconds)
 
 	if (NewState != PrevState)
 	{
+		// Stage 5.6: leaving Swimming (shallow bank, ledge, shore) always ends a water leap; the normal land / wading
+		// physics of the new state continue below.
+		bWaterLeaping = false;
+		WaterLeapTime = 0.0f;
 		if (NewState == EExoPlayerWaterState::Swimming)
 		{
 			EnterSwimming(Move);
@@ -2264,6 +2435,26 @@ void AExoPlayerCharacter::UpdateWaterMovement(float DeltaSeconds)
 	// ------------------------------------------------------------------ swimming (3D manual velocity)
 	if (WaterState == EExoPlayerWaterState::Swimming)
 	{
+		// Stage 5.6: one-shot surface leap. While bWaterLeaping is set the pawn flies on normal Falling physics (gravity,
+		// air control) - the buoyancy / swim velocity controller below must not overwrite the impulse. The leap ends when
+		// the pawn falls back to the float line (re-enters swimming), holds dive (Ctrl/C), or the safety timeout expires.
+		if (bWaterLeaping)
+		{
+			WaterLeapTime += Dt;
+			const float FloatTargetZ = SurfaceZ - SwimFloatDepthCm;
+			const bool bBackAtFloatLine = (static_cast<float>(Loc.Z) <= FloatTargetZ + 4.0f) && (Move->Velocity.Z <= 20.0f);
+			const bool bDiveHeld = bCrouchHold || bCrouchToggled;
+			if (!bBackAtFloatLine && !bDiveHeld && WaterLeapTime < WaterLeapMaxDurationSeconds)
+			{
+				SwimBobOffsetCm = FMath::FInterpTo(SwimBobOffsetCm, 0.0f, Dt, 8.0f);
+				return; // fly: keep MOVE_Falling velocity / gravity until the next sample
+			}
+			bWaterLeaping = false;
+			WaterLeapTime = 0.0f;
+			// Splashed back down / diving again: hand the pawn back to the manual swim controller (MOVE_Flying, GravityScale 0).
+			EnterSwimming(Move);
+		}
+
 		const float FloatTargetZ = SurfaceZ - SwimFloatDepthCm;
 		const float UpDown = (bJumpHeld ? 1.0f : 0.0f) - ((bCrouchHold || bCrouchToggled) ? 1.0f : 0.0f);
 		float UpInput = UpDown;

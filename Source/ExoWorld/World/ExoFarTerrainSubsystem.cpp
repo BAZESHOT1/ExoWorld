@@ -167,52 +167,177 @@ namespace
 	}
 
 	/**
-	 * Skirt triangle list for one LOD (indices relative to the tile's first vertex; grid vertices are
-	 * 0..N*N-1, skirt strip S occupies vertex indices N*N + S*N .. N*N + S*N + N - 1).
+	 * Appends the 6 indices (2 triangles) of ONE skirt segment (Side: 0 south, 1 east, 2 north, 3 west;
+	 * K: 0..N-2 along the edge). Indices are relative to BaseVert: grid vertices are 0..N*N-1 and skirt
+	 * strip S occupies N*N + S*N .. N*N + S*N + N - 1.
 	 *
 	 * Winding convention (UE left-handed, clockwise front faces): a quad on the ground with corners
 	 * c00=(x0,y0), c10=(x1,y0), c01=(x0,y1), c11=(x1,y1) faces up with (c00,c01,c11),(c00,c11,c10).
 	 * Skirts hang from the tile border down by SkirtCm so LOD seams never show sky through a crack:
 	 * south faces -Y, east +X, north +Y, west -X.
+	 *
+	 * Stage 5.6: skirts are emitted per segment by the ring assembly only where both chunk columns next
+	 * to the tile border are unloaded (never inside / into the streamed footprint).
 	 */
-	const TArray<int32>& GetSkirtIndices(int32 Lod)
+	FORCEINLINE void FarEmitSkirtSegment(TArray<int32>& Out, int32 Side, int32 K, int32 N, int32 BaseVert)
 	{
-		static TArray<int32> Cache[FarNumLods];
-		static bool bBuilt[FarNumLods] = { false, false, false };
-		const int32 L = FMath::Clamp(Lod, 0, FarNumLods - 1);
-		if (!bBuilt[L])
+		const int32 SkirtBase = N * N;
+		const int32 TopA = BaseVert + FarSkirtTopIndex(Side, K, N);
+		const int32 TopB = BaseVert + FarSkirtTopIndex(Side, K + 1, N);
+		const int32 BotA = BaseVert + SkirtBase + Side * N + K;
+		const int32 BotB = BotA + 1;
+		if (Side == 0 || Side == 1)
 		{
-			const int32 N = GFarLods[L].Segments + 1;
-			const int32 SkirtBase = N * N;
-			TArray<int32>& Out = Cache[L];
-			Out.Reset();
-			Out.Reserve(4 * (N - 1) * 6);
-			for (int32 Side = 0; Side < 4; ++Side)
+			// South (-Y) / east (+X): topA -> topB -> botB faces outward.
+			Out.Add(TopA); Out.Add(TopB); Out.Add(BotB);
+			Out.Add(TopA); Out.Add(BotB); Out.Add(BotA);
+		}
+		else
+		{
+			// North (+Y) / west (-X): reversed.
+			Out.Add(TopB); Out.Add(TopA); Out.Add(BotA);
+			Out.Add(TopB); Out.Add(BotA); Out.Add(BotB);
+		}
+	}
+
+	/**
+	 * Stage 5.6 (phantom brown sheets fix) — exact XY footprint of the streamed chunk columns that currently
+	 * have a visible chunk actor (UExoChunkSubsystem records, ALL of them, not only bReady ones).
+	 *
+	 * The far layer must NEVER draw over a loaded chunk column (it is smooth generator height, no collision,
+	 * a small Z bias only). Every far quad is axis-aligned on the chunk lattice (256 m tiles, 16/32/64 m
+	 * spacings, 32 m chunk columns), so a far quad overlaps a loaded column iff its XY rectangle shares
+	 * POSITIVE AREA with that column's 32 m cell. OverlapsRect() tests every cell the rectangle touches
+	 * (1 cell for 16/32 m quads, up to 4 for 64 m quads); touching along an edge/vertex is not an overlap.
+	 * Pure data + predicates: self-tested by ExoFar::SelfTests (no world / asset access).
+	 */
+	struct FFarChunkCoverage
+	{
+		TSet<uint64> Cells;
+		float ExtentCm = 3200.0f;
+		bool bEmpty = true;
+
+		void Reset(float InExtentCm)
+		{
+			Cells.Reset();
+			ExtentCm = FMath::Max(InExtentCm, 100.0f);
+			bEmpty = true;
+		}
+		FORCEINLINE int32 FloorCell(double V) const
+		{
+			return FMath::FloorToInt(V / static_cast<double>(ExtentCm));
+		}
+		FORCEINLINE void AddCell(int32 CX, int32 CY)
+		{
+			Cells.Add(FarPackCoord(CX, CY));
+			bEmpty = false;
+		}
+		FORCEINLINE void AddPoint(double X, double Y)
+		{
+			AddCell(FloorCell(X), FloorCell(Y));
+		}
+		FORCEINLINE bool IsLoadedCell(int32 CX, int32 CY) const
+		{
+			return Cells.Contains(FarPackCoord(CX, CY));
+		}
+		FORCEINLINE bool IsPointLoaded(double X, double Y) const
+		{
+			return !bEmpty && IsLoadedCell(FloorCell(X), FloorCell(Y));
+		}
+		/** True when the axis-aligned rectangle [X0,X1] x [Y0,Y1] shares POSITIVE AREA with any loaded column. */
+		bool OverlapsRect(double X0, double Y0, double X1, double Y1) const
+		{
+			if (bEmpty || X1 <= X0 || Y1 <= Y0)
 			{
-				for (int32 K = 0; K < N - 1; ++K)
+				return false;
+			}
+			const int32 Cx0 = FloorCell(X0);
+			const int32 Cx1 = FloorCell(X1 - 0.01);   // touching a cell border is not an overlap
+			const int32 Cy0 = FloorCell(Y0);
+			const int32 Cy1 = FloorCell(Y1 - 0.01);
+			for (int32 Cy = Cy0; Cy <= Cy1; ++Cy)
+			{
+				for (int32 Cx = Cx0; Cx <= Cx1; ++Cx)
 				{
-					const int32 TopA = FarSkirtTopIndex(Side, K, N);
-					const int32 TopB = FarSkirtTopIndex(Side, K + 1, N);
-					const int32 BotA = SkirtBase + Side * N + K;
-					const int32 BotB = BotA + 1;
-					if (Side == 0 || Side == 1)
+					if (IsLoadedCell(Cx, Cy))
 					{
-						// South (-Y) / east (+X): topA -> topB -> botB faces outward.
-						Out.Add(TopA); Out.Add(TopB); Out.Add(BotB);
-						Out.Add(TopA); Out.Add(BotB); Out.Add(BotA);
-					}
-					else
-					{
-						// North (+Y) / west (-X): reversed.
-						Out.Add(TopB); Out.Add(TopA); Out.Add(BotA);
-						Out.Add(TopB); Out.Add(BotA); Out.Add(BotB);
+						return true;
 					}
 				}
 			}
-			bBuilt[L] = true;
+			return false;
 		}
-		return Cache[L];
-	}
+		/** True when every chunk cell touched by the rectangle is loaded (tile fully inside the streamed footprint). */
+		bool CoversRect(double X0, double Y0, double X1, double Y1) const
+		{
+			if (bEmpty || X1 <= X0 || Y1 <= Y0)
+			{
+				return false;
+			}
+			const int32 Cx0 = FloorCell(X0);
+			const int32 Cx1 = FloorCell(X1 - 0.01);
+			const int32 Cy0 = FloorCell(Y0);
+			const int32 Cy1 = FloorCell(Y1 - 0.01);
+			for (int32 Cy = Cy0; Cy <= Cy1; ++Cy)
+			{
+				for (int32 Cx = Cx0; Cx <= Cx1; ++Cx)
+				{
+					if (!IsLoadedCell(Cx, Cy))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+		/**
+		 * Skirt-segment rule: a border skirt segment (Side 0 south, 1 east, 2 north, 3 west; K 0..N-2;
+		 * tile origin TileX0/TileY0; spacing SpacingCm) is emitted only when the chunk columns on BOTH sides
+		 * of the tile border are unloaded. Skirts of a covered tile are never emitted and no skirt wall
+		 * hangs into a loaded column at the hole boundary.
+		 */
+		bool IsSkirtSegmentAllowed(int32 Side, int32 K, int32 N, float TileX0, float TileY0, float SpacingCm) const
+		{
+			if (bEmpty)
+			{
+				return true;
+			}
+			const double A = static_cast<double>(K) * static_cast<double>(SpacingCm);
+			const double B = static_cast<double>(K + 1) * static_cast<double>(SpacingCm);
+			const double Eps = 0.01;
+			if (Side == 0 || Side == 2)
+			{
+				// Horizontal border: y = TileY0 (south) or TileY0 + (N-1)*Spacing (north).
+				const double Y = static_cast<double>(TileY0) + (Side == 0 ? 0.0 : static_cast<double>(N - 1) * static_cast<double>(SpacingCm));
+				const int32 Cx0 = FloorCell(static_cast<double>(TileX0) + A);
+				const int32 Cx1 = FloorCell(static_cast<double>(TileX0) + B - Eps);
+				const int32 RowIn = FloorCell(Y + (Side == 0 ? Eps : -Eps));
+				const int32 RowOut = FloorCell(Y + (Side == 0 ? -Eps : Eps));
+				for (int32 Cx = Cx0; Cx <= Cx1; ++Cx)
+				{
+					if (IsLoadedCell(Cx, RowIn) || IsLoadedCell(Cx, RowOut))
+					{
+						return false;
+					}
+				}
+				return true;
+			}
+			// Vertical border: x = TileX0 (west) or TileX0 + (N-1)*Spacing (east).
+			const double X = static_cast<double>(TileX0) + (Side == 3 ? 0.0 : static_cast<double>(N - 1) * static_cast<double>(SpacingCm));
+			const int32 Cy0 = FloorCell(static_cast<double>(TileY0) + A);
+			const int32 Cy1 = FloorCell(static_cast<double>(TileY0) + B - Eps);
+			const int32 ColIn = FloorCell(X + (Side == 3 ? Eps : -Eps));
+			const int32 ColOut = FloorCell(X + (Side == 3 ? -Eps : Eps));
+			for (int32 Cy = Cy0; Cy <= Cy1; ++Cy)
+			{
+				if (IsLoadedCell(ColIn, Cy) || IsLoadedCell(ColOut, Cy))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+	};
 
 	// ------------------------------------------------------------------------ palette (linear albedo)
 	// Calibrated against screenshots of the streamed terrain (M_ExoMaster: ochre soil, pale sand, grey
@@ -652,12 +777,14 @@ struct FExoFarTerrainImpl
 	int32 PendingCount = 0;
 	bool bRequestedShotsInFlight = false;
 
-	// --- ready chunk footprint (hole)
-	uint32 ReadySignature = 0;
-	double LastReadyPollSeconds = -1.0;
-	TSet<uint64> ReadyChunks;
-	FBox2D ReadyBox = FBox2D(ForceInit);
-	bool bHasReadyBox = false;
+	// --- loaded chunk column footprint (hole): ALL visible chunk records, polled every tick (Stage 5.6).
+	FFarChunkCoverage Coverage;
+	FBox2D CoverageBox = FBox2D(ForceInit);
+	bool bHasCoverageBox = false;
+	uint32 CoverageSignature = 0;
+	bool bForceCoveragePoll = true;
+	/** Reused scratch for UExoChunkSubsystem::CollectLoadedChunks (no per-tick allocation). */
+	TArray<FExoChunkDebugInfo> PollScratch;
 
 	// --- timers / stats
 	double LastBuildSeconds = -1.0;
@@ -727,11 +854,11 @@ struct FExoFarTerrainImpl
 		Cache.Reset();
 		Wanted.Reset();
 		WantedKeys.Reset();
-		ReadyChunks.Reset();
-		ReadySignature = 0;
-		ReadyBox = FBox2D(ForceInit);
-		bHasReadyBox = false;
-		LastReadyPollSeconds = -1.0;
+		Coverage.Reset(ChunkExtentCm);
+		CoverageSignature = 0;
+		CoverageBox = FBox2D(ForceInit);
+		bHasCoverageBox = false;
+		bForceCoveragePoll = true;
 		LastBuildSeconds = -1.0;
 		++Epoch;
 		bHasRing = false;
@@ -808,69 +935,43 @@ struct FExoFarTerrainImpl
 		});
 	}
 
-	/** Polls ready chunks (throttled) and returns true when the ready footprint changed. */
-	bool PollReadyChunks(UExoChunkSubsystem& Chunks, double Now)
+	/**
+	 * Stage 5.6: polls the footprint of EVERY chunk record that currently has a visible actor
+	 * (UExoChunkSubsystem::CollectLoadedChunks -> all Records, including bReady == false ones that are
+	 * being remeshed and out-of-range records still waiting for their budgeted unload). Polled every tick
+	 * with a reused scratch array; returns true when the visible column footprint changed.
+	 *
+	 * In-flight chunks (job still baking / waiting for its apply slot) have no record and no actor: they are
+	 * absent from the footprint, so the far layer keeps filling those columns until the chunk appears
+	 * (no void flicker) and the very same tick the chunk is applied the footprint changes and the ring is
+	 * rebuilt without any quad over that column.
+	 */
+	bool PollLoadedChunks(UExoChunkSubsystem& Chunks)
 	{
-		if (Now - LastReadyPollSeconds < 0.2)
+		Chunks.CollectLoadedChunks(PollScratch);
+		uint32 Sig = 0;
+		for (const FExoChunkDebugInfo& Info : PollScratch)
+		{
+			Sig = HashCombine(Sig, GetTypeHash(FarPackCoord(Info.Coord.X, Info.Coord.Y)));
+		}
+		Sig = HashCombine(Sig, GetTypeHash(static_cast<uint32>(PollScratch.Num())));
+		if (!bForceCoveragePoll && Sig == CoverageSignature)
 		{
 			return false;
 		}
-		LastReadyPollSeconds = Now;
-
-		TArray<FExoChunkDebugInfo> Loaded;
-		Chunks.CollectLoadedChunks(Loaded);
-
-		// Only chunks that can touch the ring matter; far-away chunks must not churn the signature.
-		const float Relevant = FMath::Max(EffDistanceCm + FarTileSizeCm, EffDistanceCm);
-		const float E = FMath::Max(ChunkExtentCm, 100.0f);
-
-		TSet<uint64> NewReady;
+		bForceCoveragePoll = false;
+		CoverageSignature = Sig;
+		Coverage.Reset(ChunkExtentCm);
 		FBox2D NewBox(ForceInit);
-		uint32 Sig = 0;
-		for (const FExoChunkDebugInfo& Info : Loaded)
+		for (const FExoChunkDebugInfo& Info : PollScratch)
 		{
-			if (!Info.bReady)
-			{
-				continue;
-			}
-			const float BX0 = static_cast<float>(Info.Bounds.Min.X);
-			const float BY0 = static_cast<float>(Info.Bounds.Min.Y);
-			const float BX1 = static_cast<float>(Info.Bounds.Max.X);
-			const float BY1 = static_cast<float>(Info.Bounds.Max.Y);
-			const float Ddx = RingX < BX0 ? (BX0 - RingX) : (RingX > BX1 ? (RingX - BX1) : 0.0f);
-			const float Ddy = RingY < BY0 ? (BY0 - RingY) : (RingY > BY1 ? (RingY - BY1) : 0.0f);
-			if (Ddx * Ddx + Ddy * Ddy > Relevant * Relevant)
-			{
-				continue;
-			}
-			const uint64 Key = FarPackCoord(Info.Coord.X, Info.Coord.Y);
-			if (NewReady.Contains(Key))
-			{
-				continue;
-			}
-			NewReady.Add(Key);
-			Sig = HashCombine(Sig, GetTypeHash(Key));
-			NewBox += FVector2D(BX0, BY0);
-			NewBox += FVector2D(BX1, BY1);
+			Coverage.AddCell(Info.Coord.X, Info.Coord.Y);
+			NewBox += FVector2D(Info.Bounds.Min.X, Info.Bounds.Min.Y);
+			NewBox += FVector2D(Info.Bounds.Max.X, Info.Bounds.Max.Y);
 		}
-		Sig = HashCombine(Sig, GetTypeHash(static_cast<uint32>(NewReady.Num())));
-
-		if (Sig != ReadySignature || NewReady.Num() != ReadyChunks.Num())
-		{
-			ReadySignature = Sig;
-			ReadyChunks = MoveTemp(NewReady);
-			ReadyBox = NewBox;
-			bHasReadyBox = NewReady.Num() > 0 && NewBox.bIsValid;
-			return true;
-		}
-		return false;
-	}
-
-	FORCEINLINE bool IsInsideReadyChunk(float X, float Y) const
-	{
-		// Same floor-division as UExoChunkSubsystem::FloorDivChunk (world cm / chunk extent).
-		const double E = static_cast<double>(ChunkExtentCm);
-		return ReadyChunks.Contains(FarPackCoord(FMath::FloorToInt(static_cast<double>(X) / E), FMath::FloorToInt(static_cast<double>(Y) / E)));
+		CoverageBox = NewBox;
+		bHasCoverageBox = Coverage.Cells.Num() > 0 && NewBox.bIsValid;
+		return true;
 	}
 
 	// -------------------------------------------------------------------- merged ring mesh
@@ -891,7 +992,12 @@ struct FExoFarTerrainImpl
 		}
 
 		const float ZBias = EffZBiasCm;
-		const bool bHaveReady = bHasReadyBox && ReadyChunks.Num() > 0;
+		// Stage 5.6: footprint of the visible streamed chunk columns (every record, see PollLoadedChunks).
+		// Rules: a tile fully inside the footprint is skipped as a whole (no vertices, skirts or water);
+		// a quad / water quad overlapping ANY loaded column with positive area is skipped; a skirt segment is
+		// emitted only where both chunk columns next to the tile border are unloaded. Result: no far-triangle
+		// ever lies over a loaded chunk column - the far layer only fills the void beyond / around the stream.
+		const bool bHaveLoaded = !Coverage.bEmpty;
 		// Distant horizon ridge: lifts the outer ring toward a skyline height so the sky-below-horizon
 		// gap beyond the far rim is closed from every vantage point (applied at build time: the ridge
 		// follows the ring centre, baked tiles stay reusable as the camera moves).
@@ -900,8 +1006,10 @@ struct FExoFarTerrainImpl
 		const float RimSpan = FMath::Max(EffDistanceCm - RimStart, 1000.0f);
 		const bool bRim = RimHeight > 1.0f;
 		int32 VisibleTiles = 0;
+		int32 CoveredTiles = 0;
 		int32 WaterQuads = 0;
 		int32 SkippedQuads = 0;
+		int32 SkippedSkirts = 0;
 
 		for (const FWantedTile& W : Wanted)
 		{
@@ -922,14 +1030,19 @@ struct FExoFarTerrainImpl
 			const int32 NumTerrainVerts = Tile.Positions.Num();
 			const int32 BaseVert = MeshPositions.Num();
 
-			// Overlap with the ready-chunk footprint? Only those tiles pay the per-quad hole test.
-			const float TX0 = static_cast<float>(Tile.TX) * FarTileSizeCm;
-			const float TY0 = static_cast<float>(Tile.TY) * FarTileSizeCm;
-			const float TX1 = TX0 + FarTileSizeCm;
-			const float TY1 = TY0 + FarTileSizeCm;
-			const bool bOverlapsReady = bHaveReady
-				&& TX1 >= ReadyBox.Min.X && TX0 <= ReadyBox.Max.X
-				&& TY1 >= ReadyBox.Min.Y && TY0 <= ReadyBox.Max.Y;
+			const double TX0 = static_cast<double>(Tile.TX) * static_cast<double>(FarTileSizeCm);
+			const double TY0 = static_cast<double>(Tile.TY) * static_cast<double>(FarTileSizeCm);
+			const double TX1 = TX0 + static_cast<double>(FarTileSizeCm);
+			const double TY1 = TY0 + static_cast<double>(FarTileSizeCm);
+
+			// Tile completely inside the streamed footprint: nothing to draw (and no skirt wall inside chunks).
+			if (bHaveLoaded && Coverage.CoversRect(TX0, TY0, TX1, TY1))
+			{
+				++CoveredTiles;
+				continue;
+			}
+			// Only tiles that touch the footprint pay the per-quad / per-segment coverage tests.
+			const bool bOverlapsLoaded = bHaveLoaded && Coverage.OverlapsRect(TX0, TY0, TX1, TY1);
 
 			// Terrain vertices (grid + skirts) with the Z bias (+ horizon ridge lift near the outer rim).
 			for (int32 V = 0; V < NumTerrainVerts; ++V)
@@ -958,18 +1071,20 @@ struct FExoFarTerrainImpl
 			MeshNormals.Append(Tile.Normals);
 			MeshColours.Append(Tile.Colours);
 
-			// Terrain grid quads (skip quads whose 4 corners all lie inside ready streamed chunks).
+			// Terrain grid quads: skip any quad whose XY rectangle overlaps a loaded chunk column (positive
+			// area). Aligned quads share either 0 or 1..4 whole cells with the footprint - no partial overlap
+			// is ever emitted, so no far sheet can poke through / hover over streamed voxel terrain.
 			for (int32 Iy = 0; Iy < Seg; ++Iy)
 			{
-				const float Y0 = TY0 + static_cast<float>(Iy) * Def.SpacingCm;
-				const float Y1 = Y0 + Def.SpacingCm;
+				const double Y0 = TY0 + static_cast<double>(Iy) * static_cast<double>(Def.SpacingCm);
+				const double Y1 = Y0 + static_cast<double>(Def.SpacingCm);
 				for (int32 Ix = 0; Ix < Seg; ++Ix)
 				{
-					if (bOverlapsReady)
+					if (bOverlapsLoaded)
 					{
-						const float X0 = TX0 + static_cast<float>(Ix) * Def.SpacingCm;
-						const float X1 = X0 + Def.SpacingCm;
-						if (IsInsideReadyChunk(X0, Y0) && IsInsideReadyChunk(X1, Y0) && IsInsideReadyChunk(X1, Y1) && IsInsideReadyChunk(X0, Y1))
+						const double X0 = TX0 + static_cast<double>(Ix) * static_cast<double>(Def.SpacingCm);
+						const double X1 = X0 + static_cast<double>(Def.SpacingCm);
+						if (Coverage.OverlapsRect(X0, Y0, X1, Y1))
 						{
 							++SkippedQuads;
 							continue;
@@ -985,14 +1100,22 @@ struct FExoFarTerrainImpl
 				}
 			}
 
-			// Skirts along the four tile borders (hide LOD seam cracks).
-			const TArray<int32>& Skirt = GetSkirtIndices(Tile.LOD);
-			for (int32 I = 0; I < Skirt.Num(); ++I)
+			// Skirts along the four tile borders (hide LOD seam cracks), emitted per segment only where both
+			// chunk columns next to that border segment are unloaded (never inside / into the streamed footprint).
+			for (int32 Side = 0; Side < 4; ++Side)
 			{
-				MeshIndices.Add(BaseVert + Skirt[I]);
+				for (int32 K = 0; K < N - 1; ++K)
+				{
+					if (bOverlapsLoaded && !Coverage.IsSkirtSegmentAllowed(Side, K, N, static_cast<float>(TX0), static_cast<float>(TY0), Def.SpacingCm))
+					{
+						++SkippedSkirts;
+						continue;
+					}
+					FarEmitSkirtSegment(MeshIndices, Side, K, N, BaseVert);
+				}
 			}
 
-			// Optional far water quads.
+			// Optional far water quads (same overlap rule as terrain quads).
 			if (Tile.NumWaterQuads > 0)
 			{
 				const int32 BaseWaterVert = MeshPositions.Num();
@@ -1004,16 +1127,20 @@ struct FExoFarTerrainImpl
 					const FVector& P1 = Tile.WaterPositions[Src + 1];
 					const FVector& P2 = Tile.WaterPositions[Src + 2];
 					const FVector& P3 = Tile.WaterPositions[Src + 3];
-					if (bHaveReady
-						&& IsInsideReadyChunk(static_cast<float>(P0.X), static_cast<float>(P0.Y))
-						&& IsInsideReadyChunk(static_cast<float>(P1.X), static_cast<float>(P1.Y))
-						&& IsInsideReadyChunk(static_cast<float>(P2.X), static_cast<float>(P2.Y))
-						&& IsInsideReadyChunk(static_cast<float>(P3.X), static_cast<float>(P3.Y)))
+					if (bOverlapsLoaded)
 					{
-						continue;
+						const double WX0 = FMath::Min(FMath::Min(P0.X, P1.X), FMath::Min(P2.X, P3.X));
+						const double WX1 = FMath::Max(FMath::Max(P0.X, P1.X), FMath::Max(P2.X, P3.X));
+						const double WY0 = FMath::Min(FMath::Min(P0.Y, P1.Y), FMath::Min(P2.Y, P3.Y));
+						const double WY1 = FMath::Max(FMath::Max(P0.Y, P1.Y), FMath::Max(P2.Y, P3.Y));
+						if (Coverage.OverlapsRect(WX0, WY0, WX1, WY1))
+						{
+							++SkippedQuads;
+							continue;
+						}
 					}
 					// Water surfaces keep their true elevation (no Z bias): the lake / river surface is
-					// exact relative to the shore and only rendered outside ready chunks.
+					// exact relative to the shore and only rendered outside loaded chunk columns.
 					MeshPositions.Add(P0);
 					MeshPositions.Add(P1);
 					MeshPositions.Add(P2);
@@ -1059,17 +1186,18 @@ struct FExoFarTerrainImpl
 		Stats.Vertices = MeshPositions.Num();
 		Stats.WaterQuads = WaterQuads;
 		Stats.VisibleTiles = VisibleTiles;
+		Stats.CoveredTiles = CoveredTiles;
 		Stats.LastBuildReason = DirtyReason;
 
 		if (Chunks)
 		{
-			Stats.ReadyChunks = ReadyChunks.Num();
+			Stats.ReadyChunks = Coverage.Cells.Num();
 		}
 
 		if (ExoFarCvars::CVarLog.GetValueOnGameThread() != 0)
 		{
-			UE_LOG(LogExoRender, Log, TEXT("ExoFarTerrain: build #%d reason=%s tiles=%d/%d tris=%d verts=%d water=%d skippedQuads=%d buildMs=%.2f radius=%.0fm"),
-				Stats.Builds, *DirtyReason, VisibleTiles, Wanted.Num(), Stats.Triangles, Stats.Vertices, WaterQuads, SkippedQuads, BuildMs, EffDistanceCm * 0.01f);
+			UE_LOG(LogExoRender, Log, TEXT("ExoFarTerrain: build #%d reason=%s tiles=%d/%d visible=%d covered=%d tris=%d verts=%d water=%d skippedQuads=%d skippedSkirts=%d buildMs=%.2f radius=%.0fm"),
+				Stats.Builds, *DirtyReason, VisibleTiles + CoveredTiles, Wanted.Num(), VisibleTiles, CoveredTiles, Stats.Triangles, Stats.Vertices, WaterQuads, SkippedQuads, SkippedSkirts, BuildMs, EffDistanceCm * 0.01f);
 		}
 	}
 
@@ -1241,22 +1369,20 @@ struct FExoFarTerrainImpl
 			bForceFullRebuild = false;
 			CancelInFlight();
 			Cache.Reset();
-			ReadySignature = 0;
-			LastReadyPollSeconds = -1.0;
+			CoverageSignature = 0;
+			bForceCoveragePoll = true;
 			bWantedDirty = true;
 			bRingDirty = true;
 			DirtyReason = TEXT("rebuild");
 			bLoggedSteady = false;
 		}
 
-		// Ready chunk footprint (hole) poll — throttled to 5 Hz.
-		if (PollReadyChunks(*Chunks, Now))
+		// Stage 5.6: loaded chunk column footprint poll — EVERY tick (no throttle) so the same tick a chunk
+		// actor appears / disappears the ring is rebuilt and no far quad outlives the column it overlaps.
+		if (PollLoadedChunks(*Chunks))
 		{
 			bRingDirty = true;
-			if (DirtyReason.IsEmpty())
-			{
-				DirtyReason = TEXT("chunks");
-			}
+			DirtyReason = TEXT("chunks");
 			bLoggedSteady = false;
 		}
 
@@ -1383,11 +1509,11 @@ struct FExoFarTerrainImpl
 		Stats.DistanceCm = EffDistanceCm;
 		Stats.Lod0RadiusCm = EffLod0Cm;
 		Stats.Lod1RadiusCm = EffLod1Cm;
-		Stats.ReadyChunks = ReadyChunks.Num();
+		Stats.ReadyChunks = Coverage.Cells.Num();
 
 		// Steady-state log: once per settled ring (all wanted tiles present and uploaded); throttled so
 		// chunk-by-chunk streaming around a fresh teleport does not spam one line per rebuild.
-		if (!bLoggedSteady && Stats.Builds > 0 && Pending == 0 && InFlight.Num() == 0 && Stats.VisibleTiles == Wanted.Num() && !bRingDirty && !bTilesDirty
+		if (!bLoggedSteady && Stats.Builds > 0 && Pending == 0 && InFlight.Num() == 0 && Stats.VisibleTiles + Stats.CoveredTiles == Wanted.Num() && !bRingDirty && !bTilesDirty
 			&& Now - LastLogSeconds >= 1.5)
 		{
 			bLoggedSteady = true;
@@ -1529,8 +1655,9 @@ struct FExoFarTerrainImpl
 
 	bool IsSteady() const
 	{
+		// Stage 5.6: tiles fully inside the streamed footprint are skipped (CoveredTiles) instead of drawn.
 		return Stats.Builds > 0 && Wanted.Num() > 0 && PendingCount == 0 && InFlight.Num() == 0
-			&& Stats.VisibleTiles == Wanted.Num() && !bRingDirty && !bTilesDirty;
+			&& Stats.VisibleTiles + Stats.CoveredTiles == Wanted.Num() && !bRingDirty && !bTilesDirty;
 	}
 
 	void TickQA(UExoFarTerrainSubsystem& Sub, UWorld& World, double Now)
@@ -1737,8 +1864,8 @@ struct FExoFarTerrainImpl
 		if (Stats.bActive)
 		{
 			UE_LOG(LogExoRender, Log,
-				TEXT("ExoFarTerrain: tiles=%d/%d visible=%d cached=%d tris=%d verts=%d water=%d bakeMs(last=%.2f avg=%.2f max=%.2f) buildMs(last=%.2f avg=%.2f max=%.2f) tickMs(last=%.3f avg=%.3f max=%.3f) pending=%d active=%d bakes=%d failures=%d dist=%.0fm seed=%u (%s)"),
-				Stats.VisibleTiles, Stats.WantedTiles, Stats.VisibleTiles, Stats.CachedTiles, Stats.Triangles, Stats.Vertices, Stats.WaterQuads,
+				TEXT("ExoFarTerrain: tiles=%d/%d visible=%d covered=%d cached=%d tris=%d verts=%d water=%d bakeMs(last=%.2f avg=%.2f max=%.2f) buildMs(last=%.2f avg=%.2f max=%.2f) tickMs(last=%.3f avg=%.3f max=%.3f) pending=%d active=%d bakes=%d failures=%d dist=%.0fm seed=%u (%s)"),
+				Stats.VisibleTiles + Stats.CoveredTiles, Stats.WantedTiles, Stats.VisibleTiles, Stats.CoveredTiles, Stats.CachedTiles, Stats.Triangles, Stats.Vertices, Stats.WaterQuads,
 				Stats.LastBakeMs, Stats.AvgBakeMs, Stats.MaxBakeMs,
 				Stats.LastBuildMs, Stats.Builds > 0 ? TotalBuildMs / static_cast<double>(Stats.Builds) : 0.0, Stats.MaxBuildMs,
 				Stats.LastTickMs, Stats.AvgTickMs, Stats.MaxTickMs,
@@ -1877,7 +2004,8 @@ void UExoFarTerrainSubsystem::Deinitialize()
 		Impl->Cache.Reset();
 		Impl->Wanted.Reset();
 		Impl->WantedKeys.Reset();
-		Impl->ReadyChunks.Reset();
+		Impl->Coverage.Reset(Impl->ChunkExtentCm);
+		Impl->PollScratch.Reset();
 		const double WaitMs = (FPlatformTime::Seconds() - Start) * 1000.0;
 		if (WaitMs > 1.0)
 		{
@@ -2218,4 +2346,185 @@ namespace
 		TEXT("ExoFarShot"),
 		TEXT("ExoFarShot <absolutePath.png> [yaw] [pitch] [settleSeconds]: aim the local view and save a screenshot."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&HandleExoFarShot));
+}
+
+// ============================================================================
+// Stage 5.6 — pure self-tests of the far-terrain chunk-column coverage rules
+// (phantom brown sheets fix). No world / asset access: safe in the commandlet.
+// Wire into ExoSelfTestCommandlet.cpp with:  ExoFar::SelfTests(P55, F55);
+// ============================================================================
+namespace ExoFar
+{
+	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+	{
+		auto Check = [&OutPass, &OutFail](bool bOk, const TCHAR* Label)
+		{
+			(bOk ? OutPass : OutFail).Add(FString(Label));
+		};
+
+		// Loaded columns: (0,0) = [0,3200)x[0,3200), (1,0) = [3200,6400)x[0,3200) are adjacent; (-1,2) is isolated.
+		FFarChunkCoverage Cov;
+		Cov.Reset(3200.0f);
+		Cov.AddCell(0, 0);
+		Cov.AddCell(1, 0);
+		Cov.AddCell(-1, 2);
+
+		// 1) LOD0 16 m quad fully inside one loaded column -> skipped.
+		Check(Cov.OverlapsRect(1600.0, 1600.0, 3200.0, 3200.0),
+			TEXT("Stage 5.6 far coverage: 16 m quad inside a loaded chunk column is skipped"));
+		// 2) LOD1 32 m quad covering exactly one loaded column -> skipped.
+		Check(Cov.OverlapsRect(3200.0, 0.0, 6400.0, 3200.0),
+			TEXT("Stage 5.6 far coverage: 32 m quad covering a loaded chunk column is skipped"));
+		// 3) Quad touching a loaded column only along an edge -> kept (zero-area contact is not an overlap).
+		Check(!Cov.OverlapsRect(6400.0, 0.0, 9600.0, 3200.0),
+			TEXT("Stage 5.6 far coverage: quad touching a loaded chunk only along its edge is kept"));
+		// 4) Quad in an unloaded column -> kept (void beyond the streamed footprint stays filled).
+		Check(!Cov.OverlapsRect(0.0, 3200.0, 1600.0, 4800.0),
+			TEXT("Stage 5.6 far coverage: quad in an unloaded column is kept"));
+		// 5) Quad straddling a loaded chunk boundary (partial overlap, unaligned) -> skipped.
+		Check(Cov.OverlapsRect(3100.0, 100.0, 3300.0, 300.0),
+			TEXT("Stage 5.6 far coverage: quad straddling a loaded chunk boundary is skipped"));
+		// 6) LOD2 64 m quad over 2x2 columns with only one loaded cell -> skipped (any-cell rule; the old
+		//    all-four-corners rule kept such quads and let them poke through the loaded chunk).
+		Check(Cov.OverlapsRect(-3200.0, 3200.0, 3200.0, 9600.0),
+			TEXT("Stage 5.6 far coverage: 64 m quad overlapping a single loaded cell of its 2x2 block is skipped"));
+		// 7) LOD2 64 m quad over 2x2 unloaded columns -> kept.
+		Check(!Cov.OverlapsRect(6400.0, 6400.0, 12800.0, 12800.0),
+			TEXT("Stage 5.6 far coverage: 64 m quad over unloaded columns is kept"));
+		// 8) In-flight columns are absent from the footprint: quad kept until the chunk actor exists,
+		//    skipped as soon as that column is added (chunk applied).
+		{
+			FFarChunkCoverage Flight;
+			Flight.Reset(3200.0f);
+			const bool bKeptBefore = !Flight.OverlapsRect(3200.0, 3200.0, 6400.0, 6400.0);
+			Flight.AddCell(1, 1);
+			const bool bSkippedAfter = Flight.OverlapsRect(3200.0, 3200.0, 6400.0, 6400.0);
+			Check(bKeptBefore && bSkippedAfter,
+				TEXT("Stage 5.6 far coverage: quad over an in-flight column is kept, then skipped once the chunk actor appears"));
+		}
+
+		// 9) Tile-level rule: a 256 m tile (8x8 chunk columns) fully inside the streamed footprint is skipped
+		//    as a whole (no quads, skirts or water); a tile with any unloaded cell is not skipped.
+		{
+			FFarChunkCoverage TileCov;
+			TileCov.Reset(3200.0f);
+			for (int32 Cy = 0; Cy < 8; ++Cy)
+			{
+				for (int32 Cx = 0; Cx < 8; ++Cx)
+				{
+					TileCov.AddCell(Cx, Cy);
+				}
+			}
+			Check(TileCov.CoversRect(0.0, 0.0, 25600.0, 25600.0),
+				TEXT("Stage 5.6 far coverage: 256 m tile fully inside the streamed footprint is skipped (no vertices, skirts or water)"));
+			Check(!TileCov.CoversRect(25600.0, 0.0, 51200.0, 25600.0),
+				TEXT("Stage 5.6 far coverage: 256 m tile outside the streamed footprint is not skipped"));
+			TileCov.AddCell(0, 0);
+			TileCov.Cells.Remove(FarPackCoord(3, 3));
+			Check(!TileCov.CoversRect(0.0, 0.0, 25600.0, 25600.0),
+				TEXT("Stage 5.6 far coverage: 256 m tile with one unloaded column is not skipped"));
+
+			// 10) Skirt segments (N = 5, spacing 64 m, tile at origin): never emitted inside / into loaded columns;
+			//     emitted when both chunk columns next to the border segment are unloaded.
+			FFarChunkCoverage Full;
+			Full.Reset(3200.0f);
+			for (int32 Cy = 0; Cy < 8; ++Cy)
+			{
+				for (int32 Cx = 0; Cx < 8; ++Cx)
+				{
+					Full.AddCell(Cx, Cy);
+				}
+			}
+			Check(!Full.IsSkirtSegmentAllowed(0, 0, 5, 0.0f, 0.0f, 6400.0f),
+				TEXT("Stage 5.6 far coverage: skirt segment of a fully covered tile border is not emitted"));
+			Check(!Full.IsSkirtSegmentAllowed(2, 0, 5, 0.0f, 0.0f, 6400.0f),
+				TEXT("Stage 5.6 far coverage: skirt segment at the hole boundary (one side loaded) is not emitted"));
+			Check(!Full.IsSkirtSegmentAllowed(1, 3, 5, 0.0f, 0.0f, 6400.0f),
+				TEXT("Stage 5.6 far coverage: east border skirt segment next to a loaded column is not emitted"));
+			Check(Full.IsSkirtSegmentAllowed(0, 0, 5, 51200.0f, 51200.0f, 6400.0f),
+				TEXT("Stage 5.6 far coverage: skirt segment outside the streamed footprint is emitted"));
+			// Tile just east of the loaded 8x8 block (x = 25600): its west border is the hole boundary (east side
+			// loaded, west side unloaded) -> not emitted; its east border is free -> emitted.
+			Check(!Full.IsSkirtSegmentAllowed(3, 0, 5, 25600.0f, 0.0f, 6400.0f)
+				&& Full.IsSkirtSegmentAllowed(1, 0, 5, 25600.0f, 0.0f, 6400.0f),
+				TEXT("Stage 5.6 far coverage: hole-boundary skirt suppressed, outer skirt emitted on a partially covered tile"));
+		}
+
+		// 11) Point / boundary assignment used by AddCell(Info.Coord): a point exactly on a chunk border
+		//     belongs to the column on its + side.
+		Check(Cov.IsPointLoaded(3199.0, 10.0) && Cov.IsPointLoaded(3200.0, 10.0) && !Cov.IsPointLoaded(6400.0, 10.0),
+			TEXT("Stage 5.6 far coverage: chunk column floor division assigns border coordinates to the + side column"));
+
+		// 12) Simulated LOD1 tile assembly (8x8 quads of 32 m at origin) with only column (0,0) loaded:
+		//     63 of 64 quads emitted, none overlaps a loaded column, and every unloaded column's quad is kept.
+		{
+			FFarChunkCoverage One;
+			One.Reset(3200.0f);
+			One.AddCell(0, 0);
+			const int32 Segs = 8;
+			const double Sp = 3200.0;
+			int32 Kept = 0;
+			int32 OverlappingKept = 0;
+			int32 MissingUnloaded = 0;
+			for (int32 Iy = 0; Iy < Segs; ++Iy)
+			{
+				for (int32 Ix = 0; Ix < Segs; ++Ix)
+				{
+					const double X0 = static_cast<double>(Ix) * Sp;
+					const double Y0 = static_cast<double>(Iy) * Sp;
+					const bool bOverlap = One.OverlapsRect(X0, Y0, X0 + Sp, Y0 + Sp);
+					const bool bShouldSkip = (Ix == 0 && Iy == 0);
+					if (bOverlap != bShouldSkip)
+					{
+						++MissingUnloaded;
+					}
+					if (!bOverlap)
+					{
+						++Kept;
+						if (One.OverlapsRect(X0, Y0, X0 + Sp, Y0 + Sp))
+						{
+							++OverlappingKept;
+						}
+					}
+				}
+			}
+			Check(Kept == 63 && OverlappingKept == 0 && MissingUnloaded == 0,
+				TEXT("Stage 5.6 far coverage: LOD1 tile with one loaded column emits 63 of 64 quads, none overlapping a loaded column"));
+		}
+
+		// 13) End-to-end invariant over a small footprint: for every quad of a partially covered tile the
+		//     emitted set is exactly the set of quads that do not overlap loaded columns (no gap in unloaded
+		//     columns, no overlap over loaded ones) - LOD0 16 m quads on a 32 m chunk footprint.
+		{
+			FFarChunkCoverage Part;
+			Part.Reset(3200.0f);
+			Part.AddCell(0, 0);
+			Part.AddCell(1, 0);
+			Part.AddCell(0, 1);
+			Part.AddCell(2, 2);
+			int32 Emitted = 0;
+			int32 BadEmitted = 0;
+			int32 BadSkipped = 0;
+			for (int32 Iy = 0; Iy < 16; ++Iy)
+			{
+				for (int32 Ix = 0; Ix < 16; ++Ix)
+				{
+					const double X0 = static_cast<double>(Ix) * 1600.0;
+					const double Y0 = static_cast<double>(Iy) * 1600.0;
+					const bool bSkip = Part.OverlapsRect(X0, Y0, X0 + 1600.0, Y0 + 1600.0);
+					const int32 CellX = static_cast<int32>(X0 / 3200.0);
+					const int32 CellY = static_cast<int32>(Y0 / 3200.0);
+					const bool bCellLoaded = Part.IsLoadedCell(CellX, CellY);
+					if (bSkip && !bCellLoaded) { ++BadSkipped; }
+					if (!bSkip)
+					{
+						++Emitted;
+						if (bCellLoaded) { ++BadEmitted; }
+					}
+				}
+			}
+			Check(BadEmitted == 0 && BadSkipped == 0 && Emitted == 256 - 4 * 4,
+				TEXT("Stage 5.6 far coverage: LOD0 16 m quads exactly fill the unloaded cells of a partially covered tile (no gap, no overlap)"));
+		}
+	}
 }

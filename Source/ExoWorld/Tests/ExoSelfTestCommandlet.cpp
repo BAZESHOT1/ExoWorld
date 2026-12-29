@@ -29,7 +29,9 @@
 #include "Stage4/ExoPickupsSelfTest.h"
 #include "Rendering/ExoSkyQA.h"
 #include "Construction/ExoVehiclePhysics.h"
+#include "World/ExoFarTerrainSubsystem.h"
 #include "UI/ExoLocalization.h"
+#include "UI/ExoUISubsystem.h"
 #include "Vegetation/ExoVegetationGenerator.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
 #include "Vegetation/ExoVegetationSpecies.h"
@@ -4444,6 +4446,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		ExoPickups::SelfTests(P55, F55);
 		ExoSky::SelfTests(P55, F55);
 		ExoVeh::SelfTests(P55, F55); // Stage 5.6 vehicle physics (wheels / tracks)
+		ExoFar::SelfTests(P55, F55); // Stage 5.6 far-terrain chunk coverage (no far geometry over loaded chunks)
 		for (const FString& Label : P55)
 		{
 			Check(true, Label);
@@ -4455,6 +4458,77 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		if (P55.Num() + F55.Num() == 0)
 		{
 			Check(false, TEXT("Stage 5.5: helper suites produced no checks"));
+		}
+	}
+
+	// ================================================================ Stage 5.6 graphics settings helpers (UI)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.6: expanded graphics settings helpers (ExoGraphics) ---"));
+		using namespace ExoGraphics;
+
+		// 1) preset defaults mirror the renderer preset tables
+		{
+			const FValues Low = DefaultsForPreset(0, false);
+			const FValues Med = DefaultsForPreset(1, false);
+			const FValues High = DefaultsForPreset(2, false);
+			const FValues Ultra = DefaultsForPreset(3, false);
+			const bool bOk = FMath::IsNearlyEqual(Low.ViewDistance, 0.5f) && Low.ShadowLevel == ShadowLow && Low.AntiAliasing == AATAA
+				&& Low.LumenGI == 0 && Low.Bloom == 1 && Low.Clouds == CloudsOff && Low.WaterQuality == 0 && Low.WaterMist == 0
+				&& FMath::IsNearlyEqual(Med.ViewDistance, 0.6f) && Med.ShadowLevel == ShadowMedium && Med.AntiAliasing == AATAA
+				&& Med.LumenGI == 1 && Med.Reflections == 0 && Med.Bloom == 1 && Med.Clouds == CloudsFull && Med.WaterQuality == 1 && Med.WaterMist == 1
+				&& FMath::IsNearlyEqual(High.ViewDistance, 1.0f) && High.ShadowLevel == ShadowHigh && High.AntiAliasing == AATSR
+				&& High.LumenGI == 1 && High.Reflections == 1 && High.Clouds == CloudsFull && High.WaterQuality == 2 && High.WaterMist == 1
+				&& Ultra.AntiAliasing == AATSR && Ultra.WaterQuality == 3 && Ultra.ShadowLevel == ShadowHigh
+				&& Med.MotionBlur == 0 && Med.LensFlare == 0 && Med.FarTerrain == 1 && Med.Animations == 1 && Med.ScreenPercentage == 100
+				&& Med.MaxFPS == 0 && Med.VSync == 0 && FMath::IsNearlyEqual(Med.GrassDensity, 1.0f) && FMath::IsNearlyEqual(Med.FarTerrainDistance, 2800.0f);
+			Check(bOk, TEXT("Stage 5.6 graphics presets: Low/Medium/High/Ultra defaults mirror the preset tables (view distance, shadow level, AA mode, Lumen, clouds, water, ...)"));
+		}
+
+		// 2) «Минимум (слабый ПК)»: everything off / minimum (except resolution and the 60 FPS cap)
+		{
+			const FValues M = DefaultsForPreset(1, true);
+			const bool bOk = FMath::IsNearlyEqual(M.ViewDistance, 0.20f) && M.ShadowLevel == ShadowOff && M.AntiAliasing == AAOff
+				&& M.LumenGI == 0 && M.Reflections == 0 && M.Bloom == 0 && M.MotionBlur == 0 && M.LensFlare == 0
+				&& M.Clouds == CloudsOff && M.MountainFog == 0 && M.SkyBodies == 0 && M.WaterQuality == 0 && M.WaterMist == 0
+				&& M.FarTerrain == 0 && FMath::IsNearlyEqual(M.FarTerrainDistance, 400.0f) && M.GrassDensity == 0.0f && M.Animations == 0
+				&& M.ScreenPercentage == 50 && M.MaxFPS == 60 && M.VSync == 0;
+			Check(bOk, TEXT("Stage 5.6 graphics minimum preset: shadows/AA/Lumen/reflections/bloom/clouds/fog/stars/water mist/far terrain/grass/animations all off, 20% view distance, 50% screen percentage, 400 m far terrain, 60 FPS cap"));
+		}
+
+		// 3) clamping of the persisted ranges (incl. NaN safety)
+		{
+			const bool bOk = FMath::IsNearlyEqual(ClampViewDistance(0.05f), 0.20f) && FMath::IsNearlyEqual(ClampViewDistance(9.0f), 1.50f)
+				&& FMath::IsNearlyEqual(ClampViewDistance(NAN), 0.6f)
+				&& FMath::IsNearlyEqual(ClampScreenPercentage(10.0f), 50.0f) && FMath::IsNearlyEqual(ClampScreenPercentage(150.0f), 100.0f)
+				&& ClampGrassDensity(-1.0f) == 0.0f && ClampGrassDensity(5.0f) == 1.0f
+				&& FMath::IsNearlyEqual(ClampFarTerrainMeters(100.0f), 400.0f) && FMath::IsNearlyEqual(ClampFarTerrainMeters(9999.0f), 4000.0f)
+				&& ClampShadowLevel(-3) == 0 && ClampShadowLevel(9) == 3 && ClampAntiAliasing(-1) == 0 && ClampAntiAliasing(7) == 3
+				&& ClampClouds(9) == 2 && ClampClouds(-1) == 0 && ClampWaterQuality(9) == 3 && ClampWaterQuality(-1) == 0;
+			Check(bOk, TEXT("Stage 5.6 graphics clamping: view distance 0.20..1.50 (NaN -> 0.6), screen percentage 50..100, grass 0..1, far terrain 400..4000 m, shadow/AA 0..3, clouds 0..2, water 0..3"));
+		}
+
+		// 4) FPS cap options
+		{
+			const TArray<int32>& Opts = MaxFPSOptions();
+			const bool bList = Opts.Num() == 9 && Opts[0] == 0 && Opts[1] == 30 && Opts[2] == 60 && Opts[3] == 75 && Opts[4] == 90
+				&& Opts[5] == 120 && Opts[6] == 144 && Opts[7] == 165 && Opts[8] == 240;
+			const bool bClamp = ClampMaxFPS(0) == 0 && ClampMaxFPS(-5) == 0 && ClampMaxFPS(10) == 30 && ClampMaxFPS(50) == 60
+				&& ClampMaxFPS(70) == 75 && ClampMaxFPS(100) == 90 && ClampMaxFPS(130) == 120 && ClampMaxFPS(150) == 144
+				&& ClampMaxFPS(160) == 165 && ClampMaxFPS(200) == 165 && ClampMaxFPS(1000) == 240;
+			Check(bList && bClamp, TEXT("Stage 5.6 FPS cap: options Off/30/60/75/90/120/144/165/240; invalid / negative -> Off, other values snap to the nearest allowed cap"));
+		}
+
+		// 5) renderer cvar mappings: AA method, legacy AA key, shadow cvars, bloom
+		{
+			const bool bAA = AAMethodForMode(AAOff) == 0 && AAMethodForMode(AAFXAA) == 1 && AAMethodForMode(AATAA) == 2 && AAMethodForMode(AATSR) == 4
+				&& LegacyAAForMode(AATSR) == 0 && LegacyAAForMode(AATAA) == 1 && ModeFromLegacyAA(0) == AATSR && ModeFromLegacyAA(1) == AATAA;
+			const bool bShadow = ShadowCVarQualityForLevel(0) == 0 && ShadowCVarQualityForLevel(1) == 1 && ShadowCVarQualityForLevel(2) == 2 && ShadowCVarQualityForLevel(3) == 3
+				&& ShadowDistanceFieldForLevel(0) == 0 && ShadowDistanceFieldForLevel(1) == 1 && ShadowDistanceFieldForLevel(3) == 1
+				&& ShadowContactForLevel(0) == 0 && ShadowContactForLevel(1) == 0 && ShadowContactForLevel(2) == 1 && ShadowContactForLevel(3) == 1
+				&& FString(ShadowBiasForLevel(0)) == TEXT("2.0") && FString(ShadowBiasForLevel(1)) == TEXT("2.0")
+				&& FString(ShadowBiasForLevel(2)) == TEXT("0.5") && FString(ShadowBiasForLevel(3)) == TEXT("0");
+			const bool bBloom = BloomQualityForPreset(0) == 2 && BloomQualityForPreset(1) == 3 && BloomQualityForPreset(2) == 4 && BloomQualityForPreset(3) == 5;
+			Check(bAA && bShadow && bBloom, TEXT("Stage 5.6 graphics mappings: AA mode -> r.AntiAliasingMethod (0/1/2/4) + legacy AA key migration (0 -> TSR, 1 -> TAA); shadow level -> r.ShadowQuality 0..3, DF shadows, contact shadows, VSM bias; bloom quality per preset"));
 		}
 	}
 

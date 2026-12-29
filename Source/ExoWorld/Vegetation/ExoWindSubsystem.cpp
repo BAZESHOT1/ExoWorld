@@ -26,6 +26,14 @@
 
 namespace
 {
+	/** Stage 5.6 graphics setting "Анимации" (Settings → Graphics): 0 freezes all wind-driven motion (grass/tree sway,
+	 *  foliage WindPower, SpeedTree wind source, player push). Set by UExoUISubsystem::ApplyGraphicsSettings. */
+	TAutoConsoleVariable<int32> CVarExoWindEnable(
+		TEXT("Exo.Wind.Enable"),
+		1,
+		TEXT("ExoWorld graphics setting: 1 = wind animation on (default), 0 = wind frozen (no grass/tree sway, no player push)."),
+		ECVF_Default);
+
 	// ============================================================================ Model constants
 	/** Effective = clamp(Strength + Gust * GustBoost, 0, StrengthCap). */
 	constexpr double WindGustBoost = 0.55;
@@ -536,6 +544,15 @@ void UExoWindSubsystem::ComputeState(float DeltaSeconds)
 		State.EffectiveStrength = static_cast<float>(FMath::Clamp(Strength + Gust * WindGustBoost, 0.0, WindStrengthCap));
 	}
 
+	// Stage 5.6: "Animations" off / wind disabled -> zero strength everywhere (direction and time keep evolving so
+	// re-enabling resumes smoothly without a pop).
+	if (CVarExoWindEnable.GetValueOnGameThread() == 0)
+	{
+		State.Strength = 0.0f;
+		State.Gust = 0.0f;
+		State.EffectiveStrength = 0.0f;
+	}
+
 	State.TimeSeconds = static_cast<float>(ElapsedSeconds);
 	State.SpeedMetersPerSecond = State.EffectiveStrength * static_cast<float>(WindMetersPerSecondPerStrength);
 }
@@ -672,6 +689,9 @@ void UExoWindSubsystem::PushToLightFoliageWind()
 		return;
 	}
 
+	// Stage 5.6: "Animations" off -> freeze every wind-driven material/source (0 amplitude).
+	const bool bWindEnabled = CVarExoWindEnable.GetValueOnGameThread() != 0;
+
 	// ---- 1) SpeedTree global wind via a directional wind source (cheap; only on change) ----
 	EnsureWindDirectionalSource();
 	if (WindSourceActor)
@@ -681,10 +701,10 @@ void UExoWindSubsystem::PushToLightFoliageWind()
 			// EffectiveStrength is 0..1.5 (steady 0.22..0.55 + gust * 0.55). Keep the SpeedTree wind
 			// calm: speed 0.36..0.85, source weight 0.55..0.95, gentle gust range.
 			const float Norm = FMath::Clamp(State.EffectiveStrength / 1.5f, 0.0f, 1.0f);
-			const float Strength = 0.55f + 0.40f * Norm;
-			const float Speed = 0.36f + 0.50f * Norm;
-			const float MinGust = 0.25f;
-			const float MaxGust = 0.45f + 0.30f * State.Gust;
+			const float Strength = bWindEnabled ? (0.55f + 0.40f * Norm) : 0.0f;
+			const float Speed = bWindEnabled ? (0.36f + 0.50f * Norm) : 0.0f;
+			const float MinGust = bWindEnabled ? 0.25f : 0.0f;
+			const float MaxGust = bWindEnabled ? (0.45f + 0.30f * State.Gust) : 0.0f;
 			if (!FMath::IsNearlyEqual(LastWindSourceYawDegrees, State.DirectionDegrees, 0.02f))
 			{
 				LastWindSourceYawDegrees = State.DirectionDegrees;
@@ -733,9 +753,9 @@ void UExoWindSubsystem::PushToLightFoliageWind()
 	}
 	// Natural wind EffectiveStrength sits around 0.35..0.95; override values 0..1.5.
 	const float Norm = FMath::Clamp(State.EffectiveStrength / 1.5f, 0.0f, 1.0f);
-	// Calm: 0.45x base at zero wind, ~0.65x in a steady breeze, up to 1.20x in strong gusts.
-	const float PowerScale = 0.45f + 1.10f * Norm;
-	const float SpeedScale = 0.80f + 0.35f * Norm;
+	// Calm: 0.45x base at zero wind, ~0.65x in a steady breeze, up to 1.20x in strong gusts. Disabled: 0 amplitude.
+	const float PowerScale = bWindEnabled ? (0.45f + 1.10f * Norm) : 0.0f;
+	const float SpeedScale = bWindEnabled ? (0.80f + 0.35f * Norm) : 0.01f;
 	for (FFoliageWindMID& Entry : FoliageMIDs)
 	{
 		if (UMaterialInstanceDynamic* MID = Entry.MID.Get())

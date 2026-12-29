@@ -136,13 +136,13 @@ public:
 	UFUNCTION(Server, Reliable, WithValidation)
 	void Server_RequestTreeSync();
 
-	/** Client -> Server: harvest one log (F) from a felled Black Alder trunk (validated by UExoTreeSubsystem). */
+	/** Client -> Server: harvest ONE log (bAll = false, plain F) or ALL remaining logs + sticks (bAll = true, Shift+F) from a felled Black Alder trunk (validated by UExoTreeSubsystem). */
 	UFUNCTION(Server, Reliable, WithValidation)
-	void Server_RequestTreeHarvest(uint64 TreeId);
+	void Server_RequestTreeHarvest(uint64 TreeId, bool bAll);
 
-	/** Client -> Server: pick up the stick pile left by a fully harvested Black Alder. */
+	/** Client -> Server: pick up ONE stick (bAll = false, plain F) or the whole stick pile (bAll = true, Shift+F) left by a fully harvested Black Alder. */
 	UFUNCTION(Server, Reliable, WithValidation)
-	void Server_RequestStickPilePickup(uint64 TreeId);
+	void Server_RequestStickPilePickup(uint64 TreeId, bool bAll);
 
 	// ==================================================================== Pickup feed RPC contract (Stage 5.5, Agent PICKUPS)
 	/**
@@ -673,6 +673,29 @@ public:
 	/** Called after the authoritative world was regenerated (ExoSeed / ExoResetWorld). */
 	void HandleWorldRegenerated();
 
+	// ==================================================================== Display-name sync (Stage 5.6 follow-up, Agent NAMETAGS)
+	/**
+	 * Client -> Server (reliable): the owning client's chosen nickname (profile display name). The server sanitises it
+	 * (ExoNameTag::SanitizeDisplayName: trim, strip control chars, collapse whitespace, <= 24 chars; empty / placeholder
+	 * falls back to "Player<id>") and writes it into this controller's PlayerState (APlayerState::SetPlayerName).
+	 * PlayerNamePrivate replicates to every connection, so the listen host and all clients then see the same names.
+	 * Ignored on the server (HasAuthority check) and for anything that is not this controller's own PlayerState.
+	 */
+	UFUNCTION(Server, Reliable)
+	void Server_SetDisplayName(const FString& Name);
+
+	/**
+	 * Local controller only: makes sure the replicated PlayerState name advertises this player's nickname.
+	 *  - Listen host / standalone (authority): uses Profile->GetEffectiveName(); writes PlayerState->SetPlayerName directly.
+	 *  - Remote client: the joined world's profile component is the host's shared profile.exop (loaded on the server for
+	 *    every PC), so the client advertises the nickname stored on THIS machine (ExoNameTag::GetLocalProfileName(),
+	 *    written whenever the local player saves a profile) through Server_SetDisplayName.
+	 *  - Empty / placeholder ("Выживший"/"Survivor") / "Player<N>" → unique fallback "Player<id>".
+	 * Sends only when the PlayerState instance, the desired name or the replicated PlayerState name changed (rate-limited
+	 * mismatch retry). Cheap; safe to call repeatedly (0.5 s Tick poll + profile change hooks).
+	 */
+	void SyncDisplayNameToServer();
+
 	// ==================================================================== Gamemode system + slash commands (Stage 5.5, Agent COMMANDS)
 	/** Replicated gameplay mode of this player: 0 Survival (default), 1 Creative, 2 Adventure, 3 Spectator. */
 	UPROPERTY(ReplicatedUsing = OnRep_Gamemode)
@@ -975,6 +998,9 @@ protected:
 	/** Local: last gamemode whose local side effects were applied (0xFF = not applied yet). */
 	uint8 LastLocalGamemode = 0xFF;
 	double LastSpaceTapTime = -100.0;
+	/** Stage 5.6 hotfix: re-entrancy guard around the ToggleCreativeFlight -> UpdateGamemodeFlight(0) refresh. The refresh
+	 *  must still apply the flight state, but must NOT re-run double-tap detection (Space is still "just pressed" this frame). */
+	bool bInCreativeFlightToggle = false;
 	double LastGamemodeDenyNotifyTime = -100.0;
 	/** Flight QA log: last vertical input sign (0 none, +1 Space/up, -1 Ctrl/down) and last ascend/descend log time. */
 	int32 LastFlyVerticalSign = 0;
@@ -995,4 +1021,18 @@ protected:
 	int32 VehDriveCheckedStructureId = -1;
 	/** Cached: seated structure has at least one complete wheel / track block. */
 	bool bVehDriveHasVehicleParts = false;
+
+	// Stage 5.6 follow-up (Agent NAMETAGS): display-name sync into the replicated PlayerState name
+	/** Local: 0.5 s poll wrapper around SyncDisplayNameToServer() (called from Tick). */
+	void UpdateDisplayNameSync(float DeltaSeconds);
+	/** Server (authority): writes the already-sanitised name into PlayerState and logs the change once. */
+	void ApplyDisplayNameServer(const FString& CleanName);
+	/** PlayerState instance the sync last ran against (a recreated PlayerState triggers a resend). */
+	TWeakObjectPtr<APlayerState> NameSyncPlayerState;
+	/** Last desired / sent nickname (detects profile / stored-nickname changes). */
+	FString NameSyncLastDesired;
+	/** World seconds of the last sync attempt (mismatch retry rate limit). */
+	double NameSyncLastTime = -100.0;
+	/** Countdown to the next Tick poll. */
+	float NameSyncPollTimer = 0.0f;
 };

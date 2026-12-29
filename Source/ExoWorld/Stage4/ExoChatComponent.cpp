@@ -699,6 +699,37 @@ namespace ExoChatCommands
 		UE_LOG(LogExoChat, Log, TEXT("[Server -> %s]: %s"), *Sender->GetName(), *Clean);
 	}
 
+	/**
+	 * Stage 5.6 hotfix: only the server owner may run slash commands.
+	 *  - Standalone single-player / listen host: the host's own controller is the local controller on the server.
+	 *  - Server with no local host player (dedicated): the owner is the only connected player (no other clients).
+	 */
+	bool IsServerOwnerController(const AExoPlayerController* Sender)
+	{
+		if (!Sender || !Sender->HasAuthority())
+		{
+			return false;
+		}
+		if (Sender->IsLocalController())
+		{
+			return true;
+		}
+		const UWorld* World = Sender->GetWorld();
+		if (!World)
+		{
+			return false;
+		}
+		int32 NumControllers = 0;
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			if (It->Get())
+			{
+				++NumControllers;
+			}
+		}
+		return NumControllers == 1;
+	}
+
 	FString WrapClock(float Hours)
 	{
 		float Wrapped = FMath::Fmod(Hours, 24.0f);
@@ -874,6 +905,7 @@ namespace ExoChatCommands
 	{
 		const TArray<FString> Lines = {
 			EXOLOC("Команды ExoWorld (регистр не важен):", "ExoWorld commands (case-insensitive):"),
+			EXOLOC("Команды выполняет только владелец сервера", "Only the server owner can execute commands"),
 			EXOLOC("/time set <day|noon|evening|night|midnight|sunrise|sunset|0-24|HH:MM> — установить время", "/time set <day|noon|evening|night|midnight|sunrise|sunset|0-24|HH:MM> — set the time of day"),
 			EXOLOC("/time add <часы> — сдвинуть время (можно отрицательное)", "/time add <hours> — shift time (negative allowed)"),
 			EXOLOC("/time [get] — текущее время, фаза и цикл", "/time [get] — current time, phase and cycle"),
@@ -1165,6 +1197,15 @@ void UExoChatComponent::ExecuteSlashCommandServer(AExoPlayerController* Sender, 
 	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
 	{
 		Args.Add(Tokens[Index]);
+	}
+
+	// Stage 5.6 hotfix: slash commands are owner-only; /help stays readable for everyone (it only lists commands).
+	const bool bHelpCommand = (Command == TEXT("help") || Command == TEXT("?") || Command == TEXT("помощь") || Command == TEXT("справка"));
+	if (!bHelpCommand && !ExoChatCommands::IsServerOwnerController(Sender))
+	{
+		ExoChatCommands::ReplyTo(Sender, EXOLOC("Команды на сервере доступны только владельцу сервера", "Server commands are only available to the server owner"));
+		UE_LOG(LogExoWorld, Log, TEXT("ChatCmd: denied player %s (id=%d) %s -> server owner only"), *PlayerName, PlayerId, *CommandLine);
+		return;
 	}
 
 	FString OutLog;

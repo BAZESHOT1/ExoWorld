@@ -55,6 +55,41 @@ namespace ExoMovement
 		constexpr float MantleArcHeightCm = 6.0f;
 	}
 
+	/**
+	 * Stage 5.6 water movement: jumps out of the water, one-shot surface leap and water -> ledge mantle.
+	 * Units: cm, cm/s, seconds (depth values are positive BELOW the water surface, negative = above the surface).
+	 */
+	namespace Water
+	{
+		/** Shallow-wading jump: take-off velocity multiplier while the feet are at least 10 cm under water. */
+		constexpr float WadingJumpScale = 0.90f;
+		/** One-shot leap out of deep water at the surface: vertical take-off velocity (apex 112.7 cm at g = 980). */
+		constexpr float LeapVelocityCmS = 470.0f;
+		/** Horizontal boost along the input / facing direction when leaping (cm/s, small: mostly vertical). */
+		constexpr float LeapForwardBoostCmS = 90.0f;
+		/** Minimum time between two leaps (s). */
+		constexpr float LeapCooldownSeconds = 0.45f;
+		/** The body counts as "at the surface" when the head (capsule top) is at most this deep below the surface (cm) ... */
+		constexpr float LeapMaxHeadDepthCm = 55.0f;
+		/** ... or when the feet are at most this deep below the surface (cm); deeper = Space only swims up. */
+		constexpr float LeapMaxFeetDepthCm = 135.0f;
+		/** Free space required above the head for a leap (cm). */
+		constexpr float LeapMinHeadroomCm = 120.0f;
+		/** Safety timeout of the leap state (s): after this the swim controller takes over again. */
+		constexpr float LeapMaxDurationSeconds = 2.5f;
+		/** Water -> ledge mantle: ledge top may be at most this high above the WATER SURFACE (cm). */
+		constexpr float MantleReachAboveSurfaceCm = 122.0f;
+		/** Water -> ledge mantle: lip must be at least this high above the water surface (lower banks are walked out of). */
+		constexpr float MantleMinLipAboveSurfaceCm = 35.0f;
+		/** Water-anchored mantle only while wading at least this deep (cm); shallower wading uses the ground-anchored mantle. */
+		constexpr float MantleMinWadingDepthCm = 50.0f;
+		/** Water mantle duration: 0.34 s + 1.4 ms/cm of total climb (feet -> lip), clamped 0.46 .. 0.66 s. */
+		constexpr float MantleBaseDurationSeconds = 0.34f;
+		constexpr float MantleDurationPerCm = 0.0014f;
+		constexpr float MantleMinDurationSeconds = 0.46f;
+		constexpr float MantleMaxDurationSeconds = 0.66f;
+	}
+
 	/** Maximum jump apex height (cm) for an initial upward velocity and gravity (positive magnitude, cm/s^2). */
 	float JumpApexHeightCm(float JumpVelocityCmS, float GravityCmS2 = Defaults::GravityCmS2);
 
@@ -92,9 +127,39 @@ namespace ExoMovement
 	/** Total horizontal travel of a mantle (cm). */
 	float MantleHorizontalDistanceCm(const FVector& StartFeet, const FVector& EndFeet);
 
+	// ------------------------------------------------------------------ Stage 5.6: water leaps / water -> ledge mantle (pure)
+	/**
+	 * True when the swimmer may perform the one-shot surface leap: in water, not under a ceiling, close enough to the
+	 * surface (head depth <= MaxHeadDepthCm OR feet depth <= MaxFeetDepthCm; depths are positive below the surface) and
+	 * the cooldown since the last leap elapsed. Deep underwater it returns false (Space only swims up there).
+	 */
+	bool CanWaterLeap(bool bInWater, float HeadDepthBelowSurfaceCm, float FeetDepthBelowSurfaceCm, bool bUnderCeiling, double Now, double LastLeapTime,
+		float MaxHeadDepthCm = Water::LeapMaxHeadDepthCm, float MaxFeetDepthCm = Water::LeapMaxFeetDepthCm, float CooldownSeconds = Water::LeapCooldownSeconds);
+
+	/** Leap take-off velocity: vertical impulse UpSpeedCmS + a small forward boost along DirXY (any length, normalised). */
+	FVector ComputeWaterLeapVelocity(const FVector& DirXY, float ForwardSpeedCmS = Water::LeapForwardBoostCmS, float UpSpeedCmS = Water::LeapVelocityCmS);
+
+	/** Apex height (cm) above the take-off point of a water leap (vertical impulse only; horizontal boost does not change it). */
+	float WaterLeapApexHeightCm(float UpSpeedCmS = Water::LeapVelocityCmS, float GravityCmS2 = Defaults::GravityCmS2);
+
+	/**
+	 * True when a ledge whose lip is LipAboveSurfaceCm above the water surface is a valid water -> ledge mantle target:
+	 * lip within [MinLipCm, MaxReachAboveSurfaceCm] and the body at the surface (feet depth <= MaxFeetDepthCm).
+	 * A 1 m block lip seen by a floating swimmer (feet ~110 cm under, head above water) qualifies; a 3 m wall does not.
+	 */
+	bool WaterMantleReachOk(float LipAboveSurfaceCm, float FeetDepthBelowSurfaceCm, float MaxReachAboveSurfaceCm = Water::MantleReachAboveSurfaceCm,
+		float MinLipCm = Water::MantleMinLipAboveSurfaceCm, float MaxFeetDepthCm = Water::LeapMaxFeetDepthCm);
+
+	/** Water -> ledge pull-up duration (s) for a climb of HeightCm (feet to lip): 0.34 s + 1.4 ms/cm, clamped 0.46 .. 0.66 s. */
+	float ComputeWaterMantleDurationSeconds(float HeightCm);
+
+	/** Wading jump: take-off velocity, scaled by WadingJumpScale when the feet are at least MinScaleDepthCm under water. */
+	float ComputeWadingJumpVelocity(float JumpZVelocityCmS, float WadingDepthCm, float MinScaleDepthCm = 10.0f, float Scale = Water::WadingJumpScale);
+
 	/**
 	 * Pure self-tests for the movement math (jump apex / free fall, mantle reach + trajectory, variable jump cut,
-	 * coyote / buffer windows). Appends one label per passing / failing check; the ExoSelfTest commandlet wires this.
+	 * coyote / buffer windows, water leap / water mantle predicates). Appends one label per passing / failing check;
+	 * the ExoSelfTest commandlet wires this.
 	 */
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
 }
@@ -130,6 +195,10 @@ public:
 	/** Variable jump height: releasing Space while rising scales the upward velocity by this factor (1 disables). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Movement", meta = (ClampMin = "0.05", ClampMax = "1.0"))
 	float JumpCutScale = ExoMovement::Defaults::VariableJumpCutScale;
+
+	/** Stage 5.6: shallow-wading jump take-off velocity multiplier (water drag, 1 = no reduction). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Water", meta = (ClampMin = "0.3", ClampMax = "1.0"))
+	float WadingJumpScale = ExoMovement::Water::WadingJumpScale;
 
 	// ------------------------------------------------------------------ jump feel input API (called by the character)
 	/** Jump key pressed: buffers the press; the jump fires when grounded or within the coyote window. */

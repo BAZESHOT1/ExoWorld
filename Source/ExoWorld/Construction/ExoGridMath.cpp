@@ -976,6 +976,112 @@ namespace ExoGrid
 		return Basis.OriginCm + Q.RotateVector(Snapped);
 	}
 
+	// ==================================================================================================== Stage 5.6 (BUILD-ROT)
+	FVector BlockVisualCentreWorld(const FExoStructure& S, const FIntVector& Cell, const FQuat& LocalRot, const FVector& SizeLocalCm)
+	{
+		return S.CellToWorldCm(Cell) + S.Rotation.RotateVector(LocalRot.GetNormalized().RotateVector(SizeLocalCm * 0.5));
+	}
+
+	FIntVector CentrePreservingCell(const FExoStructure& S, const FVector& CentreWorldCm, const FQuat& NewLocalRot, const FVector& SizeLocalCm)
+	{
+		const double Cell = static_cast<double>(CellCm(S.GridKind));
+		const FVector LocalCentre = S.Rotation.UnrotateVector(CentreWorldCm - S.OriginCm);
+		const FVector Half = NewLocalRot.GetNormalized().RotateVector(SizeLocalCm * 0.5);
+		const FVector Cells((LocalCentre.X - Half.X) / Cell, (LocalCentre.Y - Half.Y) / Cell, (LocalCentre.Z - Half.Z) / Cell);
+		if (Cells.ContainsNaN())
+		{
+			return FIntVector::ZeroValue;
+		}
+		return FIntVector(FMath::RoundToInt(Cells.X), FMath::RoundToInt(Cells.Y), FMath::RoundToInt(Cells.Z));
+	}
+
+	FIntVector CentrePreservingCell(const FExoStructure& S, const FIntVector& OldCell, const FQuat& OldLocalRot, const FQuat& NewLocalRot, const FIntVector& SizeCells)
+	{
+		const FIntVector Size = MaxSize(SizeCells);
+		const double Cell = static_cast<double>(CellCm(S.GridKind));
+		const FVector SizeLocalCm(Size.X * Cell, Size.Y * Cell, Size.Z * Cell);
+		const FVector OldCentre = BlockVisualCentreWorld(S, OldCell, OldLocalRot, SizeLocalCm);
+		return CentrePreservingCell(S, OldCentre, NewLocalRot, SizeLocalCm);
+	}
+
+	FIntVector CentrePreservingFreeCell(const FExoStructure& S, const FVector& CentreWorldCm, const FQuat& NewLocalRot, const FVector& SizeLocalCm, const FIntVector& InFootprintCells)
+	{
+		const FIntVector Footprint = MaxSize(InFootprintCells);
+		const FIntVector Rounded = CentrePreservingCell(S, CentreWorldCm, NewLocalRot, SizeLocalCm);
+		if (S.IsCellFree(Rounded, Footprint))
+		{
+			return Rounded;
+		}
+		FIntVector Best = Rounded;
+		double BestErr = TNumericLimits<double>::Max();
+		int32 BestRank = TNumericLimits<int32>::Max();
+		for (int32 OffsetX = -1; OffsetX <= 1; ++OffsetX)
+		{
+			for (int32 OffsetY = -1; OffsetY <= 1; ++OffsetY)
+			{
+				for (int32 OffsetZ = -1; OffsetZ <= 1; ++OffsetZ)
+				{
+					const int32 Rank = FMath::Abs(OffsetX) + FMath::Abs(OffsetY) + FMath::Abs(OffsetZ);
+					if (Rank == 0)
+					{
+						continue;
+					}
+					const FIntVector C = Rounded + FIntVector(OffsetX, OffsetY, OffsetZ);
+					if (!S.IsCellFree(C, Footprint))
+					{
+						continue;
+					}
+					const FVector NewCentre = BlockVisualCentreWorld(S, C, NewLocalRot, SizeLocalCm);
+					const double Err = FVector::DistSquared(NewCentre, CentreWorldCm);
+					if (Err < BestErr - 1e-6 || (FMath::Abs(Err - BestErr) <= 1e-6 && Rank < BestRank))
+					{
+						Best = C;
+						BestErr = Err;
+						BestRank = Rank;
+					}
+				}
+			}
+		}
+		return Best;
+	}
+
+	FVector FirstBlockOriginForCentre(const FVector& CentreWorldCm, const FQuat& Rotation, const FVector& SizeLocalCm, double CellCm, const FQuat& LatticeRotation)
+	{
+		const FQuat Q = Rotation.GetNormalized();
+		const FVector RawOrigin = CentreWorldCm - Q.RotateVector(SizeLocalCm * 0.5);
+		if (!(CellCm > 0.0) || !FMath::IsFinite(CellCm))
+		{
+			return RawOrigin;
+		}
+		const FQuat L = LatticeRotation.GetNormalized();
+		const FVector Local = L.UnrotateVector(RawOrigin);
+		const FVector Snapped(
+			FMath::RoundToDouble(Local.X / CellCm) * CellCm,
+			FMath::RoundToDouble(Local.Y / CellCm) * CellCm,
+			FMath::RoundToDouble(Local.Z / CellCm) * CellCm);
+		return L.RotateVector(Snapped);
+	}
+
+	bool VehicleMountCell(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells, FIntVector& OutCell)
+	{
+		if (AimedBlockSize.X <= 0 || AimedBlockSize.Y <= 0 || AimedBlockSize.Z <= 0
+			|| VehicleSizeCells.X <= 0 || VehicleSizeCells.Y <= 0 || VehicleSizeCells.Z <= 0)
+		{
+			OutCell = FIntVector::ZeroValue;
+			return false;
+		}
+		// Aimed footprint centre (integer cell): 1x1 -> the cell itself, 2x1 -> the min cell, 3x3 -> the middle cell.
+		const FIntVector AimCentre(
+			AimedBlockCell.X + (AimedBlockSize.X - 1) / 2,
+			AimedBlockCell.Y + (AimedBlockSize.Y - 1) / 2,
+			AimedBlockCell.Z);
+		OutCell = FIntVector(
+			AimCentre.X - (VehicleSizeCells.X - 1) / 2,
+			AimCentre.Y - (VehicleSizeCells.Y - 1) / 2,
+			AimedBlockCell.Z - VehicleSizeCells.Z);
+		return true;
+	}
+
 	// ==================================================================================================== selftests
 	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
 	{
@@ -1295,6 +1401,220 @@ namespace ExoGrid
 			const bool bBlocked = !ExoStructureOps::IsWorldBoxFreeOfStructures(Map, FBox(FVector(50.0, 50.0, 50.0), FVector(150.0, 150.0, 150.0)));
 			const bool bFree = ExoStructureOps::IsWorldBoxFreeOfStructures(Map, FBox(FVector(200.0, 0.0, 0.0), FVector(300.0, 100.0, 100.0)));
 			Check(bBlocked && bFree, TEXT("World box clearance vs structures"));
+		}
+
+		// ---- 20) Stage 5.6 BUILD-ROT: centre-preserving cell math
+		{
+			const FQuat Yaw90(FVector::UpVector, HALF_PI);
+			const FQuat Yaw180(FVector::UpVector, PI);
+			const FQuat Yaw270(FVector::UpVector, -HALF_PI);
+			const FQuat Pitch90 = FRotator(90.0f, 0.0f, 0.0f).Quaternion();
+			const FQuat Pitch180 = FRotator(180.0f, 0.0f, 0.0f).Quaternion();
+			const FQuat Roll90 = FRotator(0.0f, 0.0f, 90.0f).Quaternion();
+			const FQuat Roll270 = FRotator(0.0f, 0.0f, -90.0f).Quaternion();
+			const FQuat Roll180 = FRotator(0.0f, 0.0f, 180.0f).Quaternion();
+			FExoStructure S;
+			S.OriginCm = FVector(500.0, -300.0, 40.0);
+			S.Rotation = FQuat::Identity;
+			S.GridKind = 0;
+			const double Cell = 100.0;
+
+			// 20a) 1x1x1 cube: the centre is preserved EXACTLY for every 90 deg yaw/pitch/roll step
+			const FIntVector CubeCell(2, -1, 3);
+			const FVector CubeSize(Cell, Cell, Cell);
+			const FVector CubeOldCentre = BlockVisualCentreWorld(S, CubeCell, FQuat::Identity, CubeSize);
+			bool bCubeExact = CubeOldCentre.Equals(S.CellToWorldCm(CubeCell) + FVector(50.0, 50.0, 50.0), 1e-3);
+			for (const FQuat& Q : { Yaw90, Yaw180, Yaw270, Pitch90, Pitch180, Roll90, Roll270, Roll180 })
+			{
+				const FIntVector NewCell = CentrePreservingCell(S, CubeCell, FQuat::Identity, Q, FIntVector(1, 1, 1));
+				const FVector NewCentre = BlockVisualCentreWorld(S, NewCell, Q, CubeSize);
+				bCubeExact = bCubeExact && FVector::Dist(NewCentre, CubeOldCentre) < 1e-3;
+			}
+			// 4 x yaw 90 in sequence returns to the original cell with the same centre
+			FIntVector StepCell = CubeCell;
+			FQuat StepRot = FQuat::Identity;
+			for (const FQuat& Q : { Yaw90, Yaw180, Yaw270, FQuat::Identity })
+			{
+				StepCell = CentrePreservingCell(S, StepCell, StepRot, Q, FIntVector(1, 1, 1));
+				StepRot = Q;
+			}
+			FVector CubeFreeCentre = BlockVisualCentreWorld(S, StepCell, FQuat::Identity, CubeSize);
+			// rotating the same cube in place never moves the cell for 4 full yaw steps; the step cells stay on the lattice ring around the anchor
+			const FIntVector YawCell = CentrePreservingCell(S, CubeCell, FQuat::Identity, Yaw90, FIntVector(1, 1, 1));
+			bCubeExact = bCubeExact && StepCell == CubeCell && FVector::Dist(CubeFreeCentre, CubeOldCentre) < 1e-3
+				&& YawCell == FIntVector(CubeCell.X + 1, CubeCell.Y, CubeCell.Z);
+			Check(bCubeExact, TEXT("Stage 5.6 BUILD-ROT: 1x1x1 cube rotated yaw/pitch/roll 90..270 about the cell centre keeps the exact visual centre (centre-preserving cell shifts on the lattice ring, 4 yaw steps return to the cell)"));
+
+			// 20b) 2x1x1 (solar panel / refiner) yaw 90: centre stays within half a cell per axis
+			{
+				const FIntVector OldCell(1, 2, 3);
+				const FVector SizeLocal(2.0 * Cell, Cell, Cell);
+				const FVector OldCentre = BlockVisualCentreWorld(S, OldCell, FQuat::Identity, SizeLocal);
+				const FIntVector NewCell = CentrePreservingCell(S, OldCell, FQuat::Identity, Yaw90, FIntVector(2, 1, 1));
+				const FVector NewCentre = BlockVisualCentreWorld(S, NewCell, Yaw90, SizeLocal);
+				const FVector Err = (NewCentre - OldCentre).GetAbs();
+				const bool bOk = Err.X <= 0.5 * Cell + 1e-3 && Err.Y <= 0.5 * Cell + 1e-3 && Err.Z <= 0.5 * Cell + 1e-3 && NewCell != OldCell;
+				Check(bOk, TEXT("Stage 5.6 BUILD-ROT: 2x1x1 block (solar panel / refiner) yaw 90 keeps the visual centre within half a cell per axis (cell re-derived, not rotated around the min corner)"));
+			}
+
+			// 20c) 1x1x2 (wind turbine) pitch 90: centre stays within half a cell per axis (cell re-derived)
+			{
+				const FIntVector OldCell(3, 2, 1);
+				const FVector SizeLocal(Cell, Cell, 2.0 * Cell);
+				const FVector OldCentre = BlockVisualCentreWorld(S, OldCell, FQuat::Identity, SizeLocal);
+				const FIntVector NewCell = CentrePreservingCell(S, OldCell, FQuat::Identity, Pitch90, FIntVector(1, 1, 2));
+				const FVector NewCentre = BlockVisualCentreWorld(S, NewCell, Pitch90, SizeLocal);
+				const FVector Err = (NewCentre - OldCentre).GetAbs();
+				const bool bOk = Err.X <= 0.5 * Cell + 1e-3 && Err.Y <= 0.5 * Cell + 1e-3 && Err.Z <= 0.5 * Cell + 1e-3;
+				Check(bOk, TEXT("Stage 5.6 BUILD-ROT: 1x1x2 wind turbine pitched 90 keeps the visual centre within half a cell per axis"));
+			}
+
+			// 20d) 3x3 wheel block yaw 90: centre preserved EXACTLY (half extent 1.5 cells maps to the lattice)
+			{
+				const FIntVector OldCell(0, 0, 0);
+				const FVector SizeLocal(3.0 * Cell, 3.0 * Cell, 3.0 * Cell);
+				const FVector OldCentre = BlockVisualCentreWorld(S, OldCell, FQuat::Identity, SizeLocal);
+				const FIntVector NewCell = CentrePreservingCell(S, OldCell, FQuat::Identity, Yaw90, FIntVector(3, 3, 3));
+				const FVector NewCentre = BlockVisualCentreWorld(S, NewCell, Yaw90, SizeLocal);
+				Check(NewCell == FIntVector(3, 0, 0) && FVector::Dist(NewCentre, OldCentre) < 1e-3,
+					TEXT("Stage 5.6 BUILD-ROT: 3x3 wheel block yaw 90 keeps the visual centre exactly (cell 0,0,0 -> 3,0,0)"));
+			}
+
+			// 20e) centre-preserving cell on a rotated structure: 2x1x1 yaw 90 in structure-local axes
+			{
+				FExoStructure RS = S;
+				RS.Rotation = FQuat(FVector::UpVector, HALF_PI);
+				const FVector SizeLocal(2.0 * Cell, Cell, Cell);
+				const FIntVector OldCell(2, -1, 0);
+				const FVector OldCentre = BlockVisualCentreWorld(RS, OldCell, FQuat::Identity, SizeLocal);
+				const FIntVector NewCell = CentrePreservingCell(RS, OldCell, FQuat::Identity, Yaw90, FIntVector(2, 1, 1));
+				const FVector NewCentre = BlockVisualCentreWorld(RS, NewCell, Yaw90, SizeLocal);
+				const FVector Err = (NewCentre - OldCentre).GetAbs();
+				Check(Err.X <= 0.5 * Cell + 1e-3 && Err.Y <= 0.5 * Cell + 1e-3 && Err.Z <= 0.5 * Cell + 1e-3,
+					TEXT("Stage 5.6 BUILD-ROT: centre-preserving cell works in structure-local axes on a yaw-90 rotated structure"));
+			}
+
+			// 20f) free-cell fallback: rounded cell occupied -> nearest free neighbour with smallest centre error
+			{
+				const FVector SizeLocal(2.0 * Cell, Cell, Cell);
+				const FIntVector OldCell(0, 0, 0);
+				const FVector OldCentre = BlockVisualCentreWorld(S, OldCell, FQuat::Identity, SizeLocal);
+				const FIntVector Rounded = CentrePreservingCell(S, OldCell, FQuat::Identity, Yaw90, FIntVector(2, 1, 1));
+				FExoStructure FS = S;
+				ExoBlocks::EnsureInit();
+				FExoBlockInstance Blocker;
+				Blocker.Index = 0;
+				Blocker.DefId = WoodBlock;
+				Blocker.Cell = Rounded;
+				FS.Blocks.Add(Blocker);
+				FS.Occupy(Blocker, FIntVector(1, 1, 1));
+				const FIntVector FreeCell = CentrePreservingFreeCell(FS, OldCentre, Yaw90, SizeLocal, FIntVector(2, 1, 1));
+				const FVector NewCentre = BlockVisualCentreWorld(FS, FreeCell, Yaw90, SizeLocal);
+				const FIntVector RoundedFreeCell = CentrePreservingFreeCell(S, OldCentre, Yaw90, SizeLocal, FIntVector(2, 1, 1));
+				const bool bOk = RoundedFreeCell == Rounded && FreeCell != Rounded
+					&& !FS.IsCellFree(Rounded, FIntVector(2, 1, 1)) && FS.IsCellFree(FreeCell, FIntVector(2, 1, 1))
+					&& FVector::Dist(NewCentre, OldCentre) <= FMath::Sqrt(0.5) * Cell + 1e-3;
+				Check(bOk, TEXT("Stage 5.6 BUILD-ROT: centre-preserving free cell skips an occupied rounded cell and picks the nearest free neighbour (centre error <= half-cell diagonal)"));
+			}
+		}
+
+		// ---- 21) Stage 5.6 BUILD-ROT: first-block origin keeps the block centre at the anchor
+		{
+			const double Cell = 100.0;
+			const FQuat Yaw90(FVector::UpVector, HALF_PI);
+			const FQuat Pitch90 = FRotator(90.0f, 0.0f, 0.0f).Quaternion();
+			const FQuat Roll90 = FRotator(0.0f, 0.0f, 90.0f).Quaternion();
+			const FQuat Yaw180(FVector::UpVector, PI);
+			const FVector CubeSize(Cell, Cell, Cell);
+			const FVector Anchor(350.0, 250.0, 250.0); // cell centre of lattice cell (3,2,2)
+			bool bOk = FVector::Dist(FirstBlockOriginForCentre(Anchor, FQuat::Identity, CubeSize, Cell), FVector(300.0, 200.0, 200.0)) < 1e-6;
+			for (const FQuat& Q : { Yaw90, Pitch90, Roll90, Yaw180 })
+			{
+				const FVector Origin = FirstBlockOriginForCentre(Anchor, Q, CubeSize, Cell);
+				const FVector Centre = Origin + Q.RotateVector(CubeSize * 0.5);
+				const bool bOnLattice = FMath::IsNearlyEqual(Origin.X, FMath::RoundToDouble(Origin.X / Cell) * Cell, 1e-6)
+					&& FMath::IsNearlyEqual(Origin.Y, FMath::RoundToDouble(Origin.Y / Cell) * Cell, 1e-6)
+					&& FMath::IsNearlyEqual(Origin.Z, FMath::RoundToDouble(Origin.Z / Cell) * Cell, 1e-6);
+				bOk = bOk && bOnLattice && FVector::Dist(Centre, Anchor) < 1e-4;
+			}
+			// 2x1x1 yaw 90: rounded origin on the lattice, centre within half a cell per axis
+			{
+				const FVector SizeLocal(2.0 * Cell, Cell, Cell);
+				const FVector BlockAnchor(200.0, 150.0, 150.0); // centre of a 2x1x1 block at origin (100,100,100)
+				const FVector Origin = FirstBlockOriginForCentre(BlockAnchor, Yaw90, SizeLocal, Cell);
+				const FVector Centre = Origin + Yaw90.RotateVector(SizeLocal * 0.5);
+				const FVector Err = (Centre - BlockAnchor).GetAbs();
+				const bool bOnLattice = FMath::IsNearlyEqual(Origin.X, FMath::RoundToDouble(Origin.X / Cell) * Cell, 1e-6)
+					&& FMath::IsNearlyEqual(Origin.Y, FMath::RoundToDouble(Origin.Y / Cell) * Cell, 1e-6)
+					&& FMath::IsNearlyEqual(Origin.Z, FMath::RoundToDouble(Origin.Z / Cell) * Cell, 1e-6);
+				bOk = bOk && bOnLattice && Err.X <= 0.5 * Cell + 1e-3 && Err.Y <= 0.5 * Cell + 1e-3 && Err.Z <= 0.5 * Cell + 1e-3;
+			}
+			// rotated basis lattice: identity user rotation returns the exact basis origin
+			{
+				const FQuat BasisRot = FRotator(12.0f, 37.0f, 0.0f).Quaternion();
+				const FVector BasisOrigin = BasisRot.RotateVector(FVector(300.0, 200.0, 100.0));
+				const FVector BasisAnchor = BasisOrigin + BasisRot.RotateVector(CubeSize * 0.5);
+				const FVector Origin = FirstBlockOriginForCentre(BasisAnchor, BasisRot, CubeSize, Cell, BasisRot);
+				const FVector Centre = Origin + BasisRot.RotateVector(CubeSize * 0.5);
+				bOk = bOk && FVector::Dist(Origin, BasisOrigin) < 1e-3 && FVector::Dist(Centre, BasisAnchor) < 1e-4;
+			}
+			Check(bOk, TEXT("Stage 5.6 BUILD-ROT: first-block origin = centre - Rotation*(half size) on the lattice; 1x1x1 yaw/pitch/roll 90 keeps the exact anchor centre, 2x1x1 yaw 90 within half a cell per axis, rotated basis lattice round-trips"));
+		}
+
+		// ---- 22) Stage 5.6 vehicles: wheel/track mount cell under an aimed structure block
+		{
+			auto AboveIsInside = [](const FIntVector& AimedCell, const FIntVector& ArmedSize, const FIntVector& VehCell, const FIntVector& VehSize) -> bool
+			{
+				// the aimed block cells (at Z = AimedCell.Z, directly above the vehicle top face) must lie inside the vehicle footprint column
+				for (int32 DX = 0; DX < ArmedSize.X; ++DX)
+				{
+					for (int32 DY = 0; DY < ArmedSize.Y; ++DY)
+					{
+						const int32 AX = AimedCell.X + DX;
+						const int32 AY = AimedCell.Y + DY;
+						const bool bInX = AX >= VehCell.X && AX < VehCell.X + VehSize.X;
+						const bool bInY = AY >= VehCell.Y && AY < VehCell.Y + VehSize.Y;
+						const bool bZ = (VehCell.Z + VehSize.Z) == AimedCell.Z;
+						if (!(bInX && bInY && bZ))
+						{
+							return false;
+						}
+					}
+				}
+				return true;
+			};
+			FIntVector C;
+			const FIntVector Aim(10, 20, 30);
+			const FIntVector AimSize(1, 1, 1);
+			bool bOk = true;
+			struct FCase { FIntVector VehSize; FIntVector Want; };
+			const FCase Cases[] = {
+				{ FIntVector(1, 1, 1), FIntVector(10, 20, 29) },   // wheel_1x1
+				{ FIntVector(3, 3, 3), FIntVector(9, 19, 27) },    // wheel_3x3
+				{ FIntVector(5, 5, 5), FIntVector(8, 18, 25) },    // wheel_5x5
+				{ FIntVector(5, 1, 1), FIntVector(8, 20, 29) },    // track_1x5
+				{ FIntVector(9, 2, 1), FIntVector(6, 20, 29) },    // track_2x9
+				{ FIntVector(16, 3, 1), FIntVector(3, 19, 29) },   // track_3x16
+				{ FIntVector(12, 12, 12), FIntVector(5, 15, 18) }, // wheel_3x3 small grid (12x12x12 cells)
+			};
+			for (const FCase& Case : Cases)
+			{
+				C = FIntVector::ZeroValue;
+				bOk = bOk && VehicleMountCell(Aim, AimSize, Case.VehSize, C) && C == Case.Want && AboveIsInside(Aim, AimSize, C, Case.VehSize);
+			}
+			// multi-cell aimed block: wheel centred under the aimed footprint centre cell (10..11, 20..22, 30 -> centre (10,21,30))
+			FIntVector CMulti = FIntVector::ZeroValue;
+			const bool bMulti = VehicleMountCell(FIntVector(10, 20, 30), FIntVector(2, 3, 1), FIntVector(1, 1, 1), CMulti)
+				&& CMulti == FIntVector(10, 21, 29) && (CMulti.Z + 1) == 30
+				&& 10 >= CMulti.X && 10 < CMulti.X + 1 && 21 >= CMulti.Y && 21 < CMulti.Y + 1;
+			// large aimed block (5x5x3) with wheel_3x3: centred under the aimed footprint middle cell (12,22,30)
+			FIntVector CBig = FIntVector::ZeroValue;
+			const bool bBig = VehicleMountCell(FIntVector(10, 20, 30), FIntVector(5, 5, 3), FIntVector(3, 3, 3), CBig)
+				&& CBig == FIntVector(11, 21, 27) && (CBig.Z + 3) == 30
+				&& 12 >= CBig.X && 12 < CBig.X + 3 && 22 >= CBig.Y && 22 < CBig.Y + 3;
+			const bool bInvalid = !VehicleMountCell(Aim, AimSize, FIntVector(0, 1, 1), C) && !VehicleMountCell(Aim, FIntVector(1, 0, 1), FIntVector(1, 1, 1), C);
+			Check(bOk && bMulti && bBig && bInvalid,
+				TEXT("Stage 5.6 vehicles: VehicleMountCell - wheel 1x1/3x3/5x5 and tracks 1x5/2x9/3x16 (<-8,20,29> / <6,20,29> / <3,19,29>), small-grid wheel_3x3 12^3 -> <-5,-5,-12>, hangs under the aimed block (top face flush, aimed cell inside the footprint column)"));
 		}
 	}
 }
