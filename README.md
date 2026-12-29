@@ -39,7 +39,15 @@ open 127.0.0.1          # или IP peer'а в RadminVPN / локальной с
 
 `ExoWorldServer` target присутствует в `Source/ExoWorldServer.Target.cs`, но установленная бинарная сборка UE 5.9 отказывается собирать `TargetType.Server`; поэтому сервер запускается редакторным бинарём в режиме `-server -nullrhi`.
 
-### Сборка standalone `.exe` (лаунчер)
+### Установка и автообновление для игроков: ExoWorld Launcher + GitHub Release
+
+Готовые ПК-сборки публикуются в **GitHub Releases**: https://github.com/BAZESHOT1/ExoWorld/releases
+
+- **`ExoWorldLauncher.exe`** (папка `Launcher/`, исходник `Launcher/ExoWorldLauncher.cs`, сборка `Launcher/build_launcher.ps1`) — окно-лаунчер в стиле ExoWorld: при открытии проверяет последний релиз по `releases/latest/download/latest.json`, показывает установленную и последнюю версию и кнопку **«Установить игру»** / **«Обновить до vX»** / **«Играть»**, позволяет выбрать папку установки (по умолчанию `%LOCALAPPDATA%\ExoWorld`), сам скачивает части архива (с докачкой и проверкой SHA-256), распаковывает во временную папку, безопасно заменяет установку и запускает игру (чекбокс «Запустить игру после установки»). При появлении нового релиза на GitHub у игроков появляется кнопка обновления. Подробности и CLI-режимы (`--check-only`, `--selftest-update`) — в [Launcher/README.md](Launcher/README.md).
+- **`latest.json`** в релизе — манифест (версия, тег, части архива, размеры, SHA-256, размер установки); **`ExoWorld-PC-<версия>.zip.001…`** — архив игры, разбитый на части ≤ 1.5 ГБ (лимит GitHub 2 ГиБ на файл релиза), без `*.pdb`.
+- Публикация: `Scripts\release\make_release.ps1 -Version X.Y.Z` (упаковка `Packaging\Development\Windows` без pdb → zip → части → `latest.json`) и `Scripts\release\publish_release.ps1 -Version X.Y.Z` (создаёт/обновляет GitHub Release и загружает `latest.json`, `ExoWorldLauncher.exe`, части архива; токен берётся из Git Credential Manager).
+
+### Сборка standalone `.exe`
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File Scripts\package.ps1 -Config Development
