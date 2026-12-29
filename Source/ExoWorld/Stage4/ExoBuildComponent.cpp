@@ -911,10 +911,70 @@ bool UExoBuildComponent::TryMalletHit(AExoPlayerController* PC)
 	{
 		return false;
 	}
+	// Stage 5.2: placed blocks are built only with the mallet actually in hand — the selected hotbar stack must be
+	// tool_mallet. Merely owning a mallet in the inventory (while the axe / pickaxe / drill / hands are in hand) is
+	// not enough, so LMB with any other tool never upgrades blocks.
+	const FExoItemStack HeldStack = Inventory->GetSelectedHotbarStack();
+	if (HeldStack.IsEmpty() || HeldStack.ItemId != FName(TEXT("tool_mallet")))
+	{
+		return false;
+	}
 	FExoConRequest Req;
 	Req.Type = static_cast<uint8>(EExoConRequestType::UpgradeBlock);
 	Req.A = Sid;
 	Req.B = Bid;
 	Sub->SendRequest(PC, Req);
+	return true;
+}
+
+bool UExoBuildComponent::TryMalletDismantle(AExoPlayerController* PC)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	UExoConstructionSubsystem* Sub = UExoConstructionSubsystem::Get(PC);
+	if (!Sub)
+	{
+		return false;
+	}
+	FVector ViewLoc = FVector::ZeroVector;
+	FVector Dir = FVector::ForwardVector;
+	if (!ViewFromController(PC, ViewLoc, Dir))
+	{
+		return false;
+	}
+	int32 Sid = 0;
+	int32 Bid = INDEX_NONE;
+	FVector HitCm = FVector::ZeroVector;
+	if (!Sub->TraceBlock(ViewLoc, Dir, MalletReachCm, Sid, Bid, HitCm))
+	{
+		return false;
+	}
+	const FExoBlockInstance* Block = nullptr;
+	const FExoBlockDef* Def = nullptr;
+	if (!Sub->GetBlock(Sid, Bid, Block, Def) || !Block || !Def)
+	{
+		return false;
+	}
+	// Stage 5.2: dismantling works on ANY build progress (frame 0%, partial, complete 100%) — no progress check here.
+	const UExoInventoryComponent* Inventory = PC->GetInventory();
+	if (!Inventory || Inventory->CountItem(FName(TEXT("tool_mallet"))) <= 0)
+	{
+		return false;
+	}
+	// Only with the mallet actually in hand (selected hotbar stack == tool_mallet); ownership alone is not enough.
+	const FExoItemStack HeldStack = Inventory->GetSelectedHotbarStack();
+	if (HeldStack.IsEmpty() || HeldStack.ItemId != FName(TEXT("tool_mallet")))
+	{
+		return false;
+	}
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::RemoveBlock);
+	Req.A = Sid;
+	Req.B = Bid;
+	Sub->SendRequest(PC, Req);
+	UE_LOG(LogExoWorld, Log, TEXT("Mallet dismantle request: structure %d block %d '%s' progress=%d (player %s)."),
+		Sid, Bid, *Def->Id.ToString(), static_cast<int32>(Block->Progress), *PC->GetName());
 	return true;
 }

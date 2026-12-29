@@ -1,0 +1,840 @@
+{
+ "generator": "gen_character_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up)",
+ "meshes": [
+  {
+   "asset": "SM_Tool_Drill_1",
+   "file": "SM_Tool_Drill_1.gltf",
+   "family": "drill",
+   "desc": "Pulse Borer (tier 1): compact cyan pulse emitter, auger bit ~58 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1514,
+   "triangles_by_slot": {
+    "Rubber": 44,
+    "MetalDark": 264,
+    "DeviceMetal": 176,
+    "MetalLight": 570,
+    "MetalPanel": 68,
+    "LED_Cyan": 200,
+    "MetalOrange": 192
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark",
+    "DeviceMetal",
+    "MetalLight",
+    "MetalPanel",
+    "LED_Cyan",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.4,
+     -5.4,
+     -0.9
+    ],
+    "max": [
+     7.19,
+     5.4,
+     57.03
+    ],
+    "size": [
+     11.59,
+     10.8,
+     57.93
+    ]
+   }
+  },
+  {
+   "asset": "SM_Tool_Drill_2",
+   "file": "SM_Tool_Drill_2.gltf",
+   "family": "drill",
+   "desc": "Wide Bore (tier 2): fat orange bell-mouth wide-bore emitter, crown bit ~60 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1968,
+   "triangles_by_slot": {
+    "Rubber": 44,
+    "MetalDark": 812,
+    "DeviceMetal": 132,
+    "MetalLight": 672,
+    "MetalOrange": 116,
+    "LED_Orange": 192
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark",
+    "DeviceMetal",
+    "MetalLight",
+    "MetalOrange",
+    "LED_Orange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.7,
+     -8.5,
+     -0.9
+    ],
+    "max": [
+     9.3,
+     8.5,
+     59.52
+    ],
+    "size": [
+     17.0,
+     17.0,
+     60.42
+    ]
+   }
+  },
+  {
+   "asset": "SM_Tool_Drill_3",
+   "file": "SM_Tool_Drill_3.gltf",
+   "family": "drill",
+   "desc": "Tunnel Cutter (tier 3): long violet inline motor + triple-blade cutter head ~76 cm",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2266,
+   "triangles_by_slot": {
+    "Rubber": 88,
+    "MetalDark": 816,
+    "DeviceMetal": 176,
+    "MetalLight": 830,
+    "CharViolet": 280,
+    "MetalOrange": 44,
+    "LED_Cyan": 32
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark",
+    "DeviceMetal",
+    "MetalLight",
+    "CharViolet",
+    "MetalOrange",
+    "LED_Cyan"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.8,
+     -7.29,
+     -0.9
+    ],
+    "max": [
+     7.44,
+     6.5,
+     75.5
+    ],
+    "size": [
+     13.24,
+     13.79,
+     76.4
+    ]
+   }
+  },
+  {
+   "asset": "SM_Tool_Drill_4",
+   "file": "SM_Tool_Drill_4.gltf",
+   "family": "drill",
+   "desc": "Directional Drill (tier 4): red rail-gun precision drill with scope + needle bit ~78 cm",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2346,
+   "triangles_by_slot": {
+    "Rubber": 88,
+    "MetalDark": 852,
+    "DeviceMetal": 220,
+    "MetalLight": 390,
+    "CharRed": 740,
+    "LED_Red": 56
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark",
+    "DeviceMetal",
+    "MetalLight",
+    "CharRed",
+    "LED_Red"
+   ],
+   "bounds_cm": {
+    "min": [
+     -33.42,
+     -5.8,
+     -18.6
+    ],
+    "max": [
+     0.9,
+     5.8,
+     77.0
+    ],
+    "size": [
+     34.32,
+     11.6,
+     95.6
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Berries",
+   "file": "SM_Item_Berries.gltf",
+   "family": "item",
+   "desc": "Cluster of 7 glossy red berries with leaves",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 988,
+   "triangles_by_slot": {
+    "CharRed": 700,
+    "CharBrown": 168,
+    "CharLeaf": 120
+   },
+   "slots": [
+    "CharRed",
+    "CharBrown",
+    "CharLeaf"
+   ],
+   "bounds_cm": {
+    "min": [
+     -3.76,
+     -3.76,
+     -2.8
+    ],
+    "max": [
+     3.75,
+     3.88,
+     5.83
+    ],
+    "size": [
+     7.52,
+     7.64,
+     8.62
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Mushroom",
+   "file": "SM_Item_Mushroom.gltf",
+   "family": "item",
+   "desc": "Two forest mushrooms: cream stems, brown spotted caps",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 648,
+   "triangles_by_slot": {
+    "CharCream": 488,
+    "CharBrown": 160
+   },
+   "slots": [
+    "CharCream",
+    "CharBrown"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.25,
+     -4.25,
+     -4.0
+    ],
+    "max": [
+     5.23,
+     4.25,
+     3.4
+    ],
+    "size": [
+     9.48,
+     8.5,
+     7.4
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_WoodLog",
+   "file": "SM_Item_WoodLog.gltf",
+   "family": "item",
+   "desc": "Short wood log ~19 cm: bark, growth-ring ends, branch stub",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 574,
+   "triangles_by_slot": {
+    "CharBark": 228,
+    "WoodPlanks": 234,
+    "WoodFrame": 112
+   },
+   "slots": [
+    "CharBark",
+    "WoodPlanks",
+    "WoodFrame"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.0,
+     -4.1,
+     -4.1
+    ],
+    "max": [
+     10.0,
+     6.25,
+     5.37
+    ],
+    "size": [
+     20.0,
+     10.35,
+     9.47
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Plank",
+   "file": "SM_Item_Plank.gltf",
+   "family": "item",
+   "desc": "Two stacked sawn planks ~22 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 448,
+   "triangles_by_slot": {
+    "WoodPlanks": 88,
+    "WoodFrame": 264,
+    "MetalDark": 96
+   },
+   "slots": [
+    "WoodPlanks",
+    "WoodFrame",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.0,
+     -3.4,
+     -1.3
+    ],
+    "max": [
+     11.0,
+     3.75,
+     1.9
+    ],
+    "size": [
+     22.0,
+     7.15,
+     3.2
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Stick",
+   "file": "SM_Item_Stick.gltf",
+   "family": "item",
+   "desc": "Bent wooden stick ~24 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 294,
+   "triangles_by_slot": {
+    "WoodFrame": 54,
+    "CharBark": 240
+   },
+   "slots": [
+    "WoodFrame",
+    "CharBark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -12.16,
+     -1.22,
+     -2.22
+    ],
+    "max": [
+     12.08,
+     2.93,
+     3.01
+    ],
+    "size": [
+     24.24,
+     4.15,
+     5.23
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Frame",
+   "file": "SM_Item_Frame.gltf",
+   "family": "item",
+   "desc": "Small structural frame cube ~15 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 924,
+   "triangles_by_slot": {
+    "WoodFrame": 220,
+    "WoodPlanks": 352,
+    "MetalDark": 352
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.78,
+     -7.78,
+     -7.78
+    ],
+    "max": [
+     7.78,
+     7.78,
+     7.78
+    ],
+    "size": [
+     15.55,
+     15.55,
+     15.55
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Stone",
+   "file": "SM_Item_Stone.gltf",
+   "family": "item",
+   "desc": "Hand-sized grey rock ~9 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 148,
+   "triangles_by_slot": {
+    "StoneBrick": 148
+   },
+   "slots": [
+    "StoneBrick"
+   ],
+   "bounds_cm": {
+    "min": [
+     -6.45,
+     -4.07,
+     -3.68
+    ],
+    "max": [
+     5.66,
+     3.98,
+     3.65
+    ],
+    "size": [
+     12.11,
+     8.05,
+     7.33
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Pile",
+   "file": "SM_Item_Pile.gltf",
+   "family": "item",
+   "desc": "Lumpy pile of soil/sand ~9 cm (tinted)",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 216,
+   "triangles_by_slot": {
+    "CharTintable": 216
+   },
+   "slots": [
+    "CharTintable"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.98,
+     -4.39,
+     -4.12
+    ],
+    "max": [
+     4.76,
+     4.81,
+     2.37
+    ],
+    "size": [
+     10.74,
+     9.21,
+     6.49
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Ore",
+   "file": "SM_Item_Ore.gltf",
+   "family": "item",
+   "desc": "Ore chunk with crystal facets ~9 cm (tinted)",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 208,
+   "triangles_by_slot": {
+    "CharTintable": 208
+   },
+   "slots": [
+    "CharTintable"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.71,
+     -4.32,
+     -3.66
+    ],
+    "max": [
+     3.99,
+     3.77,
+     4.65
+    ],
+    "size": [
+     8.7,
+     8.1,
+     8.32
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Ingot",
+   "file": "SM_Item_Ingot.gltf",
+   "family": "item",
+   "desc": "Trapezoid metal ingot ~11 cm (tinted)",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 98,
+   "triangles_by_slot": {
+    "CharTintable": 98
+   },
+   "slots": [
+    "CharTintable"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.6,
+     -2.35,
+     -1.5
+    ],
+    "max": [
+     5.6,
+     2.35,
+     1.68
+    ],
+    "size": [
+     11.2,
+     4.7,
+     3.18
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Plate",
+   "file": "SM_Item_Plate.gltf",
+   "family": "item",
+   "desc": "Rolled steel plate ~14 cm with rivets",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 604,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalDark": 384,
+    "MetalLight": 176
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.0,
+     -4.5,
+     -0.45
+    ],
+    "max": [
+     7.0,
+     4.5,
+     0.52
+    ],
+    "size": [
+     14.0,
+     9.0,
+     0.97
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Gear",
+   "file": "SM_Item_Gear.gltf",
+   "family": "item",
+   "desc": "Machined gear ~9.5 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1076,
+   "triangles_by_slot": {
+    "MetalLight": 948,
+    "MetalDark": 128
+   },
+   "slots": [
+    "MetalLight",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.07,
+     -4.93,
+     -0.83
+    ],
+    "max": [
+     5.07,
+     4.93,
+     0.83
+    ],
+    "size": [
+     10.15,
+     9.86,
+     1.65
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Wire",
+   "file": "SM_Item_Wire.gltf",
+   "family": "item",
+   "desc": "Copper wire coil ~9 cm with lead ends",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1336,
+   "triangles_by_slot": {
+    "Copper": 1216,
+    "Rubber": 120
+   },
+   "slots": [
+    "Copper",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.68,
+     -3.7,
+     -1.75
+    ],
+    "max": [
+     7.72,
+     3.7,
+     1.45
+    ],
+    "size": [
+     12.4,
+     7.4,
+     3.2
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Circuit",
+   "file": "SM_Item_Circuit.gltf",
+   "family": "item",
+   "desc": "Green circuit board ~9 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1308,
+   "triangles_by_slot": {
+    "CharGreen": 44,
+    "MetalDark": 88,
+    "MetalLight": 748,
+    "Copper": 428
+   },
+   "slots": [
+    "CharGreen",
+    "MetalDark",
+    "MetalLight",
+    "Copper"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.75,
+     -3.3,
+     -0.25
+    ],
+    "max": [
+     4.6,
+     3.3,
+     1.55
+    ],
+    "size": [
+     9.35,
+     6.6,
+     1.8
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Motor",
+   "file": "SM_Item_Motor.gltf",
+   "family": "item",
+   "desc": "Small electric motor ~11 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1236,
+   "triangles_by_slot": {
+    "MetalPanel": 72,
+    "MetalDark": 872,
+    "MetalLight": 124,
+    "Copper": 64,
+    "MetalOrange": 80,
+    "Rubber": 24
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalLight",
+    "Copper",
+    "MetalOrange",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.59,
+     -4.3,
+     -3.9
+    ],
+    "max": [
+     8.6,
+     4.3,
+     3.59
+    ],
+    "size": [
+     16.19,
+     8.6,
+     7.49
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Nail",
+   "file": "SM_Item_Nail.gltf",
+   "family": "item",
+   "desc": "Three iron nails ~6 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 216,
+   "triangles_by_slot": {
+    "MetalPanel": 72,
+    "MetalLight": 144
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.1,
+     -2.57,
+     -0.52
+    ],
+    "max": [
+     3.92,
+     2.23,
+     0.53
+    ],
+    "size": [
+     8.02,
+     4.79,
+     1.05
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Fiber",
+   "file": "SM_Item_Fiber.gltf",
+   "family": "item",
+   "desc": "Bundle of plant fibers ~13 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 306,
+   "triangles_by_slot": {
+    "CharLeaf": 126,
+    "CharBark": 84,
+    "CharBrown": 96
+   },
+   "slots": [
+    "CharLeaf",
+    "CharBark",
+    "CharBrown"
+   ],
+   "bounds_cm": {
+    "min": [
+     -6.45,
+     -1.91,
+     -1.6
+    ],
+    "max": [
+     6.65,
+     1.75,
+     1.9
+    ],
+    "size": [
+     13.1,
+     3.66,
+     3.5
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_WaterSkin",
+   "file": "SM_Item_WaterSkin.gltf",
+   "family": "item",
+   "desc": "Leather waterskin ~15 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 844,
+   "triangles_by_slot": {
+    "CharLeather": 684,
+    "CharBrown": 160
+   },
+   "slots": [
+    "CharLeather",
+    "CharBrown"
+   ],
+   "bounds_cm": {
+    "min": [
+     -6.07,
+     -5.35,
+     -7.2
+    ],
+    "max": [
+     6.07,
+     5.35,
+     9.5
+    ],
+    "size": [
+     12.14,
+     10.7,
+     16.7
+    ]
+   }
+  },
+  {
+   "asset": "SM_Item_Hand",
+   "file": "SM_Item_Hand.gltf",
+   "family": "hand",
+   "desc": "Bare first-person fist/forearm ~18 cm",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 632,
+   "triangles_by_slot": {
+    "CharSkin": 504,
+    "MetalOrange": 128
+   },
+   "slots": [
+    "CharSkin",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -4.0,
+     -5.27,
+     0.0
+    ],
+    "max": [
+     4.99,
+     4.0,
+     16.04
+    ],
+    "size": [
+     8.99,
+     9.27,
+     16.04
+    ]
+   }
+  }
+ ]
+}

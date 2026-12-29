@@ -85,13 +85,23 @@ namespace ExoUI
 	 *      "cube", "grid", "rotate", "snap", "hammer", "pickaxe", "axe", "compass", "dot", "chevron_right", "warning"
 	 *  Items: "stone", "soil", "sand", "fiber", "log", "plank", "stick", "ingot", "ingot_copper", "nail", "frame",
 	 *         "block_wood", "block_stone", "ore", "ore_iron", "ore_copper", "ore_gold", "ore_silver", "ore_uranium",
-	 *         "ore_cobalt", "ore_philonite", "gem", "tool_pickaxe", "tool_axe", "tool_hammer", "tool_mallet", "misc"
+	 *         "ore_cobalt", "ore_philonite", "gem", "tool_pickaxe", "tool_axe", "tool_hammer", "tool_mallet", "misc",
+	 *         Stage 5.1 drill tools "tool_drill_1".."tool_drill_4" (orange / cyan / yellow / violet accents)
 	 *  Stage 5 blocks (vector glyphs): "wall_wood"/"wall_stone", "floor_*", "ceiling_*", "corner_*", "stairs_*",
 	 *         "slope_*", "frame", "pipe", "container", "battery_large", "battery_small", "solar", "refiner", "assembler"
 	 * Unknown ids fall back to a neutral rounded square with a dot.
 	 * Stage 5 item icons rendered from the procedural atlas by DrawItemIcon: "ingot_gold", "ingot_silver",
 	 *         "ingot_uranium", "ingot_cobalt", "ingot_philonite", "steel_plate", "gear", "wire", "circuit", "motor",
-	 *         plus the edible food items "berries" and "mushroom".
+	 *         plus the edible food items "berries" and "mushroom", and the Stage 5.1 drill tools "tool_drill_1" (Pulse
+	 *         Borer, orange), "tool_drill_2" (Wide Bore, cyan), "tool_drill_3" (Tunnel Cutter, yellow), "tool_drill_4"
+	 *         (Directional Drill, violet) with distinct silhouettes (compact borer / flared wide head / twin prongs / fins + probe).
+	 *  Stage 5.2 items rendered from the atlas (own palette, rows 6-7 of the 8x9 atlas; vector fallback glyphs in DrawIcon):
+	 *         "comp_metal_pipe", "comp_metal_grid", "comp_copper_coil", "comp_bearing", "comp_fasteners",
+	 *         "comp_servo_drive", "comp_energy_cell", "comp_composite_plate", "comp_philonite_core",
+	 *         "comp_gyro_stabilizer", "comp_ion_thruster".
+	 *  Stage 5.2 block icons (vector glyphs drawn on the rounded tile fallback of DrawItemIcon): "block_iron",
+	 *         "frame_iron", "pipe_corner", "pipe_t", "pipe_x", "pipe_corner_t", "block_turbine",
+	 *         "block_advanced_assembler", "block_base_panel".
 	 */
 	void DrawIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Color, float Thickness = 1.6f);
 	/** Coloured "item" icon (procedural cached texture or layered primitives). Tint recolours the base colour. */

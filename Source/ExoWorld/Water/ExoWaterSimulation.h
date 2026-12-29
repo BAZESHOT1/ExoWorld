@@ -159,6 +159,20 @@ public:
 	/** Baseline lakes (for fog/mist placement) inside the XY box. */
 	void CollectLakesInBox(const FBox2D& BoxCm, TArray<ExoHydrology::FDebugLake>& OutLakes) const;
 
+	// ------------------------------------------------------------------ Stage 5.2 river sources
+	/**
+	 * Replaces the active river source feed and the suppressed baseline source ids (game thread,
+	 * authoritative side; driven by ExoRiverSources runtime). Suppressed ids zero the baseline
+	 * water of every hydrology flow cell whose dominant source is suppressed and refresh the live
+	 * columns so suppressed reaches drain; restored reaches refill from their source/boundary.
+	 */
+	void SetRiverSimState(const TArray<FExoRiverInflowSource>& Sources, const TArray<int32>& SuppressedSourceIds);
+	int32 GetActiveRiverSourceCount() const;
+	int32 GetSuppressedRiverSourceCount() const;
+	/** Diagnostics: was this cell drained / refilled by the latest river-source baseline refresh? */
+	bool WasCellDrainedByRiverRefresh(const FIntVector& Cell) const;
+	bool WasCellRefilledByRiverRefresh(const FIntVector& Cell) const;
+
 	// ------------------------------------------------------------------ Stats / debug
 	FExoWaterStats GetStats() const;
 	FExoWaterMassLedger GetMassLedger() const;

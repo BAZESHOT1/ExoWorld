@@ -523,6 +523,43 @@ namespace ExoUI
 			}
 		}
 
+		/** Stage 5.1 drill tool glyph (monochrome line-art fallback for "tool_drill_1..4"): drill body, grip, bit. */
+		void DrawDrillGlyph(const FIconPen& P, int32 Tier)
+		{
+			// Rear grip + pistol body pointing right.
+			P.L(-0.34f, 0.18f, -0.52f, 0.82f, 1.1f);
+			P.Poly({ FVector2D(-0.78f, -0.18f), FVector2D(0.06f, -0.28f), FVector2D(0.12f, 0.16f), FVector2D(-0.66f, 0.24f) }, true);
+			P.L(-0.56f, -0.04f, 0.0f, -0.10f, 0.8f);
+			if (Tier == 1)
+			{
+				// Wide bore: flared cutter head.
+				P.Poly({ FVector2D(0.12f, -0.18f), FVector2D(0.42f, -0.46f), FVector2D(0.42f, 0.42f), FVector2D(0.12f, 0.14f) }, true);
+				P.L(0.80f, -0.52f, 0.80f, 0.48f, 1.25f);
+				P.L(0.42f, -0.02f, 0.80f, -0.02f, 0.8f);
+			}
+			else if (Tier == 2)
+			{
+				// Tunnel cutter: top handle + twin prongs around the centre tooth.
+				P.Poly({ FVector2D(-0.62f, -0.20f), FVector2D(-0.62f, -0.64f), FVector2D(-0.06f, -0.64f), FVector2D(-0.06f, -0.30f) });
+				P.L(-0.06f, -0.04f, 0.34f, -0.04f, 0.9f);
+				P.Poly({ FVector2D(0.84f, -0.10f), FVector2D(0.16f, -0.36f), FVector2D(0.16f, 0.08f) });
+				P.Poly({ FVector2D(0.84f, 0.22f), FVector2D(0.16f, 0.36f), FVector2D(0.16f, 0.10f) });
+			}
+			else if (Tier >= 3)
+			{
+				// Directional drill: rear fins + long probe.
+				P.Poly({ FVector2D(-0.78f, -0.18f), FVector2D(-0.94f, -0.50f), FVector2D(-0.62f, -0.24f) });
+				P.Poly({ FVector2D(-0.72f, 0.24f), FVector2D(-0.92f, 0.62f), FVector2D(-0.60f, 0.26f) });
+				P.L(0.12f, -0.02f, 0.92f, -0.02f, 1.3f);
+				P.Poly({ FVector2D(0.58f, -0.30f), FVector2D(0.92f, -0.02f), FVector2D(0.58f, 0.26f) });
+			}
+			else
+			{
+				// Pulse borer: compact tapered bit.
+				P.Poly({ FVector2D(0.12f, -0.14f), FVector2D(0.88f, -0.02f), FVector2D(0.12f, 0.12f) }, true);
+			}
+		}
+
 		void DrawOreGlyph(const FIconPen& P, int32 Dots, float DotR, float Spread)
 		{
 			// Rock outline.
@@ -876,6 +913,11 @@ namespace ExoUI
 		{
 			DrawHammerGlyph(P, true);
 		}
+		// Stage 5.1 drill tools (tier 1..4): vector fallback / GetIconId calls; hotbar + inventory use the atlas cells below.
+		else if (Id == TEXT("tool_drill_1") || Id == TEXT("tool_drill_2") || Id == TEXT("tool_drill_3") || Id == TEXT("tool_drill_4"))
+		{
+			DrawDrillGlyph(P, Id == TEXT("tool_drill_1") ? 0 : (Id == TEXT("tool_drill_2") ? 1 : (Id == TEXT("tool_drill_3") ? 2 : 3)));
+		}
 		// ---- Stage 5 construction block icons (vector glyphs; drawn on the rounded tile fallback of DrawItemIcon)
 		else if (Id == TEXT("wall_wood"))
 		{
@@ -1015,6 +1057,215 @@ namespace ExoUI
 			P.Circ(0.28f, -0.52f, 0.13f, false);
 			P.Poly({ FVector2D(0.44f, -0.02f), FVector2D(0.38f, 0.22f), FVector2D(0.54f, 0.22f), FVector2D(0.68f, -0.02f) });
 		}
+		// ---- Stage 5.2 block icons (vector glyphs; drawn on the rounded tile fallback of DrawItemIcon)
+		else if (Id == TEXT("block_iron"))
+		{
+			// Riveted iron sheathing cube: isometric cube with panel seams and rivets.
+			P.Poly({ FVector2D(0.0f, -0.82f), FVector2D(0.78f, -0.42f), FVector2D(0.78f, 0.44f), FVector2D(0.0f, 0.84f), FVector2D(-0.78f, 0.44f), FVector2D(-0.78f, -0.42f) }, true);
+			P.L(0.0f, -0.82f, 0.0f, 0.04f, 0.9f);
+			P.L(0.0f, 0.04f, 0.78f, -0.42f, 0.9f);
+			P.L(0.0f, 0.04f, -0.78f, -0.42f, 0.9f);
+			P.L(-0.78f, 0.02f, 0.78f, 0.02f, 0.7f);
+			P.L(-0.42f, 0.26f, -0.42f, 0.64f, 0.7f);
+			P.L(0.42f, 0.26f, 0.42f, 0.64f, 0.7f);
+			P.Circ(-0.42f, -0.10f, 0.07f, true);
+			P.Circ(0.42f, -0.10f, 0.07f, true);
+			P.Circ(-0.42f, 0.44f, 0.07f, true);
+			P.Circ(0.42f, 0.44f, 0.07f, true);
+			P.Circ(0.0f, -0.48f, 0.07f, true);
+		}
+		else if (Id == TEXT("frame_iron"))
+		{
+			// Iron frame: open steel cube skeleton with diagonal braces and gusset plates.
+			P.Poly({ FVector2D(0.0f, -0.84f), FVector2D(0.80f, -0.42f), FVector2D(0.80f, 0.44f), FVector2D(0.0f, 0.86f), FVector2D(-0.80f, 0.44f), FVector2D(-0.80f, -0.42f) }, true, 1.2f);
+			P.L(0.0f, -0.84f, 0.0f, 0.02f, 0.9f);
+			P.L(0.0f, 0.02f, 0.80f, -0.42f, 0.9f);
+			P.L(0.0f, 0.02f, -0.80f, -0.42f, 0.9f);
+			P.L(0.0f, 0.02f, 0.0f, 0.86f, 0.9f);
+			P.L(-0.80f, 0.44f, 0.0f, 0.86f, 0.65f);
+			P.L(0.0f, 0.86f, 0.80f, 0.44f, 0.65f);
+			P.Circ(-0.80f, -0.42f, 0.10f, true);
+			P.Circ(0.80f, -0.42f, 0.10f, true);
+			P.Circ(0.0f, 0.86f, 0.10f, true);
+			P.Circ(0.0f, 0.02f, 0.08f, true);
+		}
+		else if (Id == TEXT("pipe_corner"))
+		{
+			// 90-degree elbow: thick vertical + horizontal runs with an elbow joint and end flanges.
+			P.L(-0.42f, 0.86f, -0.42f, -0.42f, 2.2f);
+			P.L(-0.42f, -0.42f, 0.86f, -0.42f, 2.2f);
+			P.Circ(-0.42f, -0.42f, 0.24f, true);
+			P.L(-0.70f, 0.78f, -0.14f, 0.78f, 2.6f);
+			P.L(0.78f, -0.70f, 0.78f, -0.14f, 2.6f);
+		}
+		else if (Id == TEXT("pipe_t"))
+		{
+			// T-junction: straight horizontal run with a branch going down.
+			P.L(-0.88f, -0.26f, 0.88f, -0.26f, 2.2f);
+			P.L(0.0f, -0.26f, 0.0f, 0.86f, 2.2f);
+			P.Circ(0.0f, -0.26f, 0.24f, true);
+			P.L(-0.78f, -0.54f, -0.78f, 0.02f, 2.6f);
+			P.L(0.78f, -0.54f, 0.78f, 0.02f, 2.6f);
+			P.L(-0.28f, 0.78f, 0.28f, 0.78f, 2.6f);
+		}
+		else if (Id == TEXT("pipe_x"))
+		{
+			// Four-way cross: horizontal + vertical runs meeting in the centre.
+			P.L(-0.88f, 0.0f, 0.88f, 0.0f, 2.2f);
+			P.L(0.0f, -0.88f, 0.0f, 0.88f, 2.2f);
+			P.Circ(0.0f, 0.0f, 0.25f, true);
+			P.L(-0.78f, -0.28f, -0.78f, 0.28f, 2.6f);
+			P.L(0.78f, -0.28f, 0.78f, 0.28f, 2.6f);
+			P.L(-0.28f, -0.78f, 0.28f, -0.78f, 2.6f);
+			P.L(-0.28f, 0.78f, 0.28f, 0.78f, 2.6f);
+		}
+		else if (Id == TEXT("pipe_corner_t"))
+		{
+			// Three-way corner (+X, +Y, +Z): isometric Y with three flanged ports.
+			P.L(0.0f, 0.14f, 0.0f, -0.82f, 2.2f);
+			P.L(0.0f, 0.14f, -0.78f, 0.56f, 2.2f);
+			P.L(0.0f, 0.14f, 0.78f, 0.56f, 2.2f);
+			P.Circ(0.0f, 0.14f, 0.25f, true);
+			P.L(-0.32f, -0.78f, 0.32f, -0.78f, 2.6f);
+			P.L(-0.94f, 0.34f, -0.68f, 0.80f, 2.6f);
+			P.L(0.94f, 0.34f, 0.68f, 0.80f, 2.6f);
+		}
+		else if (Id == TEXT("block_turbine"))
+		{
+			// Small wind turbine: tapered tower + nacelle + three-blade rotor.
+			P.L(0.0f, 0.88f, 0.0f, -0.10f, 1.7f);
+			P.L(-0.30f, 0.88f, 0.30f, 0.88f, 1.9f);
+			P.L(-0.22f, 0.62f, 0.22f, 0.62f, 0.8f);
+			P.Circ(0.0f, -0.12f, 0.14f, true);
+			for (int32 i = 0; i < 3; ++i)
+			{
+				const float A = FMath::DegreesToRadians(-90.0f + 120.0f * static_cast<float>(i));
+				const float Dx = FMath::Cos(A);
+				const float Dy = FMath::Sin(A);
+				P.L(Dx * 0.14f, -0.12f + Dy * 0.14f, Dx * 0.74f, -0.12f + Dy * 0.74f, 1.5f);
+			}
+		}
+		else if (Id == TEXT("block_advanced_assembler"))
+		{
+			// Advanced assembler: heavy chassis, two-link robotic arm with effector + calibration spark.
+			P.StrokeRect(-0.82f, 0.56f, 0.82f, 0.86f, 0.06f);
+			P.Circ(-0.52f, 0.70f, 0.05f, true);
+			P.Circ(-0.22f, 0.70f, 0.05f, true);
+			P.L(-0.52f, 0.56f, -0.52f, 0.30f, 1.7f);
+			P.Circ(-0.52f, 0.30f, 0.14f, false);
+			P.L(-0.52f, 0.30f, -0.06f, -0.34f, 1.3f);
+			P.Circ(-0.06f, -0.34f, 0.14f, false);
+			P.L(-0.06f, -0.34f, 0.46f, -0.06f, 1.1f);
+			P.Poly({ FVector2D(0.54f, -0.28f), FVector2D(0.78f, -0.06f), FVector2D(0.54f, 0.16f), FVector2D(0.30f, -0.06f) }, true, 1.0f);
+			P.Circ(0.54f, -0.06f, 0.06f, true);
+			// calibration spark (advanced-only marker)
+			P.L(0.30f, -0.82f, 0.30f, -0.52f, 0.95f);
+			P.L(0.15f, -0.67f, 0.45f, -0.67f, 0.95f);
+			P.Circ(0.78f, 0.20f, 0.07f, true);
+		}
+		else if (Id == TEXT("block_base_panel"))
+		{
+			// Base control terminal: screen with text lines + button, stand, base and antenna.
+			P.StrokeRect(-0.74f, -0.82f, 0.74f, 0.26f, 0.10f);
+			P.FillRect(-0.54f, -0.62f, 0.10f, -0.52f);
+			P.FillRect(-0.54f, -0.40f, 0.36f, -0.30f);
+			P.FillRect(-0.54f, -0.18f, 0.22f, -0.08f);
+			P.Circ(0.46f, 0.02f, 0.10f, true);
+			P.L(-0.30f, 0.26f, -0.42f, 0.62f, 1.6f);
+			P.L(0.30f, 0.26f, 0.42f, 0.62f, 1.6f);
+			P.L(-0.62f, 0.66f, 0.62f, 0.66f, 1.7f);
+			P.L(0.56f, -0.82f, 0.74f, -1.0f, 0.85f);
+			P.Circ(0.76f, -1.0f, 0.08f, true);
+		}
+		// ---- Stage 5.2 component icons (monochrome vector fallback for "comp_*"; the atlas carries the colour versions)
+		else if (Id == TEXT("comp_metal_pipe"))
+		{
+			P.L(-0.62f, 0.62f, 0.62f, -0.62f, 2.0f);
+			P.L(-0.80f, 0.40f, -0.40f, 0.80f, 2.2f);
+			P.L(0.40f, -0.80f, 0.80f, -0.40f, 2.2f);
+		}
+		else if (Id == TEXT("comp_metal_grid"))
+		{
+			P.StrokeRect(-0.74f, -0.74f, 0.74f, 0.74f, 0.06f);
+			P.L(-0.25f, -0.74f, -0.25f, 0.74f, 0.8f);
+			P.L(0.25f, -0.74f, 0.25f, 0.74f, 0.8f);
+			P.L(-0.74f, -0.25f, 0.74f, -0.25f, 0.8f);
+			P.L(-0.74f, 0.25f, 0.74f, 0.25f, 0.8f);
+		}
+		else if (Id == TEXT("comp_copper_coil"))
+		{
+			P.Arc(0.0f, 0.62f, 0.62f, 0.20f, 0.0f, 360.0f, 22, 1.35f);
+			P.Arc(0.0f, 0.30f, 0.62f, 0.20f, 0.0f, 360.0f, 22, 1.35f);
+			P.Arc(0.0f, -0.02f, 0.62f, 0.20f, 0.0f, 360.0f, 22, 1.35f);
+			P.Arc(0.0f, -0.34f, 0.62f, 0.20f, 0.0f, 360.0f, 22, 1.35f);
+			P.L(-0.56f, 0.64f, -0.82f, 0.86f, 0.95f);
+			P.L(0.56f, 0.64f, 0.82f, 0.86f, 0.95f);
+		}
+		else if (Id == TEXT("comp_bearing"))
+		{
+			P.Circ(0.0f, 0.0f, 0.84f, false);
+			P.Circ(0.0f, 0.0f, 0.58f, false);
+			P.Circ(0.0f, 0.0f, 0.28f, false);
+			for (int32 i = 0; i < 6; ++i)
+			{
+				const float A = 2.0f * PI * static_cast<float>(i) / 6.0f;
+				P.Circ(FMath::Cos(A) * 0.43f, FMath::Sin(A) * 0.43f, 0.10f, true);
+			}
+		}
+		else if (Id == TEXT("comp_fasteners"))
+		{
+			P.L(-0.56f, -0.56f, 0.30f, 0.30f, 2.2f);
+			P.Circ(-0.60f, -0.60f, 0.24f, true);
+			P.Circ(0.52f, -0.52f, 0.28f, false);
+			P.Circ(0.52f, -0.52f, 0.12f, true);
+			P.Circ(-0.22f, 0.62f, 0.20f, false);
+		}
+		else if (Id == TEXT("comp_servo_drive"))
+		{
+			P.StrokeRect(-0.62f, 0.12f, 0.62f, 0.86f, 0.10f);
+			P.Circ(0.0f, -0.26f, 0.28f, false);
+			P.L(-0.64f, -0.64f, 0.64f, 0.06f, 1.3f);
+			P.L(-0.82f, 0.34f, -0.62f, 0.34f, 0.95f);
+			P.L(-0.82f, 0.58f, -0.62f, 0.58f, 0.95f);
+		}
+		else if (Id == TEXT("comp_energy_cell"))
+		{
+			P.StrokeRect(-0.44f, -0.54f, 0.44f, 0.86f, 0.12f);
+			P.StrokeRect(-0.24f, -0.82f, -0.06f, -0.54f, 0.02f);
+			P.StrokeRect(0.06f, -0.82f, 0.24f, -0.54f, 0.02f);
+			P.ScanFill({ FVector2D(0.10f, -0.34f), FVector2D(-0.22f, 0.16f), FVector2D(-0.02f, 0.16f), FVector2D(-0.12f, 0.62f), FVector2D(0.24f, 0.04f), FVector2D(0.04f, 0.04f) });
+		}
+		else if (Id == TEXT("comp_composite_plate"))
+		{
+			P.Poly({ FVector2D(-0.82f, 0.28f), FVector2D(0.44f, -0.22f), FVector2D(0.86f, 0.06f), FVector2D(-0.40f, 0.56f) }, true, 1.1f);
+			P.L(-0.82f, 0.28f, -0.72f, 0.64f, 0.9f);
+			P.L(0.86f, 0.06f, 0.86f, 0.40f, 0.9f);
+			P.L(-0.72f, 0.64f, 0.86f, 0.40f, 0.9f);
+			P.L(-0.40f, 0.30f, 0.14f, 0.08f, 0.7f);
+			P.L(-0.08f, 0.44f, 0.48f, 0.20f, 0.7f);
+		}
+		else if (Id == TEXT("comp_philonite_core"))
+		{
+			P.Circ(0.0f, 0.0f, 0.80f, false);
+			P.Poly({ FVector2D(0.0f, -0.50f), FVector2D(0.30f, 0.0f), FVector2D(0.0f, 0.50f), FVector2D(-0.30f, 0.0f) }, true, 1.1f);
+			P.L(0.0f, -0.50f, 0.0f, 0.50f, 0.6f);
+			P.Circ(0.74f, -0.72f, 0.08f, true);
+			P.Circ(-0.70f, 0.70f, 0.07f, true);
+		}
+		else if (Id == TEXT("comp_gyro_stabilizer"))
+		{
+			P.Circ(0.0f, 0.0f, 0.82f, false);
+			P.Arc(0.0f, 0.0f, 0.38f, 0.82f, 0.0f, 360.0f, 24, 0.9f);
+			P.Arc(0.0f, 0.0f, 0.82f, 0.34f, 0.0f, 360.0f, 24, 0.9f);
+			P.Circ(0.0f, 0.0f, 0.20f, true);
+		}
+		else if (Id == TEXT("comp_ion_thruster"))
+		{
+			P.Poly({ FVector2D(-0.84f, -0.30f), FVector2D(-0.10f, -0.30f), FVector2D(0.16f, -0.62f), FVector2D(0.16f, 0.62f), FVector2D(-0.10f, 0.30f), FVector2D(-0.84f, 0.30f) }, true, 1.05f);
+			P.L(0.46f, 0.0f, 0.92f, 0.0f, 1.0f);
+			P.L(0.42f, -0.34f, 0.82f, -0.58f, 0.9f);
+			P.L(0.42f, 0.34f, 0.82f, 0.58f, 0.9f);
+		}
 		else
 		{
 			// Unknown ids: neutral rounded square with a dot.
@@ -1028,7 +1279,9 @@ namespace ExoUI
 	{
 		constexpr int32 GCell = 128;
 		constexpr int32 GAtlasCols = 8;
-		constexpr int32 GAtlasRows = 6;
+		// Stage 5.2: 9 rows (72 cells) — rows 0..5 were the Stage 4/5 set, row 6 + 7 hold the 11 new component icons
+		// ("comp_*"), the rest stays transparent.
+		constexpr int32 GAtlasRows = 9;
 		constexpr int32 GAtlasW = GCell * GAtlasCols;
 		constexpr int32 GAtlasH = GCell * GAtlasRows;
 
@@ -1341,6 +1594,112 @@ namespace ExoUI
 			R.ShapeCapsule(74.0f, 40.0f, 92.0f, 36.0f, 4.0f, CWoodD, CWoodD);
 		}
 
+		// ---- Stage 5.1 drill tool cells (tier 1..4): distinct silhouettes + tier accent colours
+		//   Tier 0 "tool_drill_1" Pulse Borer   — compact hand borer with tapered bit + pulse ring (orange)
+		//   Tier 1 "tool_drill_2" Wide Bore     — wide body, fore-grip, flared cutter head          (cyan)
+		//   Tier 2 "tool_drill_3" Tunnel Cutter — top handle, twin prongs + centre tooth           (yellow)
+		//   Tier 3 "tool_drill_4" Directional   — rear fins, elongated body, long probe            (violet)
+		void DrawDrillCell(FCellRaster& R, int32 Tier)
+		{
+			const FLinearColor CGripL(0.32f, 0.34f, 0.40f, 1.0f), CGripD(0.14f, 0.15f, 0.19f, 1.0f);
+			const FLinearColor CSteelHi(0.95f, 0.97f, 1.0f, 1.0f);
+			FLinearColor AccL, AccD;
+			switch (Tier)
+			{
+			case 1:  AccL = FLinearColor(0.56f, 0.90f, 1.0f, 1.0f); AccD = FLinearColor(0.14f, 0.56f, 0.86f, 1.0f); break; // cyan
+			case 2:  AccL = FLinearColor(1.0f, 0.92f, 0.42f, 1.0f); AccD = FLinearColor(0.86f, 0.62f, 0.10f, 1.0f); break; // yellow
+			case 3:  AccL = FLinearColor(0.88f, 0.66f, 1.0f, 1.0f); AccD = FLinearColor(0.50f, 0.22f, 0.84f, 1.0f); break; // violet
+			case 0:
+			default: AccL = FLinearColor(1.0f, 0.62f, 0.25f, 1.0f); AccD = FLinearColor(0.90f, 0.38f, 0.06f, 1.0f); break; // orange
+			}
+
+			if (Tier == 0)
+			{
+				// Pulse Borer: compact pistol-style borer pointing right.
+				R.ShapeCapsule(46.0f, 76.0f, 38.0f, 108.0f, 10.0f, CGripL, CGripD);
+				R.ShapeBox(42.0f, 94.0f, 11.0f, 4.0f, 2.0f, 15.0f, AccL, AccD);
+				R.ShapeBox(25.0f, 60.0f, 5.0f, 12.0f, 3.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(54.0f, 60.0f, 28.0f, 17.0f, 7.0f, 0.0f, CSteelL, CSteelM);
+				R.ShapeBox(54.0f, 68.0f, 26.0f, 8.0f, 4.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(52.0f, 60.0f, 6.0f, 17.0f, 3.0f, 0.0f, AccL, AccD);
+				R.Line(66.0f, 53.0f, 79.0f, 53.0f, 1.8f, CSteelD);
+				R.Line(66.0f, 61.0f, 75.0f, 61.0f, 1.8f, CSteelD);
+				// chuck + tapered bit + pulse ring
+				R.ShapePoly(Poly({ FVector2D(82, 48), FVector2D(94, 53), FVector2D(94, 67), FVector2D(82, 72) }), CSteelM, CSteelD);
+				R.ShapePoly(Poly({ FVector2D(94, 56), FVector2D(120, 64), FVector2D(94, 72) }), CSteelHi, CSteelD);
+				R.Line(96.0f, 64.0f, 116.0f, 64.0f, 1.6f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+				R.Ring(103.0f, 64.0f, 10.0f, 1.8f, AccL);
+			}
+			else if (Tier == 1)
+			{
+				// Wide Bore: wider body, fore-grip, cyan collar + flared cutter head.
+				R.ShapeCapsule(44.0f, 76.0f, 36.0f, 108.0f, 10.0f, CGripL, CGripD);
+				R.ShapeCapsule(74.0f, 82.0f, 78.0f, 104.0f, 8.0f, CGripL, CGripD);
+				R.ShapeBox(76.0f, 94.0f, 8.0f, 3.0f, 1.5f, -4.0f, AccL, AccD);
+				R.ShapeBox(22.0f, 58.0f, 5.0f, 13.0f, 3.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(50.0f, 58.0f, 30.0f, 19.0f, 8.0f, 0.0f, CSteelL, CSteelM);
+				R.ShapeBox(50.0f, 69.0f, 28.0f, 8.0f, 4.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(50.0f, 44.0f, 22.0f, 5.0f, 2.5f, 0.0f, AccL, AccD);
+				R.ShapeBox(48.0f, 58.0f, 8.0f, 19.0f, 4.0f, 0.0f, AccL, AccD);
+				R.Line(64.0f, 54.0f, 78.0f, 54.0f, 1.8f, CSteelD);
+				R.Line(64.0f, 62.0f, 74.0f, 62.0f, 1.8f, CSteelD);
+				// collar + flared wide-bore head
+				R.ShapeBox(88.0f, 58.0f, 6.0f, 24.0f, 4.0f, 0.0f, AccL, AccD);
+				R.ShapePoly(Poly({ FVector2D(94, 48), FVector2D(121, 34), FVector2D(121, 82), FVector2D(94, 68) }), CSteelHi, CSteelD);
+				R.Line(97.0f, 55.0f, 117.0f, 45.0f, 1.8f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+				R.Ring(104.0f, 58.0f, 8.0f, 1.8f, AccL);
+			}
+			else if (Tier == 2)
+			{
+				// Tunnel Cutter: heavy body, top handle, yellow hazard bars, twin prongs + centre tooth.
+				R.ShapeCapsule(40.0f, 80.0f, 34.0f, 110.0f, 10.0f, CGripL, CGripD);
+				// top handle
+				R.ShapeCapsule(38.0f, 46.0f, 38.0f, 64.0f, 5.0f, CSteelM, CSteelD);
+				R.ShapeCapsule(70.0f, 46.0f, 70.0f, 64.0f, 5.0f, CSteelM, CSteelD);
+				R.ShapeBox(54.0f, 40.0f, 25.0f, 6.0f, 3.0f, 0.0f, CSteelL, CSteelM);
+				R.ShapeBox(54.0f, 40.0f, 12.0f, 6.0f, 3.0f, 0.0f, AccL, AccD);
+				// rear exhaust + body
+				R.ShapeBox(20.0f, 64.0f, 6.0f, 14.0f, 3.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(20.0f, 64.0f, 3.0f, 9.0f, 1.5f, 0.0f, AccL, AccD);
+				R.ShapeBox(54.0f, 64.0f, 30.0f, 21.0f, 8.0f, 0.0f, CSteelL, CSteelM);
+				R.ShapeBox(54.0f, 76.0f, 28.0f, 8.0f, 4.0f, 0.0f, CSteelM, CSteelD);
+				// hazard bars
+				R.ShapeBox(44.0f, 62.0f, 5.0f, 17.0f, 2.0f, 12.0f, AccL, AccD);
+				R.ShapeBox(64.0f, 62.0f, 5.0f, 17.0f, 2.0f, 12.0f, AccL, AccD);
+				// cutter head plate + twin prongs + centre tooth
+				R.ShapeBox(88.0f, 64.0f, 6.0f, 27.0f, 4.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapePoly(Poly({ FVector2D(94, 42), FVector2D(123, 51), FVector2D(94, 58) }), CSteelHi, CSteelM);
+				R.ShapePoly(Poly({ FVector2D(94, 70), FVector2D(123, 77), FVector2D(94, 86) }), CSteelM, CSteelD);
+				R.ShapePoly(Poly({ FVector2D(94, 58), FVector2D(115, 64), FVector2D(94, 70) }), AccL, AccD);
+			}
+			else
+			{
+				// Directional Drill: rear fins, elongated body with violet core, long probe.
+				R.ShapeCapsule(46.0f, 76.0f, 40.0f, 108.0f, 9.0f, CGripL, CGripD);
+				R.ShapeBox(42.0f, 92.0f, 9.0f, 3.5f, 1.5f, 15.0f, AccL, AccD);
+				// rear fins + thruster
+				R.ShapePoly(Poly({ FVector2D(14, 42), FVector2D(38, 52), FVector2D(38, 58), FVector2D(14, 58) }), CSteelM, CSteelD);
+				R.ShapePoly(Poly({ FVector2D(14, 86), FVector2D(38, 76), FVector2D(38, 70), FVector2D(14, 70) }), CSteelM, CSteelD);
+				R.ShapeBox(20.0f, 64.0f, 8.0f, 12.0f, 4.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(20.0f, 64.0f, 4.0f, 8.0f, 2.0f, 0.0f, AccL, AccD);
+				// elongated body
+				R.ShapeBox(54.0f, 64.0f, 28.0f, 15.0f, 7.0f, 0.0f, CSteelHi, CSteelM);
+				R.ShapeBox(54.0f, 73.0f, 26.0f, 6.0f, 3.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapeBox(54.0f, 64.0f, 14.0f, 6.0f, 3.0f, 0.0f, AccL, AccD);
+				R.ShapeCircle(34.0f, 64.0f, 4.0f, AccL, AccD);
+				// chuck + long directional probe
+				R.ShapeBox(84.0f, 64.0f, 5.0f, 10.0f, 2.0f, 0.0f, CSteelM, CSteelD);
+				R.ShapePoly(Poly({ FVector2D(88, 57), FVector2D(124, 64), FVector2D(88, 71) }), CSteelHi, CSteelD);
+				R.Line(90.0f, 64.0f, 118.0f, 64.0f, 1.6f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
+				R.Ring(96.0f, 64.0f, 9.0f, 1.6f, AccL);
+				// directional chevrons above/below the probe
+				R.Line(96.0f, 40.0f, 104.0f, 46.0f, 1.8f, AccL);
+				R.Line(104.0f, 46.0f, 96.0f, 52.0f, 1.8f, AccL);
+				R.Line(96.0f, 76.0f, 104.0f, 82.0f, 1.8f, AccL);
+				R.Line(104.0f, 82.0f, 96.0f, 88.0f, 1.8f, AccL);
+			}
+		}
+
 		// ---- Stage 5 component cells (ingots, steel plate, gear, wire, circuit, motor)
 		void DrawSteelPlateCell(FCellRaster& R)
 		{
@@ -1428,6 +1787,265 @@ namespace ExoUI
 			R.Line(48.0f, 48.0f, 96.0f, 48.0f, 2.2f, FLinearColor(1.0f, 1.0f, 1.0f, 1.0f));
 			R.ShapeCircle(64.0f, 64.0f, 9.0f, M, M);
 			R.ShapeCircle(64.0f, 64.0f, 4.0f, D, D);
+		}
+
+		// ------------------------------------------------------------------ Stage 5.2 component icons (comp_*)
+		// 128x128 SDF cells with their own palette (the DrawItemIcon atlas path ignores the registry tint for comp_* / tool_drill_*).
+		void DrawMetalPipeCell(FCellRaster& R)
+		{
+			const FLinearColor L(0.82f, 0.86f, 0.92f), M(0.54f, 0.58f, 0.66f), D(0.28f, 0.31f, 0.38f);
+			// diagonal pipe body (bottom-left -> top-right)
+			R.ShapeCapsule(28.0f, 100.0f, 98.0f, 30.0f, 16.0f, M, D);
+			R.Line(26.0f, 98.0f, 94.0f, 30.0f, 11.0f, M);
+			R.Line(26.0f, 94.0f, 88.0f, 32.0f, 3.4f, L); // specular highlight
+			// end flanges (perpendicular to the pipe axis, -45 deg)
+			R.ShapeBox(28.0f, 98.0f, 25.0f, 7.0f, 3.0f, 45.0f, L, M);
+			R.ShapeBox(96.0f, 32.0f, 25.0f, 7.0f, 3.0f, 45.0f, L, M);
+			// dark bore + rim on the upper-right end
+			R.ShapeCircle(100.0f, 28.0f, 12.0f, FLinearColor(0.16f, 0.18f, 0.22f), FLinearColor(0.07f, 0.08f, 0.11f));
+			R.Ring(100.0f, 28.0f, 12.0f, 2.6f, L);
+			// weld seam in the middle
+			R.Line(58.0f, 76.0f, 76.0f, 58.0f, 2.2f, D);
+		}
+
+		void DrawMetalGridCell(FCellRaster& R)
+		{
+			// Grating: thin inner bars on the dark tile + thick frame bars (deeper SDF → cover the bar ends). No filled backing,
+			// so the tile shows through the openings as "holes".
+			const FLinearColor L(0.88f, 0.91f, 0.95f), M(0.60f, 0.64f, 0.72f), D(0.36f, 0.39f, 0.46f);
+			const float Ang = -8.0f;
+			const float A = FMath::DegreesToRadians(Ang);
+			const float Ca = FMath::Cos(A), Sa = FMath::Sin(A);
+			auto P = [Ca, Sa](float lx, float ly) { return FVector2D(64.0f + lx * Ca - ly * Sa, 64.0f + lx * Sa + ly * Ca); };
+			for (int32 i = -1; i <= 1; ++i)
+			{
+				const float O = 15.0f * static_cast<float>(i);
+				const FVector2D A0 = P(O, -42.0f), A1 = P(O, 42.0f);
+				R.ShapeCapsule(A0.X, A0.Y, A1.X, A1.Y, 3.6f, M, D);
+				const FVector2D B0 = P(-42.0f, O), B1 = P(42.0f, O);
+				R.ShapeCapsule(B0.X, B0.Y, B1.X, B1.Y, 3.6f, M, D);
+			}
+			for (int32 Side = -1; Side <= 1; Side += 2)
+			{
+				const FVector2D T0 = P(-46.0f, 46.0f * Side), T1 = P(46.0f, 46.0f * Side);
+				R.ShapeCapsule(T0.X, T0.Y, T1.X, T1.Y, 6.2f, L, M);
+				const FVector2D S0 = P(46.0f * Side, -46.0f), S1 = P(46.0f * Side, 46.0f);
+				R.ShapeCapsule(S0.X, S0.Y, S1.X, S1.Y, 6.2f, L, M);
+			}
+			// corner rivets (small dots slightly outside the frame corners)
+			for (int32 Sx = -1; Sx <= 1; Sx += 2)
+			{
+				for (int32 Sy = -1; Sy <= 1; Sy += 2)
+				{
+					const FVector2D C = P(46.0f * Sx, 46.0f * Sy);
+					R.ShapeCircle(C.X, C.Y, 5.2f, L, D);
+				}
+			}
+		}
+
+		void DrawCopperCoilCell(FCellRaster& R)
+		{
+			// Spring-like winding: stacked oval ring bands on the tile (the tile shows through the loops) + two lead wires.
+			const FLinearColor L(0.99f, 0.72f, 0.42f), M(0.90f, 0.50f, 0.24f), D(0.60f, 0.29f, 0.11f);
+			R.ShapeCapsule(56.0f, 104.0f, 22.0f, 114.0f, 4.6f, M, D);
+			R.ShapeCapsule(70.0f, 104.0f, 104.0f, 114.0f, 4.6f, L, M);
+			for (int32 i = 0; i < 5; ++i)
+			{
+				const float Y = 102.0f - 14.0f * static_cast<float>(i);
+				const float Cx = 64.0f + ((i % 2 == 0) ? -3.0f : 3.0f);
+				R.Shape([=](float X, float YY)
+				{
+					const float Dx = (X - Cx) / 34.0f;
+					const float Dy = (YY - Y) / 17.0f;
+					const float K = FMath::Sqrt(Dx * Dx + Dy * Dy);
+					return FMath::Abs(K - 1.0f) * 17.0f - 6.0f;
+				}, (i >= 3) ? L : M, (i >= 3) ? M : D);
+			}
+			// bright highlight along the top loop
+			R.Shape([](float X, float Y)
+			{
+				const float Dx = (X - 67.0f) / 34.0f;
+				const float Dy = (Y - 46.0f) / 17.0f;
+				const float K = FMath::Sqrt(Dx * Dx + Dy * Dy);
+				return FMath::Abs(K - 1.0f) * 17.0f - 2.6f;
+			}, FLinearColor(1.0f, 0.90f, 0.74f), L);
+		}
+
+		void DrawBearingCell(FCellRaster& R)
+		{
+			// Ball bearing: outer race ring, dark cage ring, bright balls, inner race ring; the bore stays the dark tile.
+			const FLinearColor L(0.94f, 0.96f, 0.99f), M(0.66f, 0.70f, 0.78f), D(0.36f, 0.39f, 0.46f);
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 64.0f, 46.0f)) - 8.5f; }, L, M);   // outer race (band 37.5..54.5)
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 64.0f, 31.0f)) - 5.0f; }, D, D);   // cage ring (band 26..36)
+			for (int32 i = 0; i < 10; ++i)
+			{
+				const float A = 2.0f * PI * static_cast<float>(i) / 10.0f + 0.31f;
+				const float Bx = 64.0f + FMath::Cos(A) * 32.0f;
+				const float By = 64.0f + FMath::Sin(A) * 32.0f;
+				R.ShapeCircle(Bx, By, 6.8f, L, M);   // ball (radius 6.8 > cage band half-width 5 → wins over the cage ring)
+				R.ShapeCircle(Bx - 1.8f, By - 1.8f, 2.2f, FLinearColor(1.0f, 1.0f, 1.0f), L);
+			}
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 64.0f, 20.0f)) - 6.0f; }, M, D);   // inner race (band 14..26)
+		}
+
+		void DrawFastenersCell(FCellRaster& R)
+		{
+			// Bolt (diagonal, thread ridges), hex head, a ring-shaped nut (hole = tile) and a washer/rivet.
+			const FLinearColor L(0.92f, 0.94f, 0.97f), M(0.62f, 0.66f, 0.74f), D(0.34f, 0.38f, 0.46f);
+			R.ShapeCapsule(40.0f, 40.0f, 98.0f, 98.0f, 7.5f, M, D);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float T = 58.0f + 11.0f * static_cast<float>(i);
+				R.ShapeCapsule(T - 9.5f, T + 9.5f, T + 9.5f, T - 9.5f, 2.7f, L, D); // ridge crossing the shaft, sticks out on both sides
+			}
+			R.ShapeBox(38.0f, 38.0f, 20.0f, 20.0f, 8.0f, 45.0f, L, M);            // bolt head
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 94.0f, 34.0f, 19.0f)) - 9.5f; }, L, M);  // nut (band 9.5..28.5)
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 34.0f, 96.0f, 13.0f)) - 6.5f; }, M, D);  // washer (band 6.5..19.5)
+		}
+
+		void DrawServoDriveCell(FCellRaster& R)
+		{
+			// Orange servo case + white output disc with a horn arm sticking out, wires and mounting tabs.
+			const FLinearColor OL(0.99f, 0.58f, 0.24f), OM(0.88f, 0.42f, 0.12f), OD(0.52f, 0.20f, 0.05f);
+			const FLinearColor L(0.92f, 0.94f, 0.97f), M(0.64f, 0.68f, 0.76f), D(0.30f, 0.33f, 0.40f);
+			R.ShapeCapsule(36.0f, 62.0f, 10.0f, 54.0f, 3.6f, D, D);
+			R.ShapeCapsule(36.0f, 74.0f, 8.0f, 74.0f, 3.6f, FLinearColor(0.88f, 0.28f, 0.26f), FLinearColor(0.60f, 0.14f, 0.14f));
+			R.ShapeCapsule(36.0f, 86.0f, 10.0f, 94.0f, 3.6f, FLinearColor(0.36f, 0.76f, 0.42f), FLinearColor(0.16f, 0.48f, 0.24f));
+			// mounting tabs (stick out below the case)
+			R.ShapeBox(28.0f, 106.0f, 14.0f, 6.0f, 3.0f, 0.0f, M, D);
+			R.ShapeBox(100.0f, 106.0f, 14.0f, 6.0f, 3.0f, 0.0f, M, D);
+			R.ShapeCircle(28.0f, 106.0f, 2.6f, D, D);
+			R.ShapeCircle(100.0f, 106.0f, 2.6f, D, D);
+			// top cap + orange case
+			R.ShapeBox(64.0f, 40.0f, 24.0f, 8.0f, 3.5f, 0.0f, OM, OD);
+			R.ShapeBox(64.0f, 84.0f, 30.0f, 22.0f, 8.0f, 0.0f, OL, OD);
+			// horn arm (crosses above the case top; its centre will be covered by the output disc)
+			R.ShapeBox(64.0f, 58.0f, 37.0f, 5.6f, 3.0f, -24.0f, L, M);
+			R.ShapeCircle(64.0f - 33.0f, 58.0f + 14.7f, 4.6f, M, D);
+			R.ShapeCircle(64.0f + 33.0f, 58.0f - 14.7f, 4.6f, M, D);
+			// white output disc on top
+			R.ShapeCircle(64.0f, 58.0f, 19.0f, L, M);
+		}
+
+		void DrawEnergyCellCell(FCellRaster& R)
+		{
+			// Metallic casing frame (bars) + glowing energy ring + white lightning bolt in the dark opening + terminals.
+			const FLinearColor GL(0.48f, 0.98f, 0.84f), GM(0.16f, 0.78f, 0.66f), GD(0.06f, 0.40f, 0.36f);
+			const FLinearColor L(0.88f, 0.91f, 0.95f), M(0.56f, 0.60f, 0.68f), D(0.28f, 0.31f, 0.38f);
+			R.ShapeBox(44.0f, 22.0f, 10.0f, 11.0f, 3.0f, 0.0f, L, M);
+			R.ShapeBox(84.0f, 22.0f, 10.0f, 11.0f, 3.0f, 0.0f, L, M);
+			R.ShapeCapsule(28.0f, 44.0f, 28.0f, 104.0f, 9.0f, L, M);
+			R.ShapeCapsule(100.0f, 44.0f, 100.0f, 104.0f, 9.0f, L, M);
+			R.ShapeCapsule(28.0f, 42.0f, 100.0f, 42.0f, 9.0f, L, M);
+			R.ShapeCapsule(28.0f, 104.0f, 100.0f, 104.0f, 9.0f, M, D);
+			for (int32 Sx = -1; Sx <= 1; Sx += 2)
+			{
+				for (int32 Sy = -1; Sy <= 1; Sy += 2)
+				{
+					R.ShapeCircle(64.0f + 36.0f * Sx, 73.0f + 31.0f * Sy, 4.2f, L, D);
+				}
+			}
+			// glowing ring (band radii 15.5..32.5)
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 72.0f, 24.0f)) - 8.5f; }, GL, GD);
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 72.0f, 24.0f)) - 3.0f; }, Mix(GL, FLinearColor::White, 0.35f), GM);
+			// lightning bolt in the opening
+			R.ShapePoly(Poly({ FVector2D(71, 42), FVector2D(49, 72), FVector2D(62, 72), FVector2D(56, 102), FVector2D(81, 64), FVector2D(67, 64), FVector2D(77, 42) }),
+				FLinearColor(1.0f, 1.0f, 1.0f), GL);
+		}
+
+		void DrawCompositePlateCell(FCellRaster& R)
+		{
+			// Three laminated layers: dark cobalt base, bright cobalt mid layer, steel face (each layer peeks out below the upper one).
+			const FLinearColor L(0.80f, 0.86f, 0.95f), M(0.48f, 0.54f, 0.66f), D(0.22f, 0.26f, 0.36f);
+			const FLinearColor BL(0.38f, 0.66f, 0.99f), BM(0.22f, 0.44f, 0.88f), BD(0.10f, 0.24f, 0.64f);
+			const float Ang = -9.0f;
+			R.ShapeBox(64.0f, 92.0f, 46.0f, 20.0f, 8.0f, Ang, BD, FLinearColor(0.06f, 0.14f, 0.40f));
+			R.ShapeBox(64.0f, 79.0f, 46.0f, 20.0f, 8.0f, Ang, BL, BM);
+			R.ShapeBox(64.0f, 62.0f, 46.0f, 20.0f, 8.0f, Ang, L, M);
+			// thin bright seam on the steel face edge (sticks out above the top layer's upper edge)
+			R.ShapeCapsule(26.0f, 46.0f, 98.0f, 35.0f, 2.4f, FLinearColor(1.0f, 1.0f, 1.0f), L);
+			R.ShapeCircle(30.0f, 60.0f, 5.0f, L, D);
+			R.ShapeCircle(98.0f, 49.0f, 5.0f, L, D);
+		}
+
+		void DrawPhiloniteCoreCell(FCellRaster& R)
+		{
+			// Steel containment ring with 4 clamps + violet halo ring + a faceted glowing crystal (4 triangular facets).
+			const FLinearColor VL(0.96f, 0.74f, 1.0f), VM(0.66f, 0.32f, 0.97f), VD(0.30f, 0.11f, 0.56f);
+			const FLinearColor L(0.88f, 0.91f, 0.95f), M(0.56f, 0.60f, 0.68f), D(0.26f, 0.29f, 0.36f);
+			// free sparks
+			R.ShapeCircle(20.0f, 24.0f, 5.0f, VL, VM);
+			R.ShapeCircle(108.0f, 102.0f, 5.5f, VL, VM);
+			R.ShapeCircle(106.0f, 20.0f, 4.0f, VL, VM);
+			// steel containment ring (band 40..52)
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 64.0f, 46.0f)) - 6.0f; }, L, M);
+			// 4 clamps on the ring diagonals
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float A = 2.0f * PI * static_cast<float>(i) / 4.0f + PI * 0.25f;
+				R.ShapeBox(64.0f + FMath::Cos(A) * 46.0f, 64.0f + FMath::Sin(A) * 46.0f, 9.5f, 9.5f, 3.5f, 45.0f, M, D);
+			}
+			// violet halo ring (band 30..38)
+			R.Shape([](float X, float Y) { return FMath::Abs(SdCircle(X, Y, 64.0f, 64.0f, 34.0f)) - 4.0f; }, VL, VD);
+			// faceted crystal (4 triangles around the centre)
+			const FVector2D C(64.0f, 64.0f), T(64.0f, 30.0f), Rr(90.0f, 64.0f), B(64.0f, 98.0f), Lf(38.0f, 64.0f);
+			R.ShapePoly(Poly({ C, T, Lf }), FLinearColor(1.0f, 0.93f, 1.0f), VL);
+			R.ShapePoly(Poly({ C, T, Rr }), VL, VM);
+			R.ShapePoly(Poly({ C, Lf, B }), VM, VD);
+			R.ShapePoly(Poly({ C, Rr, B }), Mix(VM, VD, 0.45f), VD);
+		}
+
+		void DrawGyroStabilizerCell(FCellRaster& R)
+		{
+			// Three tilted gimbal ring bands (steel, cyan, violet) with end caps + bright cyan core sphere.
+			const FLinearColor L(0.90f, 0.93f, 0.98f), M(0.56f, 0.60f, 0.68f), D(0.28f, 0.31f, 0.38f);
+			const FLinearColor CL(0.54f, 0.95f, 1.0f), CD(0.14f, 0.56f, 0.82f);
+			const FLinearColor VL(0.93f, 0.66f, 1.0f), VD(0.48f, 0.20f, 0.80f);
+			auto EllipseRing = [](float rx, float ry, float halfW, float AngleDeg)
+			{
+				const float A = FMath::DegreesToRadians(AngleDeg);
+				const float Ca = FMath::Cos(A), Sa = FMath::Sin(A);
+				const float MinR = FMath::Min(rx, ry);
+				return [=](float X, float Y)
+				{
+					const float Dx = X - 64.0f, Dy = Y - 64.0f;
+					const float Lx = Dx * Ca + Dy * Sa;
+					const float Ly = -Dx * Sa + Dy * Ca;
+					const float K = FMath::Sqrt((Lx * Lx) / (rx * rx) + (Ly * Ly) / (ry * ry));
+					return FMath::Abs(K - 1.0f) * MinR - halfW;
+				};
+			};
+			R.Shape(EllipseRing(47.0f, 19.0f, 5.6f, -18.0f), L, M);
+			R.Shape(EllipseRing(21.0f, 48.0f, 5.6f, 20.0f), CL, CD);
+			R.Shape(EllipseRing(46.0f, 23.0f, 5.0f, 54.0f), VL, VD);
+			// end caps of the outer horizontal ring
+			R.ShapeCircle(64.0f + FMath::Cos(FMath::DegreesToRadians(-18.0f)) * 47.0f, 64.0f + FMath::Sin(FMath::DegreesToRadians(-18.0f)) * 47.0f, 7.5f, L, M);
+			R.ShapeCircle(64.0f - FMath::Cos(FMath::DegreesToRadians(-18.0f)) * 47.0f, 64.0f - FMath::Sin(FMath::DegreesToRadians(-18.0f)) * 47.0f, 7.5f, L, M);
+			// core sphere (deep SDF → wins inside the rings)
+			R.ShapeCircle(64.0f, 64.0f, 15.0f, Mix(CL, FLinearColor::White, 0.40f), CD);
+		}
+
+		void DrawIonThrusterCell(FCellRaster& R)
+		{
+			// Ion engine: metallic body with orange band rims, open nozzle bell (outline + glowing throat) and cyan ion plumes.
+			const FLinearColor L(0.86f, 0.90f, 0.95f), M(0.54f, 0.58f, 0.66f), D(0.26f, 0.29f, 0.36f);
+			const FLinearColor OL(0.99f, 0.58f, 0.24f), OD(0.84f, 0.38f, 0.10f);
+			const FLinearColor CL(0.66f, 0.98f, 1.0f), CM(0.24f, 0.76f, 0.99f), CD(0.12f, 0.38f, 0.86f);
+			// ion plumes to the right
+			R.ShapeCapsule(84.0f, 64.0f, 118.0f, 64.0f, 6.0f, FLinearColor(1.0f, 1.0f, 1.0f), CM);
+			R.ShapeCapsule(84.0f, 56.0f, 112.0f, 42.0f, 4.2f, CL, CM);
+			R.ShapeCapsule(84.0f, 72.0f, 112.0f, 86.0f, 4.2f, CL, CM);
+			R.ShapeCircle(116.0f, 28.0f, 4.2f, CL, CM);
+			R.ShapeCircle(114.0f, 100.0f, 4.2f, CL, CM);
+			// nozzle bell outline: top + bottom walls + glowing throat
+			R.ShapeCapsule(42.0f, 48.0f, 78.0f, 34.0f, 5.5f, L, M);
+			R.ShapeCapsule(42.0f, 80.0f, 78.0f, 94.0f, 5.5f, M, D);
+			R.ShapeCapsule(78.0f, 36.0f, 78.0f, 92.0f, 5.0f, CL, CM);
+			// engine body + orange band rims (half-width 23 vs body 21 → rims stick out at the top/bottom edges)
+			R.ShapeBox(28.0f, 64.0f, 21.0f, 24.0f, 6.0f, 0.0f, M, D);
+			R.ShapeBox(28.0f, 41.0f, 23.0f, 5.0f, 2.5f, 0.0f, OL, OD);
+			R.ShapeBox(28.0f, 87.0f, 23.0f, 5.0f, 2.5f, 0.0f, OL, OD);
+			R.ShapeCircle(8.0f, 64.0f, 5.5f, L, D);
 		}
 
 		struct FAtlasState
@@ -1692,6 +2310,26 @@ namespace ExoUI
 				R.ShapeCircle(90.0f, 54.0f, 4.5f, SL, SD);
 				R.ShapeCircle(62.0f, 28.0f, 4.0f, SL, SD);
 			});
+			// Row 5 tail (cells 44..47): Stage 5.1 drill tool icons — tool_drill_1..4 (Pulse Borer, Wide Bore, Tunnel
+			// Cutter, Directional Drill). The atlas stays 8x6; these four cells complete the last row exactly.
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_drill_1") }, [](FCellRaster& R) { DrawDrillCell(R, 0); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_drill_2") }, [](FCellRaster& R) { DrawDrillCell(R, 1); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_drill_3") }, [](FCellRaster& R) { DrawDrillCell(R, 2); });
+			BuildCell(S, Pixels, Cell++, { TEXT("tool_drill_4") }, [](FCellRaster& R) { DrawDrillCell(R, 3); });
+
+			// Row 6 + 7 (cells 48..58): Stage 5.2 component icons — comp_<id> (own palette, see DrawItemIcon).
+			Cell = GAtlasCols * 6;
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_metal_pipe") }, [](FCellRaster& R) { DrawMetalPipeCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_metal_grid") }, [](FCellRaster& R) { DrawMetalGridCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_copper_coil") }, [](FCellRaster& R) { DrawCopperCoilCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_bearing") }, [](FCellRaster& R) { DrawBearingCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_fasteners") }, [](FCellRaster& R) { DrawFastenersCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_servo_drive") }, [](FCellRaster& R) { DrawServoDriveCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_energy_cell") }, [](FCellRaster& R) { DrawEnergyCellCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_composite_plate") }, [](FCellRaster& R) { DrawCompositePlateCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_philonite_core") }, [](FCellRaster& R) { DrawPhiloniteCoreCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_gyro_stabilizer") }, [](FCellRaster& R) { DrawGyroStabilizerCell(R); });
+			BuildCell(S, Pixels, Cell++, { TEXT("comp_ion_thruster") }, [](FCellRaster& R) { DrawIonThrusterCell(R); });
 			// Remaining cells stay fully transparent (the atlas buffer is zero-initialised).
 			(void)Cell;
 
@@ -1740,7 +2378,13 @@ namespace ExoUI
 			S.Brush.SetUVRegion(FBox2f(FVector2f(U0, V0), FVector2f(U1, V1)));
 
 			const float Half = Size * 0.5f;
-			const FLinearColor DrawTint(Tint.R, Tint.G, Tint.B, Tint.A * Alpha);
+			// Stage 5.1 drill tools + Stage 5.2 component icons: the atlas cells carry their own full palette (incl. the
+			// tier accents / copper, violet, cyan parts). Ignore the registry item tint for them so the colours stay vivid
+			// instead of being multiplied into a muddy hue (other items keep the normal tint behaviour).
+			const FString IconIdStr = IconId.ToString();
+			const bool bOwnPalette = IconIdStr.StartsWith(TEXT("tool_drill_"), ESearchCase::IgnoreCase)
+				|| IconIdStr.StartsWith(TEXT("comp_"), ESearchCase::IgnoreCase);
+			const FLinearColor DrawTint = bOwnPalette ? FLinearColor(1.0f, 1.0f, 1.0f, Alpha) : FLinearColor(Tint.R, Tint.G, Tint.B, Tint.A * Alpha);
 			FSlateDrawElement::MakeBox(Out, Layer,
 				Geo.ToPaintGeometry(FVector2f(Size, Size), FSlateLayoutTransform(FVector2f(static_cast<float>(Center.X) - Half, static_cast<float>(Center.Y) - Half))),
 				&S.Brush, ESlateDrawEffect::None, DrawTint);

@@ -70,29 +70,65 @@ namespace
 		AddRecipe(TEXT("refine_philonite"), TEXT("Выплавка филонита"), TEXT("Philonite Smelting"), TEXT("refiner"),
 			TEXT("philonite_ore"), 3, TEXT("philonite_ingot"), 1, 6.0f, 40.0f);
 
-		// ------------------------------------------------------------------ assembler: components
+		// ------------------------------------------------------------------ regular assembler: 10 components
 		AddRecipe(TEXT("asm_gear"), TEXT("Шестерня"), TEXT("Gear"), TEXT("assembler"),
 			TEXT("iron_ingot"), 1, TEXT("gear"), 1, 2.0f, 20.0f);
-		AddRecipe(TEXT("asm_wire"), TEXT("Проволока"), TEXT("Wire"), TEXT("assembler"),
+		AddRecipe(TEXT("asm_wire"), TEXT("Провод"), TEXT("Wire"), TEXT("assembler"),
 			TEXT("copper_ingot"), 1, TEXT("wire"), 2, 2.0f, 20.0f);
-		AddRecipe(TEXT("asm_steel_plate"), TEXT("Стальная пластина"), TEXT("Steel Plate"), TEXT("assembler"),
+		AddRecipe(TEXT("asm_steel_plate"), TEXT("Металлическая пластина"), TEXT("Metal Plate"), TEXT("assembler"),
 			TEXT("iron_ingot"), 2, TEXT("steel_plate"), 1, 3.0f, 25.0f);
+		AddRecipe(TEXT("asm_metal_pipe"), TEXT("Металлическая труба"), TEXT("Metal Pipe"), TEXT("assembler"),
+			TEXT("steel_plate"), 2, TEXT("metal_pipe"), 1, 3.0f, 25.0f);
+		AddRecipe(TEXT("asm_metal_grid"), TEXT("Металлическая решётка"), TEXT("Metal Grating"), TEXT("assembler"),
+			TEXT("steel_plate"), 1, TEXT("metal_grid"), 1, 2.0f, 20.0f,
+			{ MakeIngredient(TEXT("wire"), 1) });
+		AddRecipe(TEXT("asm_copper_coil"), TEXT("Медная катушка"), TEXT("Copper Coil"), TEXT("assembler"),
+			TEXT("copper_ingot"), 2, TEXT("copper_coil"), 1, 3.0f, 25.0f,
+			{ MakeIngredient(TEXT("wire"), 1) });
 		AddRecipe(TEXT("asm_circuit"), TEXT("Микросхема"), TEXT("Circuit"), TEXT("assembler"),
 			TEXT("gold_ingot"), 1, TEXT("circuit"), 1, 4.0f, 30.0f,
 			{ MakeIngredient(TEXT("wire"), 2) });
+		AddRecipe(TEXT("asm_bearing"), TEXT("Подшипник"), TEXT("Bearing"), TEXT("assembler"),
+			TEXT("steel_plate"), 1, TEXT("bearing"), 1, 3.0f, 25.0f,
+			{ MakeIngredient(TEXT("gear"), 1) });
+		AddRecipe(TEXT("asm_fasteners"), TEXT("Крепёж"), TEXT("Fasteners"), TEXT("assembler"),
+			TEXT("steel_plate"), 1, TEXT("fasteners"), 4, 2.0f, 20.0f);
 		AddRecipe(TEXT("asm_motor"), TEXT("Мотор"), TEXT("Motor"), TEXT("assembler"),
 			TEXT("gear"), 1, TEXT("motor"), 1, 5.0f, 35.0f,
-			{ MakeIngredient(TEXT("wire"), 2), MakeIngredient(TEXT("steel_plate"), 1) });
+			{ MakeIngredient(TEXT("copper_coil"), 1), MakeIngredient(TEXT("steel_plate"), 1) });
+
+		// ------------------------------------------------------------------ rare assembler: 6 elite components (advanced assembler only)
+		AddRecipe(TEXT("asm_servo_drive"), TEXT("Сервопривод"), TEXT("Servo Drive"), TEXT("assembler_advanced"),
+			TEXT("motor"), 1, TEXT("servo_drive"), 1, 8.0f, 50.0f,
+			{ MakeIngredient(TEXT("gear"), 1), MakeIngredient(TEXT("circuit"), 1), MakeIngredient(TEXT("wire"), 1) });
+		AddRecipe(TEXT("asm_energy_cell"), TEXT("Энергоячейка"), TEXT("Energy Cell"), TEXT("assembler_advanced"),
+			TEXT("uranium_ingot"), 1, TEXT("energy_cell"), 1, 10.0f, 55.0f,
+			{ MakeIngredient(TEXT("cobalt_ingot"), 1), MakeIngredient(TEXT("circuit"), 1), MakeIngredient(TEXT("wire"), 2) });
+		AddRecipe(TEXT("asm_composite_plate"), TEXT("Композитная пластина"), TEXT("Composite Plate"), TEXT("assembler_advanced"),
+			TEXT("steel_plate"), 2, TEXT("composite_plate"), 1, 8.0f, 50.0f,
+			{ MakeIngredient(TEXT("cobalt_ingot"), 1), MakeIngredient(TEXT("metal_grid"), 1) });
+		AddRecipe(TEXT("asm_philonite_core"), TEXT("Филонитовое ядро"), TEXT("Philonite Core"), TEXT("assembler_advanced"),
+			TEXT("philonite_ingot"), 1, TEXT("philonite_core"), 1, 12.0f, 65.0f,
+			{ MakeIngredient(TEXT("energy_cell"), 1), MakeIngredient(TEXT("circuit"), 1), MakeIngredient(TEXT("wire"), 2) });
+		AddRecipe(TEXT("asm_gyro_stabilizer"), TEXT("Гиростабилизатор"), TEXT("Gyro Stabilizer"), TEXT("assembler_advanced"),
+			TEXT("motor"), 1, TEXT("gyro_stabilizer"), 1, 10.0f, 60.0f,
+			{ MakeIngredient(TEXT("bearing"), 2), MakeIngredient(TEXT("servo_drive"), 1), MakeIngredient(TEXT("circuit"), 1) });
+		AddRecipe(TEXT("asm_ion_thruster"), TEXT("Ионный двигатель"), TEXT("Ion Thruster"), TEXT("assembler_advanced"),
+			TEXT("philonite_core"), 1, TEXT("ion_thruster"), 1, 14.0f, 75.0f,
+			{ MakeIngredient(TEXT("composite_plate"), 1), MakeIngredient(TEXT("servo_drive"), 1), MakeIngredient(TEXT("metal_pipe"), 2), MakeIngredient(TEXT("circuit"), 1) });
 
 		// ------------------------------------------------------------------ derived lookup tables
+		const FName RefinerMachine(TEXT("refiner"));
+		const FName AssemblerMachine(TEXT("assembler"));
+		const FName AdvancedMachine(TEXT("assembler_advanced"));
 		for (int32 i = 0; i < D.Recipes.Num(); ++i)
 		{
 			const FExoMachineRecipe& R = D.Recipes[i];
-			if (R.Machine == FName(TEXT("refiner")))
+			if (R.Machine == RefinerMachine)
 			{
 				D.RefinerByInput.Add(R.InputItem, i);
 			}
-			else if (R.Machine == FName(TEXT("assembler")))
+			else if (R.Machine == AssemblerMachine || R.Machine == AdvancedMachine)
 			{
 				D.AssemblerIndices.Add(i);
 				D.AssemblerProducing.FindOrAdd(R.OutputItem).Add(i);
@@ -218,7 +254,43 @@ namespace ExoIndustry
 
 	bool IsAssemblerRecipe(const FExoMachineRecipe& Recipe)
 	{
-		return Recipe.Machine == FName(TEXT("assembler"));
+		return Recipe.Machine == FName(TEXT("assembler")) || Recipe.Machine == FName(TEXT("assembler_advanced"));
+	}
+
+	bool IsAdvancedRecipe(const FExoMachineRecipe& Recipe)
+	{
+		return Recipe.Machine == FName(TEXT("assembler_advanced"));
+	}
+
+	bool RecipeAllowedForBlock(const FExoBlockDef& MachineDef, const FExoMachineRecipe& R)
+	{
+		switch (MachineDef.Family)
+		{
+		case EExoBlockFamily::Refiner:           return IsRefinerRecipe(R);
+		case EExoBlockFamily::Assembler:         return R.Machine == FName(TEXT("assembler"));
+		case EExoBlockFamily::AssemblerAdvanced: return IsAssemblerRecipe(R);
+		default:                                 return false;
+		}
+	}
+
+	TArray<const FExoMachineRecipe*> RecipesForBlock(const FExoBlockDef& MachineDef)
+	{
+		TArray<const FExoMachineRecipe*> Out;
+		if (MachineDef.Family != EExoBlockFamily::Refiner
+			&& MachineDef.Family != EExoBlockFamily::Assembler
+			&& MachineDef.Family != EExoBlockFamily::AssemblerAdvanced)
+		{
+			return Out;
+		}
+		const FExoIndustryData& D = Data();
+		for (const FExoMachineRecipe& R : D.Recipes)
+		{
+			if (RecipeAllowedForBlock(MachineDef, R))
+			{
+				Out.Add(&R);
+			}
+		}
+		return Out;
 	}
 
 	bool IsRefinerInput(FName ItemId)
@@ -271,12 +343,41 @@ namespace ExoIndustryInternal
 
 	bool IsAssemblerDef(const FExoBlockDef& Def)
 	{
-		return Def.Family == EExoBlockFamily::Assembler;
+		return Def.Family == EExoBlockFamily::Assembler || Def.Family == EExoBlockFamily::AssemblerAdvanced;
 	}
 
 	bool IsMachineDef(const FExoBlockDef& Def)
 	{
 		return IsRefinerDef(Def) || IsAssemblerDef(Def);
+	}
+
+	bool MachineAcceptsIngredient(const FExoBlockDef& Def, FName ItemId)
+	{
+		if (ItemId.IsNone())
+		{
+			return false;
+		}
+		if (IsRefinerDef(Def))
+		{
+			return ExoIndustry::FindRefinerRecipe(ItemId) != nullptr;
+		}
+		if (IsAssemblerDef(Def))
+		{
+			TArray<FExoCraftIngredient> Ings;
+			for (const FExoMachineRecipe* R : ExoIndustry::RecipesForBlock(Def))
+			{
+				ExoIndustry::GetRecipeIngredients(*R, Ings);
+				for (const FExoCraftIngredient& Ing : Ings)
+				{
+					if (Ing.ItemId == ItemId && Ing.Count > 0)
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		return false;
 	}
 
 	bool IsContainerDef(const FExoBlockDef& Def)

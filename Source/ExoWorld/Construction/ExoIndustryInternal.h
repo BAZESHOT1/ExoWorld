@@ -17,8 +17,11 @@ namespace ExoIndustryInternal
 	/** Footprint in cells for a structure grid kind (0 = Big 1 m, 1 = Small 0.25 m); every axis >= 1. */
 	FIntVector GetBlockSize(const FExoBlockDef& Def, int32 GridKind);
 	bool IsRefinerDef(const FExoBlockDef& Def);
+	/** True for both Assembler and AssemblerAdvanced families (Stage 5.2). */
 	bool IsAssemblerDef(const FExoBlockDef& Def);
 	bool IsMachineDef(const FExoBlockDef& Def);
+	/** True when ItemId is an ingredient of any recipe allowed for this machine block (regular assembler rejects rare ingredients). */
+	bool MachineAcceptsIngredient(const FExoBlockDef& Def, FName ItemId);
 	/** bStoresItems && !bIsPipe && !machine (storage container). */
 	bool IsContainerDef(const FExoBlockDef& Def);
 	bool IsPipeDef(const FExoBlockDef& Def);

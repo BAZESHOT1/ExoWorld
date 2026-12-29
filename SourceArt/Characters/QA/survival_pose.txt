@@ -1,0 +1,14 @@
+ref class: AnimPose
+ref dir: ['assign', 'cast', 'copy', 'edit_property', 'evaluate_animation_blueprint_with_input_pose', 'export_text', 'get_bone_names', 'get_bone_pose', 'get_curve_names', 'get_curve_weight', 'get_editor_property', 'get_ref_bone_pose', 'get_ref_pose_relative_transform', 'get_relative_to_ref_pose_transform', 'get_relative_transform', 'get_socket_names', 'get_socket_pose', 'import_text', 'is_valid', 'modify_property', 'set_bone_pose', 'set_editor_properties', 'set_editor_property', 'static_struct', 'to_dict', 'to_tuple']
+bones: 161
+  root: ERR AnimPose: Failed to convert parameter 'space' when calling function 'AnimPoseExtensions.GetBonePose' on 'Default__AnimPoseExtensions'
+  TypeError: NativizeProperty: Cannot nativize 'int' as 'Space' (EnumProperty)
+  root: ERR AnimPose: Failed to convert parameter 'space' when calling function 'AnimPoseExtensions.GetBonePose' on 'Default__AnimPoseExtensions'
+  TypeError: NativizeProperty: Cannot nativize 'int' as 'Space' (EnumProperty)
+reference_pose prop ERR Skeleton: Failed to find property 'reference_pose' for attribute 'reference_pose' on 'Skeleton'
+anim MM_Idle len=7.567 loop=False skel=SKEL_Survival_Character
+anim MM_Walk_InPlace len=2.733 loop=False skel=SKEL_Survival_Character
+anim MM_Run_Fwd len=1.900 loop=False skel=SKEL_Survival_Character
+anim MM_Jump len=0.867 loop=False skel=SKEL_Survival_Character
+anim MM_Fall_Loop len=3.000 loop=False skel=SKEL_Survival_Character
+anim MM_Land len=0.867 loop=False skel=SKEL_Survival_Character

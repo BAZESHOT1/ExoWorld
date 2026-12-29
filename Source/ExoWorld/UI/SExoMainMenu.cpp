@@ -26,12 +26,29 @@
 #include "Widgets/SLeafWidget.h"
 
 #include "Character/ExoPlayerController.h"
+#include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
 #include "Gameplay/ExoGameMode.h"
 #include "Rendering/ExoQualitySubsystem.h"
 #include "World/ExoWorldManager.h"
 
-namespace
+// ============================================================================ QA hooks (harmless debug cvars, default off)
+// Driven by the Exo.UI.QAScript deferred script (ops: sliderdrag, settingsaction) or the dev console. They only feed the
+// Settings page through the same code paths as real mouse input (slider track math + Apply / Reset button handlers)
+// and are never read by gameplay code.
+static FString GExoUIQASliderDrag;
+static FAutoConsoleVariableRef CVarExoUIQASliderDrag(
+	TEXT("Exo.UI.QASliderDrag"), GExoUIQASliderDrag,
+	TEXT("ExoWorld UI QA: '<sliderId>:<0..1>' simulates dragging a Settings slider to that track position (0 View distance, 1 FOV, 2 Volume, 3 Mouse sensitivity)."),
+	ECVF_Cheat);
+static FString GExoUIQASettingsAction;
+static FAutoConsoleVariableRef CVarExoUIQASettingsAction(
+	TEXT("Exo.UI.QASettingsAction"), GExoUIQASettingsAction,
+	TEXT("ExoWorld UI QA: 'apply' | 'reset' triggers the Settings page Apply / Reset button handler once per value change."),
+	ECVF_Cheat);
+
+// Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers.
+namespace ExoMainMenuPrivate
 {
 	// ============================================================================ layout / drawing context
 	struct FCtx
@@ -391,6 +408,8 @@ namespace
 	}
 }
 
+using namespace ExoMainMenuPrivate;
+
 // ============================================================================ widget
 class SExoMainMenu : public SLeafWidget
 {
@@ -422,7 +441,7 @@ private:
 	};
 
 	enum class EField : uint8 { None = 0, Seed = 1, Slot = 2, IP = 3, Name = 4 };
-	enum class ESlider : int32 { None = -1, ViewDistance = 0, FOV = 1, Volume = 2 };
+	enum class ESlider : int32 { None = -1, ViewDistance = 0, FOV = 1, Volume = 2, MouseSensitivity = 3 };
 
 	struct FHit
 	{
@@ -443,6 +462,8 @@ private:
 	void HandleClick(const FHit& Hit);
 	void CycleControl(int32 ControlId, int32 Dir);
 	void ApplySliderFromMouse(const FHit& Hit, float LocalX);
+	/** Maps a 0..1 track position to the draft value (shared by real mouse drags and the Exo.UI.QASliderDrag QA hook). */
+	void ApplySliderValue(int32 SliderId, float T);
 	void ResetDraft();
 	void ApplyDraft();
 	void SyncDraftFromUI();
@@ -513,6 +534,7 @@ private:
 		int32 AA = 0;
 		float FOV = 92.0f;
 		float Volume = 80.0f;
+		float MouseSensitivity = 1.0f; // Stage 5.1: Controls slider, 0.2..3.0 (default 1.0)
 	};
 	FSettingsDraft Draft;
 	TArray<FIntPoint> ResList;
@@ -942,6 +964,7 @@ void SExoMainMenu::SyncDraftFromUI()
 	Draft.AA = U->GetSettingInt(TEXT("AA"), DefAA) ? 1 : 0;
 	Draft.FOV = FMath::Clamp(U->GetSettingFloat(TEXT("FOV"), 92.0f), 80.0f, 110.0f);
 	Draft.Volume = FMath::Clamp(U->GetSettingFloat(TEXT("Volume"), 80.0f), 0.0f, 100.0f);
+	Draft.MouseSensitivity = FMath::Clamp(U->GetSettingFloat(TEXT("MouseSensitivity"), 1.0f), 0.2f, 3.0f);
 }
 
 void SExoMainMenu::BuildResList(int32 CurX, int32 CurY)
@@ -960,6 +983,8 @@ void SExoMainMenu::BuildResList(int32 CurX, int32 CurY)
 void SExoMainMenu::ResetDraft()
 {
 	const int32 KeepCategory = Draft.Category;
+	// Resets every draft value to its default (incl. Stage 5.1 MouseSensitivity = 1.0f, FOV, Volume, ...). Like FOV and
+	// Volume, the reset only takes effect in the config when the user presses Apply (ApplyDraft → SaveUserSettings).
 	Draft = FSettingsDraft();
 	Draft.Category = KeepCategory;
 	for (int32 i = 0; i < ResList.Num(); ++i)
@@ -986,6 +1011,8 @@ void SExoMainMenu::ApplyDraft()
 	U->ApplyDisplaySettings(Res.X, Res.Y, Draft.WindowMode, Draft.ViewDistance, Draft.Shadow, Draft.FOV);
 	U->SetSettingInt(TEXT("AA"), Draft.AA ? 1 : 0);
 	U->SetSettingFloat(TEXT("Volume"), Draft.Volume);
+	// Stage 5.1: Controls → mouse sensitivity (persisted to [ExoWorld.Settings] MouseSensitivity by SaveUserSettings).
+	U->SetSettingFloat(TEXT("MouseSensitivity"), FMath::Clamp(Draft.MouseSensitivity, 0.2f, 3.0f));
 	U->SaveUserSettings();
 	SetNotice(LocalizedKey(TEXT("Настройки применены"), TEXT("Settings applied")), false);
 }
@@ -1083,25 +1110,34 @@ void SExoMainMenu::CycleControl(int32 ControlId, int32 Dir)
 	}
 }
 
-void SExoMainMenu::ApplySliderFromMouse(const FHit& Hit, float LocalX)
+void SExoMainMenu::ApplySliderValue(int32 SliderId, float T)
 {
-	const float TrackLeft = Hit.Rect.Left + 12.0f * LastScale;
-	const float TrackW = FMath::Max(1.0f, (Hit.Rect.Right - Hit.Rect.Left) - 24.0f * LastScale);
-	const float T = FMath::Clamp((LocalX - TrackLeft) / TrackW, 0.0f, 1.0f);
-	switch (static_cast<ESlider>(Hit.Param))
+	const float ClampedT = FMath::Clamp(T, 0.0f, 1.0f);
+	switch (static_cast<ESlider>(SliderId))
 	{
 	case ESlider::ViewDistance:
-		Draft.ViewDistance = FMath::Clamp(FMath::RoundToFloat((0.6f + T * 0.9f) * 100.0f) / 100.0f, 0.6f, 1.5f);
+		Draft.ViewDistance = FMath::Clamp(FMath::RoundToFloat((0.6f + ClampedT * 0.9f) * 100.0f) / 100.0f, 0.6f, 1.5f);
 		break;
 	case ESlider::FOV:
-		Draft.FOV = static_cast<float>(FMath::Clamp(FMath::RoundToInt(80.0f + T * 30.0f), 80, 110));
+		Draft.FOV = static_cast<float>(FMath::Clamp(FMath::RoundToInt(80.0f + ClampedT * 30.0f), 80, 110));
 		break;
 	case ESlider::Volume:
-		Draft.Volume = static_cast<float>(FMath::Clamp(FMath::RoundToInt(T * 100.0f), 0, 100));
+		Draft.Volume = static_cast<float>(FMath::Clamp(FMath::RoundToInt(ClampedT * 100.0f), 0, 100));
+		break;
+	case ESlider::MouseSensitivity:
+		// 0.20..3.00 in 0.05 steps (40 steps across the track).
+		Draft.MouseSensitivity = FMath::Clamp(FMath::RoundToFloat((0.2f + ClampedT * 2.8f) * 20.0f) / 20.0f, 0.2f, 3.0f);
 		break;
 	default:
 		break;
 	}
+}
+
+void SExoMainMenu::ApplySliderFromMouse(const FHit& Hit, float LocalX)
+{
+	const float TrackLeft = Hit.Rect.Left + 12.0f * LastScale;
+	const float TrackW = FMath::Max(1.0f, (Hit.Rect.Right - Hit.Rect.Left) - 24.0f * LastScale);
+	ApplySliderValue(Hit.Param, (LocalX - TrackLeft) / TrackW);
 }
 
 void SExoMainMenu::HandleClick(const FHit& Hit)
@@ -1483,7 +1519,7 @@ void SExoMainMenu::DrawSubpageBackdrop(const FCtx& C)
 
 	// Bottom-left hint: [Esc] Назад + version.
 	const float VY = H - 46.0f * S;
-	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.5.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, LX, VY, 15.0f * S, TEXT("v0.6.0"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	const FString Back = LocalizedKey(TEXT("Назад"), TEXT("Back"));
 	const float EscH = 30.0f * S;
@@ -1695,7 +1731,7 @@ void SExoMainMenu::PaintRoot(const FCtx& C)
 	DlgCircle(F, X0 + 14.0f * S, Pyr, 15.0f * S, FLinearColor(0.07f, 0.08f, 0.10f, 0.78f), WhiteA(0.12f), 1.0f);
 	DlgIcon(F, X0 + 14.0f * S, Pyr, 16.0f * S, TEXT("user"), ExoUI::ColTextDim, 1.6f * S);
 	DlgTextMid(F, X0 + 38.0f * S, Pyr, 16.0f * S, ProfileName, ExoUI::ColTextDim, true, 0.0f, true);
-	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.5.0"), ExoUI::ColTextFaint, false, 0.0f, true);
+	DlgText(F, X0, H - 46.0f * S, 15.0f * S, TEXT("v0.6.0"), ExoUI::ColTextFaint, false, 0.0f, true);
 
 	// ---- network status pill (top-right)
 	{
@@ -2022,6 +2058,43 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 		AddHit(ItemX, Y, ItemW, ItemH, EHit::SettingsCat, i);
 	}
 
+	// ---- QA hooks: simulated slider drag + Apply / Reset button presses (once per changed cvar value).
+	// Examples: Exo.UI.QASliderDrag "3:0.64" → Mouse sensitivity slider dragged to 64% of its track;
+	//           Exo.UI.QASettingsAction "apply" / "reset" → same handlers as the footer buttons.
+	{
+		if (!GExoUIQASliderDrag.IsEmpty())
+		{
+			const FString Drag = GExoUIQASliderDrag;
+			GExoUIQASliderDrag.Empty(); // consume once so the same command can be repeated
+			FString IdStr, PosStr;
+			if (Drag.Split(TEXT(":"), &IdStr, &PosStr))
+			{
+				ApplySliderValue(FCString::Atoi(*IdStr), FCString::Atof(*PosStr));
+				UE_LOG(LogExoWorld, Log, TEXT("ExoMenu QA: slider %s dragged to t=%s (MouseSensitivity draft=%.2f)."), *IdStr, *PosStr, Draft.MouseSensitivity);
+			}
+		}
+		if (!GExoUIQASettingsAction.IsEmpty())
+		{
+			FString Act = GExoUIQASettingsAction.ToLower();
+			GExoUIQASettingsAction.Empty(); // consume once so the same command can be repeated
+			FHit Fake;
+			if (Act == TEXT("apply"))
+			{
+				Fake.Type = EHit::SettingsApply;
+			}
+			else if (Act == TEXT("reset"))
+			{
+				Fake.Type = EHit::SettingsReset;
+			}
+			if (Fake.Type != EHit::None)
+			{
+				HandleClick(Fake);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoMenu QA: settings action '%s' handled (MouseSensitivity draft=%.2f, stored=%.2f)."),
+					*Act, Draft.MouseSensitivity, U->GetSettingFloat(TEXT("MouseSensitivity"), 1.0f));
+			}
+		}
+	}
+
 	// ---- content area
 	const float ConX0 = PX + SideW + 30.0f * S;
 	const float ConX1 = PX + PW - 36.0f * S;
@@ -2113,7 +2186,21 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 	}
 	else if (Cat == 2)
 	{
-		// Controls (read-only key list, two columns)
+		// Controls: mouse sensitivity slider (Stage 5.1) + read-only key list (two columns)
+		{
+			const float SliderCy = Top + 20.0f * S;
+			const float TrackX = ConX0 + 250.0f * S;
+			const float TrackW = ConW - 250.0f * S - 92.0f * S;
+			const float Sens = FMath::Clamp(Draft.MouseSensitivity, 0.2f, 3.0f);
+			const float T = FMath::Clamp((Sens - 0.2f) / 2.8f, 0.0f, 1.0f);
+			DrawSliderRow(F, ConX0, TrackX, TrackW, ConX1, SliderCy, ESlider::MouseSensitivity,
+				LocalizedKey(TEXT("Чувствительность мыши"), TEXT("Mouse sensitivity")), T, FString::Printf(TEXT("%.2f×"), Sens));
+			DlgText(F, ConX0, SliderCy + 26.0f * S, 15.0f * S,
+				LocalizedKey(TEXT("Скорость обзора мышью: 0.20× — медленно, 1.00× — стандарт, 3.00× — быстро. Применяется кнопкой «Применить»."),
+					TEXT("Mouse look speed: 0.20× slow, 1.00× default, 3.00× fast. Applied with the Apply button.")), ExoUI::ColTextFaint);
+			DlgRect(F, ConX0, SliderCy + 54.0f * S, ConW, 1.0f, WhiteA(0.07f));
+		}
+		const float ListTop = Top + 76.0f * S;
 		struct FKeyRow { const TCHAR* Key; const TCHAR* Ru; const TCHAR* En; };
 		static const FKeyRow Rows[] = {
 			{ TEXT("W A S D"), TEXT("Перемещение"), TEXT("Move") },
@@ -2143,13 +2230,13 @@ void SExoMainMenu::PaintSettings(const FCtx& C, float PX, float PY, float PW, fl
 		const int32 RowsPerCol = (NumRows + 1) / 2;
 		const float ColGap = 26.0f * S;
 		const float ColW = (ConW - ColGap) * 0.5f;
-		const float RowH = 41.0f * S;
+		const float RowH = 40.0f * S;
 		for (int32 i = 0; i < NumRows; ++i)
 		{
 			const int32 Col = i / RowsPerCol;
 			const int32 Row = i % RowsPerCol;
 			const float X = ConX0 + Col * (ColW + ColGap);
-			const float Y = Top - 8.0f * S + Row * RowH;
+			const float Y = ListTop + Row * RowH;
 			// Translate key names that are Russian words.
 			FString ShownKey(Rows[i].Key);
 			if (ShownKey == TEXT("ЛКМ"))

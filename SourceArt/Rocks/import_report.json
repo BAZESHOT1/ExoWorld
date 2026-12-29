@@ -1,0 +1,397 @@
+{
+ "textures": [
+  {
+   "path": "/Game/Rocks/Textures/T_RockStone_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockStone_D.png",
+   "kind": "D",
+   "sha1": "202a12328b42d14bcc72c30776bd3449002b58c3",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockStone_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockStone_N.png",
+   "kind": "N",
+   "sha1": "55f56d3ae98e8834babddf85d0827c6b33e7260b",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockStone_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockStone_ORM.png",
+   "kind": "ORM",
+   "sha1": "17a1228071106beb692e3920377c8504cc637151",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockMoss_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockMoss_D.png",
+   "kind": "D",
+   "sha1": "0faa9495fe22e970acd4594fd6eacf9e956b5c73",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockMoss_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockMoss_N.png",
+   "kind": "N",
+   "sha1": "f463f1085bc7b978b217c876f98fb43e11ca2187",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockMoss_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockMoss_ORM.png",
+   "kind": "ORM",
+   "sha1": "9af4070e585700b09dd9597f1e4a5dabd7a93cd1",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockSoil_D",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockSoil_D.png",
+   "kind": "D",
+   "sha1": "4dcf310c843be19d800c549e60c3152071e6eff0",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockSoil_N",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockSoil_N.png",
+   "kind": "N",
+   "sha1": "b954b18fd1ee86563e09cc4084a9fa9fa9aa9ecf",
+   "reused": true
+  },
+  {
+   "path": "/Game/Rocks/Textures/T_RockSoil_ORM",
+   "source": "C:\\Users\\vital\\OneDrive\\Desktop\\ExoWorld\\SourceArt\\Rocks\\Textures\\T_RockSoil_ORM.png",
+   "kind": "ORM",
+   "sha1": "18e5afa5bf91ad5db06d54617ac7a59a21e232e6",
+   "reused": true
+  }
+ ],
+ "materials": {
+  "/Game/Rocks/Materials/M_Rock_PBR": {
+   "kind": "pbr_master",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true
+  },
+  "/Game/Rocks/Materials/M_RockHighlight": {
+   "kind": "rock_highlight",
+   "blend": "TRANSLUCENT",
+   "shading_model": "UNLIT",
+   "two_sided": true,
+   "base": [
+    1.0,
+    0.45,
+    0.07
+   ],
+   "emissive": [
+    1.5,
+    0.62,
+    0.09
+   ],
+   "opacity": 0.46,
+   "compile_errors": [],
+   "compiled": true
+  }
+ },
+ "instances": {
+  "/Game/Rocks/Materials/MI_Rock_StoneA": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.95,
+    0.95,
+    0.97
+   ],
+   "roughness_scale": 0.98
+  },
+  "/Game/Rocks/Materials/MI_Rock_StoneB": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.1,
+    0.96,
+    0.82
+   ],
+   "roughness_scale": 1.02
+  },
+  "/Game/Rocks/Materials/MI_Rock_StoneC": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.6,
+    0.63,
+    0.7
+   ],
+   "roughness_scale": 0.92
+  },
+  "/Game/Rocks/Materials/MI_Rock_StoneD": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.18,
+    1.08,
+    0.9
+   ],
+   "roughness_scale": 1.05
+  },
+  "/Game/Rocks/Materials/MI_Rock_StoneE": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.84,
+    0.94,
+    0.8
+   ],
+   "roughness_scale": 0.98
+  },
+  "/Game/Rocks/Materials/MI_Rock_Moss": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockMoss",
+   "tint": [
+    1.55,
+    1.65,
+    1.25
+   ],
+   "roughness_scale": 1.0
+  },
+  "/Game/Rocks/Materials/MI_Rock_Soil": {
+   "parent": "M_Rock_PBR",
+   "tex_set": "RockSoil",
+   "tint": [
+    1.35,
+    1.12,
+    0.92
+   ],
+   "roughness_scale": 1.0
+  }
+ },
+ "meshes": {
+  "SM_LooseRock_1": {
+   "asset": "SM_LooseRock_1",
+   "path": "/Game/Rocks/Meshes/SM_LooseRock_1.SM_LooseRock_1",
+   "desc": "Field stone (plain grey)",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneA": 320
+   },
+   "bounds_cm": {
+    "min": [
+     -7.75,
+     -6.3,
+     0.0
+    ],
+    "max": [
+     7.75,
+     6.3,
+     10.0
+    ],
+    "size": [
+     15.5,
+     12.6,
+     10.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneA",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneA"
+    }
+   ],
+   "source_sha1": "5926ed1751eb22ec55bb7a6fb087fc75820097d4",
+   "triangles_ue": 312,
+   "vertices_ue": 170,
+   "lods": 1,
+   "sections": 1,
+   "reused_import": false
+  },
+  "SM_LooseRock_2": {
+   "asset": "SM_LooseRock_2",
+   "path": "/Game/Rocks/Meshes/SM_LooseRock_2.SM_LooseRock_2",
+   "desc": "Small brown-grey stone with soil base",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneB": 259,
+    "Soil": 61
+   },
+   "bounds_cm": {
+    "min": [
+     -6.85,
+     -7.2,
+     0.0
+    ],
+    "max": [
+     6.85,
+     7.2,
+     9.4
+    ],
+    "size": [
+     13.69,
+     14.4,
+     9.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneB",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneB"
+    },
+    {
+     "slot": "Soil",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Soil"
+    }
+   ],
+   "source_sha1": "4891388f17d1b6c74577635b5842bd34515e8d93",
+   "triangles_ue": 320,
+   "vertices_ue": 190,
+   "lods": 1,
+   "sections": 2,
+   "reused_import": true
+  },
+  "SM_LooseRock_3": {
+   "asset": "SM_LooseRock_3",
+   "path": "/Game/Rocks/Meshes/SM_LooseRock_3.SM_LooseRock_3",
+   "desc": "Large dark boulder with moss cap",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneC": 179,
+    "Moss": 141
+   },
+   "bounds_cm": {
+    "min": [
+     -11.83,
+     -12.0,
+     0.0
+    ],
+    "max": [
+     11.83,
+     12.0,
+     15.5
+    ],
+    "size": [
+     23.66,
+     24.0,
+     15.5
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Moss",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Moss"
+    }
+   ],
+   "source_sha1": "c29c27e1eadd8d1c73b08e09ef4986164d5f3828",
+   "triangles_ue": 320,
+   "vertices_ue": 182,
+   "lods": 1,
+   "sections": 2,
+   "reused_import": true
+  },
+  "SM_LooseRock_4": {
+   "asset": "SM_LooseRock_4",
+   "path": "/Game/Rocks/Meshes/SM_LooseRock_4.SM_LooseRock_4",
+   "desc": "Pale sandstone with soil base",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneD": 253,
+    "Soil": 67
+   },
+   "bounds_cm": {
+    "min": [
+     -8.75,
+     -7.49,
+     0.0
+    ],
+    "max": [
+     8.75,
+     7.49,
+     11.5
+    ],
+    "size": [
+     17.5,
+     14.98,
+     11.5
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneD",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneD"
+    },
+    {
+     "slot": "Soil",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Soil"
+    }
+   ],
+   "source_sha1": "a043c1e76f30d319cc0971c78388b909574efd9a",
+   "triangles_ue": 320,
+   "vertices_ue": 178,
+   "lods": 1,
+   "sections": 2,
+   "reused_import": true
+  },
+  "SM_LooseRock_5": {
+   "asset": "SM_LooseRock_5",
+   "path": "/Game/Rocks/Meshes/SM_LooseRock_5.SM_LooseRock_5",
+   "desc": "Largest mossy stone with soil base",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneE": 137,
+    "Moss": 126,
+    "Soil": 57
+   },
+   "bounds_cm": {
+    "min": [
+     -13.75,
+     -11.31,
+     0.0
+    ],
+    "max": [
+     13.75,
+     11.31,
+     18.0
+    ],
+    "size": [
+     27.5,
+     22.62,
+     18.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneE",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneE"
+    },
+    {
+     "slot": "Moss",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Moss"
+    },
+    {
+     "slot": "Soil",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Soil"
+    }
+   ],
+   "source_sha1": "d028fa1ba79b72278671132c7881d6d73cc8198a",
+   "triangles_ue": 320,
+   "vertices_ue": 181,
+   "lods": 1,
+   "sections": 3,
+   "reused_import": true
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 8.3,
+ "summary": {
+  "textures": 9,
+  "instances": 7,
+  "materials": 2,
+  "meshes": 5,
+  "errors": 0,
+  "warnings": 0
+ }
+}

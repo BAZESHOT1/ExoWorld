@@ -155,6 +155,10 @@ namespace ExoWaterCore
 		return V >= 0 ? V / 32 : -(((-V) + 31) / 32);
 	}
 
+	// EExoWaterBody values (ExoWaterTypes.h): None=0, Stream=1, River=2, Lake=3, Waterfall=4.
+	inline bool IsFlowBodyType(uint8_t T) { return T == 1 || T == 2 || T == 4; }
+	inline bool IsLakeBodyType(uint8_t T) { return T == 3; }
+
 	// ------------------------------------------------------------------ keys
 	struct FCellKey
 	{
@@ -232,6 +236,28 @@ namespace ExoWaterCore
 		double WaterfallMinFluxCm3 = 0.02 * CellVolumeCm3; // per-step vertical transfer counted as "significant"
 		double WaterfallLateralHeadCm = 80.0;              // lateral spill head drop into an empty cell
 
+		// --- Stage 5.2 rivers: bank freeboard confinement + source inflow
+		// Lateral flux out of a baseline channel cell (Stream/River/Waterfall) into a non-channel,
+		// non-lake neighbour is blocked unless the donor water surface exceeds
+		//   bankCrest(neighbour) + BankOverflowHeadCm,  bankCrest = groundHeight(neighbour) + BankFreeboardCm.
+		double BankFreeboardCm = 25.0;
+		double BankOverflowHeadCm = 30.0;
+		// Stage 5.2 source inflow (pressure-capped, self-regulating):
+		//  - Normal operation: the source is a constant-head inlet at BaseSurfaceZcm +
+		//    SourceNormalHeadCm. Per step it injects min(Power * 1e6 * dt, BetaH * A *
+		//    SourceNormalHeadCm, (capHead - columnHead) * A): the source pool never rises more than
+		//    SourceNormalHeadCm above its baseline surface, so the inflow automatically throttles to
+		//    the local channel conveyance and the river stays inside its banks (no meadow flooding).
+		//  - Backwater / dam: if the source column is at its normal cap and injects nothing for
+		//    SourceBoostStagnantSteps consecutive steps (only possible when the downstream reach is
+		//    blocked), the source switches to boost mode: full pressure up to MaxHeadCm (bank crest +
+		//    overflow + margin). The backed-up reach then rises above its banks and floods naturally
+		//    (mass-conserving) until the blockage is removed and the column falls back below
+		//    BaseSurfaceZcm + SourceBoostReleaseCm.
+		double SourceNormalHeadCm = 10.0;
+		int32_t SourceBoostStagnantSteps = 8;
+		double SourceBoostReleaseCm = 4.0;
+
 		// --- sleeping
 		int32_t SleepQuietSteps = 6;
 		double SleepChangeThresholdCm3 = 10.0;
@@ -268,6 +294,42 @@ namespace ExoWaterCore
 		 * see ComputeColumnRange().
 		 */
 		virtual FColumnRange QueryColumnRange(double CentreXCm, double CentreYCm) const = 0;
+		/**
+		 * Stage 5.2: terrain ground elevation (cm) at the centre of cell column (X, Y). Used as the
+		 * bank crest basis for the lateral bank-confinement rule: a channel cell may only spill into
+		 * this column when its water surface exceeds QueryGroundHeightCm(X, Y) + BankFreeboardCm +
+		 * BankOverflowHeadCm. Called lazily only for non-channel neighbours of channel cells.
+		 */
+		virtual double QueryGroundHeightCm(int32_t X, int32_t Y) const { (void)X; (void)Y; return 0.0; }
+		/**
+		 * Stage 5.2: true when the out-of-grid cell (X,Y,Z) is a baseline flow cell whose river source
+		 * is suppressed (baseline volume 0). A suppressed river reach that reaches the active-region
+		 * border may then drain out of the simulated region instead of hitting a wall, so suppressing
+		 * a baseline source really dries the reach out. Default false (land walls).
+		 */
+		virtual bool IsSuppressedFlowCell(int32_t X, int32_t Y, int32_t Z) const { (void)X; (void)Y; (void)Z; return false; }
+		/**
+		 * Stage 5.2: true when the cell column is a flowing baseline water column whose dominant river
+		 * source is suppressed. RefreshBaselines drains every live cell of such a column (including
+		 * over-baseline films above the normal water surface) to 0 volume.
+		 */
+		virtual bool IsCellBaselineSuppressed(int32_t X, int32_t Y, int32_t Z) const { (void)X; (void)Y; (void)Z; return false; }
+	};
+
+	/** Stage 5.2: one active river source injected into the simulation each fixed step. */
+	struct FSource
+	{
+		int32_t X = 0;
+		int32_t Y = 0;
+		int32_t Z = 0;                      // injection layer (baseline surface cell)
+		double PowerM3s = 0.0;              // nominal discharge (m^3/s)
+		double MaxHeadCm = 0.0;             // hard surface cap at the source column (bank crest + overflow + margin)
+		double BaseSurfaceZcm = 0.0;        // normal baseline surface at the source (inlet head base)
+		int32_t SourceId = 0;
+		bool bBaseline = false;
+		// runtime state (lives in FSimulation::Sources only)
+		int32_t StagnantSteps = 0;          // consecutive steps at the normal cap with zero injection
+		bool bBoosting = false;             // backwater detected: full pressure up to MaxHeadCm
 	};
 
 	// ------------------------------------------------------------------ ledger
@@ -280,6 +342,7 @@ namespace ExoWaterCore
 		double BoundaryOutflowCm3 = 0.0;
 		double DebugInjectedCm3 = 0.0;
 		double DebugRemovedCm3 = 0.0;
+		double SourceInflowCm3 = 0.0;   // Stage 5.2 river source inflow (also counted in InflowCm3)
 		double CurrentVolumeCm3 = 0.0;
 		double GetError() const { return InitialVolumeCm3 + InflowCm3 - OutflowCm3 - CurrentVolumeCm3; }
 	};
@@ -294,7 +357,8 @@ namespace ExoWaterCore
 		CF_WaterfallNext = 1u << 4,// scratch flag computed during the step
 		CF_Fluent = 1u << 5,       // member of the fluent working set
 		CF_DeltaStored = 1u << 6,  // DeltaVolumes currently holds an entry for this cell
-		CF_Changed = 1u << 7        // volume changed this step (scratch)
+		CF_Changed = 1u << 7,      // volume changed this step (scratch)
+		CF_Channel = 1u << 8       // Stage 5.2: baseline river/stream/waterfall footprint cell (bank-confined donor)
 	};
 
 	// One active cell. Only Volume is double (mass conservation); the rest is single precision.
@@ -309,6 +373,7 @@ namespace ExoWaterCore
 		float OutFlux[3] = { 0.0f, 0.0f, 0.0f }; // signed outgoing volume this step (+X,+Y,+Z)
 		float Vel[3] = { 0.0f, 0.0f, 0.0f };     // smoothed velocity (cm/s)
 		float BoundBase[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f }; // cached baseline vol of neighbour in dir d
+		float BankCrestCm = -1.0e9f;              // Stage 5.2: lazy cache of ground(X,Y) + BankFreeboardCm
 		int32_t Column = -1;
 		uint16_t Flags = 0;
 		uint8_t BodyType = 0;
@@ -375,6 +440,13 @@ namespace ExoWaterCore
 		std::unordered_set<FCellKey, FCellKeyHash> FluentSet;
 		std::vector<FCellKey> PendingFluent;
 
+		// Stage 5.2: active river sources (replaced by the adapter/host runtime).
+		std::vector<FSource> Sources;
+		uint64_t SourceInflowEvents = 0;
+		uint64_t RefreshSerial = 0;
+		std::vector<FCellKey> LastRefreshDrained;   // diagnostics: cells drained by the latest RefreshBaselines
+		std::vector<FCellKey> LastRefreshRefilled;  // diagnostics: cells refilled by the latest RefreshBaselines
+
 		// Persistent-style state for the adapter.
 		std::unordered_map<FCellKey, double, FCellKeyHash> DeltaVolumes;      // abs volume overrides vs baseline
 		std::unordered_map<FCellKey, uint8_t, FCellKeyHash> Barriers;         // barrier kind per cell
@@ -392,6 +464,7 @@ namespace ExoWaterCore
 			Columns.clear(); FreeColumns.clear();
 			ColumnMap.clear(); PendingColumns.clear();
 			Fluent.clear(); FluentSet.clear(); PendingFluent.clear();
+			Sources.clear(); SourceInflowEvents = 0;
 			DeltaVolumes.clear(); Barriers.clear();
 			DirtyRenderChunks.clear(); DirtyDeltaChunks.clear(); PendingEventCells.clear();
 			Ledger = FLedger();
@@ -404,6 +477,23 @@ namespace ExoWaterCore
 			VerticalAboveCm = std::max(-3200, InAboveCm);
 			VerticalBelowCm = std::max(0, InBelowCm);
 		}
+
+		/** Stage 5.2: replaces the active river source list (sources outside active columns are ignored per step). */
+		void SetSources(const std::vector<FSource>& InSources)
+		{
+			Sources = InSources;
+		}
+
+		/**
+		 * Stage 5.2: the host baseline changed without a terrain edit (e.g. a baseline river source was
+		 * suppressed / restored). Clears the cached boundary baseline reservoirs and re-reads the
+		 * baseline volume/body of every live cell; existing water volumes are kept (suppressed rivers
+		 * drain naturally, restored rivers refill from their source / upstream boundary reservoir).
+		 */
+		void RefreshBaselines();
+
+		/** Bank crest (ground + BankFreeboardCm) of the cell's column, cached lazily. */
+		double GetBankCrestCm(int32_t Idx);
 
 		// ---------------- region management ----------------
 		int32_t GetPendingColumnCount() const { return static_cast<int32_t>(PendingColumns.size()); }
@@ -494,6 +584,17 @@ namespace ExoWaterCore
 			for (const FColumn& Col : Columns)
 			{
 				if (Col.bValid && !Col.bSleeping) return false;
+			}
+			// Stage 5.2: an active river source whose column is below its hard head cap keeps the
+			// simulation alive (it will inject on the next step); a source backed up to its cap
+			// (e.g. behind a closed dam) lets the world sleep until something changes.
+			for (const FSource& S : Sources)
+			{
+				if (!(S.PowerM3s > 0.0)) continue;
+				const auto It = ColumnMap.find(FCellKey{ FloorDiv32(S.X), FloorDiv32(S.Y), 0 });
+				if (It == ColumnMap.end()) continue;
+				const FColumnWater CW = GetColumnWater(S.X, S.Y);
+				if (!CW.bHasWater || CW.SurfaceZ < S.MaxHeadCm - 0.05) return false;
 			}
 			return true;
 		}
@@ -749,6 +850,8 @@ namespace ExoWaterCore
 		// ---------------- flux ----------------
 		void ProcessEdge(int32_t AIdx, int32_t BIdx, int32_t Dir, double BetaH, double BetaV);
 		void ProcessBoundary(int32_t AIdx, int32_t Dir, double BetaB);
+		/** Stage 5.2: continuous river-source inflow for one step (before the edge sweep). */
+		void InjectSources(double Dt, double BetaH);
 
 		// ---------------- bookkeeping ----------------
 		void MarkRenderChunk(const FCellKey& CellKey) { DirtyRenderChunks.insert(ChunkOf(CellKey)); }
@@ -881,6 +984,7 @@ namespace ExoWaterCore
 		C.Flags = 0;
 		C.BodyType = 0;
 		C.RegionId = 0;
+		C.BankCrestCm = -1.0e9f;
 		if (T.bSolid || !T.bLoaded)
 		{
 			C.Flags |= CF_Solid;
@@ -890,6 +994,7 @@ namespace ExoWaterCore
 		{
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
+			if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
 		}
 		if (bBarrier) C.Flags |= CF_Barrier;
 
@@ -977,10 +1082,12 @@ namespace ExoWaterCore
 			//    exactly like a fresh activation: baseline hydrology water appears (unless a saved /
 			//    delta override exists);
 			//  - a real solid turned air by a dig starts dry and only receives water by flow.
-			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional));
+			C.Flags &= static_cast<uint16_t>(~(CF_Solid | CF_Provisional | CF_Channel));
+			if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
 			C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
+			C.BankCrestCm = -1.0e9f;
 			C.Volume = 0.0;
 			C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
 			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
@@ -1014,9 +1121,12 @@ namespace ExoWaterCore
 		}
 		else if (!bSolidNow)
 		{
-			// air -> air: refresh hydrology body classification (baseline is pure, so usually unchanged).
+			// air -> air: refresh hydrology body classification (baseline is pure except for suppressed
+			// river sources / hydrology changes, so usually only BaseVol moves).
 			C.BodyType = T.BodyType;
 			C.RegionId = T.RegionId;
+			C.Flags &= static_cast<uint16_t>(~CF_Channel);
+			if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
 			if (C.BaseVol != static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3)))
 			{
 				C.BaseVol = static_cast<float>(std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3));
@@ -1287,6 +1397,17 @@ namespace ExoWaterCore
 	}
 
 	// ---------------------------------------------------------------- flux
+	inline double FSimulation::GetBankCrestCm(int32_t Idx)
+	{
+		FCell& C = Cells[Idx];
+		if (C.BankCrestCm < -1.0e8f)
+		{
+			const double Ground = Host ? Host->QueryGroundHeightCm(C.Key.X, C.Key.Y) : 0.0;
+			C.BankCrestCm = static_cast<float>(Ground + Tuning.BankFreeboardCm);
+		}
+		return static_cast<double>(C.BankCrestCm);
+	}
+
 	inline void FSimulation::ProcessEdge(int32_t AIdx, int32_t BIdx, int32_t Dir, double BetaH, double BetaV)
 	{
 		if (AIdx == BIdx) return;
@@ -1311,6 +1432,17 @@ namespace ExoWaterCore
 		FCell& R = Cells[RecvIdx];
 		if (D.Volume <= 0.0) return;
 		if (R.Volume >= CellVolumeCm3) return;
+
+		// Stage 5.2 bank freeboard confinement: water in a river/stream channel cell may not leave
+		// laterally into a non-channel, non-lake neighbour unless its surface exceeds that neighbour's
+		// bank crest + BankOverflowHeadCm (crest = neighbour ground + BankFreeboardCm). Normal flow
+		// therefore stays inside the carved channel; a player dam / raised level that pushes the
+		// surface above the crest overtops and floods the neighbour naturally (mass-conserving).
+		if (!bVertical && (D.Flags & CF_Channel) && !(R.Flags & CF_Channel) && !IsLakeBodyType(R.BodyType))
+		{
+			const double Crest = GetBankCrestCm(RecvIdx);
+			if (HeadOf(D) <= Crest + Tuning.BankOverflowHeadCm) return;
+		}
 
 		const double Beta = bVertical ? BetaV : BetaH;
 		const double CapFrac = bVertical ? Tuning.MaxVerticalTransferFrac : Tuning.MaxHorizontalTransferFrac;
@@ -1392,13 +1524,30 @@ namespace ExoWaterCore
 
 		// Outside the active grid horizontally: baseline water acts as a fixed-head reservoir, land is a wall.
 		const double ResVol = GetNeighbourBaselineVolCached(AIdx, Dir);
-		if (ResVol <= 0.0) return;
+		if (ResVol <= 0.0)
+		{
+			// Stage 5.2: a dry baseline cell outside the active grid is a wall for land, but a
+			// suppressed river channel outside is a drain (zero-head channel): the suppressed reach
+			// drains out of the active region instead of pooling against a wall.
+			if (!((A.Flags & CF_Channel) && Host->IsSuppressedFlowCell(A.Key.X + DirDX[Dir], A.Key.Y + DirDY[Dir], A.Key.Z + DirDZ[Dir])))
+			{
+				return;
+			}
+		}
 
 		const int32_t NZ = A.Key.Z + DirDZ[Dir];
 		const double ResHead = CellBottomZ(NZ) + ResVol / CellAreaCm2;
 		const double HeadA = HeadOf(A);
 		const double Dh = ResHead - HeadA; // > 0: inflow into A
 		if (std::fabs(Dh) < Tuning.HeadEpsilonCm) return;
+
+		// Stage 5.2: an outside baseline river must not spill laterally into an active dry meadow cell
+		// (non-channel, non-lake) unless the reservoir head exceeds that cell's bank crest + overflow.
+		if (Dh > 0.0 && !(A.Flags & CF_Channel) && !IsLakeBodyType(A.BodyType))
+		{
+			const double Crest = GetBankCrestCm(AIdx);
+			if (ResHead <= Crest + Tuning.BankOverflowHeadCm) return;
+		}
 
 		const int32_t Axis = bVertical ? 2 : ((DirDY[Dir] != 0) ? 1 : 0);
 		const double Sign = static_cast<double>(DirDX[Dir] + DirDY[Dir] + DirDZ[Dir]);
@@ -1527,9 +1676,199 @@ namespace ExoWaterCore
 		}
 	}
 
+	// ---------------------------------------------------------------- Stage 5.2: sources + baseline refresh
+	inline void FSimulation::InjectSources(double Dt, double BetaH)
+	{
+		if (Sources.empty() || !Host) return;
+		// Per-step pressure cap: the inflow one cell edge can pass with a SourceNormalHeadCm bulge
+		// (BetaH * Area * Head). The pressure-limited inlet below usually injects less than this.
+		const double CapDv = BetaH * CellAreaCm2 * Tuning.SourceNormalHeadCm;
+		if (!(CapDv > 0.0) || !(Dt > 0.0)) return;
+		for (size_t si = 0; si < Sources.size(); ++si)
+		{
+			FSource& S = Sources[si];
+			if (!(S.PowerM3s > 0.0) || !(S.MaxHeadCm > -1.0e7)) continue;
+			const auto ColIt = ColumnMap.find(FCellKey{ FloorDiv32(S.X), FloorDiv32(S.Y), 0 });
+			if (ColIt == ColumnMap.end()) continue; // source outside the active region (fed via boundary reservoirs)
+			const int32_t ColIdx = ColIt->second;
+			FColumn& Col = Columns[ColIdx];
+			const int32_t Lx = S.X - Col.CX * ChunkCells;
+			const int32_t Ly = S.Y - Col.CY * ChunkCells;
+			const size_t Base = (static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers;
+			int32_t StartL = -1;
+			double ColHead = S.BaseSurfaceZcm;
+			for (int32_t L = Col.Layers - 1; L >= 0; --L)
+			{
+				const int32_t ci = Col.Grid[Base + L];
+				if (ci < 0) continue;
+				const FCell& C = Cells[ci];
+				if (C.Flags & (CF_Solid | CF_Barrier)) continue;
+				if (C.Volume > 0.0) { StartL = L; ColHead = HeadOf(C); break; }
+			}
+			if (StartL < 0)
+			{
+				StartL = S.Z - Col.ZMin;
+				if (StartL < 0) StartL = 0;
+				if (StartL >= Col.Layers) continue;
+				ColHead = std::min(ColHead, CellBottomZ(S.Z));
+			}
+			// Mode: normal = constant-head inlet at BaseSurface + SourceNormalHeadCm; boost = full
+			// pressure up to MaxHeadCm after the column stagnated at its normal cap (dam backwater).
+			const double NormalCapHead = S.BaseSurfaceZcm + Tuning.SourceNormalHeadCm;
+			if (S.bBoosting && ColHead <= S.BaseSurfaceZcm + Tuning.SourceBoostReleaseCm)
+			{
+				S.bBoosting = false;
+				S.StagnantSteps = 0;
+			}
+			const double HeadLimit = S.bBoosting ? S.MaxHeadCm : std::min(S.MaxHeadCm, NormalCapHead);
+			double Remaining = std::min(S.PowerM3s * 1.0e6 * Dt, CapDv);
+			const double HeadRoom = std::max(0.0, HeadLimit - ColHead);
+			Remaining = std::min(Remaining, HeadRoom * CellAreaCm2);
+			double Injected = 0.0;
+			for (int32_t L = StartL; L < Col.Layers && Remaining > 1.0e-6; ++L)
+			{
+				const int32_t ci = Col.Grid[Base + L];
+				if (ci < 0) break;
+				FCell& C = Cells[ci];
+				if (C.Flags & (CF_Solid | CF_Barrier)) break;
+				const double Bottom = CellBottomZ(C.Key.Z);
+				if (Bottom >= HeadLimit) break;
+				const double CellTop = Bottom + CellSizeCm;
+				const double HeadNow = C.Volume > 0.0 ? HeadOf(C) : Bottom;
+				const double Limit = std::min(HeadLimit, CellTop);
+				if (Limit <= HeadNow + 1.0e-9)
+				{
+					if (C.Volume >= CellVolumeCm3 - 0.5) continue; // full layer: try the next one up
+					break;
+				}
+				double Dv = std::min(Remaining, (Limit - HeadNow) * CellAreaCm2);
+				Dv = std::min(Dv, CellVolumeCm3 - C.Volume);
+				if (Dv <= 1.0e-6) break;
+				if (Columns[C.Column].bSleeping) WakeColumn(C.Column);
+				C.Volume += Dv;
+				C.AbsFlux += static_cast<float>(Dv);
+				C.Flags |= CF_Changed;
+				Col.StepChange += Dv;
+				Ledger.SourceInflowCm3 += Dv;
+				Ledger.InflowCm3 += Dv;
+				Ledger.CurrentVolumeCm3 += Dv;
+				++SourceInflowEvents;
+				MarkWaterCell(ci, true);
+				AfterStepCellChanged(ci);
+				MarkRenderChunk(C.Key);
+				Remaining -= Dv;
+				Injected += Dv;
+				if (C.Volume < CellVolumeCm3 - 0.5) break; // not filled to the top: no room in the layer above yet
+			}
+			if (!S.bBoosting)
+			{
+				if (Injected > 1.0e-6)
+				{
+					S.StagnantSteps = 0;
+				}
+				else if (ColHead >= NormalCapHead - 0.05)
+				{
+					// At the normal cap and nothing can be injected: the downstream reach is blocked
+					// (dam / barrier). After a few quiet steps switch to boost so the backwater rises
+					// above the banks and floods naturally.
+					if (++S.StagnantSteps >= Tuning.SourceBoostStagnantSteps)
+					{
+						S.bBoosting = true;
+						S.StagnantSteps = 0;
+					}
+				}
+				else
+				{
+					S.StagnantSteps = 0;
+				}
+			}
+		}
+	}
+
+	inline void FSimulation::RefreshBaselines()
+	{
+		if (!Host) return;
+		LastRefreshDrained.clear();
+		LastRefreshRefilled.clear();
+		++RefreshSerial;
+		for (FCell& C : Cells)
+		{
+			if (C.bAlive == 0) continue;
+			C.BoundBase[0] = C.BoundBase[1] = C.BoundBase[2] = C.BoundBase[3] = C.BoundBase[4] = C.BoundBase[5] = -1.0f;
+			C.BankCrestCm = -1.0e9f;
+		}
+		// The host baseline changed (river sources suppressed / restored):
+		//  - a channel cell whose baseline disappears (suppressed source) is drained to 0 volume;
+		//  - a previously dry channel cell whose baseline comes back (restored source) is refilled to
+		//    its restored baseline;
+		//  - every other cell keeps its live volume and only refreshes BaseVol/body classification.
+		// Both resets go through SetCellVolumeExternal, so the mass ledger stays exact (removed water
+		// is booked as outflow, restored baseline water as inflow - the same convention as a region reset).
+		for (int32_t ColIdx = 0; ColIdx < static_cast<int32_t>(Columns.size()); ++ColIdx)
+		{
+			FColumn& Col = Columns[ColIdx];
+			if (!Col.bValid) continue;
+			for (int32_t ci : Col.Grid)
+			{
+				if (ci < 0) continue;
+				FCell& C = Cells[ci];
+				if (C.Flags & CF_Provisional) continue; // chunk not loaded yet: keep saved state until OnChunkReady
+				const FCellTerrain T = Host->QueryTerrain(C.Key.X, C.Key.Y, C.Key.Z);
+				if (!T.bLoaded) continue;
+				const bool bWasChannel = (C.Flags & CF_Channel) != 0;
+				const double OldBase = (C.Flags & (CF_Solid | CF_Barrier)) ? 0.0 : static_cast<double>(C.BaseVol);
+				const double NewBase = T.bSolid ? 0.0 : std::clamp(T.BaselineVolCm3, 0.0, CellVolumeCm3);
+				if (T.bSolid)
+				{
+					ReevaluateCell(ci);
+					continue;
+				}
+				const bool bSuppressed = Host->IsCellBaselineSuppressed(C.Key.X, C.Key.Y, C.Key.Z);
+				const bool bDrain = (bSuppressed || (bWasChannel && IsFlowBodyType(T.BodyType) && OldBase > 1.0 && NewBase <= 1.0)) && C.Volume > 0.0;
+				const bool bRefill = !bSuppressed && bWasChannel && IsFlowBodyType(T.BodyType) && OldBase <= 1.0 && NewBase > 1.0 && C.Volume <= 1.0;
+				if (bDrain || bRefill)
+				{
+					C.Flags &= static_cast<uint16_t>(~CF_Provisional);
+					C.BodyType = T.BodyType;
+					C.RegionId = T.RegionId;
+					if (IsFlowBodyType(T.BodyType)) C.Flags |= CF_Channel;
+					const double TargetBase = bSuppressed ? 0.0 : NewBase;
+					C.BaseVol = static_cast<float>(TargetBase);
+					SetCellVolumeExternal(ci, bDrain ? 0.0 : TargetBase);
+					if (bDrain) LastRefreshDrained.push_back(C.Key);
+					else LastRefreshRefilled.push_back(C.Key);
+				}
+				else
+				{
+					ReevaluateCell(ci);
+				}
+			}
+		}
+		// Wake every column that holds water so suppressed / restored river reaches start moving.
+		for (int32_t ColIdx = 0; ColIdx < static_cast<int32_t>(Columns.size()); ++ColIdx)
+		{
+			FColumn& Col = Columns[ColIdx];
+			if (!Col.bValid) continue;
+			for (int32_t ci : Col.Grid)
+			{
+				if (ci < 0) continue;
+				const FCell& C = Cells[ci];
+				if (C.Volume > 0.0 && !(C.Flags & (CF_Solid | CF_Barrier)))
+				{
+					WakeColumn(ColIdx);
+					break;
+				}
+			}
+		}
+		++MutationCounter;
+	}
+
 	inline void FSimulation::Step()
 	{
 		if (!Host) return;
+		const double DtStep = std::max(1e-4, Tuning.Dt);
+		const double BetaHStep = std::clamp(Tuning.Relaxation * Tuning.RateHorizontal * DtStep, 0.0, Tuning.BetaMaxH);
+		InjectSources(DtStep, BetaHStep);
 		ApplyPendingFluent();
 
 		const double Dt = std::max(1e-4, Tuning.Dt);

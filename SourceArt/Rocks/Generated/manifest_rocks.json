@@ -1,0 +1,176 @@
+{
+ "generator": "Scripts/rocks/gen_loose_rocks.py",
+ "units": "glTF metres, +Y up; authoring cm (x right, y fwd, z up); pivot bottom centre",
+ "meshes": [
+  {
+   "asset": "SM_LooseRock_1",
+   "file": "SM_LooseRock_1.gltf",
+   "family": "loose_rock",
+   "desc": "Field stone (plain grey)",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneA": 320
+   },
+   "slots": [
+    "StoneA"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.75,
+     -6.3,
+     0.0
+    ],
+    "max": [
+     7.75,
+     6.3,
+     10.0
+    ],
+    "size": [
+     15.5,
+     12.6,
+     10.0
+    ]
+   },
+   "height_cm": 10.0,
+   "width_cm": 15.5
+  },
+  {
+   "asset": "SM_LooseRock_2",
+   "file": "SM_LooseRock_2.gltf",
+   "family": "loose_rock",
+   "desc": "Small brown-grey stone with soil base",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneB": 259,
+    "Soil": 61
+   },
+   "slots": [
+    "StoneB",
+    "Soil"
+   ],
+   "bounds_cm": {
+    "min": [
+     -6.85,
+     -7.2,
+     0.0
+    ],
+    "max": [
+     6.85,
+     7.2,
+     9.4
+    ],
+    "size": [
+     13.69,
+     14.4,
+     9.4
+    ]
+   },
+   "height_cm": 9.4,
+   "width_cm": 14.4
+  },
+  {
+   "asset": "SM_LooseRock_3",
+   "file": "SM_LooseRock_3.gltf",
+   "family": "loose_rock",
+   "desc": "Large dark boulder with moss cap",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneC": 179,
+    "Moss": 141
+   },
+   "slots": [
+    "StoneC",
+    "Moss"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.83,
+     -12.0,
+     0.0
+    ],
+    "max": [
+     11.83,
+     12.0,
+     15.5
+    ],
+    "size": [
+     23.66,
+     24.0,
+     15.5
+    ]
+   },
+   "height_cm": 15.5,
+   "width_cm": 24.0
+  },
+  {
+   "asset": "SM_LooseRock_4",
+   "file": "SM_LooseRock_4.gltf",
+   "family": "loose_rock",
+   "desc": "Pale sandstone with soil base",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneD": 253,
+    "Soil": 67
+   },
+   "slots": [
+    "StoneD",
+    "Soil"
+   ],
+   "bounds_cm": {
+    "min": [
+     -8.75,
+     -7.49,
+     0.0
+    ],
+    "max": [
+     8.75,
+     7.49,
+     11.5
+    ],
+    "size": [
+     17.5,
+     14.98,
+     11.5
+    ]
+   },
+   "height_cm": 11.5,
+   "width_cm": 17.5
+  },
+  {
+   "asset": "SM_LooseRock_5",
+   "file": "SM_LooseRock_5.gltf",
+   "family": "loose_rock",
+   "desc": "Largest mossy stone with soil base",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneE": 137,
+    "Moss": 126,
+    "Soil": 57
+   },
+   "slots": [
+    "StoneE",
+    "Moss",
+    "Soil"
+   ],
+   "bounds_cm": {
+    "min": [
+     -13.75,
+     -11.31,
+     0.0
+    ],
+    "max": [
+     13.75,
+     11.31,
+     18.0
+    ],
+    "size": [
+     27.5,
+     22.62,
+     18.0
+    ]
+   },
+   "height_cm": 18.0,
+   "width_cm": 27.5
+  }
+ ]
+}

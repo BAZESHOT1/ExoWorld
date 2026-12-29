@@ -176,7 +176,7 @@ namespace
 			return; // queue + active cycle stay paused for resume
 		}
 
-		// Prune invalid front entries: unknown ids / recipes that do not belong to the assembler.
+		// Prune invalid front entries: unknown ids / recipes not allowed for this machine (regular assembler rejects rare recipes).
 		while (Block.Queue.Num() > 0)
 		{
 			const FExoQueueItem& Front = Block.Queue[0];
@@ -186,7 +186,7 @@ namespace
 				continue;
 			}
 			const FExoMachineRecipe* FrontRecipe = ExoIndustry::FindRecipe(Front.RecipeId);
-			if (!FrontRecipe || !ExoIndustry::IsAssemblerRecipe(*FrontRecipe))
+			if (!FrontRecipe || !ExoIndustry::RecipeAllowedForBlock(Def, *FrontRecipe))
 			{
 				Block.Queue.RemoveAt(0);
 				Block.CurrentRecipe = NAME_None;
@@ -214,7 +214,7 @@ namespace
 		}
 
 		const FExoMachineRecipe* Recipe = ExoIndustry::FindRecipe(Block.Queue[0].RecipeId);
-		if (!Recipe || !ExoIndustry::IsAssemblerRecipe(*Recipe))
+		if (!Recipe || !ExoIndustry::RecipeAllowedForBlock(Def, *Recipe))
 		{
 			// Defensive: validated above.
 			ResetCycle(Block);
@@ -310,7 +310,7 @@ namespace ExoIndustrySim
 			{
 				TickRefiner(Block, *Def, Step);
 			}
-			else if (Def->Family == EExoBlockFamily::Assembler)
+			else if (Def->Family == EExoBlockFamily::Assembler || Def->Family == EExoBlockFamily::AssemblerAdvanced)
 			{
 				TickAssembler(Block, *Def, Step);
 			}
@@ -323,6 +323,7 @@ namespace
 {
 	const TCHAR* const TestRefinerId = TEXT("utest_refiner");
 	const TCHAR* const TestAssemblerId = TEXT("utest_assembler");
+	const TCHAR* const TestAdvancedId = TEXT("utest_assembler_advanced");
 
 	struct FIndustryTestScope
 	{
@@ -353,7 +354,7 @@ namespace
 		}
 	};
 
-	FExoBlockDef MakeIndustryTestDef(const TCHAR* Id, EExoBlockFamily Family, int32 InputSlots, int32 OutputSlots)
+	FExoBlockDef MakeIndustryTestDef(const TCHAR* Id, EExoBlockFamily Family, int32 InputSlots, int32 OutputSlots, float PowerUseW = 60.0f)
 	{
 		FExoBlockDef D;
 		D.Id = FName(Id);
@@ -369,7 +370,7 @@ namespace
 		D.bStoresItems = true;
 		D.InputSlots = InputSlots;
 		D.OutputSlots = OutputSlots;
-		D.PowerUseW = 40.0f;
+		D.PowerUseW = PowerUseW;
 		return D;
 	}
 
@@ -456,13 +457,18 @@ namespace ExoIndustrySim
 		ExoIndustry::EnsureInit();
 
 		// Test block defs with known slot counts (independent from the BLOCKS registry content).
-		ExoIndustryInternal::SetTestBlockDef(MakeIndustryTestDef(TestRefinerId, EExoBlockFamily::Refiner, 6, 4));
-		ExoIndustryInternal::SetTestBlockDef(MakeIndustryTestDef(TestAssemblerId, EExoBlockFamily::Assembler, 8, 4));
+		ExoIndustryInternal::SetTestBlockDef(MakeIndustryTestDef(TestRefinerId, EExoBlockFamily::Refiner, 6, 4, 40.0f));
+		ExoIndustryInternal::SetTestBlockDef(MakeIndustryTestDef(TestAssemblerId, EExoBlockFamily::Assembler, 8, 4, 60.0f));
+		ExoIndustryInternal::SetTestBlockDef(MakeIndustryTestDef(TestAdvancedId, EExoBlockFamily::AssemblerAdvanced, 12, 6, 120.0f));
+		FExoBlockDef NonMachineDef = MakeIndustryTestDef(TEXT("utest_not_machine"), EExoBlockFamily::Container, 0, 0, 0.0f);
+		NonMachineDef.bConsumesPower = false;
+		NonMachineDef.bStoresItems = true;
+		ExoIndustryInternal::SetTestBlockDef(NonMachineDef);
 
 		// ============================================================== registry
 		{
 			const TArray<FExoMachineRecipe>& All = ExoIndustry::Recipes();
-			int32 Refiners = 0, Assemblers = 0;
+			int32 Refiners = 0, RegularAsm = 0, RareAsm = 0;
 			bool bIdsUnique = true, bItemsValid = true, bFindOk = true, bRefinerLookupOk = true;
 			TSet<FName> SeenIds;
 			for (const FExoMachineRecipe& R : All)
@@ -476,7 +482,16 @@ namespace ExoIndustrySim
 				}
 				else if (ExoIndustry::IsAssemblerRecipe(R))
 				{
-					++Assemblers;
+					if (ExoIndustry::IsAdvancedRecipe(R))
+					{
+						++RareAsm;
+						if (R.Machine != FName(TEXT("assembler_advanced"))) bItemsValid = false;
+					}
+					else
+					{
+						++RegularAsm;
+						if (R.Machine != FName(TEXT("assembler"))) bItemsValid = false;
+					}
 				}
 				if (ExoIndustry::FindRecipe(R.Id) != &R) bFindOk = false;
 				TArray<FExoCraftIngredient> Ings;
@@ -491,8 +506,9 @@ namespace ExoIndustrySim
 				}
 				if (ExoItems::Find(R.OutputItem) == nullptr) bItemsValid = false;
 			}
-			T.Check(All.Num() == 12 && Refiners == 7 && Assemblers == 5 && bIdsUnique, TEXT("recipe registry: 12 recipes (7 refiner + 5 assembler), unique ids"));
-			T.Check(bItemsValid && bFindOk && bRefinerLookupOk, TEXT("recipe registry: items resolve, FindRecipe / FindRefinerRecipe consistent"));
+			T.Check(All.Num() == 23 && Refiners == 7 && RegularAsm == 10 && RareAsm == 6 && bIdsUnique,
+				TEXT("recipe registry: 23 recipes (7 refiner + 10 regular assembler + 6 rare assembler_advanced), unique ids"));
+			T.Check(bItemsValid && bFindOk && bRefinerLookupOk, TEXT("recipe registry: items resolve, FindRecipe / FindRefinerRecipe consistent, Machine fields match recipe class"));
 			T.Check(ExoIndustry::FindRefinerRecipe(TEXT("iron_ore")) == ExoIndustry::FindRecipe(TEXT("refine_iron"))
 				&& ExoIndustry::FindRefinerRecipe(TEXT("philonite_ore")) == ExoIndustry::FindRecipe(TEXT("refine_philonite"))
 				&& ExoIndustry::FindRefinerRecipe(TEXT("iron_ingot")) == nullptr
@@ -516,14 +532,14 @@ namespace ExoIndustrySim
 			const FExoMachineRecipe* Motor = ExoIndustry::FindRecipe(TEXT("asm_motor"));
 			ExoIndustry::GetRecipeIngredients(*Motor, Ings);
 			bool bMotorOk = Ings.Num() == 3 && Motor->OutputItem == FName(TEXT("motor")) && Motor->OutputCount == 1 && Motor->TimeSeconds == 5.0f && Motor->PowerW == 35.0f;
-			int32 Gear = 0, Wire = 0, Steel = 0;
+			int32 Gear = 0, Coil = 0, Steel = 0;
 			for (const FExoCraftIngredient& Ing : Ings)
 			{
 				if (Ing.ItemId == FName(TEXT("gear")) && Ing.Count == 1) ++Gear;
-				else if (Ing.ItemId == FName(TEXT("wire")) && Ing.Count == 2) ++Wire;
+				else if (Ing.ItemId == FName(TEXT("copper_coil")) && Ing.Count == 1) ++Coil;
 				else if (Ing.ItemId == FName(TEXT("steel_plate")) && Ing.Count == 1) ++Steel;
 			}
-			bMotorOk = bMotorOk && Gear == 1 && Wire == 1 && Steel == 1;
+			bMotorOk = bMotorOk && Gear == 1 && Coil == 1 && Steel == 1;
 			const FExoMachineRecipe* WireRecipe = ExoIndustry::FindRecipe(TEXT("asm_wire"));
 			ExoIndustry::GetRecipeIngredients(*WireRecipe, Ings);
 			const bool bWireOk = Ings.Num() == 1 && Ings[0].ItemId == FName(TEXT("copper_ingot")) && Ings[0].Count == 1 && WireRecipe->OutputCount == 2 && WireRecipe->TimeSeconds == 2.0f && WireRecipe->PowerW == 20.0f;
@@ -533,18 +549,95 @@ namespace ExoIndustrySim
 			const FExoMachineRecipe* SteelR = ExoIndustry::FindRecipe(TEXT("asm_steel_plate"));
 			ExoIndustry::GetRecipeIngredients(*SteelR, Ings);
 			const bool bSteelOk = Ings.Num() == 1 && Ings[0].ItemId == FName(TEXT("iron_ingot")) && Ings[0].Count == 2 && SteelR->TimeSeconds == 3.0f && SteelR->PowerW == 25.0f;
-			T.Check(bCircuitOk && bMotorOk && bWireOk && bGearOk && bSteelOk, TEXT("assembler recipes: GetRecipeIngredients returns all ingredients (circuit 1 gold+2 wire, motor 1 gear+2 wire+1 steel)"));
+			T.Check(bCircuitOk && bMotorOk && bWireOk && bGearOk && bSteelOk, TEXT("assembler recipes: GetRecipeIngredients returns all ingredients (circuit 1 gold+2 wire, motor 1 gear+1 copper_coil+1 metal plate)"));
+
+			// Stage 5.2: exact table for the 10 regular + 6 rare recipes.
+			auto RecipeMatches = [](const TCHAR* Id, const TCHAR* Machine, const TCHAR* Output, int32 OutCount, float Time, float Power,
+				std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
+			{
+				const FExoMachineRecipe* R = ExoIndustry::FindRecipe(FName(Id));
+				if (!R || R->Machine != FName(Machine) || R->OutputItem != FName(Output) || R->OutputCount != OutCount
+					|| !FMath::IsNearlyEqual(R->TimeSeconds, Time, 0.001f) || !FMath::IsNearlyEqual(R->PowerW, Power, 0.001f))
+				{
+					return false;
+				}
+				TArray<FExoCraftIngredient> Ings2;
+				ExoIndustry::GetRecipeIngredients(*R, Ings2);
+				if (Ings2.Num() != static_cast<int32>(Expected.size()))
+				{
+					return false;
+				}
+				for (const TPair<const TCHAR*, int32>& E : Expected)
+				{
+					bool bFound = false;
+					for (const FExoCraftIngredient& I : Ings2)
+					{
+						if (I.ItemId == FName(E.Key) && I.Count == E.Value) { bFound = true; break; }
+					}
+					if (!bFound) return false;
+				}
+				return true;
+			};
+			const bool bRegularTable =
+				RecipeMatches(TEXT("asm_gear"), TEXT("assembler"), TEXT("gear"), 1, 2.0f, 20.0f, { {TEXT("iron_ingot"), 1} })
+				&& RecipeMatches(TEXT("asm_wire"), TEXT("assembler"), TEXT("wire"), 2, 2.0f, 20.0f, { {TEXT("copper_ingot"), 1} })
+				&& RecipeMatches(TEXT("asm_steel_plate"), TEXT("assembler"), TEXT("steel_plate"), 1, 3.0f, 25.0f, { {TEXT("iron_ingot"), 2} })
+				&& RecipeMatches(TEXT("asm_metal_pipe"), TEXT("assembler"), TEXT("metal_pipe"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 2} })
+				&& RecipeMatches(TEXT("asm_metal_grid"), TEXT("assembler"), TEXT("metal_grid"), 1, 2.0f, 20.0f, { {TEXT("steel_plate"), 1}, {TEXT("wire"), 1} })
+				&& RecipeMatches(TEXT("asm_copper_coil"), TEXT("assembler"), TEXT("copper_coil"), 1, 3.0f, 25.0f, { {TEXT("copper_ingot"), 2}, {TEXT("wire"), 1} })
+				&& RecipeMatches(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2} })
+				&& RecipeMatches(TEXT("asm_bearing"), TEXT("assembler"), TEXT("bearing"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 1}, {TEXT("gear"), 1} })
+				&& RecipeMatches(TEXT("asm_fasteners"), TEXT("assembler"), TEXT("fasteners"), 4, 2.0f, 20.0f, { {TEXT("steel_plate"), 1} })
+				&& RecipeMatches(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} });
+			const bool bRareTable =
+				RecipeMatches(TEXT("asm_servo_drive"), TEXT("assembler_advanced"), TEXT("servo_drive"), 1, 8.0f, 50.0f, { {TEXT("motor"), 1}, {TEXT("gear"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 1} })
+				&& RecipeMatches(TEXT("asm_energy_cell"), TEXT("assembler_advanced"), TEXT("energy_cell"), 1, 10.0f, 55.0f, { {TEXT("uranium_ingot"), 1}, {TEXT("cobalt_ingot"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
+				&& RecipeMatches(TEXT("asm_composite_plate"), TEXT("assembler_advanced"), TEXT("composite_plate"), 1, 8.0f, 50.0f, { {TEXT("steel_plate"), 2}, {TEXT("cobalt_ingot"), 1}, {TEXT("metal_grid"), 1} })
+				&& RecipeMatches(TEXT("asm_philonite_core"), TEXT("assembler_advanced"), TEXT("philonite_core"), 1, 12.0f, 65.0f, { {TEXT("philonite_ingot"), 1}, {TEXT("energy_cell"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
+				&& RecipeMatches(TEXT("asm_gyro_stabilizer"), TEXT("assembler_advanced"), TEXT("gyro_stabilizer"), 1, 10.0f, 60.0f, { {TEXT("motor"), 1}, {TEXT("bearing"), 2}, {TEXT("servo_drive"), 1}, {TEXT("circuit"), 1} })
+				&& RecipeMatches(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} });
+			T.Check(bRegularTable && bRareTable, TEXT("Stage 5.2 recipes: 10 regular (assembler) + 6 rare (assembler_advanced) exact outputs, ingredients, times and power"));
+
+			// Stage 5.2 API: IsAdvancedRecipe / RecipeAllowedForBlock / RecipesForBlock matrix.
+			const FExoBlockDef* RealRefiner = ExoBlocks::Find(TEXT("refiner"));
+			const FExoBlockDef* RealAssembler = ExoBlocks::Find(TEXT("assembler"));
+			const FExoBlockDef* RealAdvanced = ExoBlocks::Find(TEXT("assembler_advanced"));
+			const FExoBlockDef* RealContainer = ExoBlocks::Find(TEXT("container"));
+			if (RealRefiner && RealAssembler && RealAdvanced && RealContainer)
+			{
+				const FExoMachineRecipe* Regular = ExoIndustry::FindRecipe(TEXT("asm_gear"));
+				const FExoMachineRecipe* Rare = ExoIndustry::FindRecipe(TEXT("asm_ion_thruster"));
+				const FExoMachineRecipe* RefR = ExoIndustry::FindRecipe(TEXT("refine_iron"));
+				const bool bMatrix =
+					ExoIndustry::RecipeAllowedForBlock(*RealRefiner, *RefR) && !ExoIndustry::RecipeAllowedForBlock(*RealRefiner, *Regular) && !ExoIndustry::RecipeAllowedForBlock(*RealRefiner, *Rare)
+					&& ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *Regular) && !ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealAssembler, *RefR)
+					&& ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *Regular) && ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealAdvanced, *RefR)
+					&& !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *Regular) && !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *Rare) && !ExoIndustry::RecipeAllowedForBlock(*RealContainer, *RefR)
+					&& ExoIndustry::RecipesForBlock(*RealRefiner).Num() == 7 && ExoIndustry::RecipesForBlock(*RealAssembler).Num() == 10
+					&& ExoIndustry::RecipesForBlock(*RealAdvanced).Num() == 16 && ExoIndustry::RecipesForBlock(*RealContainer).Num() == 0
+					&& ExoIndustry::IsAdvancedRecipe(*Rare) && !ExoIndustry::IsAdvancedRecipe(*Regular) && !ExoIndustry::IsAdvancedRecipe(*RefR)
+					&& ExoIndustry::IsAssemblerRecipe(*Regular) && ExoIndustry::IsAssemblerRecipe(*Rare) && !ExoIndustry::IsAssemblerRecipe(*RefR);
+				T.Check(bMatrix, TEXT("Stage 5.2 API: RecipeAllowedForBlock matrix (refiner=7, assembler=10 regular only, advanced=16 regular+rare, container=0) and IsAdvancedRecipe/IsAssemblerRecipe"));
+			}
+			else
+			{
+				T.Check(false, TEXT("Stage 5.2 API: block definitions missing (refiner/assembler/assembler_advanced/container)"));
+			}
 
 			const TArray<const FExoMachineRecipe*> Asm = ExoIndustry::AssemblerRecipes();
 			const TArray<const FExoMachineRecipe*> ProdWire = ExoIndustry::RecipesProducing(TEXT("wire"));
 			const TArray<const FExoMachineRecipe*> ProdMotor = ExoIndustry::RecipesProducing(TEXT("motor"));
 			const TArray<const FExoMachineRecipe*> ProdIngot = ExoIndustry::RecipesProducing(TEXT("iron_ingot"));
-			T.Check(Asm.Num() == 5 && ProdWire.Num() == 1 && ProdWire[0] == WireRecipe && ProdMotor.Num() == 1 && ProdMotor[0] == Motor && ProdIngot.Num() == 0,
-				TEXT("AssemblerRecipes = 5, RecipesProducing(wire/motor/iron_ingot) = 1/1/0"));
+			const TArray<const FExoMachineRecipe*> ProdIon = ExoIndustry::RecipesProducing(TEXT("ion_thruster"));
+			T.Check(Asm.Num() == 16 && Asm[0] == GearR && Asm[15] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster"))
+				&& ProdWire.Num() == 1 && ProdWire[0] == WireRecipe && ProdMotor.Num() == 1 && ProdMotor[0] == Motor && ProdIngot.Num() == 0
+				&& ProdIon.Num() == 1 && ProdIon[0] == ExoIndustry::FindRecipe(TEXT("asm_ion_thruster")),
+				TEXT("AssemblerRecipes = 16 (regular + rare in definition order), RecipesProducing(wire/motor/iron_ingot/ion_thruster) = 1/1/0/1"));
 			T.Check(ExoIndustry::IsRefinerInput(TEXT("iron_ore")) && !ExoIndustry::IsRefinerInput(TEXT("iron_ingot"))
 				&& ExoIndustry::IsAssemblerIngredient(TEXT("gold_ingot")) && ExoIndustry::IsAssemblerIngredient(TEXT("wire")) && ExoIndustry::IsAssemblerIngredient(TEXT("steel_plate"))
-				&& !ExoIndustry::IsAssemblerIngredient(TEXT("iron_ore")) && !ExoIndustry::IsAssemblerIngredient(TEXT("circuit")),
-				TEXT("IsRefinerInput / IsAssemblerIngredient classify correctly"));
+				&& ExoIndustry::IsAssemblerIngredient(TEXT("servo_drive")) && ExoIndustry::IsAssemblerIngredient(TEXT("energy_cell")) && ExoIndustry::IsAssemblerIngredient(TEXT("philonite_ingot"))
+				&& ExoIndustry::IsAssemblerIngredient(TEXT("circuit")) && !ExoIndustry::IsAssemblerIngredient(TEXT("iron_ore")) && !ExoIndustry::IsAssemblerIngredient(TEXT("stone")),
+				TEXT("IsRefinerInput / IsAssemblerIngredient classify correctly (advanced ingredients included)"));
 			T.Check(!ExoIndustry::RecipeName(*Motor).IsEmpty() && ExoIndustry::RecipeName(*Motor) == ExoIndustry::RecipeNameById(TEXT("asm_motor"))
 				&& ExoIndustry::RecipeName(*Motor) == ExoLoc::Tr(TEXT("Мотор"), TEXT("Motor")) && ExoIndustry::RecipeNameById(TEXT("nope")).IsEmpty(),
 				TEXT("RecipeName localized via EXOLOC, RecipeNameById resolves"));
@@ -738,16 +831,16 @@ namespace ExoIndustrySim
 			FExoStructure S;
 			const int32 A = AddMachineBlock(S, TestAssemblerId);
 			PutInput(S, A, 0, TEXT("gear"), 1);
-			PutInput(S, A, 1, TEXT("wire"), 2);
+			PutInput(S, A, 1, TEXT("copper_coil"), 1);
 			PutInput(S, A, 2, TEXT("steel_plate"), 1);
 			PutInput(S, A, 3, TEXT("iron_ingot"), 5);
 			AddQueue(S, A, TEXT("asm_motor"), 1);
 			TickWithPower(S, 0.1f, true);
 			FExoBlockInstance& M = S.Blocks[A];
-			const bool bConsumed = InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5;
-			T.Check(bConsumed && M.CurrentRecipe == FName(TEXT("asm_motor")) && M.ProgressTotal == 5.0f && M.RequestedPowerW == 35.0f, TEXT("assembler asm_motor consumes gear + 2 wire + steel_plate at cycle start (leaves other items)"));
+			const bool bConsumed = InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("copper_coil")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5;
+			T.Check(bConsumed && M.CurrentRecipe == FName(TEXT("asm_motor")) && M.ProgressTotal == 5.0f && M.RequestedPowerW == 35.0f, TEXT("assembler asm_motor consumes gear + copper_coil + steel_plate at cycle start (leaves other items)"));
 			RunTicks(S, 60, 0.1f, true);
-			T.Check(OutCount(S, A, TEXT("motor")) == 1 && InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5 && M.Queue.Num() == 0,
+			T.Check(OutCount(S, A, TEXT("motor")) == 1 && InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("copper_coil")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0 && InCount(S, A, TEXT("iron_ingot")) == 5 && M.Queue.Num() == 0,
 				TEXT("assembler asm_motor outputs exactly 1 motor after 5 s"));
 		}
 		{
@@ -803,14 +896,14 @@ namespace ExoIndustrySim
 			FExoStructure S;
 			const int32 A = AddMachineBlock(S, TestAssemblerId);
 			PutInput(S, A, 0, TEXT("gear"), 1);
-			PutInput(S, A, 1, TEXT("wire"), 2);
+			PutInput(S, A, 1, TEXT("copper_coil"), 1);
 			PutInput(S, A, 2, TEXT("steel_plate"), 1);
 			AddQueue(S, A, TEXT("asm_motor"), 1);
 			for (int32 Slot = 0; Slot < 4; ++Slot) PutOutput(S, A, Slot, TEXT("plank"), 99);
 			TickWithPower(S, 0.5f, true);
 			FExoBlockInstance& M = S.Blocks[A];
 			T.Check(M.MachineState == EExoMachineState::OutputFull && !M.bRequestPower && M.RequestedPowerW == 0.0f && M.ProgressSeconds == 0.0f
-				&& InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("wire")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0
+				&& InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("copper_coil")) == 0 && InCount(S, A, TEXT("steel_plate")) == 0
 				&& M.CurrentRecipe == FName(TEXT("asm_motor")) && M.Queue.Num() == 1 && M.Queue[0].Count == 1 && OutCount(S, A, TEXT("motor")) == 0,
 				TEXT("assembler output full: OutputFull, no request, reserved ingredients stay consumed"));
 			S.Blocks[A].OutputItems[2].Clear();
@@ -825,7 +918,7 @@ namespace ExoIndustrySim
 			FExoStructure S;
 			const int32 A = AddMachineBlock(S, TestAssemblerId);
 			PutInput(S, A, 0, TEXT("gear"), 1);
-			PutInput(S, A, 1, TEXT("wire"), 2);
+			PutInput(S, A, 1, TEXT("copper_coil"), 1);
 			PutInput(S, A, 2, TEXT("steel_plate"), 1);
 			AddQueue(S, A, TEXT("asm_motor"), 1);
 			RunTicks(S, 3, 0.5f, false);
@@ -841,12 +934,12 @@ namespace ExoIndustrySim
 			FExoStructure S;
 			const int32 A = AddMachineBlock(S, TestAssemblerId, 100, false);
 			PutInput(S, A, 0, TEXT("gear"), 1);
-			PutInput(S, A, 1, TEXT("wire"), 2);
+			PutInput(S, A, 1, TEXT("copper_coil"), 1);
 			PutInput(S, A, 2, TEXT("steel_plate"), 1);
 			AddQueue(S, A, TEXT("asm_motor"), 1);
 			RunTicks(S, 3, 1.0f, true);
 			FExoBlockInstance& M = S.Blocks[A];
-			T.Check(M.MachineState == EExoMachineState::Off && !M.bRequestPower && InCount(S, A, TEXT("gear")) == 1 && InCount(S, A, TEXT("wire")) == 2
+			T.Check(M.MachineState == EExoMachineState::Off && !M.bRequestPower && InCount(S, A, TEXT("gear")) == 1 && InCount(S, A, TEXT("copper_coil")) == 1
 				&& InCount(S, A, TEXT("steel_plate")) == 1 && M.Queue.Num() == 1 && M.ProgressSeconds == 0.0f,
 				TEXT("disabled assembler: Off, no request, ingredients untouched"));
 			M.bEnabled = true;
@@ -881,6 +974,91 @@ namespace ExoIndustrySim
 			RunTicks(S2, 30, 0.1f, true);
 			T.Check(OutCount(S2, A2, TEXT("gear")) == 1 && S2.Blocks[A2].Queue.Num() == 0 && InCount(S2, A2, TEXT("iron_ingot")) == 0,
 				TEXT("assembler prunes invalid / zero-count queue entries and runs the next valid recipe"));
+		}
+
+		// ============================================================== Stage 5.2 advanced assembler
+		{
+			// --- regular assembler rejects rare recipes: queue front pruned, nothing consumed
+			FExoStructure S;
+			const int32 A = AddMachineBlock(S, TestAssemblerId);
+			PutInput(S, A, 0, TEXT("motor"), 1);
+			PutInput(S, A, 1, TEXT("iron_ingot"), 1);
+			PutInput(S, A, 2, TEXT("circuit"), 1);
+			PutInput(S, A, 3, TEXT("wire"), 1);
+			AddQueue(S, A, TEXT("asm_servo_drive"), 1);
+			AddQueue(S, A, TEXT("asm_gear"), 1);
+			RunTicks(S, 30, 0.1f, true);
+			FExoBlockInstance& M = S.Blocks[A];
+			T.Check(M.CurrentRecipe != FName(TEXT("asm_servo_drive")) && OutCount(S, A, TEXT("servo_drive")) == 0
+				&& InCount(S, A, TEXT("motor")) == 1 && InCount(S, A, TEXT("circuit")) == 1 && InCount(S, A, TEXT("iron_ingot")) == 0 && OutCount(S, A, TEXT("gear")) == 1,
+				TEXT("regular assembler rejects rare recipe (asm_servo_drive pruned, motor/circuit untouched) and runs the next regular recipe"));
+		}
+		{
+			// --- advanced assembler runs a rare recipe (asm_servo_drive) with 120 W nominal and recipe power 50 W
+			FExoStructure S;
+			const int32 A = AddMachineBlock(S, TestAdvancedId);
+			PutInput(S, A, 0, TEXT("motor"), 1);
+			PutInput(S, A, 1, TEXT("gear"), 1);
+			PutInput(S, A, 2, TEXT("circuit"), 1);
+			PutInput(S, A, 3, TEXT("wire"), 1);
+			AddQueue(S, A, TEXT("asm_servo_drive"), 1);
+			TickWithPower(S, 0.5f, true);
+			FExoBlockInstance& M = S.Blocks[A];
+			const bool bStarted = M.CurrentRecipe == FName(TEXT("asm_servo_drive")) && M.ProgressTotal == 8.0f && M.MachineState == EExoMachineState::Working
+				&& M.bRequestPower && M.RequestedPowerW == 50.0f
+				&& ExoIndustryInternal::FindBlockDef(FName(TestAdvancedId))->PowerUseW == 120.0f
+				&& InCount(S, A, TEXT("motor")) == 0 && InCount(S, A, TEXT("gear")) == 0 && InCount(S, A, TEXT("circuit")) == 0 && InCount(S, A, TEXT("wire")) == 0;
+			RunTicks(S, 90, 0.1f, true);
+			T.Check(bStarted && OutCount(S, A, TEXT("servo_drive")) == 1 && M.Queue.Num() == 0,
+				TEXT("advanced assembler crafts rare asm_servo_drive (8 s, RequestedPowerW 50, Def.PowerUseW 120) consuming motor+gear+circuit+wire"));
+		}
+		{
+			// --- advanced assembler also runs regular recipes
+			FExoStructure S;
+			const int32 A = AddMachineBlock(S, TestAdvancedId);
+			PutInput(S, A, 0, TEXT("iron_ingot"), 1);
+			AddQueue(S, A, TEXT("asm_gear"), 1);
+			RunTicks(S, 30, 0.1f, true);
+			T.Check(OutCount(S, A, TEXT("gear")) == 1 && S.Blocks[A].Queue.Num() == 0,
+				TEXT("advanced assembler crafts regular asm_gear"));
+		}
+		{
+			// --- advanced assembler rejects refiner recipes; real registry defs: assembler 60 W / advanced 120 W
+			FExoStructure S;
+			const int32 A = AddMachineBlock(S, TestAdvancedId);
+			PutInput(S, A, 0, TEXT("iron_ore"), 2);
+			AddQueue(S, A, TEXT("refine_iron"), 1);
+			TickWithPower(S, 0.5f, true);
+			const bool bRefinerRejected = S.Blocks[A].Queue.Num() == 0 && S.Blocks[A].MachineState == EExoMachineState::Idle && InCount(S, A, TEXT("iron_ore")) == 2;
+
+			const FExoBlockDef* RealAsm = ExoBlocks::Find(TEXT("assembler"));
+			const FExoBlockDef* RealAdv = ExoBlocks::Find(TEXT("assembler_advanced"));
+			const bool bRealDefs = RealAsm && RealAdv && RealAsm->PowerUseW == 60.0f && RealAdv->PowerUseW == 120.0f
+				&& RealAdv->InputSlots == 12 && RealAdv->OutputSlots == 6 && RealAdv->Family == EExoBlockFamily::AssemblerAdvanced
+				&& ExoIndustryInternal::IsAssemblerDef(*RealAsm) && ExoIndustryInternal::IsAssemblerDef(*RealAdv)
+				&& ExoIndustryInternal::IsMachineDef(*RealAdv) && ExoIndustryInternal::MachineAcceptsIngredient(*RealAsm, TEXT("wire"))
+				&& !ExoIndustryInternal::MachineAcceptsIngredient(*RealAsm, TEXT("servo_drive"))
+				&& ExoIndustryInternal::MachineAcceptsIngredient(*RealAdv, TEXT("servo_drive"));
+			bool bRealAdvRuns = false;
+			if (RealAdv)
+			{
+				FExoStructure S2;
+				const int32 Adv = AddMachineBlock(S2, TEXT("assembler_advanced"));
+				FExoStructure& S2Ref = S2;
+				if (const FExoBlockDef* D = ExoIndustryInternal::FindBlockDef(FName(TEXT("assembler_advanced"))))
+				{
+					S2Ref.Blocks[Adv].InputItems.SetNum(FMath::Max(S2Ref.Blocks[Adv].InputItems.Num(), D->InputSlots));
+					S2Ref.Blocks[Adv].OutputItems.SetNum(FMath::Max(S2Ref.Blocks[Adv].OutputItems.Num(), D->OutputSlots));
+				}
+				PutInput(S2, Adv, 0, TEXT("steel_plate"), 2);
+				PutInput(S2, Adv, 1, TEXT("cobalt_ingot"), 1);
+				PutInput(S2, Adv, 2, TEXT("metal_grid"), 1);
+				AddQueue(S2, Adv, TEXT("asm_composite_plate"), 1);
+				RunTicks(S2, 100, 0.1f, true);
+				bRealAdvRuns = OutCount(S2, Adv, TEXT("composite_plate")) == 1 && S2.Blocks[Adv].Queue.Num() == 0;
+			}
+			T.Check(bRefinerRejected && bRealDefs && bRealAdvRuns,
+				TEXT("advanced assembler rejects refiner recipes; real defs assembler 60 W / assembler_advanced 120 W (12/6 slots) and crafts asm_composite_plate"));
 		}
 	}
 }

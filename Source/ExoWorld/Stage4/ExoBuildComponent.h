@@ -98,8 +98,16 @@ public:
 	// ------------------------------------------------------------------ actions
 	/** Sends FExoConRequest{PlaceBlock} when the preview is valid; stays in build mode for repeated placement. */
 	void ConfirmPlacement();
-	/** Mallet hit: block under the crosshair within 320 cm, Progress < 100 and player owns tool_mallet -> UpgradeBlock. */
+	/** Mallet hit: incomplete placed block under the crosshair within MalletReachCm (Progress < 100) and tool_mallet is the item actually in hand (selected hotbar stack) -> UpgradeBlock. */
 	bool TryMalletHit(AExoPlayerController* PC);
+	/**
+	 * Mallet dismantle (Stage 5.2, RMB with the mallet in hand): ANY placed block under the crosshair within
+	 * MalletReachCm (progress 0..100: frame, partial or complete) and tool_mallet is the item actually in hand ->
+	 * FExoConRequest{RemoveBlock, A = StructureId, B = BlockIndex}. The server (RemoveBlockAuthoritative) removes the
+	 * block, refunds invested materials and splits the structure. Returns true when a block was targeted and the
+	 * request was sent; no client-side prediction.
+	 */
+	bool TryMalletDismantle(AExoPlayerController* PC);
 
 	/** Fired whenever build mode state / preview / settings change (HUD listens). */
 	FOnExoBuildModeChanged OnBuildStateChanged;

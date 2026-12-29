@@ -29,7 +29,9 @@
 #include "Rendering/DrawElements.h"
 #include "Engine/World.h"
 
-namespace
+// Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers
+// (SExoInventory.cpp defines the same FRect / WithA / DrawTextC helpers in the same unity blob).
+namespace ExoControlPanelPrivate
 {
 	// ====================================================================================================================
 	// Small helpers
@@ -211,14 +213,14 @@ namespace
 		return FString::Printf(TEXT("%s×%s×%s %s"), *FmtNum(Cells.X * CellMeters, 2), *FmtNum(Cells.Y * CellMeters, 2), *FmtNum(Cells.Z * CellMeters, 2), *EXOLOC("м", "m"));
 	}
 
-	/** 1 = solar, 2 = battery, 3 = refiner, 4 = assembler, 5 = container, 6 = pipe, 7 = generic functional. */
+	/** 1 = solar, 2 = battery, 3 = refiner, 4 = assembler (regular + advanced), 5 = container, 6 = pipe, 7 = generic functional. */
 	int32 DeviceKindOf(const FExoBlockDef& Def)
 	{
 		if (Def.Family == EExoBlockFamily::Refiner)
 		{
 			return 3;
 		}
-		if (Def.Family == EExoBlockFamily::Assembler)
+		if (Def.Family == EExoBlockFamily::Assembler || Def.Family == EExoBlockFamily::AssemblerAdvanced)
 		{
 			return 4;
 		}
@@ -262,8 +264,11 @@ namespace
 		case EExoBlockFamily::Battery:   return EXOLOC("Аккумулятор", "Battery");
 		case EExoBlockFamily::Solar:     return EXOLOC("Солнечная панель", "Solar panel");
 		case EExoBlockFamily::Refiner:   return EXOLOC("Переработчик", "Refiner");
-		case EExoBlockFamily::Assembler: return EXOLOC("Сборщик", "Assembler");
-		default:                         return EXOLOC("Устройство", "Device");
+		case EExoBlockFamily::Assembler:         return EXOLOC("Сборщик", "Assembler");
+		case EExoBlockFamily::AssemblerAdvanced: return EXOLOC("Продвинутый сборщик", "Advanced assembler");
+		case EExoBlockFamily::WindTurbine:       return EXOLOC("Ветрогенератор", "Wind turbine");
+		case EExoBlockFamily::BasePanel:         return EXOLOC("Панель управления базой", "Base control panel");
+		default:                                 return EXOLOC("Устройство", "Device");
 		}
 	}
 
@@ -919,7 +924,14 @@ namespace
 				if (Pi != INDEX_NONE && PickerRecipes.IsValidIndex(Pi))
 				{
 					const FExoMachineRecipe* R = PickerRecipes[Pi];
-					SendReq((uint8)EExoConRequestType::QueueRecipe, U->GetControlPanelStructureId(), Sel, 1, 0, 0, 0, 0, R->Id);
+					// Stage 5.2: AdjustQueue on the selected block (B = block index, +1) validates the recipe against the
+					// block family through ExoIndustry::RecipeAllowedForBlock, so the same click works for the regular
+					// assembler (10 recipes) and the advanced assembler (16 recipes incl. the 6 rare ones).
+					if (R)
+					{
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI: control panel AdjustQueue request struct=%d block=%d recipe=%s delta=+1."), U->GetControlPanelStructureId(), Sel, *R->Id.ToString());
+						SendReq((uint8)EExoConRequestType::AdjustQueue, U->GetControlPanelStructureId(), Sel, 1, 0, 0, 0, 0, R->Id);
+					}
 					return FocusReply();
 				}
 			}
@@ -1499,13 +1511,9 @@ namespace
 					L.PickerRowStride = 36.f * S;
 					L.PickerCols = 2;
 					L.PickerColW = (W - 8.f * S) * 0.5f;
-					for (const FExoMachineRecipe& R : ExoIndustry::Recipes())
-					{
-						if (R.Machine == FName(TEXT("assembler")))
-						{
-							PickerRecipes.Add(&R);
-						}
-					}
+					// Stage 5.2: the recipe list comes from the registry per block definition — regular assembler: 10 regular
+					// recipes; advanced assembler: all 16 assembler recipes (10 regular + 6 rare).
+					PickerRecipes = ExoIndustry::RecipesForBlock(*Def);
 					const int32 Rows = FMath::DivideAndRoundUp(PickerRecipes.Num(), 2);
 					L.PickerMaxScroll = FMath::Max(0.f, (float)Rows * L.PickerRowStride - 4.f * S - L.PickerView.H);
 					PickerScroll = FMath::Clamp(PickerScroll, 0.f, L.PickerMaxScroll);
@@ -1946,8 +1954,8 @@ namespace
 					}
 					Out.PopClip();
 
-					// ---- recipe picker ----
-					ExoUI::DrawText(Out, Base + 1, Geo, FVector2D(L.PickerView.X, L.PickerView.Y - 16.f * S), EXOLOC("РЕЦЕПТЫ", "RECIPES"), 10.f * S, ExoUI::ColTextFaint, true);
+					// ---- recipe picker (RecipesForBlock: regular 10 · advanced 16 incl. the 6 rare recipes) ----
+					ExoUI::DrawText(Out, Base + 1, Geo, FVector2D(L.PickerView.X, L.PickerView.Y - 16.f * S), FString::Printf(TEXT("%s · %d"), *EXOLOC("РЕЦЕПТЫ", "RECIPES"), PickerRecipes.Num()), 10.f * S, ExoUI::ColTextFaint, true);
 					ExoUI::DrawRounded(Out, Base + 1, Geo, FVector2D(L.PickerView.X, L.PickerView.Y), FVector2D(L.PickerView.W, L.PickerView.H), 8.f * S, FLinearColor(0.052f, 0.058f, 0.070f, 0.72f), ExoUI::ColBorder, 1.f * S);
 					Out.PushClip(FSlateClippingZone(Geo.ToPaintGeometry(FVector2D(L.PickerView.W, L.PickerView.H), FSlateLayoutTransform(FVector2D(L.PickerView.X, L.PickerView.Y)))));
 					if (PickerRecipes.Num() == 0)
@@ -1982,10 +1990,11 @@ namespace
 							ExoUI::DrawLine(Out, Base + 4, Geo, FVector2D(PC.X, PC.Y - PA), FVector2D(PC.X, PC.Y + PA), PlusCol, 1.8f * S);
 						}
 						const float TxtW = RowR.W - 34.f * S - 8.f * S;
-						DrawTextC(Out, Base + 3, Geo, RowR.X + 8.f * S, RowR.Y + 11.f * S, ExoUI::Ellipsize(ExoIndustry::RecipeName(*R), 11.5f * S, true, TxtW), 11.5f * S, ExoUI::ColText, true);
+						const bool bRare = ExoIndustry::IsAdvancedRecipe(*R);
+						DrawTextC(Out, Base + 3, Geo, RowR.X + 8.f * S, RowR.Y + 11.f * S, ExoUI::Ellipsize(ExoIndustry::RecipeName(*R), 11.5f * S, true, TxtW), 11.5f * S, bRare ? ExoUI::ColCyan : ExoUI::ColText, true);
 						ExoIndustry::GetRecipeIngredients(*R, Ings);
 						const FString IngTxt = JoinIngredients(Ings);
-						DrawTextC(Out, Base + 3, Geo, RowR.X + 8.f * S, RowR.Y + 24.f * S, ExoUI::Ellipsize(IngTxt, 9.5f * S, false, TxtW), 9.5f * S, ExoUI::ColTextDim, false);
+						DrawTextC(Out, Base + 3, Geo, RowR.X + 8.f * S, RowR.Y + 24.f * S, ExoUI::Ellipsize(IngTxt, 9.5f * S, false, TxtW), 9.5f * S, bRare ? FLinearColor(0.62f, 0.80f, 0.90f, 1.f) : ExoUI::ColTextDim, false);
 					}
 					Out.PopClip();
 				}
@@ -2449,7 +2458,9 @@ namespace
 		mutable TArray<const FExoMachineRecipe*> PickerRecipes;
 	};
 
-} // namespace
+} // namespace ExoControlPanelPrivate
+
+using namespace ExoControlPanelPrivate;
 
 namespace ExoUI
 {

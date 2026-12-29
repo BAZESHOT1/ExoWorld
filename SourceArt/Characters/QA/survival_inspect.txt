@@ -1,0 +1,177 @@
+TOTAL ASSETS: 275
+CLASS AnimBlueprint                4
+CLASS AnimSequence                 39
+CLASS BlendSpace1D                 2
+CLASS Blueprint                    2
+CLASS ControlRigBlueprint          3
+CLASS CurveLinearColor             1
+CLASS CurveLinearColorAtlas        1
+CLASS IKRetargeter                 1
+CLASS IKRigDefinition              1
+CLASS InputAction                  3
+CLASS InputMappingContext          1
+CLASS MapBuildDataRegistry         2
+CLASS Material                     19
+CLASS MaterialFunction             10
+CLASS MaterialInstanceConstant     20
+CLASS PhysicsAsset                 9
+CLASS PoseAsset                    28
+CLASS SkeletalMesh                 12
+CLASS SkeletalMeshLODSettings      1
+CLASS Skeleton                     1
+CLASS StaticMesh                   9
+CLASS SubsurfaceProfile            1
+CLASS Texture2D                    103
+CLASS World                        2
+
+=== /Game/Survival_Character/Meshes/SK_Survival_Character (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (11): Body1=MI_Survival_Character_Skin, EyeBrows=MI_Survival_Character_EyeBrow, EyeLeash=MI_Survival_Character_EyeLash, Eye1=MI_Survival_Character_Eye, Hair=MI_Survival_Character_Hair_Brown, Hair_Cap1=MI_Survival_Character_Haircap, Gloves1=MI_Survival_Character_Gloves, Jacket1=MI_Survival_Character_Jacket, Jeans1=MI_Survival_Character_Jeans, Shoes1=MI_Survival_Character_Shoes, Backpack1=MI_Survival_Character_Backpack
+  bounds origin=(0.1,-3.2,93.3) extent=(56.1,31.4,93.8)
+  physics: /Game/Survival_Character/Meshes/PHYS_Survival_Character.PHYS_Survival_Character
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Body (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (6): Body2=MI_Survival_Character_Skin, EyeBrows=MI_Survival_Character_EyeBrow, EyeLeash=MI_Survival_Character_EyeLash, Eye1=MI_Survival_Character_Eye, Hair=MI_Survival_Character_Hair_Brown, Hair_Cap1=MI_Survival_Character_Haircap
+  bounds origin=(0.1,7.7,93.7) extent=(55.6,20.4,93.4)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Body.PHYS_Survival_Body
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Body_Parts (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (6): Body1=MI_Survival_Character_Skin, EyeBrows=MI_Survival_Character_EyeBrow, EyeLeash=MI_Survival_Character_EyeLash, Eye1=MI_Survival_Character_Eye, Hair=MI_Survival_Character_Hair_Brown, Hair_Cap1=MI_Survival_Character_Haircap
+  bounds origin=(0.1,9.5,138.2) extent=(55.6,18.6,48.9)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Body_Parts.PHYS_Survival_Body_Parts
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Jacket (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (1): Jacket1=MI_Survival_Character_Jacket
+  bounds origin=(0.1,2.9,127.1) extent=(54.0,19.2,35.9)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Jacket.PHYS_Survival_Jacket
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Jeans (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (1): Jeans1=MI_Survival_Character_Jeans
+  bounds origin=(0.5,1.9,60.6) extent=(20.8,13.8,51.7)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Jeans.PHYS_Survival_Jeans
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Shoes (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (1): Shoes1=MI_Survival_Character_Shoes
+  bounds origin=(0.1,7.8,7.4) extent=(22.7,15.8,7.8)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Shoes.PHYS_Survival_Shoes
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Gloves (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (1): Gloves1=MI_Survival_Character_Gloves
+  bounds origin=(0.1,18.8,101.3) extent=(56.1,9.4,9.1)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Gloves.PHYS_Survival_Gloves
+=== /Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Backpack (SkeletalMesh)
+  skeleton: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  material slots (1): Backpack1=MI_Survival_Character_Backpack
+  bounds origin=(0.3,-11.8,129.7) extent=(23.9,22.8,29.9)
+  physics: /Game/Survival_Character/Meshes/Modular_Parts/PHYS_Survival_Backpack.PHYS_Survival_Backpack
+
+=== skeleton asset
+SKEL_Survival_Character: /Game/Survival_Character/Meshes/SKEL_Survival_Character.SKEL_Survival_Character
+  bones: 161
+  first: root, pelvis, spine_01, spine_02, spine_03, spine_04, spine_05, neck_01, neck_02, head, clavicle_l, upperarm_l, lowerarm_l, lowerarm_twist_02_l
+  key bones: root, pelvis, spine_01, spine_02, spine_03, spine_04, spine_05, neck_01, neck_02, head, clavicle_l, upperarm_l, lowerarm_l, lowerarm_twist_02_l, lowerarm_twist_01_l, lowerarm_correctiveRoot_l, lowerarm_in_l, lowerarm_out_l, lowerarm_fwd_l, lowerarm_bck_l, hand_l, upperarm_twist_01_l, upperarm_twistCor_01_l, upperarm_twist_02_l, upperarm_tricep_l, upperarm_bicep_l, upperarm_twistCor_02_l, upperarm_correctiveRoot_l, upperarm_bck_l, upperarm_fwd_l, upperarm_in_l, upperarm_out_l, clavicle_out_l, clavicle_scap_l, clavicle_r, upperarm_r, lowerarm_r, lowerarm_twist_02_r, lowerarm_twist_01_r, lowerarm_correctiveRoot_r, lowerarm_out_r, lowerarm_in_r, lowerarm_fwd_r, lowerarm_bck_r, hand_r, upperarm_twist_01_r, upperarm_twistCor_01_r, upperarm_twist_02_r, upperarm_tricep_r, upperarm_bicep_r, upperarm_twistCor_02_r, upperarm_correctiveRoot_r, upperarm_bck_r, upperarm_in_r, upperarm_fwd_r, upperarm_out_r, clavicle_out_r, clavicle_scap_r, clavicle_pec_r, spine_04_latissimus_l
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Manny_Skeleton -> <missing>
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Manny -> SkeletalMesh
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Manny_Simple -> SkeletalMesh
+
+=== animations
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Fall_Loop.MM_Fall_Loop | AnimSequence | skeleton=SKEL_Survival_Character | len=3.0 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Idle.MM_Idle | AnimSequence | skeleton=SKEL_Survival_Character | len=7.566666603088379 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Jump.MM_Jump | AnimSequence | skeleton=SKEL_Survival_Character | len=0.8666666746139526 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Land.MM_Land | AnimSequence | skeleton=SKEL_Survival_Character | len=0.8666666746139526 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Run_Fwd.MM_Run_Fwd | AnimSequence | skeleton=SKEL_Survival_Character | len=1.899999976158142 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_T_Pose.MM_T_Pose | AnimSequence | skeleton=SKEL_Survival_Character | len=0.03333333507180214 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Walk_Fwd.MM_Walk_Fwd | AnimSequence | skeleton=SKEL_Survival_Character | len=2.7333333492279053 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/MM_Walk_InPlace.MM_Walk_InPlace | AnimSequence | skeleton=SKEL_Survival_Character | len=2.7333333492279053 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Quinn/MF_Idle.MF_Idle | AnimSequence | skeleton=SKEL_Survival_Character | len=4.333333492279053 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Quinn/MF_Run_Fwd.MF_Run_Fwd | AnimSequence | skeleton=SKEL_Survival_Character | len=1.7666666507720947 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Quinn/MF_Walk_Fwd.MF_Walk_Fwd | AnimSequence | skeleton=SKEL_Survival_Character | len=1.8666666746139526 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_calf_l_anim.Manny_calf_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_calf_r_anim.Manny_calf_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_clavicle_l_anim.Manny_clavicle_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_clavicle_r_anim.Manny_clavicle_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_foot_l_anim.Manny_foot_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.0833333358168602 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_foot_r_anim.Manny_foot_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.0833333358168602 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_hand_l_anim.Manny_hand_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.125 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_hand_r_anim.Manny_hand_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.125 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_lowerarm_l_anim.Manny_lowerarm_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.3333333432674408 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_lowerarm_r_anim.Manny_lowerarm_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.3333333432674408 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_thigh_l_anim.Manny_thigh_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.5416666865348816 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_thigh_r_anim.Manny_thigh_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.5416666865348816 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_upperarm_l_anim.Manny_upperarm_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.625 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Manny/Manny_upperarm_r_anim.Manny_upperarm_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.625 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_calf_l_anim.Quinn_calf_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_calf_r_anim.Quinn_calf_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.1666666716337204 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_clavicle_l_anim.Quinn_clavicle_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.13333334028720856 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_clavicle_r_anim.Quinn_clavicle_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.13333334028720856 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_foot_l_anim.Quinn_foot_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.06666667014360428 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_foot_r_anim.Quinn_foot_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.06666667014360428 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_hand_l_anim.Quinn_hand_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.10000000149011612 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_hand_r_anim.Quinn_hand_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.10000000149011612 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_lowerarm_l_anim.Quinn_lowerarm_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.30000001192092896 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_lowerarm_r_anim.Quinn_lowerarm_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.30000001192092896 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_thigh_l_anim.Quinn_thigh_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.4333333373069763 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_thigh_r_anim.Quinn_thigh_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.4333333373069763 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_upperarm_l_anim.Quinn_upperarm_l_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.36666667461395264 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/Poses/Quinn/Quinn_upperarm_r_anim.Quinn_upperarm_r_anim | AnimSequence | skeleton=SKEL_Survival_Character | len=0.36666667461395264 | loop=False
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Manny/BS_MM_WalkRun.BS_MM_WalkRun | BlendSpace1D | skeleton=SKEL_Survival_Character | len=None | loop=True
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/Quinn/BS_MF_Unarmed_WalkRun.BS_MF_Unarmed_WalkRun | BlendSpace1D | skeleton=SKEL_Survival_Character | len=None | loop=True
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/ABP_Manny.ABP_Manny | AnimBlueprint | skeleton=- | len=None | loop=None
+/Game/Survival_Character/Demo/Characters/Mannequins/Animations/ABP_Quinn.ABP_Quinn | AnimBlueprint | skeleton=- | len=None | loop=None
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/ABP_Manny_PostProcess.ABP_Manny_PostProcess | AnimBlueprint | skeleton=- | len=None | loop=None
+/Game/Survival_Character/Demo/Characters/Mannequins/Rigs/ABP_Quinn_PostProcess.ABP_Quinn_PostProcess | AnimBlueprint | skeleton=- | len=None | loop=None
+
+=== skeletal meshes
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Manny.SKM_Manny | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Manny_Simple.SKM_Manny_Simple | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Quinn.SKM_Quinn | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Demo/Characters/Mannequins/Meshes/SKM_Quinn_Simple.SKM_Quinn_Simple | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Backpack.SK_Survival_Character_Backpack | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Body.SK_Survival_Character_Body | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Body_Parts.SK_Survival_Character_Body_Parts | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Gloves.SK_Survival_Character_Gloves | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Jacket.SK_Survival_Character_Jacket | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Jeans.SK_Survival_Character_Jeans | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/Modular_Parts/SK_Survival_Character_Shoes.SK_Survival_Character_Shoes | skeleton=SKEL_Survival_Character
+/Game/Survival_Character/Meshes/SK_Survival_Character.SK_Survival_Character | skeleton=SKEL_Survival_Character
+
+=== materials
+/Game/Survival_Character/Demo/Characters/Mannequins/Materials/Instances/Manny/MI_Manny_01.MI_Manny_01
+/Game/Survival_Character/Demo/Characters/Mannequins/Materials/Instances/Manny/MI_Manny_02.MI_Manny_02
+/Game/Survival_Character/Demo/Characters/Mannequins/Materials/Instances/Quinn/MI_Quinn_01.MI_Quinn_01
+/Game/Survival_Character/Demo/Characters/Mannequins/Materials/Instances/Quinn/MI_Quinn_02.MI_Quinn_02
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/MI_PrototypeGrid_Gray.MI_PrototypeGrid_Gray
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/MI_PrototypeGrid_Gray_02.MI_PrototypeGrid_Gray_02
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/MI_PrototypeGrid_TopDark.MI_PrototypeGrid_TopDark
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/MI_Solid_Blue.MI_Solid_Blue
+/Game/Survival_Character/Materials/MI_Survival_01_Bat.MI_Survival_01_Bat
+/Game/Survival_Character/Materials/MI_Survival_Character_Backpack.MI_Survival_Character_Backpack
+/Game/Survival_Character/Materials/MI_Survival_Character_Eye.MI_Survival_Character_Eye
+/Game/Survival_Character/Materials/MI_Survival_Character_EyeBrow.MI_Survival_Character_EyeBrow
+/Game/Survival_Character/Materials/MI_Survival_Character_EyeLash.MI_Survival_Character_EyeLash
+/Game/Survival_Character/Materials/MI_Survival_Character_Gloves.MI_Survival_Character_Gloves
+/Game/Survival_Character/Materials/MI_Survival_Character_Hair_Brown.MI_Survival_Character_Hair_Brown
+/Game/Survival_Character/Materials/MI_Survival_Character_Haircap.MI_Survival_Character_Haircap
+/Game/Survival_Character/Materials/MI_Survival_Character_Jacket.MI_Survival_Character_Jacket
+/Game/Survival_Character/Materials/MI_Survival_Character_Jeans.MI_Survival_Character_Jeans
+/Game/Survival_Character/Materials/MI_Survival_Character_Shoes.MI_Survival_Character_Shoes
+/Game/Survival_Character/Materials/MI_Survival_Character_Skin.MI_Survival_Character_Skin
+/Game/Survival_Character/Demo/Characters/Mannequins/Materials/M_Mannequin.M_Mannequin
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/M_Clay.M_Clay
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/M_PrototypeGrid.M_PrototypeGrid
+/Game/Survival_Character/Demo/LevelPrototyping/Materials/M_Solid.M_Solid
+/Game/Survival_Character/Demo/LevelPrototyping/Meshes/BasicShapeMaterial.BasicShapeMaterial
+/Game/Survival_Character/Demo/Materials/M_BackPlane.M_BackPlane
+/Game/Survival_Character/Demo/Materials/MM_Curtain_Material.MM_Curtain_Material
+/Game/Survival_Character/Demo/Materials/MM_Plane.MM_Plane
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_01_Bat.MM_Survival_01_Bat
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Backpack.MM_Survival_Character_Backpack
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Eye.MM_Survival_Character_Eye
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_EyeBrow.MM_Survival_Character_EyeBrow
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_EyeLash.MM_Survival_Character_EyeLash
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Gloves.MM_Survival_Character_Gloves
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_HairSheet.MM_Survival_Character_HairSheet
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Jacket.MM_Survival_Character_Jacket
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Jeans.MM_Survival_Character_Jeans
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Shoes.MM_Survival_Character_Shoes
+/Game/Survival_Character/Materials/Master_Materials/MM_Survival_Character_Skin.MM_Survival_Character_Skin

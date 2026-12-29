@@ -1,0 +1,32 @@
+{
+ "summary": {
+  "errors": 0,
+  "emissive": [
+   1.25,
+   0.42,
+   0.04
+  ],
+  "opacity": 0.5
+ },
+ "materials": {
+  "/Game/Rocks/Materials/M_RockHighlight": {
+   "kind": "rock_highlight",
+   "blend": "TRANSLUCENT",
+   "shading_model": "DEFAULT_LIT",
+   "two_sided": true,
+   "base": [
+    1.0,
+    0.45,
+    0.07
+   ],
+   "emissive": [
+    1.25,
+    0.42,
+    0.04
+   ],
+   "opacity": 0.5,
+   "compile_errors": [],
+   "compiled": true
+  }
+ }
+}

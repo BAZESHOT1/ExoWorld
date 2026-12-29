@@ -1,5 +1,7 @@
 ﻿// ExoWorld Stage 4 — static item & crafting recipe registry (Agent CORE).
 #include "Stage4/ExoItemRegistry.h"
+#include "Geology/ExoMaterialRegistry.h"
+#include "Mining/ExoMiningTools.h"
 #include "UI/ExoLocalization.h"
 
 #include "HAL/CriticalSection.h"
@@ -19,7 +21,8 @@ namespace
 	TMap<FName, FString> GRecipeDescEn;
 
 	void AddItem(const TCHAR* Id, const TCHAR* RuName, const TCHAR* EnName, const TCHAR* RuDesc, const TCHAR* EnDesc,
-		EExoItemCategory Category, float MassKg, int32 MaxStack, const TCHAR* IconId, const FLinearColor& Tint, int32 Tier = 0)
+		EExoItemCategory Category, float MassKg, int32 MaxStack, const TCHAR* IconId, const FLinearColor& Tint, int32 Tier = 0,
+		const TCHAR* WorldMeshPath = TEXT(""))
 	{
 		FExoItemDef Def;
 		Def.Id = FName(Id);
@@ -33,8 +36,15 @@ namespace
 		Def.IconId = FName(IconId);
 		Def.Tint = Tint;
 		Def.Tier = Tier;
+		Def.WorldMeshPath = WorldMeshPath ? FString(WorldMeshPath) : FString();
 		GItemIndexById.Add(Def.Id, GItems.Num());
 		GItems.Add(MoveTemp(Def));
+	}
+
+	/** Stage 5.2: world mesh path for the 16 craftable components (/Game/Components/Meshes/SM_Comp_<id>). */
+	FString CompMeshPath(const TCHAR* Id)
+	{
+		return FString::Printf(TEXT("/Game/Components/Meshes/SM_Comp_%s.SM_Comp_%s"), Id, Id);
 	}
 
 	void AddRecipe(const TCHAR* Id, const TCHAR* RuCategory, const TCHAR* RuDesc, const TCHAR* EnDesc,
@@ -146,32 +156,81 @@ namespace
 		AddItem(TEXT("philonite_ingot"), TEXT("Филонитовый слиток"), TEXT("Philonite Ingot"),
 			TEXT("Редкий фиолетовый слиток с необычными свойствами."), TEXT("Rare violet ingot with unusual properties."),
 			EExoItemCategory::Component, 2.8f, 99, TEXT("ingot_philonite"), FLinearColor(0.68f, 0.34f, 0.86f));
-		AddItem(TEXT("steel_plate"), TEXT("Стальная пластина"), TEXT("Steel Plate"),
+		AddItem(TEXT("steel_plate"), TEXT("Металлическая пластина"), TEXT("Metal Plate"),
 			TEXT("Прокатная стальная пластина для корпусов и креплений."), TEXT("Rolled steel plate for housings and brackets."),
-			EExoItemCategory::Component, 3.0f, 99, TEXT("steel_plate"), FLinearColor(0.58f, 0.62f, 0.68f));
+			EExoItemCategory::Component, 3.0f, 99, TEXT("steel_plate"), FLinearColor(0.58f, 0.62f, 0.68f), 0, *CompMeshPath(TEXT("steel_plate")));
 		AddItem(TEXT("gear"), TEXT("Шестерня"), TEXT("Gear"),
 			TEXT("Точёная шестерня для механизмов и моторов."), TEXT("Machined gear for mechanisms and motors."),
-			EExoItemCategory::Component, 0.8f, 99, TEXT("gear"), FLinearColor(0.66f, 0.68f, 0.72f));
+			EExoItemCategory::Component, 0.8f, 99, TEXT("gear"), FLinearColor(0.66f, 0.68f, 0.72f), 0, *CompMeshPath(TEXT("gear")));
 		AddItem(TEXT("wire"), TEXT("Провод"), TEXT("Wire"),
 			TEXT("Отрезок медного провода в изоляции."), TEXT("A length of insulated copper wire."),
-			EExoItemCategory::Component, 0.1f, 99, TEXT("wire"), FLinearColor(0.80f, 0.46f, 0.24f));
+			EExoItemCategory::Component, 0.3f, 99, TEXT("wire"), FLinearColor(0.80f, 0.46f, 0.24f), 0, *CompMeshPath(TEXT("wire")));
 		AddItem(TEXT("circuit"), TEXT("Микросхема"), TEXT("Circuit"),
 			TEXT("Электронная плата для приборов и машин."), TEXT("Electronic board for devices and machines."),
-			EExoItemCategory::Component, 0.3f, 99, TEXT("circuit"), FLinearColor(0.20f, 0.62f, 0.38f));
+			EExoItemCategory::Component, 0.3f, 99, TEXT("circuit"), FLinearColor(0.20f, 0.62f, 0.38f), 0, *CompMeshPath(TEXT("circuit")));
 		AddItem(TEXT("motor"), TEXT("Мотор"), TEXT("Motor"),
 			TEXT("Электрический мотор для станков и механизмов."), TEXT("Electric motor for machines and mechanisms."),
-			EExoItemCategory::Component, 2.2f, 99, TEXT("motor"), FLinearColor(0.46f, 0.50f, 0.56f));
+			EExoItemCategory::Component, 2.2f, 99, TEXT("motor"), FLinearColor(0.46f, 0.50f, 0.56f), 0, *CompMeshPath(TEXT("motor")));
+
+		// ---------------------------------------------------------------- Stage 5.2 regular components (assembler)
+		AddItem(TEXT("metal_pipe"), TEXT("Металлическая труба"), TEXT("Metal Pipe"),
+			TEXT("Сварная стальная труба для каркасов, трубопроводов и механизмов."), TEXT("Welded steel pipe for frames, piping and mechanisms."),
+			EExoItemCategory::Component, 1.8f, 99, TEXT("comp_metal_pipe"), FLinearColor(0.58f, 0.62f, 0.68f), 0, *CompMeshPath(TEXT("metal_pipe")));
+		AddItem(TEXT("metal_grid"), TEXT("Металлическая решётка"), TEXT("Metal Grating"),
+			TEXT("Лёгкая решётчатая панель: прочная, но почти не задерживает воздух."), TEXT("Lightweight grating panel: strong yet nearly transparent to airflow."),
+			EExoItemCategory::Component, 1.5f, 99, TEXT("comp_metal_grid"), FLinearColor(0.60f, 0.64f, 0.70f), 0, *CompMeshPath(TEXT("metal_grid")));
+		AddItem(TEXT("copper_coil"), TEXT("Медная катушка"), TEXT("Copper Coil"),
+			TEXT("Обмотка из медного провода для моторов, катушек и электроники."), TEXT("Winding of copper wire for motors, coils and electronics."),
+			EExoItemCategory::Component, 0.9f, 99, TEXT("comp_copper_coil"), FLinearColor(0.80f, 0.46f, 0.24f), 0, *CompMeshPath(TEXT("copper_coil")));
+		AddItem(TEXT("bearing"), TEXT("Подшипник"), TEXT("Bearing"),
+			TEXT("Точёный подшипник качения для валов и вращающихся узлов."), TEXT("Precision ball bearing for shafts and rotating assemblies."),
+			EExoItemCategory::Component, 0.6f, 99, TEXT("comp_bearing"), FLinearColor(0.72f, 0.75f, 0.80f), 0, *CompMeshPath(TEXT("bearing")));
+		AddItem(TEXT("fasteners"), TEXT("Крепёж"), TEXT("Fasteners"),
+			TEXT("Комплект болтов, гаек и заклёпок для сборки блоков."), TEXT("Assorted bolts, nuts and rivets for assembling blocks."),
+			EExoItemCategory::Component, 0.3f, 99, TEXT("comp_fasteners"), FLinearColor(0.66f, 0.68f, 0.72f), 0, *CompMeshPath(TEXT("fasteners")));
+
+		// ---------------------------------------------------------------- Stage 5.2 rare components (advanced assembler only)
+		AddItem(TEXT("servo_drive"), TEXT("Сервопривод"), TEXT("Servo Drive"),
+			TEXT("Точный привод с обратной связью для роботов и продвинутых механизмов."), TEXT("Precision feedback actuator for robotics and advanced mechanisms."),
+			EExoItemCategory::Component, 1.8f, 99, TEXT("comp_servo_drive"), FLinearColor(0.90f, 0.40f, 0.20f), 0, *CompMeshPath(TEXT("servo_drive")));
+		AddItem(TEXT("energy_cell"), TEXT("Энергоячейка"), TEXT("Energy Cell"),
+			TEXT("Компактный накопитель энергии повышенной ёмкости."), TEXT("Compact high-density energy storage cell."),
+			EExoItemCategory::Component, 2.4f, 99, TEXT("comp_energy_cell"), FLinearColor(0.25f, 0.80f, 0.55f), 0, *CompMeshPath(TEXT("energy_cell")));
+		AddItem(TEXT("composite_plate"), TEXT("Композитная пластина"), TEXT("Composite Plate"),
+			TEXT("Многослойная пластина из стали и кобальтового сплава: лёгкая и прочная."), TEXT("Layered steel-cobalt alloy plate: light and tough."),
+			EExoItemCategory::Component, 1.6f, 99, TEXT("comp_composite_plate"), FLinearColor(0.35f, 0.42f, 0.52f), 0, *CompMeshPath(TEXT("composite_plate")));
+		AddItem(TEXT("philonite_core"), TEXT("Филонитовое ядро"), TEXT("Philonite Core"),
+			TEXT("Редкий филонитовый преобразователь — сердце ионных двигателей."), TEXT("Rare philonite converter — the heart of ion thrusters."),
+			EExoItemCategory::Component, 1.2f, 99, TEXT("comp_philonite_core"), FLinearColor(0.68f, 0.34f, 0.90f), 0, *CompMeshPath(TEXT("philonite_core")));
+		AddItem(TEXT("gyro_stabilizer"), TEXT("Гиростабилизатор"), TEXT("Gyro Stabilizer"),
+			TEXT("Высокоточный гироскоп для стабилизации полёта и движения."), TEXT("High-precision gyroscope for flight and movement stabilization."),
+			EExoItemCategory::Component, 2.8f, 99, TEXT("comp_gyro_stabilizer"), FLinearColor(0.30f, 0.60f, 0.88f), 0, *CompMeshPath(TEXT("gyro_stabilizer")));
+		AddItem(TEXT("ion_thruster"), TEXT("Ионный двигатель"), TEXT("Ion Thruster"),
+			TEXT("Элитный ионный двигатель для реактивного полёта."), TEXT("Elite ion thruster for jet-powered flight."),
+			EExoItemCategory::Component, 3.4f, 99, TEXT("comp_ion_thruster"), FLinearColor(0.55f, 0.70f, 0.95f), 0, *CompMeshPath(TEXT("ion_thruster")));
 
 		// ---------------------------------------------------------------- tools
 		AddItem(TEXT("tool_axe"), TEXT("Топор"), TEXT("Axe"),
-			TEXT("Рубит деревья и кустарник. [ЛКМ] — удар. С топором валка быстрее (урон 34 вместо 20)."), TEXT("Chops trees and shrubs. [LMB] to swing. Owning the axe fells trees faster (damage 34 instead of 20)."),
+			TEXT("Рубит деревья и кустарник. [ЛКМ] — удар. С топором в руках урон 34, голыми руками 10, другим инструментом 8."), TEXT("Chops trees and shrubs. [LMB] to swing. Damage 34 with the axe in hand, 10 with bare hands, 8 with any other tool."),
 			EExoItemCategory::Tool, 2.2f, 1, TEXT("tool_axe"), FLinearColor(0.60f, 0.42f, 0.24f), 1);
 		AddItem(TEXT("tool_pickaxe"), TEXT("Кирка"), TEXT("Pickaxe"),
-			TEXT("Дробит породу и добывает руду. [ЛКМ] — удар. С киркой добыча быстрее (×1.6)."), TEXT("Breaks rock and mines ore. [LMB] to strike. Owning the pickaxe mines faster (×1.6)."),
+			TEXT("Дробит породу и добывает руду. [ЛКМ] — удар. Кирка добывает любые материалы, но в 1.6 раза медленнее базового времени и медленнее буров; без неё руками можно копать только рыхлые грунт и песок."), TEXT("Breaks rock and mines ore. [LMB] to strike. Mines every material but takes 1.6x the base mining time (slower than drills); bare hands can only dig loose soil and sand."),
 			EExoItemCategory::Tool, 2.6f, 1, TEXT("tool_pickaxe"), ToolSteel, 1);
 		AddItem(TEXT("tool_mallet"), TEXT("Киянка"), TEXT("Mallet"),
 			TEXT("Достраивает возведённые блоки. [ЛКМ] — удар по блоку."), TEXT("Completes placed blocks. [LMB] to strike a block."),
 			EExoItemCategory::Tool, 1.4f, 1, TEXT("tool_mallet"), FLinearColor(0.68f, 0.52f, 0.34f), 2);
+		AddItem(TEXT("tool_borer"), TEXT("Пульсовый бур"), TEXT("Pulse Borer"),
+			TEXT("Компактный импульсный бур. Сбалансированный сферический забой (радиус 90 см) для точной разведки и стабильной добычи любых материалов. [ЛКМ] — бурить."), TEXT("Compact pulse borer. Balanced sphere carve (90 cm radius) for precise prospecting and steady mining of every material. [LMB] to drill."),
+			EExoItemCategory::Tool, 3.0f, 1, TEXT("tool_drill_1"), FLinearColor(0.36f, 0.68f, 0.86f), 1);
+		AddItem(TEXT("tool_widebore"), TEXT("Широкий бур"), TEXT("Wide Bore"),
+			TEXT("Широкозахватный бур. Большая сфера (радиус 135 см) с повышенной мощностью: рыхлые породы и песок поддаются быстро, но перезарядка дольше. [ЛКМ] — бурить."), TEXT("Wide-bore emitter. Big sphere (135 cm radius) with more power; weak roofs and sand give way quickly, at a slower cooldown. [LMB] to drill."),
+			EExoItemCategory::Tool, 3.6f, 1, TEXT("tool_drill_2"), FLinearColor(0.90f, 0.60f, 0.24f), 2);
+		AddItem(TEXT("tool_tunnel"), TEXT("Тоннельный бур"), TEXT("Tunnel Cutter"),
+			TEXT("Капсульный резак (радиус 82 см, длина 220 см), прокладывающий прямой тоннель по направлению взгляда. Наибольшая мощность среди буров. [ЛКМ] — бурить."), TEXT("Capsule cutter (82 cm radius, 220 cm long) that drives a straight tunnel along the dig direction. Highest power of all drills. [LMB] to drill."),
+			EExoItemCategory::Tool, 4.2f, 1, TEXT("tool_drill_3"), FLinearColor(0.62f, 0.46f, 0.90f), 3);
+		AddItem(TEXT("tool_directional"), TEXT("Направленный бур"), TEXT("Directional Drill"),
+			TEXT("Точный направленный бур (радиус 75 см, длина 260 см): глубокий забой в породу с минимальным сопутствующим разрушением. [ЛКМ] — бурить."), TEXT("Focused directional drill (75 cm radius, 260 cm long) that reaches deep into a rock face with little collateral. [LMB] to drill."),
+			EExoItemCategory::Tool, 3.8f, 1, TEXT("tool_drill_4"), FLinearColor(0.84f, 0.34f, 0.34f), 4);
 		AddItem(TEXT("water_skin"), TEXT("Фляга с водой"), TEXT("Waterskin"),
 			TEXT("Кожаная фляга для воды в долгих походах."), TEXT("Leather waterskin for long expeditions."),
 			EExoItemCategory::Misc, 0.6f, 1, TEXT("misc"), FLinearColor(0.30f, 0.50f, 0.70f));
@@ -218,6 +277,19 @@ namespace
 		AddRecipe(TEXT("tool_pickaxe"), Tools,
 			TEXT("Кирка для добычи породы и руды — кирка ускоряет добычу."), TEXT("Pickaxe for mining rock and ore — speeds up mining."),
 			TEXT("tool_pickaxe"), 1, { {TEXT("stick"), 2}, {TEXT("stone"), 4} });
+		// Stage 5.1: craftable drills (the starting kit has no drills; Q picks the fastest owned mining tool).
+		AddRecipe(TEXT("tool_borer"), Tools,
+			TEXT("Собрать пульсовый бур из палок, железных слитков и шестерни."), TEXT("Assemble a Pulse Borer from sticks, iron ingots and a gear."),
+			TEXT("tool_borer"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1} });
+		AddRecipe(TEXT("tool_widebore"), Tools,
+			TEXT("Собрать широкий бур из палок, железных слитков, шестерни и микросхемы."), TEXT("Assemble a Wide Bore from sticks, iron ingots, a gear and a circuit."),
+			TEXT("tool_widebore"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1}, {TEXT("circuit"), 1} });
+		AddRecipe(TEXT("tool_tunnel"), Tools,
+			TEXT("Собрать тоннельный бур из железных слитков, шестерён, микросхемы, мотора и сервопривода."), TEXT("Assemble a Tunnel Cutter from iron ingots, gears, a circuit, a motor and a servo drive."),
+			TEXT("tool_tunnel"), 1, { {TEXT("iron_ingot"), 3}, {TEXT("gear"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1} });
+		AddRecipe(TEXT("tool_directional"), Tools,
+			TEXT("Собрать направленный бур из металлических пластин, шестерён, микросхем, мотора, энергоячейки, композитной пластины и сервопривода."), TEXT("Assemble a Directional Drill from metal plates, gears, circuits, a motor, an energy cell, a composite plate and a servo drive."),
+			TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} });
 	}
 }
 
@@ -417,6 +489,65 @@ namespace ExoItems
 		}
 		Report(BadNewItems == 0, FString::Printf(TEXT("Stage 5 crafting: 10 new component items resolve with exact icon ids, RU/EN names, descriptions, mass and stack (%d bad)"), BadNewItems));
 
+		// ---- 1b) Stage 5.2 component roster (16 components total: 5 existing + 11 new) — names, icons, mass, world meshes
+		struct FCompSpec
+		{
+			const TCHAR* Id; const TCHAR* Icon; const TCHAR* RuName; const TCHAR* EnName; float Mass;
+		};
+		const FCompSpec CompSpecs[] = {
+			{ TEXT("steel_plate"), TEXT("steel_plate"), TEXT("Металлическая пластина"), TEXT("Metal Plate"), 3.0f },
+			{ TEXT("gear"), TEXT("gear"), TEXT("Шестерня"), TEXT("Gear"), 0.8f },
+			{ TEXT("wire"), TEXT("wire"), TEXT("Провод"), TEXT("Wire"), 0.3f },
+			{ TEXT("circuit"), TEXT("circuit"), TEXT("Микросхема"), TEXT("Circuit"), 0.3f },
+			{ TEXT("motor"), TEXT("motor"), TEXT("Мотор"), TEXT("Motor"), 2.2f },
+			{ TEXT("metal_pipe"), TEXT("comp_metal_pipe"), TEXT("Металлическая труба"), TEXT("Metal Pipe"), 1.8f },
+			{ TEXT("metal_grid"), TEXT("comp_metal_grid"), TEXT("Металлическая решётка"), TEXT("Metal Grating"), 1.5f },
+			{ TEXT("copper_coil"), TEXT("comp_copper_coil"), TEXT("Медная катушка"), TEXT("Copper Coil"), 0.9f },
+			{ TEXT("bearing"), TEXT("comp_bearing"), TEXT("Подшипник"), TEXT("Bearing"), 0.6f },
+			{ TEXT("fasteners"), TEXT("comp_fasteners"), TEXT("Крепёж"), TEXT("Fasteners"), 0.3f },
+			{ TEXT("servo_drive"), TEXT("comp_servo_drive"), TEXT("Сервопривод"), TEXT("Servo Drive"), 1.8f },
+			{ TEXT("energy_cell"), TEXT("comp_energy_cell"), TEXT("Энергоячейка"), TEXT("Energy Cell"), 2.4f },
+			{ TEXT("composite_plate"), TEXT("comp_composite_plate"), TEXT("Композитная пластина"), TEXT("Composite Plate"), 1.6f },
+			{ TEXT("philonite_core"), TEXT("comp_philonite_core"), TEXT("Филонитовое ядро"), TEXT("Philonite Core"), 1.2f },
+			{ TEXT("gyro_stabilizer"), TEXT("comp_gyro_stabilizer"), TEXT("Гиростабилизатор"), TEXT("Gyro Stabilizer"), 2.8f },
+			{ TEXT("ion_thruster"), TEXT("comp_ion_thruster"), TEXT("Ионный двигатель"), TEXT("Ion Thruster"), 3.4f },
+		};
+		int32 BadCompItems = 0;
+		const EExoLanguage PrevLang = ExoLoc::GetLanguage();
+		ExoLoc::SetLanguage(EExoLanguage::Russian);
+		for (const FCompSpec& Spec : CompSpecs)
+		{
+			const FExoItemDef* Def = Find(FName(Spec.Id));
+			const FString WantMesh = FString::Printf(TEXT("/Game/Components/Meshes/SM_Comp_%s.SM_Comp_%s"), Spec.Id, Spec.Id);
+			if (!Def || Def->Category != EExoItemCategory::Component || Def->IconId != FName(Spec.Icon)
+				|| Def->Name != FString(Spec.RuName) || Def->MaxStack != 99
+				|| !FMath::IsNearlyEqual(Def->MassKg, Spec.Mass, 0.001f) || !(Def->MassKg >= 0.3f && Def->MassKg <= 6.0f)
+				|| Def->Description.IsEmpty() || Def->WorldMeshPath != WantMesh)
+			{
+				++BadCompItems;
+			}
+		}
+		// EN names: switch language and verify DisplayName returns the English strings.
+		ExoLoc::SetLanguage(EExoLanguage::English);
+		for (const FCompSpec& Spec : CompSpecs)
+		{
+			if (DisplayName(FName(Spec.Id)) != FString(Spec.EnName) || Description(FName(Spec.Id)).IsEmpty())
+			{
+				++BadCompItems;
+			}
+		}
+		ExoLoc::SetLanguage(PrevLang);
+		int32 CompCount = 0;
+		for (const FExoItemDef& Def : GItems)
+		{
+			if (Def.Category == EExoItemCategory::Component && Def.WorldMeshPath.StartsWith(TEXT("/Game/Components/Meshes/SM_Comp_")))
+			{
+				++CompCount;
+			}
+		}
+		Report(BadCompItems == 0 && CompCount == 16 && GItems.Num() == 51,
+			FString::Printf(TEXT("Stage 5.2 crafting: 16 craftable components (5 existing + 11 new) with RU/EN names, icons, mass 0.3-6 kg, SM_Comp_<id> WorldMeshPath; 51 items total (%d bad, %d comps, %d items)"), BadCompItems, CompCount, GItems.Num()));
+
 		// ---- 2) legacy items kept (ids used by blocks / industry / starting kit)
 		const TCHAR* KeptItems[] = {
 			TEXT("stone"), TEXT("wood_log"), TEXT("plank"), TEXT("stick"), TEXT("frame"), TEXT("nail"),
@@ -470,7 +601,12 @@ namespace ExoItems
 			&& RecipeIs(TEXT("tool_mallet"), TEXT("tool_mallet"), 1, { {TEXT("stick"), 2}, {TEXT("plank"), 4} })
 			&& RecipeIs(TEXT("wood_block_item"), TEXT("wood_block_item"), 1, { {TEXT("plank"), 6} })
 			&& RecipeIs(TEXT("stone_block_item"), TEXT("stone_block_item"), 1, { {TEXT("stone"), 12} })
-			&& RecipeIs(TEXT("nail"), TEXT("nail"), 4, { {TEXT("iron_ingot"), 1} });
+			&& RecipeIs(TEXT("nail"), TEXT("nail"), 4, { {TEXT("iron_ingot"), 1} })
+			// Stage 5.1 drill recipes (Agent TOOLS)
+			&& RecipeIs(TEXT("tool_borer"), TEXT("tool_borer"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1} })
+			&& RecipeIs(TEXT("tool_widebore"), TEXT("tool_widebore"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1}, {TEXT("circuit"), 1} })
+			&& RecipeIs(TEXT("tool_tunnel"), TEXT("tool_tunnel"), 1, { {TEXT("iron_ingot"), 3}, {TEXT("gear"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1} })
+			&& RecipeIs(TEXT("tool_directional"), TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} });
 		TSet<FName> SeenRecipes;
 		int32 BadRefs = 0;
 		for (const FExoCraftRecipe& R : RecipeList)
@@ -492,8 +628,8 @@ namespace ExoItems
 				}
 			}
 		}
-		Report(bExactRecipes && BadRefs == 0 && RecipeList.Num() == 9,
-			FString::Printf(TEXT("Stage 5 crafting: player recipe table exact — plank x6, stick x2, frame, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, mallet 2 stick+4 plank, wood block x6 plank, stone block x12 stone, nail x4 (%d recipes, %d bad)"), RecipeList.Num(), BadRefs));
+		Report(bExactRecipes && BadRefs == 0 && RecipeList.Num() == 13,
+			FString::Printf(TEXT("Stage 5 crafting: player recipe table exact — plank x6, stick x2, frame, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, mallet 2 stick+4 plank, wood block x6 plank, stone block x12 stone, nail x4, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive (%d recipes, %d bad)"), RecipeList.Num(), BadRefs));
 
 		// ---- 4) ingots are refiner products only: no player smelting recipes
 		Report(FindRecipe(FName(TEXT("iron_ingot"))) == nullptr && FindRecipe(FName(TEXT("copper_ingot"))) == nullptr,
@@ -543,5 +679,75 @@ namespace ExoItems
 			&& FMath::IsNearlyEqual(LH, 0.0f);
 		Report(bBerriesEffect && bMushroomEffect && bClampOk,
 			TEXT("Stage 5 crafting: ApplyFoodEffect — berries +2 health/+12 water/+8 energy, mushroom +4/+6/+6, clamped 0..100, non-edibles unchanged"));
+
+		// ---- 7) Stage 5.1 drill tool items + recipes (Agent TOOLS)
+		struct FDrillItemSpec { const TCHAR* Id; const TCHAR* Icon; int32 Tier; const TCHAR* RuName; };
+		const FDrillItemSpec DrillItems[] = {
+			{ TEXT("tool_borer"), TEXT("tool_drill_1"), 1, TEXT("Пульсовый бур") },
+			{ TEXT("tool_widebore"), TEXT("tool_drill_2"), 2, TEXT("Широкий бур") },
+			{ TEXT("tool_tunnel"), TEXT("tool_drill_3"), 3, TEXT("Тоннельный бур") },
+			{ TEXT("tool_directional"), TEXT("tool_drill_4"), 4, TEXT("Направленный бур") },
+		};
+		int32 BadDrillDefs = 0;
+		for (const FDrillItemSpec& D : DrillItems)
+		{
+			const FExoItemDef* Def = Find(FName(D.Id));
+			const FExoCraftRecipe* R = FindRecipe(FName(D.Id));
+			if (!Def || !R || Def->Category != EExoItemCategory::Tool || Def->MaxStack != 1 || Def->Tier != D.Tier
+				|| Def->IconId != FName(D.Icon) || Def->Name != FString(D.RuName) || Def->Description.IsEmpty()
+				|| !Def->Description.Contains(TEXT("[ЛКМ]")) || !(Def->MassKg > 0.0f)
+				|| R->ResultItemId != Def->Id || R->ResultCount != 1 || R->Category != FString(TEXT("Инструменты"))
+				|| R->Description.IsEmpty() || RecipeCategoryLabel(*R).IsEmpty())
+			{
+				++BadDrillDefs;
+			}
+		}
+		Report(BadDrillDefs == 0, FString::Printf(TEXT("Stage 5.1 crafting: 4 drill tool items (Пульсовый бур / Широкий бур / Тоннельный бур / Направленный бур, icons tool_drill_1..4, Category Tool, stack 1, tiers 1..4) resolve with Tools-category recipes (%d bad)"), BadDrillDefs));
+
+		// ---- 8) item id <-> FExoMiningTools spec mapping (tool_borer->0, tool_widebore->1, tool_tunnel->2, tool_directional->3, tool_pickaxe->4)
+		const bool bToolMapOk = FExoMiningTools::NumTools() == 5
+			&& FExoMiningTools::PickaxeToolIndex == 4
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_borer"))) == 0
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_widebore"))) == 1
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_tunnel"))) == 2
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_directional"))) == 3
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_pickaxe"))) == 4
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_axe"))) == INDEX_NONE
+			&& FExoMiningTools::ToolIndexForItem(FName(TEXT("tool_mallet"))) == INDEX_NONE
+			&& FExoMiningTools::ToolIndexForItem(NAME_None) == INDEX_NONE;
+		int32 BadToolMap = 0;
+		for (int32 i = 0; i < FExoMiningTools::NumTools(); ++i)
+		{
+			const TCHAR* Id = FExoMiningTools::ItemIdForTool(i);
+			if (!Id || !Find(FName(Id)) || FExoMiningTools::ToolIndexForItem(FName(Id)) != i)
+			{
+				++BadToolMap;
+			}
+		}
+		Report(bToolMapOk && BadToolMap == 0 && FExoMiningTools::ItemIdForTool(-1) == nullptr && FExoMiningTools::ItemIdForTool(5) == nullptr,
+			FString::Printf(TEXT("Stage 5.1 tools: 5 mining tool specs with item mapping tool_borer->0, tool_widebore->1, tool_tunnel->2, tool_directional->3, tool_pickaxe->4 (axe/mallet/empty unmapped; %d bad)"), BadToolMap));
+
+		// ---- 9) pickaxe spec (index 4): 110 cm sphere, slower than every drill (1.6x base mining time), valid dig op
+		const FExoToolSpec& PickSpec = FExoMiningTools::Get(FExoMiningTools::PickaxeToolIndex);
+		const FExoToolSpec& BorerSpec = FExoMiningTools::Get(FExoMiningTools::PulseBorerToolIndex);
+		const float StoneBase = FExoMaterialRegistry::Get(EExoMaterial::Stone).Mining.MiningTimeSeconds;
+		const float PickStone = FExoMiningTools::ComputeMiningTimeSeconds(EExoMaterial::Stone, FExoMiningTools::PickaxeToolIndex);
+		bool bDrillsFaster = StoneBase > 0.0f;
+		for (int32 i = 0; i < FExoMiningTools::PickaxeToolIndex; ++i)
+		{
+			bDrillsFaster &= FExoMiningTools::Get(i).Power > PickSpec.Power
+				&& FExoMiningTools::ComputeMiningTimeSeconds(EExoMaterial::Stone, i) < PickStone;
+		}
+		const FExoDigOp PickOp = FExoMiningTools::MakeDigOp(FExoMiningTools::PickaxeToolIndex, FVector(100.0, 200.0, 300.0), FVector(0.0, 0.0, 1.0), 5, 0);
+		FExoDigOp PickClean;
+		FString PickErr;
+		const bool bPickSan = FExoMiningTools::SanitizeClientDigOp(PickOp, FVector(100.0, 200.0, 360.0), 520.0f, FExoMiningTools::PickaxeToolIndex, PickClean, &PickErr);
+		const bool bPickSpecOk = PickSpec.Profile == EExoDigProfile::Sphere && FMath::IsNearlyEqual(PickSpec.RadiusCm, 110.0f)
+			&& !PickSpec.Name.IsEmpty() && PickSpec.Power < BorerSpec.Power
+			&& FMath::IsNearlyEqual(PickStone, StoneBase * 1.6f, 0.01f) && bDrillsFaster
+			&& PickOp.Profile == static_cast<uint8>(EExoDigProfile::Sphere) && FMath::IsNearlyEqual(PickOp.RadiusCm, 110.0f)
+			&& bPickSan && FMath::IsNearlyEqual(PickClean.RadiusCm, 110.0f) && PickClean.Profile == static_cast<uint8>(EExoDigProfile::Sphere);
+		Report(bPickSpecOk, FString::Printf(TEXT("Stage 5.1 tools: pickaxe spec index 4 — 110 cm sphere, Power %.3f < Pulse Borer %.2f, stone time %.2fs = 1.6x base %.2fs, dig op validates (%s)"),
+			PickSpec.Power, BorerSpec.Power, PickStone, StoneBase, *PickErr));
 	}
 }

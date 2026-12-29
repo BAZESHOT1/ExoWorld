@@ -43,30 +43,8 @@ namespace ExoPower
 		constexpr float PowerEps = 1e-4f;
 		constexpr float SecondsPerHour = 3600.0f;
 
-		// ------------------------------------------------------------------------------------------- optional field probe
-		// Stage 5 contract §5 mentions an optional per-block demand override `RequestedPowerW`. The shared header
-		// (ExoConstructionTypes.h, owned by the integrator) declares it as an additive field; Agent POWER must not edit
-		// shared headers. This trait detects the field at compile time: if it is absent the demand falls back to
-		// Def.PowerUseW; when present (as now) values > 0 override the nominal demand while bRequestPower is true.
-		template <typename T, typename = void>
-		struct TExoHasRequestedPowerW : std::false_type {};
-
-		template <typename T>
-		struct TExoHasRequestedPowerW<T, std::void_t<decltype(std::declval<T&>().RequestedPowerW)>> : std::true_type {};
-
-		template <typename InstT>
-		FORCEINLINE float GetRequestedOverrideW(const InstT& Inst)
-		{
-			if constexpr (TExoHasRequestedPowerW<InstT>::value)
-			{
-				const float Req = static_cast<float>(Inst.RequestedPowerW);
-				return (FMath::IsFinite(Req) && Req > 0.0f) ? Req : 0.0f;
-			}
-			else
-			{
-				return 0.0f;
-			}
-		}
+		// Stage 5.2: consumer demand is always Def.PowerUseW (refiner 40 W, assembler 60 W, assembler_advanced 120 W).
+		// RequestedPowerW remains informational (recipe PowerW for UI); it does not override the nominal demand.
 
 		// ------------------------------------------------------------------------------------------- helpers
 		FORCEINLINE void EnsureRegistryOnce()
@@ -144,6 +122,35 @@ namespace ExoPower
 			FIntVector(0, 1, 0), FIntVector(0, -1, 0),
 			FIntVector(0, 0, 1), FIntVector(0, 0, -1)
 		};
+	}
+
+	// =================================================================================================== wind turbine model
+	float WindHeightFactor(float HubWorldZcm)
+	{
+		const float Z = FMath::IsFinite(HubWorldZcm) ? HubWorldZcm : 200.0f;
+		const float Factor = 1.0f + ((Z - 200.0f) / 2000.0f) * 0.45f;
+		return FMath::Clamp(Factor, 0.55f, 1.75f);
+	}
+
+	float WindCurve(float WindSpeedMps)
+	{
+		if (!FMath::IsFinite(WindSpeedMps) || WindSpeedMps <= WindCutInMps || WindSpeedMps >= WindCutOutMps)
+		{
+			return 0.0f;
+		}
+		const float Linear = FMath::Clamp((WindSpeedMps - WindCutInMps) / (WindRatedMps - WindCutInMps), 0.0f, 1.0f);
+		return FMath::Pow(Linear, 1.5f);
+	}
+
+	float WindTurbineOutputW(const FExoBlockDef& Def, float HubWorldZcm, float WindSpeedMps, bool bEnabledAndComplete)
+	{
+		if (!bEnabledAndComplete)
+		{
+			return 0.0f;
+		}
+		const float PeakW = FMath::Max(0.0f, Def.PowerPeakW);
+		const float Out = PeakW * WindCurve(WindSpeedMps) * WindHeightFactor(HubWorldZcm) * (1.0f - LineLoss);
+		return FMath::IsFinite(Out) ? FMath::Max(0.0f, Out) : 0.0f;
 	}
 
 	// =================================================================================================== RebuildComponents
@@ -293,6 +300,7 @@ namespace ExoPower
 		const float Eff = FMath::Clamp(1.0f - LineLoss, 0.0f, 1.0f);
 		const float SimDt = (FMath::IsFinite(Dt) && Dt > 0.0f) ? Dt : 0.0f;
 		const bool bCanStoreEnergy = SimDt > 0.0f;
+		const float WindSpeed = (FMath::IsFinite(Env.WindSpeedMps) && Env.WindSpeedMps > 0.0f) ? Env.WindSpeedMps : 0.0f;
 
 		// ---- 3. Balance each component independently.
 		for (int32 CompIdx = 0; CompIdx < Components.Num(); ++CompIdx)
@@ -310,7 +318,8 @@ namespace ExoPower
 			PlannedDischarge.SetNumZeroed(Count);
 
 			// ---- 3a. Producer output and consumer demand.
-			float Gen = 0.0f;
+			float Gen = 0.0f;          // gross reported OutPowerW sum (structure TotalGenW)
+			float DeliveredGen = 0.0f; // line-loss-net power available to this component
 			float DemandTotal = 0.0f;
 
 			for (int32 k = 0; k < Count; ++k)
@@ -329,19 +338,33 @@ namespace ExoPower
 
 				if (Def->bGeneratesPower)
 				{
-					// Panel world normal = Structure.Rotation * LocalRot * Up.
-					const FVector WorldNormal = (S.Rotation * Inst.LocalRot.RotateVector(FVector::UpVector)).GetSafeNormal();
-					const double Dot = FVector::DotProduct(WorldNormal, SunDir);
-					const float Cos = static_cast<float>(FMath::Max(0.0, Dot));
-					const float OutW = FMath::Max(0.0f, Def->PowerPeakW) * Cos * Daylight;
-					Inst.OutPowerW = FMath::IsFinite(OutW) ? OutW : 0.0f;
-					Gen += Inst.OutPowerW;
+					if (Def->Family == EExoBlockFamily::WindTurbine)
+					{
+						// Stage 5.2 wind turbine: hub world Z = block min corner + LocalRot.RotateVector(RotorOffsetCm),
+						// transformed by the structure origin/rotation. Output already includes (1 - LineLoss).
+						const FVector HubLocal = S.CellToLocalCm(Inst.Cell) + Inst.LocalRot.RotateVector(Def->RotorOffsetCm);
+						const float HubWorldZ = static_cast<float>(S.OriginCm.Z + S.Rotation.RotateVector(HubLocal).Z);
+						Inst.OutPowerW = WindTurbineOutputW(*Def, HubWorldZ, WindSpeed, true);
+						Gen += Inst.OutPowerW;
+						DeliveredGen += Inst.OutPowerW;
+					}
+					else
+					{
+						// Solar: panel world normal = Structure.Rotation * LocalRot * Up.
+						const FVector WorldNormal = (S.Rotation * Inst.LocalRot.RotateVector(FVector::UpVector)).GetSafeNormal();
+						const double Dot = FVector::DotProduct(WorldNormal, SunDir);
+						const float Cos = static_cast<float>(FMath::Max(0.0, Dot));
+						const float OutW = FMath::Max(0.0f, Def->PowerPeakW) * Cos * Daylight;
+						Inst.OutPowerW = FMath::IsFinite(OutW) ? OutW : 0.0f;
+						Gen += Inst.OutPowerW;
+						DeliveredGen += Inst.OutPowerW * Eff;
+					}
 				}
 
 				if (Def->bConsumesPower && Inst.bRequestPower)
 				{
-					const float Override = GetRequestedOverrideW(Inst);
-					const float D = Override > 0.0f ? Override : FMath::Max(0.0f, Def->PowerUseW);
+					// Stage 5.2: demand is always the nominal Def.PowerUseW (RequestedPowerW is informational only).
+					const float D = FMath::Max(0.0f, Def->PowerUseW);
 					if (FMath::IsFinite(D) && D > 0.0f)
 					{
 						Demand[k] = D;
@@ -350,7 +373,7 @@ namespace ExoPower
 				}
 			}
 
-			const float AvailGen = Gen * Eff;
+			const float AvailGen = DeliveredGen;
 
 			// ---- 3b. Deficit branch: plan battery discharge (Auto / DischargeOnly) in block index order.
 			float TotalPlannedDischarge = 0.0f;
@@ -1210,6 +1233,164 @@ namespace ExoPower
 			TickStructure(S2, UpEnv(0.0f), 0.5f);
 			Check(S2.Blocks[iBat].ChargeWh == 0.0f && S2.StoredWh == 0.0f,
 				TEXT("l4 negative ChargeWh clamped to 0, StoredWh == 0"));
+		}
+
+		// =========================================================================================== (m) Stage 5.2 wind turbine
+		{
+			const FExoBlockDef* WindDef = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
+			const FString WantRotorMesh = TEXT("/Game/Construction/Meshes/SM_Con_wind_turbine_rotor.SM_Con_wind_turbine_rotor");
+			if (!WindDef || WindDef->Family != EExoBlockFamily::WindTurbine || !WindDef->bGeneratesPower || WindDef->PowerPeakW != 450.0f
+				|| WindDef->RotorMeshPath != WantRotorMesh || !WindDef->RotorOffsetCm.Equals(FVector(85.0, 50.0, 185.0), 0.001)
+				|| !WindDef->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.001) || !FMath::IsNearlyEqual(WindDef->RotorMaxRadPerSec, 9.0f, 0.001f))
+			{
+				Check(false, TEXT("m0 wind_turbine_small def missing or rotor/power contract mismatch"));
+			}
+			else
+			{
+				const float PeakWind = WindDef->PowerPeakW; // 450 W
+				const float HubZ = 185.0f;                 // Big grid cell (0,0,0) at origin Z=0 -> hub Z = RotorOffsetCm.Z
+				const float MaxOut = PeakWind * (1.0f - LineLoss); // 441 W at rated wind, height factor 1.0
+
+				// --- curve: cut-in, cubic-ish ramp, rated, cut-out
+				const float Curve6 = static_cast<float>(FMath::Pow((6.0f - WindCutInMps) / (WindRatedMps - WindCutInMps), 1.5));
+				const bool bCurveOk = WindCurve(2.0f) == 0.0f && WindCurve(2.5f) == 0.0f && WindCurve(0.0f) == 0.0f && WindCurve(-3.0f) == 0.0f
+					&& Near(WindCurve(6.0f), Curve6, 0.002f) && Curve6 > 0.25f && Curve6 < 0.28f
+					&& Near(WindCurve(11.0f), 1.0f, 0.001f) && Near(WindCurve(20.0f), 1.0f, 0.001f) && Near(WindCurve(27.5f), 1.0f, 0.001f)
+					&& WindCurve(28.0f) == 0.0f && WindCurve(30.0f) == 0.0f;
+				Check(bCurveOk, TEXT("m1 wind curve: cut-in 2.5 m/s (0 below), (V-2.5)/8.5 ^ 1.5 (6 m/s ~0.264), rated 1.0 from 11 m/s, cut-out 0 at >= 28 m/s"));
+
+				// --- height factor: 2 m -> 1.0, formula slope, clamp 0.55..1.75, 42 m -> 1.75
+				const bool bHeightOk = Near(WindHeightFactor(200.0f), 1.0f, 0.0001f)
+					&& Near(WindHeightFactor(1200.0f), 1.0f + (1000.0f / 2000.0f) * 0.45f, 0.0002f)
+					&& Near(WindHeightFactor(4200.0f), 1.75f, 0.0001f)
+					&& Near(WindHeightFactor(100000.0f), 1.75f, 0.0001f)
+					&& Near(WindHeightFactor(-3000.0f), 0.55f, 0.0001f)
+					&& Near(WindHeightFactor(-1000.0f), 1.0f - (1200.0f / 2000.0f) * 0.45f, 0.0002f);
+				Check(bHeightOk, TEXT("m2 wind height factor: 1 + (HubZcm-200)/2000*0.45, 2 m -> 1.0, 12 m -> 1.225, 42 m -> 1.75 clamp, low clamp 0.55"));
+
+				// --- single turbine at origin (hub Z=185): OutPowerW = Peak * curve * height * 0.98, TotalGenW includes it
+				FExoStructure S = MakeTestStructure();
+				FExoPowerEnv WindEnv = UpEnv(1.0f);
+				WindEnv.WindSpeedMps = 6.0f;
+				const int32 iW = AddBlockRaw(S, TEXT("wind_turbine_small"), FIntVector(0, 0, 0));
+				RebuildComponents(S);
+				TickStructure(S, WindEnv, 0.5f);
+				const float Exp185 = WindTurbineOutputW(*WindDef, HubZ, 6.0f, true);
+				Check(Near(S.Blocks[iW].OutPowerW, Exp185, 0.02f) && Near(S.Blocks[iW].OutPowerW, PeakWind * Curve6 * WindHeightFactor(HubZ) * 0.98f, 0.02f)
+						&& Near(S.TotalGenW, S.Blocks[iW].OutPowerW, 0.02f) && S.TotalUseW == 0.0f && !S.Blocks[iW].bPowered,
+					TEXT("m3 wind turbine at origin (hub Z=185 cm): OutPowerW == 450 * WindCurve(6) * HeightFactor(185) * 0.98, counted in TotalGenW, consumes nothing"));
+
+				// --- height: raising the structure origin raises hub Z and output (until the 1.75 clamp)
+				S.OriginCm = FVector(0.0, 0.0, 15.0); // hub Z = 200 cm -> height factor exactly 1.0
+				TickStructure(S, WindEnv, 0.5f);
+				const float OutAt2m = S.Blocks[iW].OutPowerW;
+				Check(Near(WindHeightFactor(200.0f), 1.0f, 0.0001f) && Near(OutAt2m, PeakWind * Curve6 * 0.98f, 0.02f)
+						&& Near(OutAt2m, 450.0f * Curve6 * 0.98f, 0.02f) && OutAt2m > Exp185,
+					TEXT("m4 wind turbine hub Z = origin + RotorOffsetCm.Z: origin Z=15 puts hub at 200 cm -> height factor 1.0, OutPowerW == 450 * WindCurve(6) * 0.98"));
+				S.OriginCm = FVector(0.0, 0.0, 4015.0); // hub Z = 4200 cm -> clamp 1.75
+				WindEnv.WindSpeedMps = 11.0f;            // rated wind -> curve 1.0
+				TickStructure(S, WindEnv, 0.5f);
+				Check(Near(S.Blocks[iW].OutPowerW, MaxOut * 1.75f, 0.05f) && Near(S.Blocks[iW].OutPowerW, 771.75f, 0.05f),
+					TEXT("m5 wind turbine at 42 m hub height: height factor clamps at 1.75 -> 450 * 0.98 * 1.75 == 771.75 W at rated wind"));
+
+				// --- wind speed: cut-in/cut-out zero, rated full, disabled/incomplete zero
+				S.OriginCm = FVector(0.0, 0.0, 15.0); // hub 200 cm
+				WindEnv.WindSpeedMps = 11.0f;
+				TickStructure(S, WindEnv, 0.5f);
+				const bool bRated = Near(S.Blocks[iW].OutPowerW, MaxOut, 0.02f) && Near(S.Blocks[iW].OutPowerW, 441.0f, 0.02f);
+				WindEnv.WindSpeedMps = 2.0f;
+				TickStructure(S, WindEnv, 0.5f);
+				const bool bBelowCutIn = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
+				WindEnv.WindSpeedMps = 28.5f;
+				TickStructure(S, WindEnv, 0.5f);
+				const bool bCutOut = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
+				Check(bRated && bBelowCutIn && bCutOut,
+					TEXT("m6 wind turbine: 11 m/s rated -> 441 W (450*0.98) at hub 2 m; 2 m/s below cut-in -> 0 W; 28.5 m/s above cut-out -> 0 W"));
+
+				WindEnv.WindSpeedMps = 11.0f;
+				S.Blocks[iW].bEnabled = false;
+				TickStructure(S, WindEnv, 0.5f);
+				const bool bDisabled = S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
+				S.Blocks[iW].bEnabled = true;
+				S.Blocks[iW].Progress = 99;
+				RebuildComponents(S);
+				TickStructure(S, WindEnv, 0.5f);
+				const bool bIncomplete = S.Blocks[iW].PowerComponent == -1 && S.Blocks[iW].OutPowerW == 0.0f && S.TotalGenW == 0.0f;
+				Check(bDisabled && bIncomplete, TEXT("m7 wind turbine disabled -> 0 W; incomplete (Progress 99) -> 0 W, no component, TotalGenW == 0"));
+
+				// --- totals with solar + wind + battery + consumer: wind net delivered (no double line loss), battery charges from surplus
+				FExoStructure T = MakeTestStructure();
+				T.OriginCm = FVector(0.0, 0.0, 15.0); // wind hub 200 cm
+				const int32 iSun = AddBlockRaw(T, DefId_Solar, FIntVector(0, 0, 0));
+				const int32 iWind = AddBlockRaw(T, TEXT("wind_turbine_small"), FIntVector(2, 0, 0));
+				const int32 iBat = AddBlockRaw(T, DefId_BatteryLarge, FIntVector(3, 0, 0));
+				const int32 iBat2 = AddBlockRaw(T, DefId_BatteryLarge, FIntVector(4, 0, 0));
+				const int32 iRef = AddBlockRaw(T, DefId_Refiner, FIntVector(5, 0, 0));
+				T.Blocks[iRef].bRequestPower = true;
+				FExoPowerEnv Env2 = UpEnv(1.0f);
+				Env2.WindSpeedMps = 11.0f;
+				RebuildComponents(T);
+				TickStructure(T, Env2, 1.0f);
+				const float WindOut = T.Blocks[iWind].OutPowerW;
+				const float SolarOut = T.Blocks[iSun].OutPowerW;
+				const float Avail = SolarOut * (1.0f - LineLoss) + WindOut; // solar gross*0.98 + wind (already net)
+				const float Surplus = Avail - UseRef;
+				Check(Near(WindOut, MaxOut, 0.05f) && Near(SolarOut, Peak, 0.05f)
+						&& Near(T.TotalGenW, Peak + MaxOut, 0.1f) && Near(T.TotalGenW, 941.0f, 0.1f)
+						&& T.Blocks[iRef].bPowered && Near(T.Blocks[iRef].InPowerW, UseRef, 0.01f) && Near(T.TotalUseW, UseRef, 0.01f),
+					TEXT("m8 totals: solar 500 W + wind 441 W (net) -> TotalGenW == 941 W; refiner 40 W served (InPowerW == PowerUseW == 40 W)"));
+				Check(Near(Surplus, 891.0f, 0.1f) && Near(T.Blocks[iBat].ChargeW, 500.0f, 0.05f) && Near(T.Blocks[iBat2].ChargeW, 391.0f, 0.1f)
+						&& Near(T.TotalChargeW, 891.0f, 0.1f),
+					TEXT("m9 wind net output is delivered once: available == 500*0.98 + 441 == 931 W; two batteries charge 500 + 391 == 891 W (no double line loss)"));
+
+				// --- advanced assembler demand = Def.PowerUseW 120 W (RequestedPowerW override ignored)
+				const FExoBlockDef* AdvDef = ExoBlocks::Find(FName(TEXT("assembler_advanced")));
+				if (AdvDef && AdvDef->bConsumesPower && AdvDef->PowerUseW == 120.0f)
+				{
+					FExoStructure A = MakeTestStructure();
+					const int32 Adv = AddBlockRaw(A, TEXT("assembler_advanced"), FIntVector(0, 0, 0));
+					const int32 Sun = AddBlockRaw(A, DefId_Solar, FIntVector(2, 0, 0));
+					const int32 Bat = AddBlockRaw(A, DefId_BatteryLarge, FIntVector(4, 0, 0));
+					A.Blocks[Adv].bRequestPower = true;
+					A.Blocks[Adv].RequestedPowerW = 50.0f; // recipe power: informational only
+					RebuildComponents(A);
+					TickStructure(A, UpEnv(1.0f), 1.0f);
+					const bool bDemand120 = A.Blocks[Adv].bPowered && Near(A.Blocks[Adv].InPowerW, 120.0f, 0.01f)
+						&& Near(A.TotalUseW, 120.0f, 0.01f) && Near(A.Blocks[Bat].ChargeW, 490.0f - 120.0f, 0.05f);
+					// 3 advanced assemblers (360 W) + 2 regular (120 W) = 480 W <= 490 W all served
+					FExoStructure A2 = MakeTestStructure();
+					AddBlockRaw(A2, DefId_Solar, FIntVector(0, 0, 0));
+					TArray<int32> Machines;
+					int32 X = 2;
+					for (int32 i = 0; i < 3; ++i)
+					{
+						Machines.Add(AddBlockRaw(A2, TEXT("assembler_advanced"), FIntVector(X, 0, 0)));
+						X += 2;
+					}
+					for (int32 i = 0; i < 2; ++i)
+					{
+						Machines.Add(AddBlockRaw(A2, DefId_Assembler, FIntVector(X, 0, 0)));
+						X += 2;
+					}
+					for (const int32 Idx : Machines)
+					{
+						A2.Blocks[Idx].bRequestPower = true;
+					}
+					RebuildComponents(A2);
+					TickStructure(A2, UpEnv(1.0f), 0.5f);
+					int32 Served = 0;
+					for (const int32 Idx : Machines)
+					{
+						Served += A2.Blocks[Idx].bPowered ? 1 : 0;
+					}
+					Check(bDemand120 && Served == 5 && Near(A2.TotalUseW, 480.0f, 0.05f),
+						TEXT("m10 power demand: advanced assembler draws Def.PowerUseW 120 W (RequestedPowerW 50 ignored); 3 advanced + 2 regular == 480 W served by a 500 W solar panel"));
+				}
+				else
+				{
+					Check(false, TEXT("m10 power demand: assembler_advanced def missing or PowerUseW != 120"));
+				}
+			}
 		}
 	}
 }

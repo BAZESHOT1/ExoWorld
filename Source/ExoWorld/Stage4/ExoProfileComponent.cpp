@@ -4,6 +4,7 @@
 #include "Character/ExoPlayerController.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "Construction/ExoBaseSummary.h"
 #include "Core/ExoLog.h"
 #include "UI/ExoLocalization.h"
 #include "Water/ExoWaterSimulation.h"
@@ -33,7 +34,8 @@ namespace
 	constexpr float GHealthRegenPerSec = 1.2f;
 	constexpr float GHealthDrainPerSec = 0.8f;
 	constexpr float GDehydrationWaterThreshold = 35.0f;
-	constexpr float GHealthFloor = 1.0f;
+	/** Stage 5.2: health drains to 0 (no hard floor); reaching 0 kills the player. */
+	constexpr float GHealthFloor = 0.0f;
 	constexpr float GWaterDrinkRayCm = 280.0f;
 	constexpr float GSprintMinSpeedCmS = 60.0f;
 	constexpr float GMaxFrameDeltaSeconds = 0.5f;
@@ -268,6 +270,24 @@ void UExoProfileComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		return;
 	}
 
+	// Stage 5.2: dead players are frozen until they pick a respawn point (no stat drain / regen / drink).
+	if (bDead)
+	{
+		return;
+	}
+	if (Health <= 0.0f)
+	{
+		// Health already at 0 (dehydration drain, damage or loading a dead save): die once and open the spawn select.
+		bDead = true;
+		bDirty = true;
+		BroadcastChanged();
+		if (AExoPlayerController* PC = GetOwnerController())
+		{
+			PC->NotifyPlayerDied();
+		}
+		return;
+	}
+
 	const float Dt = FMath::Clamp(DeltaTime, 0.0f, GMaxFrameDeltaSeconds);
 	if (Dt > 0.0f)
 	{
@@ -309,7 +329,7 @@ void UExoProfileComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			bChanged = true;
 		}
 
-		// ---- Health: regenerates while hydrated; drains when fully dehydrated (never below 1.0).
+		// ---- Health: regenerates while hydrated; drains to 0 when fully dehydrated (Stage 5.2: death at 0).
 		const float OldHealth = Health;
 		if (Water > GDehydrationWaterThreshold && Health < StatMax)
 		{
@@ -331,6 +351,20 @@ void UExoProfileComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			{
 				LastStatBroadcastRealTime = NowReal;
 				BroadcastChanged();
+			}
+		}
+
+		// ---- Death: health reached 0 -> mark dead once and let the controller open the spawn select screen.
+		if (Health <= 0.0f && !bDead)
+		{
+			Health = 0.0f;
+			bDead = true;
+			bDirty = true;
+			UE_LOG(LogExoWorld, Log, TEXT("Profile: %s died (dehydration)."), *GetEffectiveName());
+			BroadcastChanged();
+			if (AExoPlayerController* PC = GetOwnerController())
+			{
+				PC->NotifyPlayerDied();
 			}
 		}
 	}
@@ -387,7 +421,7 @@ bool UExoProfileComponent::HasWaterSourceNearby() const
 
 bool UExoProfileComponent::Server_Drink()
 {
-	if (!IsAuthority())
+	if (!IsAuthority() || bDead)
 	{
 		return false;
 	}
@@ -419,7 +453,7 @@ void UExoProfileComponent::Server_RequestDrink_Implementation()
 
 bool UExoProfileComponent::Server_Eat(FName ItemId)
 {
-	if (!IsAuthority() || ItemId.IsNone() || !ExoItems::IsEdible(ItemId))
+	if (!IsAuthority() || bDead || ItemId.IsNone() || !ExoItems::IsEdible(ItemId))
 	{
 		return false;
 	}
@@ -478,6 +512,60 @@ void UExoProfileComponent::Server_TakeDamage(float Amount, const TCHAR* Cause)
 	bDirty = true;
 	BroadcastChanged();
 	UE_LOG(LogExoWorld, Verbose, TEXT("Profile: %.1f damage (%s) -> health %.1f (was %.1f)."), Amount, Cause ? Cause : TEXT("unknown"), Health, Before);
+	if (Health <= 0.0f && !bDead)
+	{
+		bDead = true;
+		UE_LOG(LogExoWorld, Log, TEXT("Profile: %s died (%s)."), *GetEffectiveName(), Cause ? Cause : TEXT("unknown"));
+		if (AExoPlayerController* PC = GetOwnerController())
+		{
+			PC->NotifyPlayerDied();
+		}
+	}
+}
+
+void UExoProfileComponent::Server_Kill(const TCHAR* Cause)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	Health = 0.0f;
+	bDirty = true;
+	BroadcastChanged();
+	if (!bDead)
+	{
+		bDead = true;
+		UE_LOG(LogExoWorld, Log, TEXT("Profile: %s killed (%s)."), *GetEffectiveName(), Cause ? Cause : TEXT("kill"));
+		if (AExoPlayerController* PC = GetOwnerController())
+		{
+			PC->NotifyPlayerDied();
+		}
+	}
+}
+
+void UExoProfileComponent::Server_RequestKill_Implementation()
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	Server_Kill(TEXT("request"));
+}
+
+void UExoProfileComponent::ReviveAfterRespawn()
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	ExoBase::ApplyRespawnVitals(Health, Water, Energy);
+	Health = FMath::Clamp(Health, 0.0f, StatMax);
+	Water = FMath::Clamp(Water, 0.0f, StatMax);
+	Energy = FMath::Clamp(Energy, 0.0f, StatMax);
+	bDead = false;
+	bDirty = true;
+	LastStatBroadcastRealTime = -1000.0;
+	BroadcastChanged();
 }
 
 // ============================================================================ persistence

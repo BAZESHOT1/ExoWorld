@@ -48,9 +48,60 @@ namespace
 		return FIntVector(-V.X, -V.Y, -V.Z);
 	}
 
+	FORCEINLINE bool IsIdentityQuat(const FQuat& Q)
+	{
+		return FMath::Abs(Q.X) < 1e-4 && FMath::Abs(Q.Y) < 1e-4 && FMath::Abs(Q.Z) < 1e-4;
+	}
+
+	/** Rotates a lattice axis direction by LocalRot and snaps the result to the dominant lattice axis. */
+	FIntVector RotateDirToAxis(const FQuat& Rot, const FIntVector& Dir)
+	{
+		const FVector V = Rot.RotateVector(FVector((double)Dir.X, (double)Dir.Y, (double)Dir.Z));
+		const double AX = FMath::Abs(V.X), AY = FMath::Abs(V.Y), AZ = FMath::Abs(V.Z);
+		FIntVector Out(0, 0, 0);
+		if (AX >= AY && AX >= AZ)
+		{
+			Out.X = V.X >= 0.0 ? 1 : -1;
+		}
+		else if (AY >= AZ)
+		{
+			Out.Y = V.Y >= 0.0 ? 1 : -1;
+		}
+		else
+		{
+			Out.Z = V.Z >= 0.0 ? 1 : -1;
+		}
+		return Out;
+	}
+
+	/**
+	 * Maps an explicit port to the block after LocalRot (Stage 5.2 rotation-aware ports):
+	 *  - Dir is transformed by LocalRot and rounded to the nearest lattice axis.
+	 *  - The port cell is rotated about the block footprint centre; the resulting cell is clamped into the
+	 *    footprint and onto the rotated face (boundary cell for the new Dir), so the port never falls outside
+	 *    the footprint regardless of footprint shape/rotation (never bricks the block).
+	 *  - For 1x1x1 blocks the cell offset stays the single cell (0,0,0).
+	 */
+	FIntVector RotatePortCell(const FQuat& Rot, const FIntVector& Size, const FIntVector& CellOffset, const FIntVector& NewDir)
+	{
+		const FVector Center(Size.X * 0.5, Size.Y * 0.5, Size.Z * 0.5);
+		const FVector P(CellOffset.X + 0.5, CellOffset.Y + 0.5, CellOffset.Z + 0.5);
+		const FVector R = Center + Rot.RotateVector(P - Center);
+		FIntVector Cell(
+			FMath::Clamp(FMath::FloorToInt(static_cast<float>(R.X)), 0, Size.X - 1),
+			FMath::Clamp(FMath::FloorToInt(static_cast<float>(R.Y)), 0, Size.Y - 1),
+			FMath::Clamp(FMath::FloorToInt(static_cast<float>(R.Z)), 0, Size.Z - 1));
+		// Clamp onto the boundary face in the rotated direction.
+		if (NewDir.X > 0) { Cell.X = Size.X - 1; } else if (NewDir.X < 0) { Cell.X = 0; }
+		if (NewDir.Y > 0) { Cell.Y = Size.Y - 1; } else if (NewDir.Y < 0) { Cell.Y = 0; }
+		if (NewDir.Z > 0) { Cell.Z = Size.Z - 1; } else if (NewDir.Z < 0) { Cell.Z = 0; }
+		return Cell;
+	}
+
 	/**
 	 * Port faces of an item block (see file header). Boundary cell of a face = Neighbor - Dir.
 	 * Explicit port validity: CellOffset inside [0, Size) and Dir a unit axis vector.
+	 * Block.LocalRot (Stage 5.2) rotates explicit ports; default all-face ports are symmetric and unchanged.
 	 */
 	void GetPortFaces(const FExoBlockInstance& Block, const FExoBlockDef& Def, int32 GridKind, TArray<FNetPort>& Out)
 	{
@@ -60,6 +111,7 @@ namespace
 
 		if (Def.Ports.Num() > 0)
 		{
+			const bool bRotated = !IsIdentityQuat(Block.LocalRot);
 			for (const FExoPortDef& Port : Def.Ports)
 			{
 				if (!IsUnitAxis(Port.Dir) || (!Port.bInput && !Port.bOutput))
@@ -71,9 +123,20 @@ namespace
 				{
 					continue; // port outside the block footprint for this grid kind
 				}
+				FIntVector Dir = Port.Dir;
+				FIntVector CellOffset = Port.CellOffset;
+				if (bRotated)
+				{
+					Dir = RotateDirToAxis(Block.LocalRot, Port.Dir);
+					if (!IsUnitAxis(Dir))
+					{
+						continue;
+					}
+					CellOffset = RotatePortCell(Block.LocalRot, Size, Port.CellOffset, Dir);
+				}
 				FNetPort P;
-				P.Dir = Port.Dir;
-				P.Neighbor = Block.Cell + Port.CellOffset + Port.Dir;
+				P.Dir = Dir;
+				P.Neighbor = Block.Cell + CellOffset + Dir;
 				P.bIn = Port.bInput;
 				P.bOut = Port.bOutput;
 				P.Filter = (Port.Filter == EExoItemFilter::All && bContainer) ? Block.Filter : Port.Filter;
@@ -169,7 +232,8 @@ namespace
 		}
 		if (IsAssemblerDef(Def))
 		{
-			if (!ExoIndustry::IsAssemblerIngredient(ItemId))
+			// Stage 5.2: only ingredients of recipes allowed for THIS machine (regular assembler rejects rare ingredients).
+			if (!MachineAcceptsIngredient(Def, ItemId))
 			{
 				return -1;
 			}
@@ -185,7 +249,7 @@ namespace
 					continue;
 				}
 				const FExoMachineRecipe* QR = ExoIndustry::FindRecipe(Q.RecipeId);
-				if (!QR || !ExoIndustry::IsAssemblerRecipe(*QR))
+				if (!QR || !ExoIndustry::RecipeAllowedForBlock(Def, *QR))
 				{
 					continue;
 				}
@@ -206,7 +270,7 @@ namespace
 			if (!bAnyQueued)
 			{
 				int32 PreBuffer = 0;
-				const TArray<const FExoMachineRecipe*> Recipes = ExoIndustry::AssemblerRecipes();
+				const TArray<const FExoMachineRecipe*> Recipes = ExoIndustry::RecipesForBlock(Def);
 				for (const FExoMachineRecipe* R : Recipes)
 				{
 					ExoIndustry::GetRecipeIngredients(*R, Ings);
@@ -606,7 +670,8 @@ namespace ExoItemNetwork
 		}
 		if (IsAssemblerDef(Def))
 		{
-			return ExoIndustry::IsAssemblerIngredient(ItemId);
+			// Stage 5.2: advanced assembler accepts rare ingredients; regular assembler rejects them.
+			return MachineAcceptsIngredient(Def, ItemId);
 		}
 		if (IsContainerDef(Def))
 		{
@@ -724,7 +789,7 @@ namespace
 		D.bConductive = true;
 		D.bStoresItems = bStores;
 		D.bIsPipe = bPipe;
-		D.bConsumesPower = Family == EExoBlockFamily::Refiner || Family == EExoBlockFamily::Assembler;
+		D.bConsumesPower = Family == EExoBlockFamily::Refiner || Family == EExoBlockFamily::Assembler || Family == EExoBlockFamily::AssemblerAdvanced;
 		D.InputSlots = InputSlots;
 		D.OutputSlots = OutputSlots;
 		D.DefaultFilter = EExoItemFilter::All;
@@ -746,6 +811,7 @@ namespace
 	const TCHAR* const TestPipeId = TEXT("utest_n_pipe");
 	const TCHAR* const TestRefId = TEXT("utest_n_ref");
 	const TCHAR* const TestAsmId = TEXT("utest_n_asm");
+	const TCHAR* const TestAdvAsmId = TEXT("utest_n_asm_advanced"); // advanced assembler 12/6 slots
 	const TCHAR* const TestOutPxId = TEXT("utest_n_out_px");     // container storage, single output port +X
 	const TCHAR* const TestInMxId = TEXT("utest_n_in_mx");       // container storage, single input port -X
 	const TCHAR* const TestInPxId = TEXT("utest_n_in_px");       // container storage, single input port +X
@@ -764,6 +830,7 @@ namespace
 		ExoIndustryInternal::SetTestBlockDef(MakeNetDef(TestPipeId, EExoBlockFamily::Pipe, false, true, 0, 0));
 		ExoIndustryInternal::SetTestBlockDef(MakeNetDef(TestRefId, EExoBlockFamily::Refiner, true, false, 6, 4));
 		ExoIndustryInternal::SetTestBlockDef(MakeNetDef(TestAsmId, EExoBlockFamily::Assembler, true, false, 8, 4));
+		ExoIndustryInternal::SetTestBlockDef(MakeNetDef(TestAdvAsmId, EExoBlockFamily::AssemblerAdvanced, true, false, 12, 6));
 		ExoIndustryInternal::SetTestBlockDef(MakeNetDef(TestSolidId, EExoBlockFamily::Block, false, false, 0, 0));
 
 		{
@@ -813,13 +880,14 @@ namespace
 		}
 	}
 
-	int32 AddNetBlock(FExoStructure& S, const TCHAR* DefId, FIntVector Cell, int32 Progress = 100, bool bEnabled = true)
+	int32 AddNetBlock(FExoStructure& S, const TCHAR* DefId, FIntVector Cell, int32 Progress = 100, bool bEnabled = true, const FQuat& LocalRot = FQuat::Identity)
 	{
 		const FExoBlockDef* Def = ExoIndustryInternal::FindBlockDef(FName(DefId));
 		FExoBlockInstance B;
 		B.Index = S.Blocks.Num();
 		B.DefId = FName(DefId);
 		B.Cell = Cell;
+		B.LocalRot = LocalRot;
 		B.Progress = (uint8)FMath::Clamp(Progress, 0, 100);
 		B.bEnabled = bEnabled;
 		if (Def)
@@ -1032,19 +1100,19 @@ namespace ExoItemNetwork
 			const int32 P = AddNetBlock(S, TestPipeId, FIntVector(1, 0, 0));
 			const int32 A = AddNetBlock(S, TestAsmId, FIntVector(2, 0, 0));
 			PutNetStack(S, C, false, 0, TEXT("gear"), 1);
-			PutNetStack(S, C, false, 1, TEXT("wire"), 2);
+			PutNetStack(S, C, false, 1, TEXT("copper_coil"), 1);
 			PutNetStack(S, C, false, 2, TEXT("steel_plate"), 1);
 			PutNetStack(S, C, false, 3, TEXT("iron_ingot"), 5);
 			AddNetQueue(S, A, TEXT("asm_motor"), 1);
 			NetTicks(S, 8);
-			const bool bSupply = InSlots(S, A, TEXT("gear")) == 1 && InSlots(S, A, TEXT("wire")) == 2 && InSlots(S, A, TEXT("steel_plate")) == 1
-				&& InSlots(S, A, TEXT("iron_ingot")) == 0 && InSlots(S, C, TEXT("gear")) == 0 && InSlots(S, C, TEXT("wire")) == 0
+			const bool bSupply = InSlots(S, A, TEXT("gear")) == 1 && InSlots(S, A, TEXT("copper_coil")) == 1 && InSlots(S, A, TEXT("steel_plate")) == 1
+				&& InSlots(S, A, TEXT("iron_ingot")) == 0 && InSlots(S, C, TEXT("gear")) == 0 && InSlots(S, C, TEXT("copper_coil")) == 0
 				&& InSlots(S, C, TEXT("steel_plate")) == 0 && InSlots(S, C, TEXT("iron_ingot")) == 5
 				&& ExoIndustryInternal::CountAllItems(S.Blocks[P].InputItems) == 0;
 			// Simulated assembler product -> network pushes it back into the container through the pipe
 			PutNetStack(S, A, true, 0, TEXT("motor"), 1);
 			NetTicks(S, 3);
-			T.Check(bSupply && InSlots(S, C, TEXT("motor")) == 1 && OutSlots(S, A, TEXT("motor")) == 0 && InSlots(S, A, TEXT("wire")) == 2,
+			T.Check(bSupply && InSlots(S, C, TEXT("motor")) == 1 && OutSlots(S, A, TEXT("motor")) == 0 && InSlots(S, A, TEXT("copper_coil")) == 1,
 				TEXT("asm_motor ingredients supplied across a pipe (unneeded iron stays), motor output pushed back to container"));
 		}
 
@@ -1076,7 +1144,7 @@ namespace ExoItemNetwork
 			const int32 A = AddNetBlock(S, TestAsmId, FIntVector(1, 0, 0));
 			PutNetStack(S, C, false, 0, TEXT("wire"), 10);
 			PutNetStack(S, A, false, 0, TEXT("wire"), 95);
-			AddNetQueue(S, A, TEXT("asm_motor"), 100); // needs 200 wire, 100 gear, 100 steel_plate
+			AddNetQueue(S, A, TEXT("asm_circuit"), 100); // needs 200 wire + 100 gold_ingot
 			NetTicks(S, 6);
 			const TArray<FExoItemStack>& AIn = S.Blocks[A].InputItems;
 			T.Check(AIn.Num() >= 2 && AIn[0].ItemId == FName(TEXT("wire")) && AIn[0].Count == 99 && AIn[1].ItemId == FName(TEXT("wire")) && AIn[1].Count == 6
@@ -1240,16 +1308,131 @@ namespace ExoItemNetwork
 				const int32 P = AddNetBlock(S, TEXT("conveyor"), FIntVector(-1, 0, 0));
 				const int32 A = AddNetBlock(S, TEXT("assembler"), FIntVector(0, 0, 0));
 				PutNetStack(S, C, false, 0, TEXT("gear"), 1);
-				PutNetStack(S, C, false, 1, TEXT("wire"), 2);
+				PutNetStack(S, C, false, 1, TEXT("copper_coil"), 1);
 				PutNetStack(S, C, false, 2, TEXT("steel_plate"), 1);
 				PutNetStack(S, C, false, 3, TEXT("iron_ingot"), 5);
 				AddNetQueue(S, A, TEXT("asm_motor"), 1);
 				NetTicks(S, 8);
-				T.Check(InSlots(S, A, TEXT("gear")) == 1 && InSlots(S, A, TEXT("wire")) == 2 && InSlots(S, A, TEXT("steel_plate")) == 1
+				T.Check(InSlots(S, A, TEXT("gear")) == 1 && InSlots(S, A, TEXT("copper_coil")) == 1 && InSlots(S, A, TEXT("steel_plate")) == 1
 					&& InSlots(S, A, TEXT("iron_ingot")) == 0 && InSlots(S, C, TEXT("iron_ingot")) == 5
 					&& InSlots(S, C, TEXT("gear")) == 0 && ExoIndustryInternal::CountAllItems(S.Blocks[P].InputItems) == 0,
-					TEXT("real blocks: assembler asm_motor is supplied with gear + 2 wire + steel_plate through a conveyor pipe"));
+					TEXT("real blocks: assembler asm_motor is supplied with gear + copper_coil + steel_plate through a conveyor pipe"));
 			}
+		}
+
+		// ============================================================== Stage 5.2: new pipes, advanced assembler, rotation-aware ports
+		{
+			// Straight conveyor is ±X only now: it connects along X, not into a +Y neighbour.
+			ExoBlocks::EnsureInit();
+			FExoStructure S;
+			const int32 P = AddNetBlock(S, TEXT("conveyor"), FIntVector(0, 0, 0));
+			const int32 CX = AddNetBlock(S, TEXT("container"), FIntVector(1, 0, 0));
+			const int32 CY = AddNetBlock(S, TEXT("container"), FIntVector(0, 1, 0));
+			T.Check(AreBlocksConnected(S, P, CX) && !AreBlocksConnected(S, P, CY),
+				TEXT("Stage 5.2 conveyor: explicit ±X ports connect the +X container but not a +Y neighbour (turns need curved pipes)"));
+
+			// Curved pipe port sets from the real registry.
+			auto PipeConnects = [](const TCHAR* PipeId, bool bPX, bool bMX, bool bPY, bool bMY, bool bPZ, bool bMZ) -> bool
+			{
+				for (int32 DirIdx = 0; DirIdx < 6; ++DirIdx)
+				{
+					const FIntVector Dirs[6] = { FIntVector(1, 0, 0), FIntVector(-1, 0, 0), FIntVector(0, 1, 0), FIntVector(0, -1, 0), FIntVector(0, 0, 1), FIntVector(0, 0, -1) };
+					const bool Want[6] = { bPX, bMX, bPY, bMY, bPZ, bMZ };
+					FExoStructure PS;
+					AddNetBlock(PS, PipeId, FIntVector(0, 0, 0));
+					const int32 Box = AddNetBlock(PS, TEXT("container"), Dirs[DirIdx]);
+					if (AreBlocksConnected(PS, 0, Box) != Want[DirIdx])
+					{
+						return false;
+					}
+				}
+				return true;
+			};
+			const bool bCorner = PipeConnects(TEXT("pipe_corner"), true, false, true, false, false, false);
+			const bool bTee = PipeConnects(TEXT("pipe_t"), true, true, true, false, false, false);
+			const bool bCross = PipeConnects(TEXT("pipe_x"), true, true, true, true, false, false);
+			const bool bCornerT = PipeConnects(TEXT("pipe_corner_t"), true, false, true, false, true, false);
+			T.Check(bCorner && bTee && bCross && bCornerT,
+				TEXT("Stage 5.2 pipes: pipe_corner (+X,+Y), pipe_t (-X,+X,+Y), pipe_x (4-way XY), pipe_corner_t (+X,+Y,+Z) connect exactly their real ports"));
+
+			// Corner pipe rotated 90° about Z routes flow to the rotated faces (+X->+Y, +Y->-X): refiner output -> pipe -> container.
+			FExoStructure R;
+			const FQuat Yaw90 = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+			const int32 Ref = AddNetBlock(R, TEXT("refiner"), FIntVector(-2, 0, 0));
+			const int32 Corner = AddNetBlock(R, TEXT("pipe_corner"), FIntVector(0, 0, 0), 100, true, Yaw90);
+			const int32 CUp = AddNetBlock(R, TEXT("container"), FIntVector(0, 1, 0));   // +Y face (rotated +X port)
+			const int32 CLeft = AddNetBlock(R, TEXT("container"), FIntVector(-1, 0, 1)); // diagonal-ish, not touching
+			const int32 CWrong = AddNetBlock(R, TEXT("container"), FIntVector(1, 0, 0)); // old +X face: must NOT connect now
+			PutNetStack(R, Ref, true, 0, TEXT("iron_ingot"), 2);
+			NetTicks(R, 4);
+			T.Check(AreBlocksConnected(R, Ref, Corner) && AreBlocksConnected(R, Corner, CUp) && !AreBlocksConnected(R, Corner, CWrong) && !AreBlocksConnected(R, Corner, CLeft)
+				&& InSlots(R, CUp, TEXT("iron_ingot")) == 2 && OutSlots(R, Ref, TEXT("iron_ingot")) == 0,
+				TEXT("Stage 5.2 rotation: corner pipe rotated 90° about Z connects refiner -> rotated +Y face and routes ingots into the +Y container (old +X face disconnected)"));
+		}
+		{
+			// Non-cubic machine rotated 180°: refiner input moves to +X, output to -X.
+			FExoStructure S;
+			const FQuat Yaw180 = FRotator(0.0f, 180.0f, 0.0f).Quaternion();
+			const int32 CIn = AddNetBlock(S, TEXT("container"), FIntVector(2, 0, 0));
+			const int32 Ref = AddNetBlock(S, TEXT("refiner"), FIntVector(0, 0, 0), 100, true, Yaw180);
+			const int32 COut = AddNetBlock(S, TEXT("container"), FIntVector(-1, 0, 0));
+			const int32 CWrong = AddNetBlock(S, TEXT("container"), FIntVector(-1, 2, 0)); // not touching the refiner
+			PutNetStack(S, CIn, false, 0, TEXT("iron_ore"), 4);
+			PutNetStack(S, Ref, true, 0, TEXT("iron_ingot"), 2);
+			NetTicks(S, 6);
+			T.Check(AreBlocksConnected(S, CIn, Ref) && AreBlocksConnected(S, Ref, COut) && !AreBlocksConnected(S, Ref, CWrong)
+				&& InSlots(S, Ref, TEXT("iron_ore")) == 4 && OutSlots(S, Ref, TEXT("iron_ingot")) == 0 && InSlots(S, COut, TEXT("iron_ingot")) == 2,
+				TEXT("Stage 5.2 rotation: 2x1x1 refiner rotated 180° accepts ore on +X (rotated input) and outputs ingots on -X (rotated output)"));
+		}
+		{
+			// Advanced assembler accepts rare ingredients; regular assembler rejects them.
+			FExoStructure S;
+			const int32 Reg = AddNetBlock(S, TestAsmId, FIntVector(0, 0, 0));
+			const int32 Adv = AddNetBlock(S, TestAdvAsmId, FIntVector(10, 0, 0));
+			const FExoBlockDef* RegDef = ExoIndustryInternal::FindBlockDef(FName(TestAsmId));
+			const FExoBlockDef* AdvDef = ExoIndustryInternal::FindBlockDef(FName(TestAdvAsmId));
+			const bool bRegRejectsRare = RegDef && !BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("servo_drive")))
+				&& !BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("energy_cell")))
+				&& !BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("composite_plate")))
+				&& !BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("philonite_core")))
+				&& !BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("motor")))
+				&& BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("copper_coil")))
+				&& BlockAcceptsItem(S, S.Blocks[Reg], *RegDef, FName(TEXT("steel_plate")));
+			const bool bAdvAcceptsRare = AdvDef
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("servo_drive")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("energy_cell")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("composite_plate")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("philonite_core")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("motor")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("circuit")))
+				&& BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("copper_coil")))
+				&& !BlockAcceptsItem(S, S.Blocks[Adv], *AdvDef, FName(TEXT("iron_ore")));
+
+			// Network supply: container with rare ingredients -> advanced assembler queue asm_servo_drive.
+			FExoStructure N;
+			const int32 C = AddNetBlock(N, TEXT("container"), FIntVector(0, 0, 0));
+			const int32 A = AddNetBlock(N, TEXT("assembler_advanced"), FIntVector(1, 0, 0));
+			PutNetStack(N, C, false, 0, TEXT("motor"), 1);
+			PutNetStack(N, C, false, 1, TEXT("gear"), 1);
+			PutNetStack(N, C, false, 2, TEXT("circuit"), 1);
+			PutNetStack(N, C, false, 3, TEXT("wire"), 1);
+			AddNetQueue(N, A, TEXT("asm_servo_drive"), 1);
+			NetTicks(N, 8);
+			const bool bAdvSupply = InSlots(N, A, TEXT("motor")) == 1 && InSlots(N, A, TEXT("gear")) == 1 && InSlots(N, A, TEXT("circuit")) == 1 && InSlots(N, A, TEXT("wire")) == 1
+				&& ExoIndustryInternal::CountAllItems(N.Blocks[C].InputItems) == 0;
+
+			// Regular assembler with a rare queue entry pulls nothing (rare recipe pruned by the machine).
+			FExoStructure N2;
+			const int32 C2 = AddNetBlock(N2, TEXT("container"), FIntVector(0, 0, 0));
+			const int32 A2 = AddNetBlock(N2, TEXT("assembler"), FIntVector(1, 0, 0));
+			PutNetStack(N2, C2, false, 0, TEXT("motor"), 1);
+			PutNetStack(N2, C2, false, 1, TEXT("servo_drive"), 1);
+			AddNetQueue(N2, A2, TEXT("asm_servo_drive"), 1);
+			NetTicks(N2, 4);
+			const bool bRegNoSupply = InSlots(N2, A2, TEXT("motor")) == 0 && InSlots(N2, A2, TEXT("servo_drive")) == 0
+				&& InSlots(N2, C2, TEXT("motor")) == 1 && InSlots(N2, C2, TEXT("servo_drive")) == 1;
+			T.Check(bRegRejectsRare && bAdvAcceptsRare && bAdvSupply && bRegNoSupply,
+				TEXT("Stage 5.2 advanced assembler: accepts rare ingredients and is supplied across a pipe for asm_servo_drive; regular assembler rejects rare ingredients/recipes"));
 		}
 	}
 }

@@ -9,6 +9,8 @@
 #include "Mining/ExoMiningTools.h"
 #include "Physics/ExoDebrisField.h"
 #include "Rendering/ExoWorldEnvironment.h"
+#include "Rocks/ExoLooseRockSubsystem.h"
+#include "Rocks/ExoLooseRockWorldActor.h"
 #include "Vegetation/ExoVegetationSpecies.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Vegetation/ExoWindSubsystem.h"
@@ -22,14 +24,18 @@
 #include "Stage4/ExoItemRegistry.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoConstructionPersistence.h"
+#include "Construction/ExoBaseSummary.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoIndustryRegistry.h"
+#include "UI/ExoLocalization.h"
 #include "UI/ExoUISubsystem.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InputComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
@@ -73,6 +79,20 @@ namespace
 	{
 		return TrySpawnWaterProbeImpl(Debris, LocationCm, Density, SizeCm, THasSpawnWaterProbe<T>());
 	}
+
+	// ---- Stage 5.2: detection idioms for the UI-BASE methods added to UExoUISubsystem in parallel.
+	// They keep this file compiling before the UI header lands and route to the real widgets as soon as they exist.
+	template <typename T, typename = void> struct THasShowSpawnSelect : std::false_type {};
+	template <typename T> struct THasShowSpawnSelect<T, std::void_t<decltype(std::declval<T&>().ShowSpawnSelect(std::declval<const TArray<FExoSpawnOption>&>()))>> : std::true_type {};
+
+	template <typename T, typename = void> struct THasHideSpawnSelect : std::false_type {};
+	template <typename T> struct THasHideSpawnSelect<T, std::void_t<decltype(std::declval<T&>().HideSpawnSelect())>> : std::true_type {};
+
+	template <typename T, typename = void> struct THasSetPlayerDead : std::false_type {};
+	template <typename T> struct THasSetPlayerDead<T, std::void_t<decltype(std::declval<T&>().SetPlayerDead(true))>> : std::true_type {};
+
+	template <typename T, typename = void> struct THasSetPlayerList : std::false_type {};
+	template <typename T> struct THasSetPlayerList<T, std::void_t<decltype(std::declval<T&>().SetPlayerList(std::declval<const TArray<FExoPlayerInfo>&>()))>> : std::true_type {};
 }
 
 AExoPlayerController::AExoPlayerController()
@@ -174,11 +194,14 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 		UpdateVegSync(DeltaSeconds);
 		UpdateTreeSync(DeltaSeconds);
 		UpdateWaterSync(DeltaSeconds);
+		UpdateRockSync(DeltaSeconds);
 		if (HasAuthority())
 		{
 			TickAxeTest();
 			TickConDemo();
+			TickRockTest();
 		}
+		TickBaseUsePanel();
 	}
 }
 
@@ -360,6 +383,46 @@ void AExoPlayerController::UpdateTreeSync(float DeltaSeconds)
 	}
 }
 
+// ============================================================================ Loose rock sync (Stage 5.1, Agent ROCKS)
+
+void AExoPlayerController::UpdateRockSync(float DeltaSeconds)
+{
+	AExoWorldManager* Manager = GetWorldManager();
+	UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	if (!Manager || !World || !Rocks || !Manager->IsWorldReady() || !Rocks->IsWorldInitialized())
+	{
+		return;
+	}
+	const uint32 Seed = Manager->GetWorldSeed();
+	if (Seed != ObservedRockSeed)
+	{
+		ObservedRockSeed = Seed;
+		bRockSyncRequested = false;
+		bRockSyncComplete = false;
+		RockEventsReceived = 0;
+		LastRockSyncRequestTimeSeconds = -1.0;
+	}
+	// Host / standalone owns the authoritative picked set: nothing to request.
+	if (HasAuthority())
+	{
+		bRockSyncComplete = true;
+		return;
+	}
+	if (!IsLocalController())
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	if (!bRockSyncRequested || (!bRockSyncComplete && (Now - LastRockSyncRequestTimeSeconds) > GSyncRetryIntervalSeconds))
+	{
+		bRockSyncRequested = true;
+		LastRockSyncRequestTimeSeconds = Now;
+		Server_RequestRockSync();
+		UE_LOG(LogExoNet, Log, TEXT("Client requesting loose rock sync (seed %u)."), Seed);
+	}
+}
+
 // ============================================================================ Water sync (Stage 3)
 
 void AExoPlayerController::ResetWaterSyncState(uint32 NewSeed)
@@ -503,10 +566,69 @@ void AExoPlayerController::UpdateVegSync(float DeltaSeconds)
 
 // ============================================================================ Networking RPCs
 
+bool AExoPlayerController::IsDigOpBlockedByBaseProtection(const FExoDigOp& Op)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		return false;
+	}
+	// Sphere ops: the centre. Capsule / directional ops: both ends + the swept shape's centre.
+	TArray<FVector, TInlineAllocator<3>> Points;
+	Points.Add(Op.Center);
+	const EExoDigProfile DigProfile = Op.GetProfile();
+	if ((DigProfile == EExoDigProfile::Capsule || DigProfile == EExoDigProfile::Directional) && Op.LengthCm > 0.0f)
+	{
+		FVector Axis = Op.Axis;
+		if (!Axis.Normalize())
+		{
+			Axis = FVector(0.0, 0.0, -1.0);
+		}
+		const FVector End = Op.Center + Axis * static_cast<double>(Op.LengthCm);
+		Points.Add(End);
+		Points.Add((Op.Center + End) * 0.5);
+	}
+	bool bProtected = false;
+	for (const FVector& P : Points)
+	{
+		if (Con->IsLocationProtectedFor(this, P))
+		{
+			bProtected = true;
+			break;
+		}
+	}
+	if (!bProtected)
+	{
+		return false;
+	}
+	// Reject with a throttled log + toast (the op is never applied).
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastProtectDenyLogTime >= 1.5)
+	{
+		LastProtectDenyLogTime = Now;
+		UE_LOG(LogExoWorld, Log, TEXT("Dig rejected: (%.0f, %.0f, %.0f) is within 50 m of another player's base without build access (player %d)."),
+			Op.Center.X, Op.Center.Y, Op.Center.Z, PlayerState ? PlayerState->GetPlayerId() : 0);
+		if (IsLocalController())
+		{
+			ShowToast(EXOLOC("Территория защищена чужой базой (50 м)", "Protected by another player's base (50 m)"), 2.2f);
+		}
+		else
+		{
+			Client_NotifyProtectedDenied();
+		}
+	}
+	return true;
+}
+
 void AExoPlayerController::RequestDig(const FExoDigOp& Op)
 {
 	if (HasAuthority())
 	{
+		// Stage 5.2: terrain edits inside another player's 50 m base zone are denied without build access.
+		if (IsDigOpBlockedByBaseProtection(Op))
+		{
+			return;
+		}
 		if (AExoWorldManager* Manager = GetWorldManager())
 		{
 			Manager->AuthoritativeApplyDig(Op, this);
@@ -519,6 +641,11 @@ void AExoPlayerController::RequestDig(const FExoDigOp& Op)
 
 void AExoPlayerController::Server_RequestDig_Implementation(const FExoDigOp& Op)
 {
+	// Stage 5.2: server-authoritative 50 m base protection check before the manager applies anything.
+	if (IsDigOpBlockedByBaseProtection(Op))
+	{
+		return;
+	}
 	// Server side: the manager owns validation, rate limiting, stability, debris and persistence.
 	if (AExoWorldManager* Manager = GetWorldManager())
 	{
@@ -944,7 +1071,7 @@ void AExoPlayerController::Server_ConRequest_Implementation(const FExoConRequest
 
 bool AExoPlayerController::Server_ConRequest_Validate(const FExoConRequest& Req)
 {
-	if (Req.Type < static_cast<uint8>(EExoConRequestType::PlaceBlock) || Req.Type > static_cast<uint8>(EExoConRequestType::ClaimStructure))
+	if (Req.Type < static_cast<uint8>(EExoConRequestType::PlaceBlock) || Req.Type > static_cast<uint8>(EExoConRequestType::RequestPlayerList))
 	{
 		return false;
 	}
@@ -996,6 +1123,291 @@ void AExoPlayerController::Client_ReceiveConEvent_Implementation(const FExoConEv
 	{
 		Sub->HandleEvent(Event);
 	}
+}
+
+// ============================================================================ Base panel / respawn RPCs (Stage 5.2, Agent BACKEND)
+
+void AExoPlayerController::Server_RequestPlayerList_Implementation()
+{
+	const TArray<FExoPlayerInfo> Players = ExoBase::BuildPlayerList(GetWorld(), UExoConstructionSubsystem::Get(this));
+	Client_ReceivePlayerList(Players);
+	UE_LOG(LogExoNet, Log, TEXT("Server_RequestPlayerList: %d player(s) sent to %s."), Players.Num(), *GetName());
+}
+
+bool AExoPlayerController::Server_RequestPlayerList_Validate()
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceivePlayerList_Implementation(const TArray<FExoPlayerInfo>& Players)
+{
+	CachedPlayerList = Players;
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		if constexpr (THasSetPlayerList<UExoUISubsystem>::value)
+		{
+			UI->SetPlayerList(Players);
+		}
+	}
+	UE_LOG(LogExoNet, Log, TEXT("Client_ReceivePlayerList: %d player(s) received by %s."), Players.Num(), *GetName());
+}
+
+void AExoPlayerController::Server_RequestSpawnOptions_Implementation()
+{
+	if (!bDead)
+	{
+		return;
+	}
+	CachedSpawnOptions = ExoBase::BuildSpawnOptions(GetWorld(), this);
+	Client_ShowSpawnSelect(CachedSpawnOptions);
+	UE_LOG(LogExoNet, Log, TEXT("Server_RequestSpawnOptions: re-sent %d option(s) to %s."), CachedSpawnOptions.Num(), *GetName());
+}
+
+bool AExoPlayerController::Server_RequestSpawnOptions_Validate()
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ShowSpawnSelect_Implementation(const TArray<FExoSpawnOption>& Options)
+{
+	CachedSpawnOptions = Options;
+	bDead = true;
+	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		Char->SetDeadState(true);
+	}
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		if constexpr (THasSetPlayerDead<UExoUISubsystem>::value)
+		{
+			UI->SetPlayerDead(true);
+		}
+		if constexpr (THasShowSpawnSelect<UExoUISubsystem>::value)
+		{
+			UI->ShowSpawnSelect(Options);
+		}
+	}
+	UE_LOG(LogExoNet, Log, TEXT("Client_ShowSpawnSelect: %d option(s) shown to %s."), Options.Num(), *GetName());
+}
+
+void AExoPlayerController::Server_RequestRespawn_Implementation(int32 StructureId)
+{
+	if (!bDead)
+	{
+		UE_LOG(LogExoNet, Log, TEXT("Server_RequestRespawn ignored: %s is not dead (option=%d)."), *GetName(), StructureId);
+		return;
+	}
+	FVector WorldSpawn = FVector(0.0, 0.0, 300.0);
+	ExoBase::GetWorldSpawnLocation(GetWorld(), WorldSpawn);
+	const int32 Pid = PlayerState ? PlayerState->GetPlayerId() : 0;
+	FVector Target = WorldSpawn;
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con || !ExoBase::ResolveRespawnLocation(*Con, StructureId, Pid, WorldSpawn, Target))
+	{
+		UE_LOG(LogExoNet, Log, TEXT("Server_RequestRespawn rejected: option %d is not valid for player %d (%s); re-sending options."), StructureId, Pid, *GetName());
+		CachedSpawnOptions = ExoBase::BuildSpawnOptions(GetWorld(), this);
+		Client_ShowSpawnSelect(CachedSpawnOptions);
+		return;
+	}
+
+	// Face the base centre for base respawns; keep the current yaw at the world start point.
+	float Yaw = FRotator::NormalizeAxis(GetControlRotation().Yaw);
+	if (StructureId > 0)
+	{
+		if (const TSharedPtr<FExoStructure> S = Con->FindStructure(StructureId))
+		{
+			const FVector Centre = S->GetBoundsWorld().GetCenter();
+			const FVector To(Centre.X - Target.X, Centre.Y - Target.Y, 0.0);
+			if (!To.IsNearlyZero(1.0))
+			{
+				Yaw = FMath::RadiansToDegrees(FMath::Atan2(To.Y, To.X));
+			}
+		}
+	}
+
+	// Revive the profile (Health = 100, Water/Energy at least 60) and clear the dead flags.
+	if (UExoProfileComponent* Prof = GetProfile())
+	{
+		Prof->ReviveAfterRespawn();
+	}
+	bDead = false;
+
+	if (APawn* LocalPawn = GetPawn())
+	{
+		if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(LocalPawn))
+		{
+			Char->NotifyTeleported();
+		}
+		if (ACharacter* AsChar = Cast<ACharacter>(LocalPawn))
+		{
+			if (UCharacterMovementComponent* Move = AsChar->GetCharacterMovement())
+			{
+				Move->StopMovementImmediately();
+				Move->Velocity = FVector::ZeroVector;
+			}
+		}
+		LocalPawn->SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
+		LocalPawn->SetActorRotation(FRotator(0.0f, Yaw, 0.0f));
+		SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
+		if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(LocalPawn))
+		{
+			Char->SetDeadState(false);
+		}
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Server_RequestRespawn: %s respawned at option=%d location=(%.1f, %.1f, %.1f) yaw=%.1f."),
+		*GetName(), StructureId, Target.X, Target.Y, Target.Z, Yaw);
+	Client_HideSpawnSelect();
+	Client_OnRespawned();
+}
+
+bool AExoPlayerController::Server_RequestRespawn_Validate(int32 StructureId)
+{
+	return StructureId >= -1 && StructureId <= 1000000;
+}
+
+void AExoPlayerController::Client_HideSpawnSelect_Implementation()
+{
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		if constexpr (THasHideSpawnSelect<UExoUISubsystem>::value)
+		{
+			UI->HideSpawnSelect();
+		}
+	}
+}
+
+void AExoPlayerController::Client_OnRespawned_Implementation()
+{
+	bDead = false;
+	CachedSpawnOptions.Reset();
+	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		Char->SetDeadState(false);
+	}
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		if constexpr (THasSetPlayerDead<UExoUISubsystem>::value)
+		{
+			UI->SetPlayerDead(false);
+		}
+		if constexpr (THasHideSpawnSelect<UExoUISubsystem>::value)
+		{
+			UI->HideSpawnSelect();
+		}
+	}
+	UE_LOG(LogExoNet, Log, TEXT("Client_OnRespawned: %s is alive again."), *GetName());
+}
+
+void AExoPlayerController::Client_NotifyProtectedDenied_Implementation()
+{
+	ShowToast(EXOLOC("Территория защищена чужой базой (50 м)", "Protected by another player's base (50 m)"), 2.2f);
+}
+
+void AExoPlayerController::NotifyPlayerDied()
+{
+	if (!HasAuthority() || bDead)
+	{
+		return;
+	}
+	bDead = true;
+	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		Char->SetDeadState(true);
+	}
+	FlushPressedKeys();
+	CachedSpawnOptions = ExoBase::BuildSpawnOptions(GetWorld(), this);
+	int32 BaseOptions = 0;
+	for (const FExoSpawnOption& Option : CachedSpawnOptions)
+	{
+		BaseOptions += (Option.StructureId > 0) ? 1 : 0;
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("NotifyPlayerDied: %s died -> spawn select with %d option(s) (%d base(s) with a respawn point)."),
+		*GetName(), CachedSpawnOptions.Num(), BaseOptions);
+	Client_ShowSpawnSelect(CachedSpawnOptions);
+}
+
+void AExoPlayerController::RequestRespawn(int32 StructureId)
+{
+	if (!bDead)
+	{
+		return;
+	}
+	if (HasAuthority())
+	{
+		Server_RequestRespawn_Implementation(StructureId);
+	}
+	else
+	{
+		Server_RequestRespawn(StructureId);
+	}
+}
+
+void AExoPlayerController::HandleKillPlaneRespawn()
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	UExoProfileComponent* Prof = GetProfile();
+	if (!bDead && !(Prof && Prof->IsDead()))
+	{
+		return;
+	}
+	bDead = false;
+	if (Prof && Prof->IsDead())
+	{
+		Prof->ReviveAfterRespawn();
+	}
+	if (AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn()))
+	{
+		Char->SetDeadState(false);
+	}
+	Client_HideSpawnSelect();
+	Client_OnRespawned();
+	UE_LOG(LogExoWorld, Log, TEXT("Kill-plane respawn: %s revived and the spawn select was cleared."), *GetName());
+}
+
+// ============================================================================ Loose rock RPCs (Stage 5.1, Agent ROCKS)
+
+void AExoPlayerController::Server_RequestPickRock_Implementation(int32 RockId)
+{
+	if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this))
+	{
+		Rocks->ServerPickRock(this, RockId);
+	}
+}
+
+bool AExoPlayerController::Server_RequestPickRock_Validate(int32 RockId)
+{
+	return RockId > 0;
+}
+
+void AExoPlayerController::Server_RequestRockSync_Implementation()
+{
+	if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this))
+	{
+		Rocks->HandleSyncRequest(this);
+	}
+}
+
+bool AExoPlayerController::Server_RequestRockSync_Validate()
+{
+	return true;
+}
+
+void AExoPlayerController::Client_ReceiveRockPick_Implementation(int32 RockId)
+{
+	if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this))
+	{
+		Rocks->HandlePickEvent(RockId);
+		++RockEventsReceived;
+	}
+}
+
+void AExoPlayerController::Client_ReceiveRockSyncDone_Implementation(int32 PickedCount)
+{
+	bRockSyncComplete = true;
+	UE_LOG(LogExoNet, Log, TEXT("Client loose rock sync complete: %d picked rock id(s) replayed (%d event(s) received)."), PickedCount, RockEventsReceived);
 }
 
 // ============================================================================ Water RPCs (Stage 3)
@@ -1339,7 +1751,7 @@ void AExoPlayerController::HandleUIHotbarNext()
 
 void AExoPlayerController::HandleUIInteract()
 {
-	if (!IsLocalController() || IsGameplayBlockedByUI())
+	if (!IsLocalController() || bDead || IsGameplayBlockedByUI())
 	{
 		return;
 	}
@@ -2829,8 +3241,10 @@ void AExoPlayerController::ExoConDemo()
 	struct FStockEntry { const TCHAR* Id; int32 Count; };
 	const FStockEntry Stock[] = {
 		{ TEXT("plank"), 80 }, { TEXT("stick"), 20 }, { TEXT("stone"), 80 }, { TEXT("frame"), 48 },
-		{ TEXT("iron_ingot"), 48 }, { TEXT("copper_ingot"), 48 }, { TEXT("wire"), 24 }, { TEXT("circuit"), 14 },
-		{ TEXT("motor"), 10 }, { TEXT("gear"), 8 }, { TEXT("steel_plate"), 8 },
+		{ TEXT("iron_ingot"), 48 }, { TEXT("copper_ingot"), 48 }, { TEXT("wire"), 40 }, { TEXT("circuit"), 20 },
+		{ TEXT("motor"), 12 }, { TEXT("gear"), 8 }, { TEXT("steel_plate"), 20 },
+		// Stage 5.2: base_panel + wind_turbine_small materials (metal_grid, fasteners).
+		{ TEXT("metal_grid"), 12 }, { TEXT("fasteners"), 12 },
 	};
 	for (const FStockEntry& Entry : Stock)
 	{
@@ -2940,6 +3354,7 @@ void AExoPlayerController::ExoConDemo()
 	// Row Y=0 (near the viewer): 3x1 wood_wall | battery_small + battery_large | 2x1 stone_floor
 	// Row Y=1 (behind):          container -> refiner -> conveyor -> assembler -> conveyor -> container
 	// Z=1:                       solar_panel (2x1) on top of the two batteries
+	// Stage 5.2:                 base_panel above the stone_floor (x=6) + wind_turbine_small (1x1x2) above the wood_wall (x=0)
 	struct FCellSpec { const TCHAR* Def; int32 X; int32 Y; int32 Z; };
 	const FCellSpec Specs[] = {
 		{ TEXT("wood_wall"), 0, 0, 0 }, { TEXT("wood_wall"), 1, 0, 0 }, { TEXT("wood_wall"), 2, 0, 0 },
@@ -2952,6 +3367,8 @@ void AExoPlayerController::ExoConDemo()
 		{ TEXT("conveyor"), 6, 1, 0 },
 		{ TEXT("container"), 7, 1, 0 },
 		{ TEXT("solar_panel"), 4, 0, 1 },
+		{ TEXT("base_panel"), 6, 0, 1 },
+		{ TEXT("wind_turbine_small"), 0, 0, 1 },
 	};
 	int32 Rejected = 0;
 	for (const FCellSpec& Spec : Specs)
@@ -3141,6 +3558,12 @@ void AExoPlayerController::TickConDemo()
 	{
 		bConDemoAutoChecked = true;
 		const TCHAR* CmdLine = FCommandLine::Get();
+		if (HasAuthority() && FParse::Param(CmdLine, TEXT("ExoBaseSelfTest")))
+		{
+			bBaseSelfTestPending = true;
+			BaseSelfTestRequestTime = FPlatformTime::Seconds();
+			UE_LOG(LogExoWorld, Log, TEXT("ExoBaseSelfTest: scheduled from the command line (-ExoBaseSelfTest)."));
+		}
 		if (HasAuthority())
 		{
 			float InfoDelay = 0.0f;
@@ -3168,6 +3591,22 @@ void AExoPlayerController::TickConDemo()
 		ConInfoAtRealTime = -1.0;
 		UE_LOG(LogExoWorld, Log, TEXT("ExoConInfo: scheduled summary (-ExoConInfoAt)."));
 		ExoConInfo();
+	}
+	// Stage 5.2 QA: -ExoBaseSelfTest runs ExoBase::SelfTests once the world is ready (command line switches fire before the PC exists).
+	if (bBaseSelfTestPending)
+	{
+		const AExoWorldManager* SelfTestManager = GetWorldManager();
+		const double Elapsed = FPlatformTime::Seconds() - BaseSelfTestRequestTime;
+		if (SelfTestManager && SelfTestManager->IsWorldReady() && Elapsed >= 1.0)
+		{
+			bBaseSelfTestPending = false;
+			ExoBaseSelfTest();
+		}
+		else if (Elapsed > 60.0)
+		{
+			bBaseSelfTestPending = false;
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoBaseSelfTest: timed out waiting for the world to become ready."));
+		}
 	}
 	if (!bConDemoPending)
 	{
@@ -3328,6 +3767,562 @@ void AExoPlayerController::ExoConBuild(const FString& BlockId)
 	PrintMessage(FString::Printf(TEXT("ExoConBuild: build mode on, selected '%s' (inBuild=%d)."), *BlockId, Build->IsInBuildMode() ? 1 : 0), true, false);
 }
 
+// ============================================================================ Stage 5.2 base / respawn QA commands
+
+void AExoPlayerController::ExoKill()
+{
+	UExoProfileComponent* Prof = GetProfile();
+	if (!Prof)
+	{
+		PrintMessage(TEXT("ExoKill: profile component is not available."), true, true);
+		return;
+	}
+	if (HasAuthority())
+	{
+		Prof->Server_Kill(TEXT("ExoKill"));
+	}
+	else
+	{
+		Prof->Server_RequestKill();
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("ExoKill: requested (authority=%d, dead=%d, health=%.1f)."), HasAuthority() ? 1 : 0, bDead ? 1 : 0, Prof->Health);
+}
+
+void AExoPlayerController::ExoRespawn(int32 StructureId)
+{
+	if (!bDead)
+	{
+		PrintMessage(TEXT("ExoRespawn: the player is not dead (use ExoKill first)."), true, true);
+		return;
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("ExoRespawn: requesting option=%d (authority=%d)."), StructureId, HasAuthority() ? 1 : 0);
+	RequestRespawn(StructureId);
+}
+
+void AExoPlayerController::ExoBaseInfo(int32 StructureId)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoBaseInfo: construction subsystem is not available."), true, true);
+		return;
+	}
+	TArray<int32> Ids;
+	if (StructureId > 0)
+	{
+		Ids.Add(StructureId);
+	}
+	else
+	{
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+	}
+	if (Ids.Num() == 0)
+	{
+		PrintMessage(TEXT("ExoBaseInfo: no structures."), true, true);
+		return;
+	}
+	for (const int32 Id : Ids)
+	{
+		const FExoBaseSummary Sum = ExoBase::GatherBase(*Con, Id);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoBaseInfo: structure #%d owner=%d blocks=%d functional=%d machines=%d | items=%d weight=%.2f kg | energy stored=%.1f/%.1f Wh gen=%.1f W use=%.1f W balance=%.1f W | respawn=%d (%.1f, %.1f, %.1f) | allowedUse=[%s] allowedBuild=[%s]"),
+			Sum.StructureId, Sum.OwnerPlayerId, Sum.BlockCount, Sum.FunctionalBlockCount, Sum.MachineCount, Sum.TotalItemCount, Sum.TotalItemsMassKg,
+			Sum.StoredWh, Sum.CapacityWh, Sum.TotalGenW, Sum.TotalUseW, Sum.BalanceW, Sum.bHasRespawnPoint ? 1 : 0,
+			Sum.RespawnLocationCm.X, Sum.RespawnLocationCm.Y, Sum.RespawnLocationCm.Z,
+			*FString::JoinBy(Sum.AllowedUsePlayers, TEXT(","), [](int32 V) { return FString::FromInt(V); }),
+			*FString::JoinBy(Sum.AllowedBuildPlayers, TEXT(","), [](int32 V) { return FString::FromInt(V); }));
+		for (const FExoBaseStorage& Storage : Sum.Storages)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("  storage block=%d '%s' kind=%d (%s) slots=%d items=%d weight=%.2f kg"),
+				Storage.BlockIndex, *Storage.Name, Storage.InvKind, Storage.InvKind == 0 ? TEXT("input") : TEXT("output"), Storage.SlotCount, Storage.ItemCount, Storage.MassKg);
+		}
+		if (StructureId > 0)
+		{
+			PrintMessage(FString::Printf(TEXT("BaseInfo #%d: blocks %d (functional %d, machines %d) | weight %.2f kg (%d items) | energy %.0f/%.0f Wh | gen %.0f W use %.0f W | respawn=%d"),
+				Sum.StructureId, Sum.BlockCount, Sum.FunctionalBlockCount, Sum.MachineCount, Sum.TotalItemsMassKg, Sum.TotalItemCount, Sum.StoredWh, Sum.CapacityWh, Sum.TotalGenW, Sum.TotalUseW, Sum.bHasRespawnPoint ? 1 : 0), true, false);
+		}
+	}
+}
+
+void AExoPlayerController::ExoBaseSetRespawn(int32 StructureId, int32 bAdd)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoBaseSetRespawn: construction subsystem is not available."), true, true);
+		return;
+	}
+	int32 Sid = StructureId;
+	if (Sid <= 0)
+	{
+		// Default: lowest structure id with blocks.
+		Sid = 0;
+		TArray<int32> Ids;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+		Sid = Ids.Num() > 0 ? Ids[0] : 0;
+	}
+	if (Sid <= 0)
+	{
+		PrintMessage(TEXT("ExoBaseSetRespawn: no structure found (run ExoConDemo first)."), true, true);
+		return;
+	}
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::SetRespawnPoint);
+	Req.A = Sid;
+	Req.B = bAdd != 0 ? 1 : 0;
+	Con->SendRequest(this, Req);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseSetRespawn: sent SetRespawnPoint structure=%d add=%d."), Sid, bAdd != 0 ? 1 : 0);
+}
+
+void AExoPlayerController::ExoBaseAccess(int32 StructureId, int32 PlayerId, int32 Flags, int32 bAllow)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoBaseAccess: construction subsystem is not available."), true, true);
+		return;
+	}
+	int32 Sid = StructureId;
+	if (Sid <= 0)
+	{
+		Sid = 0;
+		TArray<int32> Ids;
+		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+		{
+			if (Pair.Value.IsValid())
+			{
+				Ids.Add(Pair.Key);
+			}
+		}
+		Ids.Sort();
+		Sid = Ids.Num() > 0 ? Ids[0] : 0;
+	}
+	if (Sid <= 0)
+	{
+		PrintMessage(TEXT("ExoBaseAccess: no structure found (run ExoConDemo first)."), true, true);
+		return;
+	}
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::SetPlayerAccess);
+	Req.A = Sid;
+	Req.B = PlayerId;
+	Req.C = Flags;
+	Req.D = bAllow != 0 ? 1 : 0;
+	Con->SendRequest(this, Req);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseAccess: sent SetPlayerAccess structure=%d player=%d flags=%d allow=%d."), Sid, PlayerId, Flags, bAllow != 0 ? 1 : 0);
+}
+
+void AExoPlayerController::ExoBaseDismantle(int32 BlockIndex)
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con)
+	{
+		PrintMessage(TEXT("ExoBaseDismantle: construction subsystem is not available."), true, true);
+		return;
+	}
+	int32 Sid = 0;
+	TArray<int32> Ids;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+	{
+		if (Pair.Value.IsValid())
+		{
+			Ids.Add(Pair.Key);
+		}
+	}
+	Ids.Sort();
+	Sid = Ids.Num() > 0 ? Ids[0] : 0;
+	const TSharedPtr<FExoStructure> S = Sid > 0 ? Con->FindStructure(Sid) : nullptr;
+	if (!S.IsValid() || S->Blocks.Num() == 0)
+	{
+		PrintMessage(TEXT("ExoBaseDismantle: no structure found (run ExoConDemo first)."), true, true);
+		return;
+	}
+	int32 Bid = BlockIndex;
+	if (Bid < 0 || !S->Blocks.IsValidIndex(Bid))
+	{
+		Bid = S->Blocks.Num() - 1;
+	}
+	const FName DefId = S->Blocks[Bid].DefId;
+	const int32 Progress = static_cast<int32>(S->Blocks[Bid].Progress);
+	FExoConRequest Req;
+	Req.Type = static_cast<uint8>(EExoConRequestType::RemoveBlock);
+	Req.A = Sid;
+	Req.B = Bid;
+	Con->SendRequest(this, Req);
+	const TSharedPtr<FExoStructure> After = Con->FindStructure(Sid);
+	const bool bRemoved = !After.IsValid() || After->Blocks.Num() == S->Blocks.Num() - 1 || !After->Blocks.IsValidIndex(Bid) || After->Blocks[Bid].DefId != DefId;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseDismantle: sent RemoveBlock structure=%d block=%d '%s' progress=%d -> removed=%d (blocks now %d)."),
+		Sid, Bid, *DefId.ToString(), Progress, bRemoved ? 1 : 0, After.IsValid() ? After->Blocks.Num() : 0);
+	PrintMessage(FString::Printf(TEXT("Dismantle %s (%d%%) -> removed=%d (see the refund lines in the log)"), *DefId.ToString(), Progress, bRemoved ? 1 : 0), true, !bRemoved);
+}
+
+void AExoPlayerController::ExoBaseUsePanel()
+{
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	if (!Con || !GetPawn())
+	{
+		PrintMessage(TEXT("ExoBaseUsePanel: construction subsystem or pawn is not available."), true, true);
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	// First complete BasePanel block in the lowest structure id.
+	TArray<int32> Ids;
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Con->GetStructures())
+	{
+		if (Pair.Value.IsValid())
+		{
+			Ids.Add(Pair.Key);
+		}
+	}
+	Ids.Sort();
+	int32 Sid = 0;
+	int32 BIdx = INDEX_NONE;
+	FVector Centre = FVector::ZeroVector;
+	for (const int32 Id : Ids)
+	{
+		const TSharedPtr<FExoStructure> S = Con->FindStructure(Id);
+		if (!S.IsValid())
+		{
+			continue;
+		}
+		for (int32 i = 0; i < S->Blocks.Num(); ++i)
+		{
+			const FExoBlockInstance& B = S->Blocks[i];
+			const FExoBlockDef* D = ExoBlocks::Find(B.DefId);
+			if (D && B.IsComplete() && D->Family == EExoBlockFamily::BasePanel)
+			{
+				Sid = Id;
+				BIdx = i;
+				const FIntVector Size = ExoBlocks::SizeCellsFor(*D, S->GridKind);
+				Centre = S->OriginCm + S->Rotation.RotateVector((S->CellToLocalCm(B.Cell) + S->CellToLocalCm(B.Cell + Size)) * 0.5);
+				break;
+			}
+		}
+		if (BIdx != INDEX_NONE)
+		{
+			break;
+		}
+	}
+	if (BIdx == INDEX_NONE)
+	{
+		PrintMessage(TEXT("ExoBaseUsePanel: no complete BasePanel block found (run ExoConDemo first)."), true, true);
+		return;
+	}
+	// Stand 2.3 m in front of the panel on its -Y side at eye height and look straight at the block centre.
+	const FVector Stand = Centre - FVector(0.0, 230.0, 68.0);
+	const FRotator Face(0.0f, 90.0f, 0.0f); // looking along +Y
+	TeleportLocalPawnTo(Stand, &Face);
+	// The camera view point updates on the next frame: run the prompt check from TickBaseUsePanel a few frames later.
+	bBaseUsePanelPending = true;
+	BaseUsePanelTime = FPlatformTime::Seconds();
+	BaseUsePanelStructureId = Sid;
+	BaseUsePanelBlockIndex = BIdx;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseUsePanel: teleported in front of base_panel structure=%d block=%d at (%.0f, %.0f, %.0f), checking the prompt next frame."),
+		Sid, BIdx, Stand.X, Stand.Y, Stand.Z);
+}
+
+void AExoPlayerController::TickBaseUsePanel()
+{
+	if (!bBaseUsePanelPending)
+	{
+		return;
+	}
+	if (FPlatformTime::Seconds() - BaseUsePanelTime < 0.2)
+	{
+		return;
+	}
+	bBaseUsePanelPending = false;
+	UExoUISubsystem* UI = UExoUISubsystem::Get(this);
+	const FExoInteractionInfo Info = ExoInteraction::Compute(this);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseUsePanel: prompt valid=%d kind=%d key='%s' action='%s' target='%s' sub='%s' structure=%d block=%d (expect structure=%d block=%d)."),
+		Info.bValid ? 1 : 0, static_cast<int32>(Info.Kind), *Info.KeyLabel, *Info.Action, *Info.Target, *Info.SubTarget, Info.StructureId, Info.BlockIndex,
+		BaseUsePanelStructureId, BaseUsePanelBlockIndex);
+	// Verify the prompt on the expected block, then run the F-key path once.
+	const bool bPromptOk = Info.bValid && Info.Kind == EExoInteractKind::UseBlock && Info.StructureId == BaseUsePanelStructureId && Info.BlockIndex == BaseUsePanelBlockIndex
+		&& Info.KeyLabel == TEXT("F") && !Info.SubTarget.IsEmpty();
+	const bool bExec = bPromptOk ? ExoInteraction::Execute(this) : false;
+	bool bOpen = false;
+	int32 OpenSid = 0;
+	int32 OpenBlk = -1;
+	if (UI)
+	{
+		bOpen = UI->IsBasePanelOpen();
+		OpenSid = UI->GetBasePanelStructureId();
+		OpenBlk = UI->GetBasePanelBlockIndex();
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBaseUsePanel: %s execute=%d basePanelOpen=%d structure=%d block=%d (expect %d/%d)."),
+		bPromptOk ? TEXT("PASS") : TEXT("FAIL"), bExec ? 1 : 0, bOpen ? 1 : 0, OpenSid, OpenBlk, BaseUsePanelStructureId, BaseUsePanelBlockIndex);
+	PrintMessage(FString::Printf(TEXT("BasePanel prompt: [%s] %s — %s (%s) | F -> open=%d"), *Info.KeyLabel, *Info.Action, *Info.Target, *Info.SubTarget, bOpen ? 1 : 0), true, !bOpen);
+}
+
+void AExoPlayerController::ExoBaseSelfTest()
+{
+	TArray<FString> Pass;
+	TArray<FString> Fail;
+	ExoBase::SelfTests(Pass, Fail);
+	for (const FString& Line : Pass)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("[PASS] Stage 5.2 base: %s"), *Line);
+	}
+	for (const FString& Line : Fail)
+	{
+		UE_LOG(LogExoWorld, Error, TEXT("[FAIL] Stage 5.2 base: %s"), *Line);
+	}
+	UE_LOG(LogExoWorld, Display, TEXT("Stage 5.2 base selftests: %d passed, %d failed"), Pass.Num(), Fail.Num());
+	PrintMessage(FString::Printf(TEXT("Stage 5.2 base selftests: %d passed, %d failed"), Pass.Num(), Fail.Num()), true, Fail.Num() > 0);
+}
+
+void AExoPlayerController::ExoLooseRocksInfo()
+{
+	UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this);
+	if (!Rocks)
+	{
+		PrintMessage(TEXT("ExoLooseRocksInfo: loose rock subsystem is not available."), true, true);
+		return;
+	}
+	const FExoLooseRockStats S = Rocks->GetStats();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksInfo: seed=%u auth=%d init=%d focus=(%.0f, %.0f) chunks=%d pending=%d rocks=%d instances=%d picked=%d highlight=%d stoneGranted=%d syncComplete=%d eventsReceived=%d"),
+		S.Seed, S.bAuthoritative ? 1 : 0, S.bInitialized ? 1 : 0, S.FocusCm.X, S.FocusCm.Y, S.LoadedChunks, S.PendingChunks, S.LoadedRocks, S.VisibleInstances,
+		S.PickedCount, S.HighlightRockId, S.StoneGrantedTotal, IsRockSyncComplete() ? 1 : 0, RockEventsReceived);
+	FVector RefPos = S.FocusCm;
+	if (APawn* LocalPawn = GetPawn())
+	{
+		FVector ViewLoc = LocalPawn->GetActorLocation();
+		FRotator ViewRot = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLoc, ViewRot);
+		RefPos = ViewLoc;
+	}
+	// Nearest 5 loaded, unpicked rocks to the local camera (QA / debugging aid).
+	TArray<FExoLooseRockGen> Nearest;
+	TArray<float> NearestDist;
+	Rocks->CollectNearestRocks(RefPos, 3000.0f, 5, Nearest, NearestDist);
+	for (int32 J = 0; J < Nearest.Num(); ++J)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("  rock #%d: id=%d variant=%d source=%d loc=(%.0f, %.0f, %.0f) scale=%.2f yaw=%.0f dist=%.0f cm stone=%d"),
+			J, Nearest[J].Id, static_cast<int32>(Nearest[J].Variant), static_cast<int32>(Nearest[J].Source),
+			Nearest[J].LocationCm.X, Nearest[J].LocationCm.Y, Nearest[J].LocationCm.Z, Nearest[J].Scale, Nearest[J].YawDeg, NearestDist[J], ExoLooseRocks::PickAmountFor(Nearest[J].Id));
+	}
+	PrintMessage(FString::Printf(TEXT("LooseRocks: %d loaded in %d chunk(s) (%d inst, %d pending) | picked %d | highlight %d | stone granted %d | sync %s"),
+		S.LoadedRocks, S.LoadedChunks, S.VisibleInstances, S.PendingChunks, S.PickedCount, S.HighlightRockId, S.StoneGrantedTotal, IsRockSyncComplete() ? TEXT("OK") : TEXT("pending")), true, !S.bInitialized);
+}
+
+void AExoPlayerController::ExoLooseRocksTest(int32 RockIndex)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoLooseRocksTest: host/standalone only (run it on the host)."), true, true);
+		return;
+	}
+	if (bRockTestActive || bRockTestPending)
+	{
+		bRockTestActive = false;
+		bRockTestPending = false;
+		PrintMessage(TEXT("ExoLooseRocksTest: cancelled."), true, false);
+		return;
+	}
+	bRockTestPending = true;
+	bRockTestActive = false;
+	bRockTestExecOk = false;
+	RockTestState = 0;
+	RockTestRockId = 0;
+	RockTestRequestedIndex = FMath::Max(0, RockIndex);
+	RockTestStartRealTime = FPlatformTime::Seconds();
+	bRockTestAutoChecked = true;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: scheduled (waiting for the world and the first loose rocks)..."));
+	PrintMessage(TEXT("ExoLooseRocksTest: starting..."), true, false);
+}
+
+void AExoPlayerController::TickRockTest()
+{
+	if (!bRockTestAutoChecked)
+	{
+		bRockTestAutoChecked = true;
+		if (HasAuthority() && FParse::Param(FCommandLine::Get(), TEXT("ExoLooseRocksTest")))
+		{
+			int32 RequestedIndex = -1;
+			FParse::Value(FCommandLine::Get(), TEXT("ExoLooseRocksTestIndex="), RequestedIndex);
+			ExoLooseRocksTest(RequestedIndex);
+		}
+	}
+	if (!bRockTestPending && !bRockTestActive)
+	{
+		return;
+	}
+	const double NowReal = FPlatformTime::Seconds();
+	UWorld* World = GetWorld();
+	UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this);
+	UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	APawn* LocalPawn = GetPawn();
+	AExoWorldManager* Manager = GetWorldManager();
+	if (NowReal - RockTestStartRealTime > 70.0)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoLooseRocksTest: FAIL timeout (state %d, rock id=%d)."), RockTestState, RockTestRockId);
+		PrintMessage(TEXT("ExoLooseRocksTest: FAIL - timeout."), true, true);
+		bRockTestPending = false;
+		bRockTestActive = false;
+		return;
+	}
+
+	if (bRockTestPending)
+	{
+		// Warm-up: let terrain / vegetation / textures / shaders finish streaming first, so the QA screenshots
+		// show the fully rendered scene (and the highlight material is compiled) instead of the load screen.
+		if (NowReal - RockTestStartRealTime < 15.0)
+		{
+			return;
+		}
+		if (!World || !Rocks || !Rocks->IsWorldInitialized() || !Chunks || !LocalPawn || !Manager || !Manager->IsWorldReady())
+		{
+			return;
+		}
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLoc, ViewRot);
+		TArray<FExoLooseRockGen> Nearest;
+		TArray<float> NearestDists;
+		Rocks->CollectNearestRocks(ViewLoc, 4000.0f, 12, Nearest, NearestDists);
+		if (Nearest.Num() == 0)
+		{
+			return; // chunks / rocks still streaming in
+		}
+		const int32 PickIdx = FMath::Clamp(RockTestRequestedIndex, 0, Nearest.Num() - 1);
+		const FExoLooseRockGen Rock = Nearest[PickIdx];
+		const float Dist = NearestDists[PickIdx];
+		// Stand 170 cm from the rock on the side that faces the player's current position; capsule half-height is 90 cm,
+		// so ground + 93 cm is the normal standing pose (eye ~ ground + 158 cm).
+		FVector Dir = ViewLoc - Rock.CenterCm;
+		Dir.Z = 0.0;
+		if (!Dir.Normalize())
+		{
+			Dir = FVector(1.0, 0.0, 0.0);
+		}
+		const double StandX = Rock.CenterCm.X + Dir.X * 170.0;
+		const double StandY = Rock.CenterCm.Y + Dir.Y * 170.0;
+		const float GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(StandX), static_cast<float>(StandY));
+		const FVector Stand(StandX, StandY, static_cast<double>(GroundZ) + 93.0);
+		TeleportLocalPawnTo(Stand, nullptr);
+		RockTestRockId = Rock.Id;
+		RockTestRockCenter = Rock.CenterCm;
+		RockTestStoneBefore = Inventory ? Inventory->CountItem(FName(TEXT("stone"))) : 0;
+		bRockTestPending = false;
+		bRockTestActive = true;
+		RockTestState = 1;
+		RockTestNextTime = NowReal + 0.6;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: target rock #%d (index %d of %d) id=%d variant=%d source=%d at (%.0f, %.0f, %.0f) (%.0f cm from the old view); standing 170 cm away at (%.0f, %.0f, %.0f)."),
+			PickIdx, PickIdx, Nearest.Num(), Rock.Id, static_cast<int32>(Rock.Variant), static_cast<int32>(Rock.Source), Rock.CenterCm.X, Rock.CenterCm.Y, Rock.CenterCm.Z, Dist, Stand.X, Stand.Y, Stand.Z);
+		return;
+	}
+
+	if (RockTestState == 1)
+	{
+		// Aim the camera at the rock centre (control rotation drives the first-person camera).
+		if (NowReal < RockTestNextTime)
+		{
+			return;
+		}
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLoc, ViewRot);
+		const FVector To = RockTestRockCenter - ViewLoc;
+		if (LocalPawn)
+		{
+			LocalPawn->SetActorRotation(FRotator(0.0, To.Rotation().Yaw, 0.0));
+		}
+		SetControlRotation(To.Rotation());
+		// Bare-rock window: the rock is centred but no highlight / prompt is shown yet (QA screenshot
+		// "rocks on the ground": stage51_rocks_on_ground.png).
+		UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: PEEK - aimed at rock %d without highlight (bare rock, stone=%d)."),
+			RockTestRockId, Inventory ? Inventory->CountItem(FName(TEXT("stone"))) : 0);
+		RockTestState = 2;
+		RockTestNextTime = NowReal + 2.8;
+		return;
+	}
+
+	if (RockTestState == 2)
+	{
+		// Prompt + highlight check through the real interaction query (also drives the highlight shell).
+		if (NowReal < RockTestNextTime)
+		{
+			return;
+		}
+		const FExoInteractionInfo Info = ExoInteraction::Compute(this);
+		const int32 HighlightId = Rocks ? Rocks->GetHighlightRockId() : 0;
+		const bool bHighlightVisible = Rocks && Rocks->GetWorldActor() && Rocks->GetWorldActor()->IsHighlightVisible();
+		const bool bPromptOk = Info.bValid && Info.Kind == EExoInteractKind::PickRock && Info.TargetId == static_cast<uint64>(RockTestRockId)
+			&& Info.KeyLabel == TEXT("F") && !Info.Action.IsEmpty() && !Info.Target.IsEmpty();
+		const bool bHighlightOk = HighlightId == RockTestRockId && bHighlightVisible;
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLoc, ViewRot);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: AIM %s - prompt valid=%d kind=%d key='%s' action='%s' target='%s' sub='%s' targetId=%llu (want %d); highlight rock=%d visible=%d; view=(%.0f, %.0f, %.0f) rock=(%.0f, %.0f, %.0f) dist=%.0f cm."),
+			(bPromptOk && bHighlightOk) ? TEXT("OK") : TEXT("MISMATCH"), Info.bValid ? 1 : 0, static_cast<int32>(Info.Kind), *Info.KeyLabel, *Info.Action, *Info.Target, *Info.SubTarget,
+			static_cast<unsigned long long>(Info.TargetId), RockTestRockId, HighlightId, bHighlightVisible ? 1 : 0,
+			ViewLoc.X, ViewLoc.Y, ViewLoc.Z, RockTestRockCenter.X, RockTestRockCenter.Y, RockTestRockCenter.Z, FVector::Dist(ViewLoc, RockTestRockCenter));
+		// Keep the aim steady while the screenshot window is open (~4 s).
+		SetControlRotation((RockTestRockCenter - ViewLoc).Rotation());
+		RockTestState = 3;
+		RockTestNextTime = NowReal + 4.0;
+		return;
+	}
+
+	if (RockTestState == 3)
+	{
+		// Press F through the real interaction pipeline.
+		if (NowReal < RockTestNextTime)
+		{
+			return;
+		}
+		// Refresh the camera aim (the pawn may have settled a few cm) and snapshot the stone count right before the pick.
+		FVector ViewLoc = FVector::ZeroVector;
+		FRotator ViewRot = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLoc, ViewRot);
+		SetControlRotation((RockTestRockCenter - ViewLoc).Rotation());
+		RockTestStoneBefore = Inventory ? Inventory->CountItem(FName(TEXT("stone"))) : 0;
+		bRockTestExecOk = ExoInteraction::Execute(this);
+		RockTestState = 4;
+		RockTestNextTime = NowReal + 1.5; // > 1 s persistence throttle so rocks.exost is written before the check
+		UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: EXECUTE (F) -> %s (rock id=%d, stone before=%d)."), bRockTestExecOk ? TEXT("executed") : TEXT("returned false"), RockTestRockId, RockTestStoneBefore);
+		return;
+	}
+
+	if (RockTestState == 4)
+	{
+		if (NowReal < RockTestNextTime)
+		{
+			return;
+		}
+		const int32 Amount = ExoLooseRocks::PickAmountFor(RockTestRockId);
+		const int32 StoneAfter = Inventory ? Inventory->CountItem(FName(TEXT("stone"))) : 0;
+		const bool bStillAvailable = Rocks ? Rocks->IsRockAvailable(RockTestRockId) : true;
+		const bool bPicked = Rocks && Rocks->IsPicked(RockTestRockId);
+		const int32 HighlightId = Rocks ? Rocks->GetHighlightRockId() : -1;
+		const bool bHighlightHidden = HighlightId == 0;
+		const bool bGrant = StoneAfter == RockTestStoneBefore + Amount;
+		const FString Slot = Manager ? Manager->GetSaveSlot() : FString();
+		const FString SavePath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldSaves"), Slot, ExoLooseRockPersistence::FileName());
+		const bool bSaved = !Slot.IsEmpty() && FPaths::FileExists(SavePath);
+		const bool bPass = bRockTestExecOk && bPicked && !bStillAvailable && bHighlightHidden && bGrant && bSaved;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoLooseRocksTest: %s - rock %d picked=%d stillAvailable=%d highlight=%d stone %d -> %d (expected +%d, granted=%d) pickedCount=%d savedFile=%d (%s)."),
+			bPass ? TEXT("PASS") : TEXT("FAIL"), RockTestRockId, bPicked ? 1 : 0, bStillAvailable ? 1 : 0, HighlightId, RockTestStoneBefore, StoneAfter,
+			Amount, bGrant ? 1 : 0, Rocks ? Rocks->NumPickedRocks() : -1, bSaved ? 1 : 0, *SavePath);
+		PrintMessage(FString::Printf(TEXT("ExoLooseRocksTest: %s - rock %d %s, stone %d -> %d (+%d), saved=%d"), bPass ? TEXT("PASS") : TEXT("FAIL"), RockTestRockId, bPass ? TEXT("picked") : TEXT("not picked"), RockTestStoneBefore, StoneAfter, Amount, bSaved ? 1 : 0), true, !bPass);
+		bRockTestActive = false;
+	}
+}
+
 void AExoPlayerController::ExoHelp()
 {
 	const TCHAR* Lines[] = {
@@ -3366,6 +4361,16 @@ void AExoPlayerController::ExoHelp()
 		TEXT("  ExoConInfo         log all structures: blocks, machine states, power totals and inventories"),
 		TEXT("  ExoConPanel [sid] [block]  QA: open the control panel (<0 auto = first functional block, 0 closes)"),
 		TEXT("  ExoConBuild <blockId>  QA: enter build mode with a block (empty / 'none' leaves build mode)"),
+		TEXT("  ExoBaseInfo [sid]  log the Stage 5.2 base summary: blocks, weight, energy, storages, respawn point, permissions"),
+		TEXT("  ExoKill            QA: kill the local player (Health = 0) -> spawn select screen"),
+		TEXT("  ExoRespawn [sid]   QA: respawn while dead (-1 = world start, >= 1 = base id with a respawn point)"),
+		TEXT("  ExoBaseSetRespawn [sid] [0|1]  QA: add/remove the base respawn point through SetRespawnPoint"),
+		TEXT("  ExoBaseAccess [sid] <playerId> <flags> <0|1>  QA: grant/revoke use(1)/build(2) through SetPlayerAccess"),
+		TEXT("  ExoBaseSelfTest    QA: run the Stage 5.2 base selftests (permissions, protection, respawn, queue, item transfer, summary, persistence, rotor, refund)"),
+		TEXT("  ExoBaseUsePanel    QA: aim at the first BasePanel block, log the F prompt and open the base panel through ExoInteraction::Execute"),
+		TEXT("  ExoBaseDismantle [blockIndex]  QA: send a RemoveBlock request (RMB mallet dismantle) and log the material refund"),
+		TEXT("  ExoLooseRocksInfo  log loose rock stats (chunks, rocks, instances, picked, highlight, sync) and nearest rocks"),
+		TEXT("  ExoLooseRocksTest  host QA: aim at the nearest loose rock (highlight + prompt), press F, verify removal + stone grant + save"),
 	};
 	for (const TCHAR* Line : Lines)
 	{

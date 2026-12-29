@@ -45,6 +45,10 @@ Content/Light_Foliage/
 # "European Black Alder" trees pack (Content/BlackAlder) + Megaplant presets (Content/MSPresets)
 Content/BlackAlder/
 Content/MSPresets/
+# "Survival Character" pack added by the user (Fab, Arberry; third-party Standard License - not redistributable)
+Content/Survival_Character/
+Content/__ExternalActors__/
+Content/__ExternalObjects__/
 # derived linear copies of the Pebbles pack grass maps (recreated by import_assets.py)
 Content/Textures/turf/T_Grass_4K_*
 # derived Frostscape textures (recreated by Scripts/vegetation/make_frostscape_derived_textures.py)

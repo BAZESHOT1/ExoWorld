@@ -12,6 +12,8 @@
 
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterSimCore.h"
+#include "Water/ExoHydrologyInternal.h"
+#include "Water/ExoRiverSources.h"
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 #include "Persistence/ExoWorldPersistence.h"
@@ -73,6 +75,11 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 	uint32 Seed = 0;
 	bool bWorldInitialized = false;
 	bool bAuthoritative = false;
+
+	// Stage 5.2: river sources fed into the simulation + suppressed baseline source ids.
+	TArray<FExoRiverInflowSource> RiverSources;
+	TSet<int32> SuppressedSourceIds;
+	int32 CachedSuppressedCount = 0;
 
 	FVector FocusCm = FVector(0.0, 0.0, 300.0);
 	bool bHasExplicitFocus = false;
@@ -175,6 +182,9 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		PendingEvents.Reset();
 		LastEmittedVolumes.Reset();
 		AppliedDeltas.Reset();
+		RiverSources.Reset();
+		SuppressedSourceIds.Reset();
+		CachedSuppressedCount = 0;
 
 		UWorld* World = Owner.IsValid() ? Owner->GetWorld() : nullptr;
 		ChunkSub = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
@@ -191,11 +201,23 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			}
 		}
 		UE_LOG(LogExoWorld, Log, TEXT("Water: world initialised (seed=%u, %s)."), Seed, bAuthoritative ? TEXT("authoritative") : TEXT("client"));
+		if (Owner.IsValid())
+		{
+			// Stage 5.2: load river source overrides for this slot (rivers.exost) and mark the feed dirty.
+			ExoRiver::OnWorldInitialized(*Owner, Seed, bAuthoritative, FString());
+		}
 	}
 
 	void ShutdownWorld()
 	{
+		if (Owner.IsValid())
+		{
+			ExoRiver::OnWorldShutdown(*Owner);
+		}
 		bWorldInitialized = false;
+		RiverSources.Reset();
+		SuppressedSourceIds.Reset();
+		CachedSuppressedCount = 0;
 		Sim.Reset();
 		PendingEvents.Reset();
 		LastEmittedVolumes.Reset();
@@ -326,6 +348,13 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 
 	mutable FHydroColumnCache HydroCache;
 
+	/** Stage 5.2: true when the cell belongs to a flowing body whose dominant headwater source is suppressed. */
+	bool IsFlowSourceSuppressed(uint8 BodyType, int32 SourceId) const
+	{
+		return SourceId != 0 && SuppressedSourceIds.Num() > 0 && SuppressedSourceIds.Contains(SourceId)
+			&& (BodyType == 1 || BodyType == 2 || BodyType == 4);
+	}
+
 	FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const override
 	{
 		FCellTerrain T;
@@ -360,6 +389,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 				T.BaselineVolCm3 = Fill * CellVolume;
 				T.BodyType = static_cast<uint8>(S.Type);
 				T.RegionId = S.RegionId;
+				if (IsFlowSourceSuppressed(T.BodyType, S.SourceId))
+				{
+					T.BaselineVolCm3 = 0.0; // suppressed baseline river source: the reach drains
+				}
 			}
 			else
 			{
@@ -368,6 +401,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 				T.BaselineVolCm3 = FMath::Clamp(static_cast<double>(Fill), 0.0, 1.0) * CellVolume;
 				T.BodyType = static_cast<uint8>(Sample.Type);
 				T.RegionId = Sample.RegionId;
+				if (IsFlowSourceSuppressed(T.BodyType, Sample.SourceId))
+				{
+					T.BaselineVolCm3 = 0.0;
+				}
 			}
 		}
 		return T;
@@ -380,15 +417,105 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		if (HydroCache.Col.X == CX && HydroCache.Col.Y == CY && HydroCache.Samples.Num() == 1024)
 		{
 			const FExoHydroSample& S = HydroCache.Samples[(Y - CY * 32) * 32 + (X - CX * 32)];
-			if (S.Type == EExoWaterBody::None)
+			if (S.Type == EExoWaterBody::None || IsFlowSourceSuppressed(static_cast<uint8>(S.Type), S.SourceId))
 			{
 				return 0.0;
 			}
 			const double Fill = FMath::Clamp((static_cast<double>(S.SurfaceZcm) - static_cast<double>(Z) * 100.0) / 100.0, 0.0, 1.0);
 			return Fill * CellVolume;
 		}
-		const float Fill = ExoHydrology::GetBaselineFill(Seed, FIntVector(X, Y, Z));
-		return FMath::Clamp(static_cast<double>(Fill), 0.0, 1.0) * CellVolume;
+		{
+			const FExoHydroSample S = ExoHydrology::GetCellSample(Seed, FIntVector(X, Y, Z));
+			if (S.Type == EExoWaterBody::None || IsFlowSourceSuppressed(static_cast<uint8>(S.Type), S.SourceId))
+			{
+				return 0.0;
+			}
+			const double Fill = FMath::Clamp((static_cast<double>(S.SurfaceZcm) - static_cast<double>(Z) * 100.0) / 100.0, 0.0, 1.0);
+			return Fill * CellVolume;
+		}
+	}
+
+	/** Stage 5.2: outside cell is a flow cell of a suppressed baseline river (drain, not a wall). */
+	bool IsSuppressedFlowCell(int32_t X, int32_t Y, int32_t Z) const override
+	{
+		if (SuppressedSourceIds.Num() == 0)
+		{
+			return false;
+		}
+		const FExoHydroSample S = ExoHydrology::GetCellSample(Seed, FIntVector(X, Y, Z));
+		return IsFlowSourceSuppressed(static_cast<uint8>(S.Type), S.SourceId);
+	}
+
+	/** Stage 5.2: column belongs to a flowing river whose dominant baseline source is suppressed. */
+	bool IsCellBaselineSuppressed(int32_t X, int32_t Y, int32_t Z) const override
+	{
+		if (SuppressedSourceIds.Num() == 0)
+		{
+			return false;
+		}
+		const FExoHydroSample S = ExoHydrology::GetCellSample(Seed, FIntVector(X, Y, Z));
+		return IsFlowSourceSuppressed(static_cast<uint8>(S.Type), S.SourceId);
+	}
+
+	/** Stage 5.2: bank crest = carved ground elevation of the cell column + BankFreeboardCm (core adds the freeboard). */
+	double QueryGroundHeightCm(int32_t X, int32_t Y) const override
+	{
+		return static_cast<double>(ExoHydrology::GetCarvedGroundHeightCm(Seed, static_cast<float>(X) * 100.0f + 50.0f, static_cast<float>(Y) * 100.0f + 50.0f));
+	}
+
+	/** Stage 5.2: replace the active source feed + suppressed baseline source ids. */
+	void SetRiverSimState(const TArray<FExoRiverInflowSource>& InSources, const TArray<int32>& InSuppressedSourceIds)
+	{
+		RiverSources = InSources;
+		TSet<int32> NewSuppressed;
+		for (const int32 Id : InSuppressedSourceIds)
+		{
+			if (Id != 0)
+			{
+				NewSuppressed.Add(Id);
+			}
+		}
+		bool bSuppChanged = NewSuppressed.Num() != SuppressedSourceIds.Num();
+		if (!bSuppChanged)
+		{
+			for (const int32 Id : NewSuppressed)
+			{
+				if (!SuppressedSourceIds.Contains(Id))
+				{
+					bSuppChanged = true;
+					break;
+				}
+			}
+		}
+		SuppressedSourceIds = MoveTemp(NewSuppressed);
+		CachedSuppressedCount = SuppressedSourceIds.Num();
+		std::vector<ExoWaterCore::FSource> CoreSources;
+		CoreSources.reserve(RiverSources.Num());
+		for (const FExoRiverInflowSource& S : RiverSources)
+		{
+			if (!(S.PowerM3s > 0.0f) || !FMath::IsFinite(S.MaxHeadCm))
+			{
+				continue;
+			}
+			ExoWaterCore::FSource C;
+			C.X = S.Cell.X;
+			C.Y = S.Cell.Y;
+			C.Z = S.Cell.Z;
+			C.PowerM3s = S.PowerM3s;
+			C.MaxHeadCm = S.MaxHeadCm;
+			C.BaseSurfaceZcm = S.BaseSurfaceZcm;
+			C.SourceId = S.SourceId;
+			C.bBaseline = S.bBaseline;
+			CoreSources.push_back(C);
+		}
+		Sim.SetSources(CoreSources);
+		if (bSuppChanged && bWorldInitialized)
+		{
+			// Suppressed/restored river source: baseline of its flow cells changed. Refresh live cells
+			// (keeps existing volumes: suppressed reaches drain, restored reaches refill).
+			Sim.RefreshBaselines();
+		}
+		CachedMutation = ~0ull;
 	}
 
 	ExoWaterCore::FColumnRange QueryColumnRange(double CentreXCm, double CentreYCm) const override
@@ -464,6 +591,12 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			UpdateRegionFocus(false);
 		}
 
+		// Stage 5.2: refresh the active river source feed when the focus chunk changed (cheap when unchanged).
+		if (bAuthoritative && Owner.IsValid())
+		{
+			ExoRiver::OnWaterTick(*Owner);
+		}
+
 		// Incremental activation: at most one 32 m column (about 11k cells) per tick bounds the hitch.
 		if (!Sim.PendingColumns.empty())
 		{
@@ -530,6 +663,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		if (bFocusDirty)
 		{
 			UpdateRegionFocus(true);
+		}
+		if (bAuthoritative && Owner.IsValid())
+		{
+			ExoRiver::OnForceSimulate(*Owner);
 		}
 		Sim.FlushAllPendingActivations();
 		const int32 Count = FMath::Clamp(Steps, 0, 100000);
@@ -1668,6 +1805,8 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		S.SimStepsLastTick = SimStepsLastTick;
 		S.TickCount = TickCount;
 		S.MassErrorCells = MassErrorSteps;
+		S.RiverSources = RiverSources.Num();
+		S.SuppressedRivers = CachedSuppressedCount;
 		S.Mass = GetMassLedger();
 		return S;
 	}
@@ -1688,6 +1827,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		M.BoundaryOutflowCm3 = L.BoundaryOutflowCm3;
 		M.DebugInjectedCm3 = L.DebugInjectedCm3;
 		M.DebugRemovedCm3 = L.DebugRemovedCm3;
+		M.SourceInflowCm3 = L.SourceInflowCm3;
 		M.ErrorCm3 = L.GetError();
 		return M;
 	}
@@ -2167,6 +2307,56 @@ void UExoWaterSubsystem::CollectLakesInBox(const FBox2D& BoxCm, TArray<ExoHydrol
 	{
 		ExoHydrology::CollectLakesInBox(Impl->Seed, BoxCm, OutLakes);
 	}
+}
+
+void UExoWaterSubsystem::SetRiverSimState(const TArray<FExoRiverInflowSource>& Sources, const TArray<int32>& SuppressedSourceIds)
+{
+	if (Impl != nullptr)
+	{
+		Impl->SetRiverSimState(Sources, SuppressedSourceIds);
+	}
+}
+
+int32 UExoWaterSubsystem::GetActiveRiverSourceCount() const
+{
+	return Impl ? Impl->RiverSources.Num() : 0;
+}
+
+int32 UExoWaterSubsystem::GetSuppressedRiverSourceCount() const
+{
+	return Impl ? Impl->SuppressedSourceIds.Num() : 0;
+}
+
+bool UExoWaterSubsystem::WasCellDrainedByRiverRefresh(const FIntVector& Cell) const
+{
+	if (!Impl)
+	{
+		return false;
+	}
+	for (const ExoWaterCore::FCellKey& K : Impl->Sim.LastRefreshDrained)
+	{
+		if (K.X == Cell.X && K.Y == Cell.Y && K.Z == Cell.Z)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UExoWaterSubsystem::WasCellRefilledByRiverRefresh(const FIntVector& Cell) const
+{
+	if (!Impl)
+	{
+		return false;
+	}
+	for (const ExoWaterCore::FCellKey& K : Impl->Sim.LastRefreshRefilled)
+	{
+		if (K.X == Cell.X && K.Y == Cell.Y && K.Z == Cell.Z)
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 FExoWaterStats UExoWaterSubsystem::GetStats() const

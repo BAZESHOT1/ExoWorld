@@ -1,5 +1,6 @@
 ﻿#include "Character/ExoPlayerCharacter.h"
 
+#include "Character/ExoCharacterVisuals.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
@@ -9,6 +10,8 @@
 #include "Trees/ExoTreeSubsystem.h"
 #include "Stage4/ExoBuildComponent.h"
 #include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemRegistry.h"
+#include "UI/ExoLocalization.h"
 #include "Vegetation/ExoVegetationEffects.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
 #include "Water/ExoWaterPhysics.h"
@@ -27,9 +30,11 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/GameUserSettings.h"
 #include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/ConfigCacheIni.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -59,11 +64,61 @@ namespace
 	constexpr float GStandingHalfHeight = 90.0f;
 	constexpr float GCapsuleRadius = 36.0f;
 
-	// Stage 5 tool effects (ownership checked through the owning player's Stage 4 inventory).
-	constexpr float GAxeDamageNoTool = 20.0f;      // bare hands / no axe owned
-	constexpr float GAxeDamageWithAxe = 34.0f;     // tool_axe owned: faster felling (trees clamp to 1..60 on the server)
-	constexpr float GPickaxeSpeedMul = 1.6f;       // tool_pickaxe owned
-	constexpr float GMiningSpeedMulNoTool = 0.7f;  // no pickaxe owned
+	// Stage 5.1/5.2 tool effects (action follows the item in hand: 34 axe, 10 bare hands, 8 any other tool).
+	constexpr float GAxeDamageWithAxe = 34.0f;     // tool_axe in hand (trees clamp to 1..60 on the server)
+	constexpr float GAxeDamageHands = 10.0f;       // HANDS mode (selected hotbar item is not a tool)
+	constexpr float GAxeDamageOtherTool = 8.0f;    // pickaxe / drill / mallet in hand (never chops anyway)
+	/** Bare-hand digging speed multiplier on top of the pickaxe spec (Soil / Sand only, HANDS mode). */
+	constexpr float GHandMiningSpeedMul = 0.55f;
+	/** Stage 5.2: axe-as-shovel speed multiplier on top of the pickaxe spec (Soil / Sand only, AXE mode, no tree aimed at). */
+	constexpr float GAxeDigSpeedMul = 0.60f;
+
+	// Stage 5.2 mallet cadence (shorter than the 0.52 + 0.12 s axe swing while the mallet is in hand):
+	//  - held LMB builds continuously: 0.30 s swing + 0.06 s cooldown = 0.36 s per mallet hit (25% per hit -> 4 hits
+	//    from 0% to 100%: first hit immediately on press, the block completes ~1.1 s later);
+	//  - held RMB dismantles one block per GMalletDismantleSeconds (first block immediately on press).
+	constexpr float GMalletSwingSeconds = 0.30f;
+	constexpr float GMalletSwingHitSeconds = 0.14f; // visual impact fraction ~0.47 of the swing (same rhythm as the axe)
+	constexpr float GMalletCooldownSeconds = 0.06f;
+	constexpr float GMalletHitInterval = GMalletSwingSeconds + GMalletCooldownSeconds;
+	constexpr float GMalletDismantleSeconds = 0.40f;
+
+	// Stage 5.1 mouse sensitivity (Settings -> Controls writes [ExoWorld.Settings] MouseSensitivity).
+	constexpr float GDefaultMouseSensitivity = 1.0f;
+	constexpr float GMinMouseSensitivity = 0.2f;
+	constexpr float GMaxMouseSensitivity = 3.0f;
+	constexpr double GMouseSensitivityCacheSeconds = 0.5;
+
+	/**
+	 * Mouse sensitivity from GameUserSettings.ini [ExoWorld.Settings] MouseSensitivity, default 1.0, clamped 0.2..3.0.
+	 * Cached for 0.5 s so the live slider applies quickly without touching the ini on every mouse event.
+	 */
+	float GetMouseSensitivityCached()
+	{
+		static float CachedSensitivity = GDefaultMouseSensitivity;
+		static double LastReadTime = -1.0e9;
+		const double Now = FPlatformTime::Seconds();
+		if (Now - LastReadTime >= GMouseSensitivityCacheSeconds || Now < LastReadTime)
+		{
+			float Value = GDefaultMouseSensitivity;
+			if (GConfig && GConfig->GetFloat(TEXT("ExoWorld.Settings"), TEXT("MouseSensitivity"), Value, GGameUserSettingsIni))
+			{
+				if (!FMath::IsFinite(Value))
+				{
+					Value = GDefaultMouseSensitivity;
+				}
+			}
+			CachedSensitivity = FMath::Clamp(Value, GMinMouseSensitivity, GMaxMouseSensitivity);
+			LastReadTime = Now;
+		}
+		return CachedSensitivity;
+	}
+
+	/** Materials a bare-handed player may dig (loose ground only; stone, ores and everything else need a pickaxe or drill). */
+	FORCEINLINE bool IsLooseHandMaterial(EExoMaterial Material)
+	{
+		return Material == EExoMaterial::Soil || Material == EExoMaterial::Sand;
+	}
 }
 
 AExoPlayerCharacter::AExoPlayerCharacter()
@@ -189,6 +244,41 @@ AExoPlayerCharacter::AExoPlayerCharacter()
 	{
 		RemoteBodyMesh->SetMaterial(0, ProxyMaterial);
 	}
+
+	// Stage 5.2: third-person human model for OTHER players = the user-supplied Survival Character (Fab "Survival
+	// Character" by Arberry, /Game/Survival_Character) with its Manny animation set. UExoRemoteBodyComponent adds the
+	// procedural crouch (the pack has no crouch clip). The mesh is authored in cm (z 0..187) and faces +Y like the
+	// template mannequin: yaw -90 turns it to the pawn's forward (+X); feet sit at the capsule bottom (Z = -half height).
+	UExoRemoteBodyComponent* RemoteBodyComp = CreateDefaultSubobject<UExoRemoteBodyComponent>(TEXT("RemoteBodySkeletal"));
+	RemoteBodySkeletal = RemoteBodyComp;
+	RemoteBodyComp->SetupAttachment(Capsule);
+	RemoteBodyComp->SetRelativeLocation(FVector(0.0, 0.0, -GStandingHalfHeight));
+	RemoteBodyComp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
+	RemoteBodyComp->SetRelativeScale3D(FVector(1.0, 1.0, 1.0));
+	RemoteBodyComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	RemoteBodyComp->SetGenerateOverlapEvents(false);
+	RemoteBodyComp->SetCanEverAffectNavigation(false);
+	RemoteBodyComp->SetCastShadow(true);
+	RemoteBodyComp->SetReceivesDecals(false);
+	RemoteBodyComp->SetOwnerNoSee(false);
+	RemoteBodyComp->SetOnlyOwnerSee(false);
+	RemoteBodyComp->SetVisibility(false);
+
+	// Stage 5.2: first-person hand = the Survival Character's right arm/hand (owner-only, attached to the camera and
+	// placed by UExoCharacterVisuals::InitFpArm; UExoFpArmComponent collapses every bone outside the upperarm_r chain).
+	UExoFpArmComponent* FpArmComp = CreateDefaultSubobject<UExoFpArmComponent>(TEXT("FpArmSkeletal"));
+	FpArmSkeletal = FpArmComp;
+	FpArmComp->SetupAttachment(Camera);
+	FpArmComp->SetRelativeLocation(FVector(40.0, 16.0, -16.0));
+	FpArmComp->SetRelativeScale3D(FVector(1.0, 1.0, 1.0));
+	FpArmComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	FpArmComp->SetGenerateOverlapEvents(false);
+	FpArmComp->SetCanEverAffectNavigation(false);
+	FpArmComp->SetCastShadow(false);
+	FpArmComp->SetReceivesDecals(false);
+	FpArmComp->SetOnlyOwnerSee(true);
+	FpArmComp->SetOwnerNoSee(false);
+	FpArmComp->SetVisibility(false);
 }
 
 void AExoPlayerCharacter::BeginPlay()
@@ -218,6 +308,10 @@ void AExoPlayerCharacter::BeginPlay()
 
 	// Stage 2 axe: optional asset from the vegetation pipeline; missing asset = cylinder stand-in.
 	AxeToolMesh = LoadObject<UStaticMesh>(nullptr, GAxeMeshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+
+	// Stage 5.1 visuals: held-item viewmodel (tool mesh, selected item / block / blueprint) + remote-body animation.
+	CharacterVisuals = NewObject<UExoCharacterVisuals>(this, TEXT("CharacterVisuals"));
+	CharacterVisuals->Initialize(this);
 	ApplyToolMeshForMode();
 	if (RemoteBodyMesh)
 	{
@@ -304,7 +398,7 @@ void AExoPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInput
 
 bool AExoPlayerCharacter::CanProcessInput() const
 {
-	if (!IsLocallyControlled())
+	if (!IsLocallyControlled() || bDeadState)
 	{
 		return false;
 	}
@@ -316,13 +410,56 @@ bool AExoPlayerCharacter::CanProcessInput() const
 	return true;
 }
 
+void AExoPlayerCharacter::SetDeadState(bool bInDead)
+{
+	if (bDeadState == bInDead)
+	{
+		if (bInDead)
+		{
+			if (UCharacterMovementComponent* Move = GetCharacterMovement())
+			{
+				Move->StopMovementImmediately();
+			}
+		}
+		return;
+	}
+	bDeadState = bInDead;
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bInDead)
+	{
+		// Stop every action: no sprint / mining / swing state may survive into the dead state.
+		bMiningHeld = false;
+		bSprintHeld = false;
+		bRespawnPending = false;
+		ResetMiningState(false);
+		ResetAxeState();
+		ResetWaterState(false);
+		if (Move)
+		{
+			Move->StopMovementImmediately();
+			Move->DisableMovement(); // MOVE_None + zero velocity
+		}
+	}
+	else
+	{
+		bRespawnPending = false;
+		ResetWaterState(true);
+		if (Move && !bMovementFrozen)
+		{
+			// Resume in Falling: CharacterMovement switches to Walking on the first ground contact (same as unfreeze).
+			Move->SetMovementMode(MOVE_Falling);
+		}
+	}
+}
+
 void AExoPlayerCharacter::TurnInput(float Value)
 {
 	if (Value == 0.0f || !CanProcessInput() || !Controller)
 	{
 		return;
 	}
-	AddControllerYawInput(Value);
+	// Stage 5.1: mouse sensitivity from Settings -> Controls ([ExoWorld.Settings] MouseSensitivity, 1.0 by default).
+	AddControllerYawInput(Value * GetMouseSensitivityCached());
 }
 
 void AExoPlayerCharacter::LookUpInput(float Value)
@@ -331,7 +468,7 @@ void AExoPlayerCharacter::LookUpInput(float Value)
 	{
 		return;
 	}
-	AddControllerPitchInput(Value);
+	AddControllerPitchInput(Value * GetMouseSensitivityCached());
 
 	// Clamp the control pitch to +/- LookPitchLimitDegrees (85 by default).
 	FRotator ControlRot = Controller->GetControlRotation();
@@ -497,40 +634,47 @@ void AExoPlayerCharacter::MinePressed()
 	{
 		return;
 	}
-	if (bAxeMode)
+	// Stage 5.2: LMB always follows the item in hand. Refresh first so the press acts on the hotbar item selected
+	// right now (covers a hotbar change that happened since the last Tick).
+	RefreshOwnedToolState();
+	if (IsBuildModeActive())
 	{
-		// Stage 5 mallet: LMB while aiming at an incomplete placed block (within 320 cm, tool_mallet owned, not in
-		// build mode) sends a mallet hit through the construction subsystem instead of an axe swing. The block
-		// check runs before the tree trace, so a placed block wins even when a tree stands behind it.
-		AExoPlayerController* PC = GetExoController();
-		UExoBuildComponent* BuildSystem = PC ? PC->GetBuildSystem() : nullptr;
-		if (PC && BuildSystem && !BuildSystem->IsInBuildMode() && !bMovementFrozen && PlayerOwnsItem(FName(TEXT("tool_mallet")))
-			&& !bAxeSwinging && AxeCooldownRemaining <= 0.0f)
-		{
-			if (BuildSystem->TryMalletHit(PC))
-			{
-				// Pure swing feedback (ToolKick + swing envelope); never lands an axe hit.
-				bAxeHeld = false;
-				ToolKick = 1.0f;
-				StartMalletSwing();
-				return;
-			}
-		}
-		// Axe: LMB starts a swing now and keeps swinging while held (see UpdateAxe).
-		bAxeHeld = true;
-		StartAxeSwing();
+		// Build mode ghost is active: LMB places blocks through the build component (handled by the HUD build panel).
+		bAxeHeld = false;
+		bMiningHeld = false;
 		return;
 	}
-	bMiningHeld = true;
+
+	switch (HeldMode)
+	{
+	case EExoHeldMode::Mallet:
+		// MALLET mode: LMB = mallet hits only (no tree chop, no digging). Holding LMB keeps bAxeHeld true and
+		// UpdateMallet repeats hits after each swing + cooldown.
+		bMiningHeld = false;
+		bAxeHeld = true;
+		TryStartMalletHit();
+		return;
+	case EExoHeldMode::Axe:
+	case EExoHeldMode::Hands:
+		// AXE / HANDS: LMB starts the swing (tree/shrub chop: 34 with the axe, 10 bare hands) and arms the
+		// loose-material dig (UpdateMining only digs Soil/Sand while no tree/shrub is under the crosshair).
+		bAxeHeld = true;
+		bMiningHeld = true;
+		StartAxeSwing();
+		return;
+	case EExoHeldMode::Mining:
+	default:
+		// MINING: pickaxe / drill digs every mineable material with its own spec; no tree chopping.
+		bAxeHeld = false;
+		bMiningHeld = true;
+		return;
+	}
 }
 
 void AExoPlayerCharacter::MineReleased()
 {
-	if (bAxeMode)
-	{
-		bAxeHeld = false;
-		return;
-	}
+	// Release always clears both actions (axe/hand/mallet swing and mining charge) so a mode switch mid-hold cannot stick.
+	bAxeHeld = false;
 	bMiningHeld = false;
 }
 
@@ -540,12 +684,27 @@ void AExoPlayerCharacter::CycleToolPressed()
 	{
 		return;
 	}
-	if (bAxeMode)
+	// Stage 5.2: Q cycles the tool kinds the player OWNS, in hand:
+	//   Axe -> best owned mining tool (pickaxe/drill with the highest spec Power) -> Mallet -> Axe.
+	// "Current kind" is the tool item of the selected hotbar stack; selecting switches the selected hotbar cell
+	// to the cell holding that item (or binds the item to the current cell when it has no cell yet).
+	// With no tool owned nothing happens (stays in HANDS, no error).
+	bToolDebugOverride = false;
+	const AExoPlayerController* PC = GetExoController();
+	const UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+	if (!Inv || Inv->GetSlots().Num() == 0)
 	{
-		// Q always means "mining tool": leave axe mode first, then step to the next tool.
-		SetAxeMode(false);
+		return; // inventory missing / not replicated yet
 	}
-	CycleTool();
+	const FExoItemStack Stack = Inv->GetSelectedHotbarStack();
+	const FName CurrentItem = Stack.IsEmpty() ? NAME_None : Stack.ItemId;
+	const FName TargetItem = GetNextOwnedToolItemForCycle(CurrentItem, OwnsAxe(), GetBestOwnedMiningToolIndex(), OwnsMallet());
+	if (TargetItem.IsNone())
+	{
+		RefreshOwnedToolState(); // clears a pending debug override; hands stay hands
+		return;
+	}
+	SelectHotbarItem(TargetItem, true);
 }
 
 void AExoPlayerCharacter::ToggleAxeMode()
@@ -555,14 +714,60 @@ void AExoPlayerCharacter::ToggleAxeMode()
 		return;
 	}
 	// While the build-mode ghost is active R rotates the block (handled by the HUD build panel) — do not toggle the tool mode.
-	if (const AExoPlayerController* PC = GetExoController())
+	AExoPlayerController* PC = GetExoController();
+	if (PC && PC->GetBuildSystem() && PC->GetBuildSystem()->IsInBuildMode())
 	{
-		if (PC->GetBuildSystem() && PC->GetBuildSystem()->IsInBuildMode())
+		return;
+	}
+	// Stage 5.2: R toggles Axe <-> best owned mining tool through the hotbar selection.
+	// Target kind not owned -> toast, current mode stays; neither owned -> toast, nothing to switch.
+	bToolDebugOverride = false;
+	const bool bHasAxe = OwnsAxe();
+	const int32 BestMining = GetBestOwnedMiningToolIndex();
+	const bool bHasMining = BestMining != INDEX_NONE;
+	if (!bHasAxe && !bHasMining)
+	{
+		if (PC)
 		{
-			return;
+			PC->ShowToast(EXOLOC("Нет инструментов для смены — голые руки", "No tools to switch to — bare hands"), 1.4f);
+		}
+		RefreshOwnedToolState();
+		return;
+	}
+
+	// AXE -> mining; MINING / MALLET / HANDS -> axe. (In HANDS the selected cell holds a non-tool, so axe comes first.)
+	const bool bWantAxe = (HeldMode != EExoHeldMode::Axe);
+	if (bWantAxe)
+	{
+		if (bHasAxe)
+		{
+			SelectHotbarItem(FName(TEXT("tool_axe")), true);
+		}
+		else
+		{
+			if (PC)
+			{
+				PC->ShowToast(EXOLOC("Нужен топор", "Need an axe"), 1.4f);
+			}
+			RefreshOwnedToolState();
+		}
+		return;
+	}
+	if (bHasMining)
+	{
+		if (const TCHAR* MiningItem = FExoMiningTools::ItemIdForTool(BestMining))
+		{
+			SelectHotbarItem(FName(MiningItem), true);
 		}
 	}
-	SetAxeMode(!bAxeMode);
+	else
+	{
+		if (PC)
+		{
+			PC->ShowToast(EXOLOC("Нужна кирка или бур", "Need a pickaxe or drill"), 1.4f);
+		}
+		RefreshOwnedToolState();
+	}
 }
 
 void AExoPlayerCharacter::ToggleHeadlampPressed()
@@ -594,24 +799,15 @@ void AExoPlayerCharacter::SetToolIndex(int32 NewIndex)
 	{
 		return;
 	}
-	if (bAxeMode)
-	{
-		// Selecting a mining tool (ExoTool, Q) always returns to mining mode.
-		SetAxeMode(false);
-	}
-	if (NewIndex == ToolIndex)
-	{
-		return;
-	}
-	ToolIndex = NewIndex;
-	// Switching tools always drops the current charge.
-	ResetMiningState(true);
-	MiningCooldownRemaining = FMath::Min(MiningCooldownRemaining, FExoMiningTools::Get(ToolIndex).CooldownSeconds);
-	ToolKick = FMath::Max(ToolKick, 0.35f);
+	// Explicit QA/debug selection (ExoTool console command / Blueprint / CycleTool): forces MINING with this spec
+	// index regardless of the hotbar (bToolDebugOverride) until Q / R is pressed or the selected hotbar cell changes.
+	SetDebugMiningOverride(NewIndex, true);
 }
 
 void AExoPlayerCharacter::CycleTool()
 {
+	// Raw spec cycle over all mining specs (Blueprint / legacy debug helper); the Q key (CycleToolPressed) cycles
+	// owned tool kinds through the hotbar selection instead.
 	const int32 NumTools = FMath::Max(1, FExoMiningTools::NumTools());
 	SetToolIndex((ToolIndex + 1) % NumTools);
 }
@@ -635,108 +831,522 @@ void AExoPlayerCharacter::ToggleHeadlamp()
 
 FString AExoPlayerCharacter::GetAxeModeName() const
 {
-	return bAxeMode ? FString(TEXT("AXE")) : FString(TEXT("MINER"));
+	return FString(HeldModeLabel(HeldMode));
+}
+
+const TCHAR* AExoPlayerCharacter::HeldModeLabel(EExoHeldMode Mode)
+{
+	switch (Mode)
+	{
+	case EExoHeldMode::Axe:    return TEXT("AXE");
+	case EExoHeldMode::Mining: return TEXT("MINER");
+	case EExoHeldMode::Mallet: return TEXT("MALLET");
+	case EExoHeldMode::Hands:
+	default:                   return TEXT("HANDS");
+	}
 }
 
 void AExoPlayerCharacter::SetAxeMode(bool bEnabled)
 {
-	if (bAxeMode == bEnabled)
+	// Stage 5.2: SetAxeMode(false) is the explicit QA override (forces MINING with the best owned pickaxe/drill, or
+	// the current spec index when none is owned, regardless of the hotbar). SetAxeMode(true) drops the override and
+	// puts the axe in hand through the hotbar when it is owned.
+	if (!bEnabled)
+	{
+		const int32 BestMining = GetBestOwnedMiningToolIndex();
+		const int32 Index = (BestMining != INDEX_NONE) ? BestMining : FMath::Clamp(ToolIndex, 0, FExoMiningTools::NumTools() - 1);
+		SetDebugMiningOverride(Index, true);
+		return;
+	}
+	bToolDebugOverride = false;
+	if (OwnsAxe() && SelectHotbarItem(FName(TEXT("tool_axe")), true))
 	{
 		return;
 	}
-	bAxeMode = bEnabled;
-	if (bAxeMode)
+	RefreshOwnedToolState();
+}
+
+// ============================================================================ Owned tool selection (Stage 5.1)
+
+bool AExoPlayerCharacter::OwnsAxe() const
+{
+	return PlayerOwnsItem(FName(TEXT("tool_axe")));
+}
+
+bool AExoPlayerCharacter::OwnsMallet() const
+{
+	return PlayerOwnsItem(FName(TEXT("tool_mallet")));
+}
+
+bool AExoPlayerCharacter::OwnsMiningToolIndex(int32 Index) const
+{
+	const TCHAR* ItemId = FExoMiningTools::ItemIdForTool(Index);
+	return ItemId != nullptr && PlayerOwnsItem(FName(ItemId));
+}
+
+int32 AExoPlayerCharacter::GetBestOwnedMiningToolIndex() const
+{
+	// Fastest owned mining tool = highest spec Power (lower MiningTime): drills 0..3 over the pickaxe (4).
+	// Ties keep the lower index, so the mapping is deterministic.
+	int32 BestIndex = INDEX_NONE;
+	float BestPower = -1.0f;
+	for (int32 Index = 0; Index < FExoMiningTools::NumTools(); ++Index)
 	{
-		// Entering axe mode: drop any mining charge / hold state cleanly.
-		bMiningHeld = false;
-		ResetMiningState(false);
-		ToolKick = 0.0f;
+		if (!OwnsMiningToolIndex(Index))
+		{
+			continue;
+		}
+		const float Power = FExoMiningTools::Get(Index).Power;
+		if (Power > BestPower + 1.0e-4f)
+		{
+			BestPower = Power;
+			BestIndex = Index;
+		}
 	}
-	else
+	return BestIndex;
+}
+
+EExoHeldMode AExoPlayerCharacter::ResolveHeldModeForItem(FName ItemId, int32& OutMiningToolIndex)
+{
+	OutMiningToolIndex = INDEX_NONE;
+	if (ItemId.IsNone())
 	{
-		// Entering mining mode: cancel an axe swing in flight so it cannot land a late hit.
-		bAxeHeld = false;
-		bAxeSwinging = false;
-		bAxeHitApplied = false;
-		AxeSwingTimer = 0.0f;
-		AxeTarget = FExoAxeTarget();
+		return EExoHeldMode::Hands;
+	}
+	if (ItemId == FName(TEXT("tool_axe")))
+	{
+		return EExoHeldMode::Axe;
+	}
+	if (ItemId == FName(TEXT("tool_mallet")))
+	{
+		return EExoHeldMode::Mallet;
+	}
+	const int32 ToolIndexForItem = FExoMiningTools::ToolIndexForItem(ItemId);
+	if (ToolIndexForItem != INDEX_NONE)
+	{
+		OutMiningToolIndex = ToolIndexForItem;
+		return EExoHeldMode::Mining;
+	}
+	// Any other item (resources, components, food, blocks...) or an empty / pinned-block cell: bare hands.
+	return EExoHeldMode::Hands;
+}
+
+FName AExoPlayerCharacter::GetNextOwnedToolItemForCycle(FName CurrentItemId, bool bOwnsAxe, int32 BestOwnedMiningToolIndex, bool bOwnsMallet)
+{
+	// Ordered owned tool kinds: Axe -> best owned mining tool (pickaxe or owned drill) -> Mallet. Only owned tools participate.
+	FName Owned[3];
+	int32 NumOwned = 0;
+	if (bOwnsAxe)
+	{
+		Owned[NumOwned++] = FName(TEXT("tool_axe"));
+	}
+	if (const TCHAR* MiningItem = FExoMiningTools::ItemIdForTool(BestOwnedMiningToolIndex))
+	{
+		Owned[NumOwned++] = FName(MiningItem);
+	}
+	if (bOwnsMallet)
+	{
+		Owned[NumOwned++] = FName(TEXT("tool_mallet"));
+	}
+	if (NumOwned == 0)
+	{
+		return NAME_None;
+	}
+	for (int32 I = 0; I < NumOwned; ++I)
+	{
+		if (Owned[I] == CurrentItemId)
+		{
+			return Owned[(I + 1) % NumOwned];
+		}
+	}
+	// Current item is not an owned tool (hands / non-tool item): start at the first owned kind.
+	return Owned[0];
+}
+
+FString AExoPlayerCharacter::GetHeldToolName() const
+{
+	switch (HeldMode)
+	{
+	case EExoHeldMode::Axe:
+		return ExoItems::DisplayName(FName(TEXT("tool_axe")));
+	case EExoHeldMode::Mallet:
+		return ExoItems::DisplayName(FName(TEXT("tool_mallet")));
+	case EExoHeldMode::Mining:
+		if (const TCHAR* ItemId = FExoMiningTools::ItemIdForTool(ToolIndex))
+		{
+			return ExoItems::DisplayName(FName(ItemId));
+		}
+		return FString();
+	case EExoHeldMode::Hands:
+	default:
+		return EXOLOC("Руки", "Hands");
+	}
+}
+
+void AExoPlayerCharacter::ShowHeldToolToast() const
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	if (AExoPlayerController* PC = GetExoController())
+	{
+		PC->ShowToast(FString::Printf(TEXT("%s: %s"), *GetAxeModeName(), *GetHeldToolName()), 1.5f);
+	}
+}
+
+void AExoPlayerCharacter::ApplyHeldMode(EExoHeldMode NewMode, int32 MiningToolIndex, bool bShowToast)
+{
+	if (NewMode == EExoHeldMode::Mining)
+	{
+		if (MiningToolIndex < 0 || MiningToolIndex >= FExoMiningTools::NumTools())
+		{
+			MiningToolIndex = FExoMiningTools::PickaxeToolIndex;
+		}
+	}
+
+	// Keep the compatibility flags consistent even when no transition is needed.
+	const bool bSameMode = (HeldMode == NewMode) && (NewMode != EExoHeldMode::Mining || ToolIndex == MiningToolIndex);
+	bAxeMode = (NewMode == EExoHeldMode::Axe || NewMode == EExoHeldMode::Hands);
+	bHandMode = (NewMode == EExoHeldMode::Hands);
+	// Stage 5.2: while the mallet is in hand the shared swing envelope runs at the shorter mallet cadence
+	// (0.30 s swing + 0.06 s cooldown) so held LMB builds fast; all other modes keep the original axe tuning.
+	SetMalletCadence(NewMode == EExoHeldMode::Mallet);
+	if (bSameMode)
+	{
+		return;
+	}
+
+	HeldMode = NewMode;
+	if (NewMode == EExoHeldMode::Mining)
+	{
+		ToolIndex = MiningToolIndex;
+	}
+
+	// Mode changed: drop every stale action from the previous mode (held LMB action, swing in flight, mining charge,
+	// aim targets) so nothing leaks across tools (e.g. an axe swing cannot land after switching to a drill).
+	bAxeHeld = false;
+	bMiningHeld = false;
+	bAxeSwinging = false;
+	bAxeHitApplied = false;
+	AxeSwingTimer = 0.0f;
+	AxeTarget = FExoAxeTarget();
+	ResetMiningState(false);
+	ToolKick = 0.0f;
+	// RMB dismantle needs a fresh press after any mode change: an RMB held across the switch (e.g. the button that
+	// just exited build mode) is not treated as a dismantle press until it has been released once.
+	bRmbHoldActive = false;
+	bRmbWasHeld = true;
+	if (NewMode == EExoHeldMode::Mining)
+	{
+		MiningCooldownRemaining = FMath::Min(MiningCooldownRemaining, FExoMiningTools::Get(ToolIndex).CooldownSeconds);
+		ToolKick = 0.35f;
+	}
+	if (NewMode == EExoHeldMode::Mallet)
+	{
+		// A leftover axe cooldown must not delay the first mallet hit / dismantle beyond the short mallet cooldown.
+		AxeCooldownRemaining = FMath::Min(AxeCooldownRemaining, AxeCooldownSeconds);
 	}
 	ApplyToolMeshForMode();
 
+	if (bShowToast)
+	{
+		ShowHeldToolToast();
+	}
 	if (IsLocallyControlled())
 	{
-		if (AExoPlayerController* PC = GetExoController())
+		UE_LOG(LogExoMining, Verbose, TEXT("%s switched to %s mode (%s)."), *GetName(), *GetAxeModeName(), *GetHeldToolName());
+	}
+}
+
+void AExoPlayerCharacter::EnterHandMode(bool bShowToast)
+{
+	// HANDS mode: bAxeMode stays true so the axe update (tree/shrub trace + swing envelope) drives hand chopping;
+	// UpdateMining is ticked as well for loose Soil/Sand digging (pickaxe dig op at x0.55).
+	ApplyHeldMode(EExoHeldMode::Hands, INDEX_NONE, bShowToast);
+}
+
+void AExoPlayerCharacter::SetDebugMiningOverride(int32 InToolIndex, bool bShowToast)
+{
+	if (InToolIndex < 0 || InToolIndex >= FExoMiningTools::NumTools())
+	{
+		return;
+	}
+	bToolDebugOverride = true;
+	// Remember the current hotbar cell so the override survives until the player actually selects another cell.
+	if (const AExoPlayerController* PC = GetExoController())
+	{
+		if (const UExoInventoryComponent* Inv = PC->GetInventory())
 		{
-			PC->ShowToast(FString::Printf(TEXT("Mode: %s  —  %s"), *GetAxeModeName(),
-				bAxeMode ? TEXT("LMB chop trees & shrubs   |   R switch") : TEXT("LMB mine   |   Q cycle tool   |   R switch")), 1.9f);
+			LastSelectedHotbar = Inv->GetSelectedHotbar();
 		}
-		UE_LOG(LogExoMining, Verbose, TEXT("%s switched to %s mode."), *GetName(), *GetAxeModeName());
+	}
+	ApplyHeldMode(EExoHeldMode::Mining, InToolIndex, bShowToast);
+}
+
+void AExoPlayerCharacter::RefreshOwnedToolState()
+{
+	const AExoPlayerController* PC = GetExoController();
+	const UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+	if (!Inv || Inv->GetSlots().Num() == 0)
+	{
+		return; // inventory missing or not replicated yet: keep the current action
+	}
+
+	// Stage 5.2: the action follows the item in hand = selected hotbar stack. Selecting another cell (1-8 / wheel)
+	// is an explicit item choice: the QA ExoTool override ends and the new item's action applies immediately.
+	const int32 SelectedHotbar = Inv->GetSelectedHotbar();
+	if (SelectedHotbar != LastSelectedHotbar)
+	{
+		LastSelectedHotbar = SelectedHotbar;
+		bToolDebugOverride = false;
+	}
+
+	if (bToolDebugOverride)
+	{
+		// Explicit QA selection (ExoTool / SetToolIndex / SetAxeMode(false)): force MINING with ToolIndex.
+		ApplyHeldMode(EExoHeldMode::Mining, ToolIndex, false);
+		return;
+	}
+
+	const FExoItemStack Stack = Inv->GetSelectedHotbarStack();
+	const FName ItemId = Stack.IsEmpty() ? NAME_None : Stack.ItemId;
+	int32 MiningIndex = INDEX_NONE;
+	EExoHeldMode NewMode = ResolveHeldModeForItem(ItemId, MiningIndex);
+	if (NewMode == EExoHeldMode::Mining && MiningIndex == INDEX_NONE)
+	{
+		NewMode = EExoHeldMode::Hands; // defensive: never stay in MINING without a spec
+	}
+	ApplyHeldMode(NewMode, MiningIndex, false);
+}
+
+bool AExoPlayerCharacter::SelectHotbarItem(FName ItemId, bool bShowToast)
+{
+	AExoPlayerController* PC = GetExoController();
+	UExoInventoryComponent* Inv = PC ? PC->GetInventory() : nullptr;
+	if (!Inv || ItemId.IsNone() || Inv->GetSlots().Num() == 0)
+	{
+		return false;
+	}
+	const int32 Slot = Inv->FindSlotWithItem(ItemId);
+	if (Slot == INDEX_NONE)
+	{
+		return false; // not owned: never select a tool the player does not have
+	}
+	const int32 NumCells = UExoInventoryComponent::NumHotbar;
+	const int32 CurCell = FMath::Clamp(Inv->GetSelectedHotbar(), 0, NumCells - 1);
+	int32 Cell = INDEX_NONE;
+	for (int32 I = 0; I < NumCells; ++I)
+	{
+		if (Inv->GetHotbarSlot(I) == Slot)
+		{
+			Cell = I;
+			break;
+		}
+	}
+
+	if (Cell == INDEX_NONE)
+	{
+		// The tool sits in the inventory but has no hotbar cell yet: bind it to the currently selected cell and keep
+		// that cell selected. Authority applies immediately; clients get the replicated binding on a later Tick.
+		Inv->RequestAssignHotbar(CurCell, Slot);
+		Inv->RequestSelectHotbar(CurCell);
+	}
+	else if (Cell != CurCell)
+	{
+		// Switch the selected hotbar cell (authority: immediate; client: optimistic local preview + reliable RPC).
+		Inv->PreviewSelectHotbar(Cell);
+	}
+
+	// Derive the action right away where the local selection is already up to date (host / standalone, optimistic client).
+	RefreshOwnedToolState();
+	if (bShowToast)
+	{
+		// If the local selection has not updated yet (client waiting for the replicated binding), describe the
+		// requested tool instead of the stale one.
+		const FString WantedName = ExoItems::DisplayName(ItemId);
+		if (GetHeldToolName() == WantedName)
+		{
+			ShowHeldToolToast();
+		}
+		else if (IsLocallyControlled())
+		{
+			int32 MiningIndex = INDEX_NONE;
+			const EExoHeldMode WantedMode = ResolveHeldModeForItem(ItemId, MiningIndex);
+			PC->ShowToast(FString::Printf(TEXT("%s: %s"), HeldModeLabel(WantedMode), *WantedName), 1.5f);
+		}
+	}
+	return true;
+}
+
+bool AExoPlayerCharacter::IsBuildModeActive() const
+{
+	const AExoPlayerController* PC = GetExoController();
+	const UExoBuildComponent* Build = PC ? PC->GetBuildSystem() : nullptr;
+	return Build && Build->IsInBuildMode();
+}
+
+bool AExoPlayerCharacter::TryStartMalletHit()
+{
+	if (HeldMode != EExoHeldMode::Mallet || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen || !CanProcessInput())
+	{
+		return false;
+	}
+	// Mallet swing feedback plays even on a whiff; the hit itself only fires for an incomplete placed block in reach
+	// (UExoBuildComponent::TryMalletHit additionally requires tool_mallet to be the selected hotbar item).
+	if (!StartMalletSwing())
+	{
+		return false;
+	}
+	AExoPlayerController* PC = GetExoController();
+	UExoBuildComponent* BuildSystem = PC ? PC->GetBuildSystem() : nullptr;
+	if (PC && BuildSystem && !BuildSystem->IsInBuildMode() && BuildSystem->TryMalletHit(PC))
+	{
+		ToolKick = 1.0f;
+		return true;
+	}
+	return false;
+}
+
+void AExoPlayerCharacter::AdvanceSwingEnvelope(float DeltaSeconds)
+{
+	if (!bAxeSwinging)
+	{
+		return;
+	}
+	AxeSwingTimer += DeltaSeconds;
+	if (!bAxeHitApplied && AxeSwingTimer >= AxeHitTime)
+	{
+		// Axe / hand swings only: the mallet sets bAxeHitApplied = true so it can never land an axe hit here.
+		bAxeHitApplied = true;
+		PerformAxeHit();
+	}
+	if (AxeSwingTimer >= AxeSwingDuration)
+	{
+		bAxeSwinging = false;
+		bAxeHitApplied = false;
+		AxeSwingTimer = 0.0f;
+		AxeCooldownRemaining = FMath::Max(AxeCooldownRemaining, AxeCooldownSeconds);
+	}
+}
+
+void AExoPlayerCharacter::SetMalletCadence(bool bEnable)
+{
+	if (bEnable == bMalletCadenceActive)
+	{
+		return;
+	}
+	if (bEnable)
+	{
+		// Remember the designer / axe tuning and switch the shared swing envelope to the brisk mallet cadence.
+		SavedAxeSwingDuration = AxeSwingDuration;
+		SavedAxeHitTime = AxeHitTime;
+		SavedAxeCooldownSeconds = AxeCooldownSeconds;
+		AxeSwingDuration = GMalletSwingSeconds;
+		AxeHitTime = GMalletSwingHitSeconds;
+		AxeCooldownSeconds = GMalletCooldownSeconds;
+		AxeCooldownRemaining = FMath::Clamp(AxeCooldownRemaining, 0.0f, GMalletCooldownSeconds);
+		bMalletCadenceActive = true;
+	}
+	else
+	{
+		AxeSwingDuration = SavedAxeSwingDuration;
+		AxeHitTime = SavedAxeHitTime;
+		AxeCooldownSeconds = SavedAxeCooldownSeconds;
+		bMalletCadenceActive = false;
+	}
+}
+
+void AExoPlayerCharacter::UpdateMallet(float DeltaSeconds)
+{
+	// Stage 5.2: MALLET mode (tool_mallet in hand) — LMB held builds continuously (one mallet hit per ~0.36 s cycle),
+	// RMB pressed/held dismantles the aimed block (any progress) immediately and repeats every ~0.40 s.
+	// No tree/shrub trace (AxeTarget stays empty so the HUD tree prompt and progress bar never show), no digging,
+	// no "need a pickaxe" hints.
+	AxeTarget = FExoAxeTarget();
+	if (bHasMiningTarget || bTargetMineable || MiningProgress > 0.0f)
+	{
+		ResetMiningState(false);
+	}
+	AExoPlayerController* PC = GetExoController();
+	const bool bCanAct = IsLocallyControlled() && PC && !PC->IsMenuOpen() && !bDeadState && !bMovementFrozen
+		&& !IsBuildModeActive() && CanProcessInput();
+	if (!bCanAct)
+	{
+		// Menu opened / world frozen / dead / build mode: drop every held action and any swing in flight silently.
+		if (bAxeHeld || bAxeSwinging || bAxeHitApplied)
+		{
+			ResetAxeState();
+		}
+		bMiningHeld = false;
+		bRmbHoldActive = false;
+		// Latch the live RMB state so a button held across this gap (e.g. RMB that exited build mode) never counts as a press.
+		bRmbWasHeld = PC ? PC->IsInputKeyDown(EKeys::RightMouseButton) : false;
+		return;
+	}
+
+	// 1) Advance the active swing envelope (never lands an axe hit: bAxeHitApplied is true for mallet swings).
+	AdvanceSwingEnvelope(DeltaSeconds);
+
+	// 2) Live key state (robust even if a release event was missed while UI / mode changed).
+	const bool bLmbDown = PC->IsInputKeyDown(EKeys::LeftMouseButton);
+	const bool bRmbDown = PC->IsInputKeyDown(EKeys::RightMouseButton);
+	const double Now = FPlatformTime::Seconds();
+
+	// RMB: rising edge starts a dismantle (due immediately), holding repeats every GMalletDismantleSeconds.
+	// Only polled here (no pressed-handler path), gated by the shared swing + cooldown, so one press can remove at
+	// most one block and one frame never sends two RemoveBlock requests.
+	if (!bRmbDown)
+	{
+		bRmbHoldActive = false;
+	}
+	else if (!bRmbHoldActive && !bRmbWasHeld)
+	{
+		bRmbHoldActive = true;
+		LastMalletDismantleTime = -1000.0; // due immediately; the swing/cooldown below still gates the actual request
+	}
+	bRmbWasHeld = bRmbDown;
+
+	// LMB: drop the armed hold as soon as the button is up; MinePressed arms bAxeHeld, live key state keeps it alive.
+	if (!bLmbDown)
+	{
+		bAxeHeld = false;
+	}
+	const bool bLmbHeld = bAxeHeld || bLmbDown;
+
+	// 3) RMB: dismantle the aimed placed block (frame / partial / complete) when the swing and cooldown are free.
+	bool bSwingUsedByDismantle = false;
+	if (bRmbHoldActive && !bAxeSwinging && AxeCooldownRemaining <= 0.0f
+		&& (Now - LastMalletDismantleTime) >= static_cast<double>(GMalletDismantleSeconds))
+	{
+		if (StartMalletSwing())
+		{
+			LastMalletDismantleTime = Now;
+			bSwingUsedByDismantle = true;
+			UExoBuildComponent* BuildSystem = PC->GetBuildSystem();
+			if (BuildSystem && !BuildSystem->IsInBuildMode() && BuildSystem->TryMalletDismantle(PC))
+			{
+				ToolKick = 1.0f;
+			}
+		}
+	}
+
+	// 4) LMB: continuous building. The pressed handler lands the first hit immediately (TryStartMalletHit); every
+	//    subsequent free swing + cooldown cycle (~0.36 s) lands exactly one more UpgradeBlock hit while LMB is held.
+	if (!bSwingUsedByDismantle && bLmbHeld && !bAxeSwinging && AxeCooldownRemaining <= 0.0f)
+	{
+		TryStartMalletHit();
 	}
 }
 
 void AExoPlayerCharacter::ApplyToolMeshForMode()
 {
-	if (!ToolMesh)
+	// Stage 5.1: the first-person viewmodel shows the actually selected item / pinned block / build-mode blueprint
+	// (priority build block > pinned block > selected hotbar item > bare hand), no longer the axe/mining mode proxy.
+	// UExoCharacterVisuals re-evaluates the held mesh immediately; mode switches only cancel the other action state.
+	if (CharacterVisuals)
 	{
-		return;
-	}
-	if (bAxeMode && AxeToolMesh)
-	{
-		if (ToolMesh->GetStaticMesh() != AxeToolMesh)
-		{
-			ToolMesh->SetStaticMesh(AxeToolMesh);
-			ToolMesh->EmptyOverrideMaterials();
-			// The authored axe materials (MI_CutWood handle, MI_iron head) sit ~45 cm from the camera and clip
-			// to pure white in direct daylight. Use darkened, rougher dynamic instances so the viewmodel reads
-			// as dark walnut + gunmetal steel at any exposure.
-			if (!AxeHandleMaterial)
-			{
-				if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/Vegetation/MI_CutWood.MI_CutWood"), nullptr, LOAD_NoWarn | LOAD_Quiet))
-				{
-					AxeHandleMaterial = UMaterialInstanceDynamic::Create(Base, this);
-					if (AxeHandleMaterial)
-					{
-						AxeHandleMaterial->SetVectorParameterValue(FName(TEXT("BaseColorTint")), FLinearColor(0.085, 0.060, 0.042, 1.0));
-						AxeHandleMaterial->SetScalarParameterValue(FName(TEXT("RoughnessBias")), 0.40f);
-						AxeHandleMaterial->SetScalarParameterValue(FName(TEXT("SwayAmplitudeCm")), 0.0f);
-					}
-				}
-			}
-			if (!AxeHeadMaterial)
-			{
-				if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/MI_iron.MI_iron"), nullptr, LOAD_NoWarn | LOAD_Quiet))
-				{
-					AxeHeadMaterial = UMaterialInstanceDynamic::Create(Base, this);
-					if (AxeHeadMaterial)
-					{
-						AxeHeadMaterial->SetVectorParameterValue(FName(TEXT("BaseColorTint")), FLinearColor(0.085, 0.095, 0.115, 1.0));
-						AxeHeadMaterial->SetScalarParameterValue(FName(TEXT("RoughnessBias")), 0.45f);
-						AxeHeadMaterial->SetScalarParameterValue(FName(TEXT("MetallicScale")), 0.65f);
-						AxeHeadMaterial->SetScalarParameterValue(FName(TEXT("BaseColorGain")), 0.85f);
-					}
-				}
-			}
-			const int32 HandleSlot = ToolMesh->GetMaterialIndex(FName(TEXT("Handle")));
-			const int32 HeadSlot = ToolMesh->GetMaterialIndex(FName(TEXT("AxeHead")));
-			if (AxeHandleMaterial)
-			{
-				ToolMesh->SetMaterial(HandleSlot != INDEX_NONE ? HandleSlot : 0, AxeHandleMaterial);
-			}
-			if (AxeHeadMaterial)
-			{
-				ToolMesh->SetMaterial(HeadSlot != INDEX_NONE ? HeadSlot : 1, AxeHeadMaterial);
-			}
-			UE_LOG(LogExoWorld, Verbose, TEXT("Axe viewmodel materials: handle=%s (slot %d) head=%s (slot %d)"), AxeHandleMaterial ? TEXT("MID") : TEXT("MISSING"), HandleSlot, AxeHeadMaterial ? TEXT("MID") : TEXT("MISSING"), HeadSlot);
-		}
-		ToolMesh->SetRelativeScale3D(GAxeMeshScale);
-		return;
-	}
-	// Mining mode, or axe mode without the optional SM_Axe asset: Stage 1 cylinder tool.
-	ToolMesh->SetStaticMesh(MiningToolMesh);
-	ToolMesh->SetRelativeScale3D(GToolMeshScale);
-	if (ToolMaterial)
-	{
-		ToolMesh->SetMaterial(0, ToolMaterial);
+		CharacterVisuals->RefreshHeldVisual();
 	}
 }
 
@@ -754,6 +1364,17 @@ void AExoPlayerCharacter::ResetAxeState()
 void AExoPlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	// Stage 5.2: dead state — no input, no movement, no mining/axe/mallet updates; only the camera settles.
+	if (bDeadState)
+	{
+		if (UCharacterMovementComponent* Move = GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+		UpdateCameraHeight(DeltaSeconds);
+		return;
+	}
 
 	if (IsLocallyControlled())
 	{
@@ -782,15 +1403,53 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 
 	if (IsLocallyControlled())
 	{
-		if (bAxeMode)
+		// Stage 5.2: derive the held action from the item in hand (selected hotbar stack) every frame; silent.
+		RefreshOwnedToolState();
+		if (IsBuildModeActive())
 		{
-			UpdateAxe(DeltaSeconds);
+			// Build mode: LMB places / RMB exits through the build component + HUD. No chop / dig / mallet actions and
+			// no tree or terrain targets, so HUD chop/mine prompts and progress bars never show while building.
+			bAxeHeld = false;
+			bMiningHeld = false;
+			bRmbHoldActive = false;
+			// Latch the live RMB state so the button that exits build mode never counts as a dismantle press in MALLET mode.
+			if (const AExoPlayerController* InputPC = GetExoController())
+			{
+				bRmbWasHeld = InputPC->IsInputKeyDown(EKeys::RightMouseButton);
+			}
+			if (bAxeSwinging || bAxeHitApplied || AxeTarget.bHit)
+			{
+				ResetAxeState();
+			}
+			if (bHasMiningTarget || bTargetMineable || MiningProgress > 0.0f)
+			{
+				ResetMiningState(false);
+			}
+		}
+		else if (HeldMode == EExoHeldMode::Mallet)
+		{
+			// MALLET: mallet swing + repeated block hits only (no tree trace, no digging).
+			UpdateMallet(DeltaSeconds);
+		}
+		else if (HeldMode == EExoHeldMode::Mining)
+		{
+			// MINING: pickaxe / drill in hand digs every mineable material with its own spec.
+			UpdateMining(DeltaSeconds);
 		}
 		else
 		{
+			// AXE / HANDS: UpdateAxe refreshes AxeTarget and drives the chop swing (34 axe / 10 hands); UpdateMining
+			// then digs loose Soil/Sand only when no tree/shrub is under the crosshair (tree target has priority).
+			UpdateAxe(DeltaSeconds);
 			UpdateMining(DeltaSeconds);
 		}
 		UpdateToolVisual(DeltaSeconds);
+	}
+
+	// Stage 5.1: third-person remote body (all non-owning clients; also drives the QA third-person camera).
+	if (CharacterVisuals)
+	{
+		CharacterVisuals->UpdateRemoteBody(DeltaSeconds);
 	}
 }
 
@@ -1348,6 +2007,9 @@ void AExoPlayerCharacter::PerformRespawn()
 	{
 		Move->StopMovementImmediately();
 	}
+	// Stage 5.2: the kill-plane respawn clears a pending death state as well (otherwise the pawn would stay frozen).
+	const bool bWasDead = bDeadState;
+	bDeadState = false;
 	ResetWaterState(true);
 	ResetMiningState(false);
 	bMiningHeld = false;
@@ -1355,6 +2017,20 @@ void AExoPlayerCharacter::PerformRespawn()
 	bRespawnPending = false;
 
 	SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
+	if (bWasDead)
+	{
+		if (UCharacterMovementComponent* Move = GetCharacterMovement())
+		{
+			if (!bMovementFrozen)
+			{
+				Move->SetMovementMode(MOVE_Falling);
+			}
+		}
+		if (AExoPlayerController* PC = GetExoController())
+		{
+			PC->HandleKillPlaneRespawn();
+		}
+	}
 }
 
 void AExoPlayerCharacter::NotifyTeleported()
@@ -1457,11 +2133,23 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 		return;
 	}
 
+	// Stage 5.2: UpdateMining is ticked in MINING (selected pickaxe/drill), AXE (selected tool_axe) and HANDS (any
+	// other selected item / empty cell) modes. The rules follow the item in hand:
+	//  - MINING: every mineable material, dig spec = held tool's spec index, speed from its Power (pickaxe 0.625 =
+	//    1.6x base mining time; drills 1.0..1.6), radius / cooldown from the spec;
+	//  - AXE: loose ground only (Soil, Sand) with the pickaxe dig op (index 4, 110 cm sphere) at x0.60 speed, and only
+	//    when no tree/shrub is under the crosshair (the axe chops those with UpdateAxe);
+	//  - HANDS: loose ground only with the same pickaxe dig op at x0.55 speed, same tree priority.
+	// Stone, ores and all other non-loose materials make no progress in AXE / HANDS and show a throttled hint.
+	const bool bLooseRules = (HeldMode == EExoHeldMode::Axe || HeldMode == EExoHeldMode::Hands);
+	const int32 DigToolIndex = bLooseRules ? FExoMiningTools::PickaxeToolIndex : ToolIndex;
+	const float LooseSpeedMul = (HeldMode == EExoHeldMode::Axe) ? GAxeDigSpeedMul : GHandMiningSpeedMul;
+
 	// 1) Refresh the aim target every frame (even without LMB) so the HUD can show material and hardness.
 	FHitResult Hit;
 	EExoMaterial Material = EExoMaterial::Air;
 	const bool bHit = ComputeMiningTarget(Hit, Material);
-
+	bool bToolMineable = false;
 	if (bHit)
 	{
 		bHasMiningTarget = true;
@@ -1469,7 +2157,16 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 		MiningTargetNormal = Hit.ImpactNormal;
 		MiningTargetMaterial = Material;
 		MiningProbePoint = Hit.ImpactPoint - Hit.ImpactNormal * MiningProbeDepthCm;
-		bTargetMineable = Material != EExoMaterial::Air && Material != EExoMaterial::Count && FExoMaterialRegistry::IsMineable(Material);
+		bToolMineable = Material != EExoMaterial::Air && Material != EExoMaterial::Count && FExoMaterialRegistry::IsMineable(Material);
+		if (bLooseRules)
+		{
+			// AXE / HANDS (or the bare-hand ExoTool case): loose ground only, never while a tree/shrub is aimed at.
+			bTargetMineable = bToolMineable && !AxeTarget.bHit && IsLooseHandMaterial(Material);
+		}
+		else
+		{
+			bTargetMineable = bToolMineable;
+		}
 	}
 	else
 	{
@@ -1480,6 +2177,17 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 
 	if (!bTargetMineable)
 	{
+		// Axe / bare hands on stone or ore (a material that needs a pickaxe or drill) with LMB held: explain why
+		// nothing happens (same 2 s throttle for both AXE and HANDS).
+		if (bLooseRules && bMiningHeld && bHit && bToolMineable && !IsLooseHandMaterial(Material) && !AxeTarget.bHit)
+		{
+			const double Now = FPlatformTime::Seconds();
+			if (Now - LastHandDigHintTime >= 2.0)
+			{
+				LastHandDigHintTime = Now;
+				PC->ShowToast(EXOLOC("Нужна кирка или бур", "Need a pickaxe or drill"), 1.6f);
+			}
+		}
 		ResetMiningState(true);
 		return;
 	}
@@ -1488,15 +2196,15 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 	const bool bTargetChanged = !bHasProgressTarget
 		|| FVector::DistSquared(MiningTargetPoint, ProgressTargetPoint) > FMath::Square(MiningRetargetDistanceCm)
 		|| MiningTargetMaterial != ProgressMaterial
-		|| ToolIndex != ProgressToolIndex;
+		|| DigToolIndex != ProgressToolIndex;
 	if (bTargetChanged)
 	{
 		MiningProgress = 0.0f;
 		bHasProgressTarget = true;
 		ProgressTargetPoint = MiningTargetPoint;
 		ProgressMaterial = MiningTargetMaterial;
-		ProgressToolIndex = ToolIndex;
-		MiningTimeNeeded = FExoMiningTools::ComputeMiningTimeSeconds(MiningTargetMaterial, ToolIndex);
+		ProgressToolIndex = DigToolIndex;
+		MiningTimeNeeded = FExoMiningTools::ComputeMiningTimeSeconds(MiningTargetMaterial, DigToolIndex);
 	}
 
 	// 3) Without LMB the charge decays quickly; releasing LMB never stores progress.
@@ -1520,17 +2228,18 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 	}
 
 	// 5) Charge. Unmineable materials report a huge time; ignore them defensively.
-	//    Stage 5 pickaxe: owning tool_pickaxe speeds mining progress up ×1.6, otherwise ×0.7.
+	//    Stage 5.2: MINING speed comes from the dig spec (pickaxe Power 0.625 = x1.6 base time; drills 1.0..1.6);
+	//    AXE / HANDS dig loose materials at x0.60 / x0.55 on top of the pickaxe spec.
 	if (MiningTimeNeeded > 0.0f && MiningTimeNeeded < 1.0e8f)
 	{
-		const float ToolSpeedMul = PlayerOwnsItem(FName(TEXT("tool_pickaxe"))) ? GPickaxeSpeedMul : GMiningSpeedMulNoTool;
-		MiningProgress += DeltaSeconds / MiningTimeNeeded * ToolSpeedMul;
+		const float SpeedMul = bLooseRules ? LooseSpeedMul : 1.0f;
+		MiningProgress += DeltaSeconds / MiningTimeNeeded * SpeedMul;
 	}
 
 	if (MiningProgress >= 1.0f)
 	{
-		const FExoToolSpec& Tool = FExoMiningTools::Get(ToolIndex);
-		const FExoDigOp Op = FExoMiningTools::MakeDigOp(ToolIndex, MiningTargetPoint, MiningTargetNormal, LocalSeed, 0);
+		const FExoToolSpec& Tool = FExoMiningTools::Get(DigToolIndex);
+		const FExoDigOp Op = FExoMiningTools::MakeDigOp(DigToolIndex, MiningTargetPoint, MiningTargetNormal, LocalSeed, 0);
 		PC->RequestDig(Op);
 
 		// Next dig uses a new cosmetic seed, restarts the charge on the freshly exposed surface and waits the cooldown.
@@ -1549,6 +2258,12 @@ void AExoPlayerCharacter::UpdateMining(float DeltaSeconds)
 
 void AExoPlayerCharacter::UpdateAxe(float DeltaSeconds)
 {
+	// Only AXE (tool_axe) and HANDS (non-tool item) run the tree/shrub trace and chop swing; MINING and MALLET never do.
+	if (!bAxeMode)
+	{
+		AxeTarget = FExoAxeTarget();
+		return;
+	}
 	UVegetationSubsystem* Veg = UVegetationSubsystem::Get(this);
 	UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this);
 	AExoPlayerController* PC = GetExoController();
@@ -1584,23 +2299,8 @@ void AExoPlayerCharacter::UpdateAxe(float DeltaSeconds)
 	}
 	AxeTarget = Aim;
 
-	// 2) Advance an active swing; the hit request fires exactly once at AxeHitTime.
-	if (bAxeSwinging)
-	{
-		AxeSwingTimer += DeltaSeconds;
-		if (!bAxeHitApplied && AxeSwingTimer >= AxeHitTime)
-		{
-			bAxeHitApplied = true;
-			PerformAxeHit();
-		}
-		if (AxeSwingTimer >= AxeSwingDuration)
-		{
-			bAxeSwinging = false;
-			bAxeHitApplied = false;
-			AxeSwingTimer = 0.0f;
-			AxeCooldownRemaining = FMath::Max(AxeCooldownRemaining, AxeCooldownSeconds);
-		}
-	}
+	// 2) Advance an active swing; the hit request fires exactly once at AxeHitTime (never for a mallet swing).
+	AdvanceSwingEnvelope(DeltaSeconds);
 
 	// 3) Holding LMB chains swings: swing 0.52 s + cooldown 0.12 s = 0.64 s per hit.
 	if (!bAxeSwinging && bAxeHeld && AxeCooldownRemaining <= 0.0f)
@@ -1611,7 +2311,8 @@ void AExoPlayerCharacter::UpdateAxe(float DeltaSeconds)
 
 bool AExoPlayerCharacter::StartAxeSwing()
 {
-	if (!bAxeMode || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen)
+	// Only AXE and HANDS modes swing the axe / bare hand (bAxeMode is true exactly for those two modes).
+	if (!bAxeMode || HeldMode == EExoHeldMode::Mallet || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen)
 	{
 		return false;
 	}
@@ -1627,12 +2328,13 @@ bool AExoPlayerCharacter::StartAxeSwing()
 
 bool AExoPlayerCharacter::StartMalletSwing()
 {
-	if (!bAxeMode || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen || !CanProcessInput())
+	// Stage 5.2: the mallet swing exists only in MALLET mode (tool_mallet in hand). bAxeHitApplied = true so the
+	// envelope never lands an axe hit (UpdateMallet advances it; PerformAxeHit is never called for the mallet).
+	if (HeldMode != EExoHeldMode::Mallet || bAxeSwinging || AxeCooldownRemaining > 0.0f || bMovementFrozen || !CanProcessInput())
 	{
 		return false;
 	}
 	bAxeSwinging = true;
-	// Mark the hit as already applied so UpdateAxe plays the swing envelope / cooldown without calling PerformAxeHit.
 	bAxeHitApplied = true;
 	AxeSwingTimer = 0.0f;
 	return true;
@@ -1647,7 +2349,23 @@ bool AExoPlayerCharacter::PlayerOwnsItem(FName ItemId) const
 
 float AExoPlayerCharacter::GetEffectiveAxeDamage() const
 {
-	const float Raw = PlayerOwnsItem(FName(TEXT("tool_axe"))) ? GAxeDamageWithAxe : GAxeDamageNoTool;
+	// Stage 5.2: 34 with tool_axe in hand (AXE), 10 with bare hands (HANDS), 8 with any other held tool (pickaxe,
+	// drill or mallet in hand).
+	float Raw = GAxeDamageOtherTool;
+	switch (HeldMode)
+	{
+	case EExoHeldMode::Axe:
+		Raw = GAxeDamageWithAxe;
+		break;
+	case EExoHeldMode::Hands:
+		Raw = GAxeDamageHands;
+		break;
+	case EExoHeldMode::Mining:
+	case EExoHeldMode::Mallet:
+	default:
+		Raw = GAxeDamageOtherTool;
+		break;
+	}
 	return FMath::Clamp(Raw, 1.0f, 100.0f);
 }
 
@@ -1717,89 +2435,10 @@ void AExoPlayerCharacter::PerformAxeHit()
 
 void AExoPlayerCharacter::UpdateToolVisual(float DeltaSeconds)
 {
-	if (!ToolMesh)
+	// Stage 5.1: first-person viewmodel (selected tool / item / block blueprint / bare hand) with swing, mining
+	// vibration, drill recoil and walk bob. Implemented by UExoCharacterVisuals::UpdateHeldVisual.
+	if (CharacterVisuals)
 	{
-		return;
+		CharacterVisuals->UpdateHeldVisual(DeltaSeconds);
 	}
-
-	ToolKick = FMath::FInterpTo(ToolKick, 0.0f, DeltaSeconds, 9.0f);
-
-	const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
-
-	// Walk bob: subtle lateral/vertical sway only while moving on the ground.
-	const float Speed2D = static_cast<float>(GetVelocity().Size2D());
-	const float MoveAmount = FMath::Clamp(Speed2D / FMath::Max(1.0f, SprintSpeed), 0.0f, 1.0f);
-	const float BobPhase = Time * (bSprintHeld ? 11.0f : 8.0f);
-	const float BobY = FMath::Sin(BobPhase) * 1.5f * MoveAmount;
-	const float BobZ = -FMath::Abs(FMath::Cos(BobPhase)) * 1.7f * MoveAmount;
-
-	if (bAxeMode)
-	{
-		// Axe rest pose: manifest axe when available, otherwise the Stage 1 cylinder stand-in.
-		const bool bUseAxeMesh = (AxeToolMesh != nullptr);
-		const FVector RestLocation = bUseAxeMesh ? GAxeRestLocation : GToolRestLocation;
-		const FRotator RestRotation = bUseAxeMesh ? GAxeRestRotation : GToolRestRotation;
-
-		// Swing envelope s in [-1..1]: negative = wind-up (raised / back), positive = strike (down / forward).
-		float SwingS = 0.0f;
-		if (bAxeSwinging)
-		{
-			const float Duration = FMath::Max(AxeSwingDuration, 0.05f);
-			const float P = FMath::Clamp(AxeSwingTimer / Duration, 0.0f, 1.0f);
-			const float HitFrac = FMath::Clamp(AxeHitTime / Duration, 0.15f, 0.85f);
-			if (P < HitFrac)
-			{
-				const float A = FMath::Clamp(P / HitFrac, 0.0f, 1.0f);
-				SwingS = -FMath::SmoothStep(0.0f, 1.0f, A); // wind-up
-			}
-			else
-			{
-				const float Q = FMath::Clamp((P - HitFrac) / (1.0f - HitFrac), 0.0f, 1.0f);
-				if (Q < 0.42f)
-				{
-					SwingS = FMath::Lerp(-1.0f, 1.0f, FMath::SmoothStep(0.0f, 1.0f, Q / 0.42f)); // strike
-				}
-				else
-				{
-					SwingS = FMath::Lerp(1.0f, 0.0f, FMath::SmoothStep(0.0f, 1.0f, (Q - 0.42f) / 0.58f)); // recover
-				}
-			}
-		}
-
-		// The cylinder is shorter than the 75 cm axe mesh, so its motion envelope is slightly smaller.
-		const float SwingScale = bUseAxeMesh ? 1.0f : 0.8f;
-		FVector Location = RestLocation;
-		Location.X += (SwingS * 11.0f - 2.0f) * SwingScale;
-		Location.Y += BobY + SwingS * 5.0f * SwingScale;
-		Location.Z += BobZ + (-FMath::Max(SwingS, 0.0f) * 9.0f + FMath::Max(-SwingS, 0.0f) * 9.0f) * SwingScale;
-
-		FRotator Rotation = RestRotation;
-		Rotation.Pitch += SwingS * 58.0f;
-		Rotation.Yaw += -SwingS * 13.0f;
-		Rotation.Roll += -SwingS * 30.0f;
-
-		ToolMesh->SetRelativeLocationAndRotation(Location, Rotation);
-		return;
-	}
-
-	// ----- Mining mode: Stage 1 tool animation (unchanged).
-	const float Charge = (bMiningHeld && bTargetMineable) ? FMath::Clamp(MiningProgress, 0.0f, 1.0f) : 0.0f;
-	const float Activity = (bMiningHeld && bTargetMineable) ? (0.35f + 0.65f * Charge) : 0.0f;
-
-	// Mining vibration scales with the charge; the kick shoves the tool forward/down on each dig.
-	const float JitterSeed = Time * 43.0f + ToolIndex * 1.7f;
-	const float JitterY = FMath::Sin(JitterSeed) * 0.9f * Activity;
-	const float JitterZ = FMath::Sin(JitterSeed * 1.31f + 0.7f) * 0.7f * Activity;
-
-	FVector Location = GToolRestLocation;
-	Location.X -= ToolKick * 5.0f + Activity * 1.2f;
-	Location.Y += BobY + JitterY;
-	Location.Z += BobZ + JitterZ - ToolKick * 3.0f;
-
-	FRotator Rotation = GToolRestRotation;
-	Rotation.Pitch += ToolKick * 13.0f + Activity * 1.5f;
-	Rotation.Yaw += Activity * 1.2f * FMath::Sin(JitterSeed * 0.5f);
-	Rotation.Roll += ToolKick * 7.0f + Activity * 2.2f * FMath::Sin(JitterSeed * 0.83f);
-
-	ToolMesh->SetRelativeLocationAndRotation(Location, Rotation);
 }

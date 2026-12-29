@@ -8,6 +8,7 @@
 #include "UI/ExoUIWidgets.h"
 #include "UI/ExoUISubsystem.h"
 #include "UI/ExoUIStyle.h"
+#include "UI/ExoBlockPreviewSubsystem.h"
 #include "UI/ExoLocalization.h"
 
 #include "Character/ExoPlayerController.h"
@@ -32,7 +33,9 @@
 #include "HAL/IConsoleManager.h"
 #include "Containers/Ticker.h"
 
-namespace
+// Named namespace (not anonymous) so unity builds never collide with the other UI translation units' helpers
+// (SExoControlPanel.cpp used to define the same FRect / WithA / DrawTextC helpers in the same unity blob).
+namespace ExoInventoryPrivate
 {
 	// ====================================================================================================================
 	// Small helpers
@@ -103,6 +106,7 @@ namespace
 			case EExoBlockCategory::Wood:       L = EXOLOC("Деревянные", "Wooden"); break;
 			case EExoBlockCategory::Stone:      L = EXOLOC("Каменные", "Stone"); break;
 			case EExoBlockCategory::Functional: L = EXOLOC("Функциональные", "Functional"); break;
+			case EExoBlockCategory::Metal:      L = EXOLOC("Металл", "Metal"); break;
 			default:                            L = EXOLOC("Прочее", "Other"); break;
 			}
 		}
@@ -111,6 +115,7 @@ namespace
 			if (L == TEXT("Деревянные")) { return TEXT("Wooden"); }
 			if (L == TEXT("Каменные")) { return TEXT("Stone"); }
 			if (L == TEXT("Функциональные")) { return TEXT("Functional"); }
+			if (L == TEXT("Металл")) { return TEXT("Metal"); }
 		}
 		return L;
 	}
@@ -374,6 +379,11 @@ namespace
 				Inv->OnInventoryChanged.RemoveAll(this);
 				Inv->OnHotbarChanged.RemoveAll(this);
 			}
+			// Stage 5.2: stop the 3D block preview captures as soon as the widget goes away.
+			if (UExoBlockPreviewSubsystem* Prev = PreviewSub.Get())
+			{
+				Prev->SetActive(false);
+			}
 		}
 
 		virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(1920.0, 1080.0); }
@@ -462,6 +472,21 @@ namespace
 
 			// Tab transition fade (~0.12 s)
 			const EExoInventoryTab Tab = (EExoInventoryTab)FMath::Clamp((int32)U->GetInventoryTab(), 0, 2);
+
+			// Stage 5.2: keep the real 3D block preview subsystem hot only while the Build tab is being painted.
+			// (SetActive(true) on every paint refreshes its activity timer; captures stop ~0.75 s after the last paint.)
+			{
+				PreviewSub = nullptr;
+				if (UWorld* W = U->GetWorld())
+				{
+					if (UExoBlockPreviewSubsystem* Prev = W->GetSubsystem<UExoBlockPreviewSubsystem>())
+					{
+						PreviewSub = Prev;
+						Prev->SetActive(Tab == EExoInventoryTab::Build);
+					}
+				}
+			}
+
 			if (!bHasPaintedOnce)
 			{
 				bHasPaintedOnce = true;
@@ -1379,7 +1404,8 @@ namespace
 			}
 			else
 			{
-				for (int32 i = 0; i < 3; ++i)
+				// Stage 5.2: every block category from the registry enum (Wood, Stone, Functional, Metal).
+				for (int32 i = 0; i <= (int32)EExoBlockCategory::Metal; ++i)
 				{
 					L.ChipLabels.Add(BlockCategoryLabelDisp((EExoBlockCategory)i));
 					L.ChipKeys.Add(FString());
@@ -1513,11 +1539,11 @@ namespace
 			}
 			else
 			{
-				// Stage 5: all placeable blocks from the unified ExoBlocks registry (wood / stone / functional).
-				BuildFilter = FMath::Clamp(BuildFilter, 0, 3);
+				// Stage 5: all placeable blocks from the unified ExoBlocks registry (wood / stone / functional / metal).
+				BuildFilter = FMath::Clamp(BuildFilter, 0, (int32)EExoBlockCategory::Metal + 1);
 				if (GQABuildFilterOverride >= 0)
 				{
-					BuildFilter = FMath::Clamp(GQABuildFilterOverride, 0, 3);
+					BuildFilter = FMath::Clamp(GQABuildFilterOverride, 0, (int32)EExoBlockCategory::Metal + 1);
 				}
 				if (!GQABuildSelectOverride.IsEmpty())
 				{
@@ -2440,17 +2466,45 @@ namespace
 			bPreviewDirty = false;
 		}
 
-		/** Keeps the 3D preview texture in sync with the selected block / rotation (~30 Hz while on the Build tab). */
+		/** Stage 5.2: Slate brush pointing at a 3D preview render target (owned by UExoBlockPreviewSubsystem). */
+		void SetupRTBrush(FSlateBrush& Brush, UTexture* Tex, int32 Size) const
+		{
+			Brush = FSlateBrush();
+			Brush.DrawAs = ESlateBrushDrawType::Image;
+			Brush.Tiling = ESlateBrushTileType::NoTile;
+			Brush.ImageType = ESlateBrushImageType::FullColor;
+			Brush.ImageSize = FVector2D((float)FMath::Max(1, Size), (float)FMath::Max(1, Size));
+			Brush.TintColor = FLinearColor::White;
+			Brush.SetResourceObject(Tex);
+		}
+
+		UExoBlockPreviewSubsystem* GetPreviewSub() const
+		{
+			if (UExoBlockPreviewSubsystem* Prev = PreviewSub.Get())
+			{
+				return Prev;
+			}
+			if (UExoUISubsystem* U = UI.Get())
+			{
+				if (UWorld* W = U->GetWorld())
+				{
+					PreviewSub = W->GetSubsystem<UExoBlockPreviewSubsystem>();
+					return PreviewSub.Get();
+				}
+			}
+			return nullptr;
+		}
+
+		/**
+		 * Keeps the preview in sync with the selected block / rotation (~30 Hz while on the Build tab).
+		 * Stage 5.2: drives the real 3D preview (UExoBlockPreviewSubsystem → render target with the block's actual mesh and
+		 * PBR materials, orbited by PreviewYawDeg / PreviewPitchDeg). The legacy software-rasterised cube below only runs
+		 * when the 3D stage is unavailable (headless / mesh load failure).
+		 */
 		void UpdatePreview(const FExoBlockDef* Block) const
 		{
 			const FLinearColor Tint = Block ? Block->Tint : FLinearColor(0.55f, 0.38f, 0.22f);
 			const FName BlockId = Block ? Block->Id : NAME_None;
-			if (PreviewRasterBlockId != BlockId || !PreviewRasterTint.Equals(Tint, 0.002f))
-			{
-				PreviewRasterBlockId = BlockId;
-				PreviewRasterTint = Tint;
-				bPreviewDirty = true;
-			}
 			if (PreviewLastAutoTime <= 0.0)
 			{
 				PreviewLastAutoTime = Now;
@@ -2464,6 +2518,28 @@ namespace
 				{
 					bPreviewDirty = true; // auto-rotation frame due
 				}
+			}
+
+			// ---- Stage 5.2: real 3D mesh preview. SetMainBlock/SetMainSpin only record state; the subsystem's Tick
+			// swaps the mesh, captures at ~30 Hz and fills the render target that PaintBuildBody draws below.
+			if (UExoBlockPreviewSubsystem* Prev = GetPreviewSub())
+			{
+				if (Prev->SetMainBlock(BlockId))
+				{
+					Prev->SetMainSpin(PreviewYawDeg, PreviewPitchDeg);
+					if (Prev->IsMainPreviewReady())
+					{
+						return; // real 3D preview active — no software rasterisation needed
+					}
+				}
+			}
+
+			// ---- Legacy fallback: software-rasterised tinted cube.
+			if (PreviewRasterBlockId != BlockId || !PreviewRasterTint.Equals(Tint, 0.002f))
+			{
+				PreviewRasterBlockId = BlockId;
+				PreviewRasterTint = Tint;
+				bPreviewDirty = true;
 			}
 			const bool bDue = (Now - PreviewLastRasterTime) >= (1.0 / 30.0);
 			const bool bNeedNewTexture = !PreviewTexture.IsValid();
@@ -2487,9 +2563,10 @@ namespace
 		{
 			const FInvLayout& L = Layout;
 			UExoInventoryComponent* Inv = GetInv();
+			UExoBlockPreviewSubsystem* PrevSub = GetPreviewSub();
 			PaintChips(Out, Base, Geo, S, Alpha, GetActiveChipIndex());
 
-			// ---- block list (Stage 5: unified ExoBlocks registry: wood / stone / functional) ----
+			// ---- block list (Stage 5: unified ExoBlocks registry: wood / stone / functional / metal) ----
 			if (BuildVisible.Num() == 0)
 			{
 				const FRect& V = L.LeftView;
@@ -2521,8 +2598,36 @@ namespace
 				}
 
 				const float CY = Row.Y + Row.H * 0.5f;
-				// block icon: atlas item icon or vector glyph drawn on the rounded tile by DrawItemIcon
-				ExoUI::DrawItemIcon(Out, Base + 3, Geo, FVector2D(Row.X + 27.f * S, CY), 34.f * S, B->IconId, B->Tint, Alpha);
+				// Stage 5.2: real 3D thumbnail tile (cached render target of the block's actual mesh with its PBR materials).
+				// Until the thumbnail capture is ready (or when the 3D preview stage is unavailable) the 2D atlas icon is drawn.
+				{
+					const float TileSize = 40.f * S;
+					const FVector2D TilePos(Row.X + 6.f * S, CY - TileSize * 0.5f);
+					ExoUI::DrawRounded(Out, Base + 3, Geo, TilePos, FVector2D(TileSize, TileSize), 8.f * S,
+						WithA(FLinearColor(0.030f, 0.033f, 0.042f, 0.94f), Alpha),
+						WithA(bSel ? ExoUI::ColAccentLine : ExoUI::ColBorder, Alpha), 1.f * S);
+					UTexture* ThumbTex = PrevSub ? PrevSub->FindBlockThumbnail(B->Id) : nullptr;
+					if (!ThumbTex && PrevSub)
+					{
+						ThumbTex = PrevSub->GetBlockThumbnail(B->Id); // queues the capture; returns nullptr until ready
+					}
+					if (ThumbTex && PrevSub)
+					{
+						FSlateBrush& ThumbBrush = BlockThumbBrushes.FindOrAdd(B->Id);
+						if (ThumbBrush.GetResourceObject() != ThumbTex)
+						{
+							SetupRTBrush(ThumbBrush, ThumbTex, PrevSub->GetThumbnailSize());
+						}
+						const float Inset = 2.f * S;
+						FSlateDrawElement::MakeBox(Out, Base + 4,
+							Geo.ToPaintGeometry(FVector2D(TileSize - Inset * 2.f, TileSize - Inset * 2.f), FSlateLayoutTransform(TilePos + FVector2D(Inset, Inset))),
+							&ThumbBrush, ESlateDrawEffect::None, FLinearColor(1.f, 1.f, 1.f, Alpha));
+					}
+					else
+					{
+						ExoUI::DrawItemIcon(Out, Base + 4, Geo, FVector2D(Row.X + 27.f * S, CY), 30.f * S, B->IconId, B->Tint, Alpha);
+					}
+				}
 
 				const FString Name = ExoBlocks::DisplayName(B->Id);
 				const float NameMaxW = Row.W - 50.f * S - 146.f * S;
@@ -2574,10 +2679,36 @@ namespace
 
 			const FRect& PV = L.PreviewCard;
 			const float Radius = PV.W * (26.f / (float)PreviewTexSize);
-			ExoUI::DrawRounded(Out, Base + 2, Geo, FVector2D(PV.X, PV.Y), FVector2D(PV.W, PV.H), Radius, WithA(FLinearColor(0.06f, 0.066f, 0.08f, 0.92f), Alpha), WithA(ExoUI::ColBorder, Alpha), 1.f * S);
-			if (PreviewTexture.IsValid())
+			UTexture* PreviewRT = (PrevSub && PrevSub->IsMainPreviewReady()) ? PrevSub->GetMainPreviewTexture() : nullptr;
+			if (PreviewRT)
 			{
-				FSlateDrawElement::MakeBox(Out, Base + 3, Geo.ToPaintGeometry(FVector2D(PV.W, PV.H), FSlateLayoutTransform(FVector2D(PV.X, PV.Y))), &PreviewBrush, ESlateDrawEffect::None, FLinearColor(1.f, 1.f, 1.f, Alpha));
+				// Stage 5.2: real 3D preview render target (the selected block's actual mesh, orbiting). Near-black card so
+				// the capture's black background blends into the frame; the outline turns orange while dragging to rotate.
+				const FLinearColor CardFill(0.020f, 0.022f, 0.028f, 0.96f);
+				const FLinearColor CardBorder = bPreviewDrag ? ExoUI::ColAccent : ExoUI::ColBorder;
+				ExoUI::DrawShadow(Out, Base + 1, Geo, FVector2D(PV.X, PV.Y), FVector2D(PV.W, PV.H), Radius, 5.f * S, 0.30f * Alpha);
+				ExoUI::DrawRounded(Out, Base + 2, Geo, FVector2D(PV.X, PV.Y), FVector2D(PV.W, PV.H), Radius, WithA(CardFill, Alpha), WithA(CardBorder, Alpha), bPreviewDrag ? 1.6f * S : 1.f * S);
+				if (PreviewRTBrushTex.Get() != PreviewRT)
+				{
+					PreviewRTBrushTex = PreviewRT;
+					SetupRTBrush(PreviewRTBrush, PreviewRT, PrevSub->GetMainPreviewSize());
+				}
+				const float Inset = 2.f * S;
+				FSlateDrawElement::MakeBox(Out, Base + 3,
+					Geo.ToPaintGeometry(FVector2D(PV.W - Inset * 2.f, PV.H - Inset * 2.f), FSlateLayoutTransform(FVector2D(PV.X + Inset, PV.Y + Inset))),
+					&PreviewRTBrush, ESlateDrawEffect::None, FLinearColor(1.f, 1.f, 1.f, Alpha));
+				// Small "drag to rotate" affordance in the top-right corner of the card.
+				ExoUI::DrawIcon(Out, Base + 4, Geo, FVector2D(PV.R() - 11.f * S, PV.Y + 11.f * S), 11.f * S, FName(TEXT("rotate")),
+					WithA(bPreviewDrag ? ExoUI::ColAccentHi : FLinearColor(1.f, 1.f, 1.f, 0.55f), Alpha), 1.6f * S);
+			}
+			else
+			{
+				// Legacy software cube fallback (headless / 3D preview stage unavailable).
+				ExoUI::DrawRounded(Out, Base + 2, Geo, FVector2D(PV.X, PV.Y), FVector2D(PV.W, PV.H), Radius, WithA(FLinearColor(0.06f, 0.066f, 0.08f, 0.92f), Alpha), WithA(ExoUI::ColBorder, Alpha), 1.f * S);
+				if (PreviewTexture.IsValid())
+				{
+					FSlateDrawElement::MakeBox(Out, Base + 3, Geo.ToPaintGeometry(FVector2D(PV.W, PV.H), FSlateLayoutTransform(FVector2D(PV.X, PV.Y))), &PreviewBrush, ESlateDrawEffect::None, FLinearColor(1.f, 1.f, 1.f, Alpha));
+				}
 			}
 
 			const float Pad = 12.f * S;
@@ -2842,11 +2973,17 @@ namespace
 		mutable FName PreviewRasterBlockId;
 		mutable FLinearColor PreviewRasterTint = FLinearColor::Black;
 
-		// ---- preview texture ----
+		// ---- preview texture (legacy software cube fallback, Stage 5) ----
 		mutable TStrongObjectPtr<UTexture2D> PreviewTexture;
 		mutable FSlateBrush PreviewBrush;
 		mutable TArray<FColor> PreviewPixels;
 		mutable TArray<float> PreviewZ;
+
+		// ---- Stage 5.2: real 3D block previews (UExoBlockPreviewSubsystem render targets) ----
+		mutable TWeakObjectPtr<UExoBlockPreviewSubsystem> PreviewSub;
+		mutable FSlateBrush PreviewRTBrush;            // main rotating preview card (256x256 RT)
+		mutable TWeakObjectPtr<UTexture> PreviewRTBrushTex;
+		mutable TMap<FName, FSlateBrush> BlockThumbBrushes; // per-block 3D thumbnail brushes (128x128 RTs)
 
 		// ---- HUD hotbar drop targets + Build-tab block drag (block row -> hotbar cell) ----
 		mutable FBox2D HotbarRects[ExoUI::HotbarNumSlots];
@@ -3047,8 +3184,8 @@ namespace
 		}
 		else if (Cmd == TEXT("bfilter"))
 		{
-			// Build tab category chip: 0 all, 1 wooden, 2 stone, 3 functional.
-			GQABuildFilterOverride = FMath::Clamp(FCString::Atoi(*Args), 0, 3);
+			// Build tab category chip: 0 all, 1 wooden, 2 stone, 3 functional, 4 metal.
+			GQABuildFilterOverride = FMath::Clamp(FCString::Atoi(*Args), 0, (int32)EExoBlockCategory::Metal + 1);
 			Delay = 0.25;
 		}
 		else if (Cmd == TEXT("bselect"))
@@ -3122,6 +3259,8 @@ namespace
 	FAutoConsoleVariableRef GCVarQAInvGive(TEXT("Exo.UI.QAInvGive"), GQAInvGive, TEXT("QA hook: 'item_id:count' grants items through the authoritative inventory component (host/standalone)."), FConsoleVariableDelegate::CreateStatic(&QA_InvGiveChanged));
 	FAutoConsoleVariableRef GCVarQAInvScript(TEXT("Exo.UI.QAInvScript"), GQAInvScript, TEXT("QA hook: ';'-separated deferred script (wait <s>, open <tab>, close, tab <n>, lang ru|en, give <item>:<count>)."), FConsoleVariableDelegate::CreateStatic(&QA_ScriptChanged));
 }
+
+using namespace ExoInventoryPrivate;
 
 namespace ExoUI
 {

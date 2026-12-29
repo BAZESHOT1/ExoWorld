@@ -1,0 +1,64 @@
+wait 16
+clear 4
+clear 5
+clear 6
+clear 7
+give tool_widebore:1
+give tool_tunnel:1
+give tool_directional:1
+log start
+wait 2.4
+hotbar 4
+log widebore
+wait 2.4
+hotbar 5
+log tunnel
+wait 2.4
+hotbar 6
+log directional
+wait 2.4
+item 7 circuit 1
+log item_circuit
+wait 2.4
+item 6 iron_ingot 2
+log item_ingot
+wait 2.4
+item 5 wood_log 3
+log item_log
+wait 2.4
+item 4 plank 5
+log item_plank
+wait 2.4
+item 7 wire 3
+log item_wire
+wait 2.4
+item 6 motor 1
+log item_motor
+wait 2.4
+item 5 frame 2
+log item_frame
+wait 2.4
+item 4 gear 1
+log item_gear
+wait 2.4
+item 7 stone 5
+log item_stone
+wait 2.4
+item 6 berries 5
+log item_berries
+wait 2.4
+build wood_frame
+log bp_frame
+wait 2.4
+build container
+log bp_container
+wait 2.4
+build off
+log bp_off
+wait 2.4
+pin 4 stone_wall
+log pinned
+wait 2.4
+build off
+log pinned_off
+wait 2.4

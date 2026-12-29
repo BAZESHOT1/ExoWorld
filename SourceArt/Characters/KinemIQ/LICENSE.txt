@@ -1,0 +1,7 @@
+KinemIQ Free Animation Pack (CC0 1.0 Universal, public domain)
+Source: https://github.com/Kinemiq/free-game-animations (release v1.0)
+  KinemIQ_Free_Animations_CC0_FBX.zip (sha256 see below) / KinemIQ_Free_Animations_CC0_GLB.zip
+License: CC0 1.0 - https://creativecommons.org/publicdomain/zero/1.0/
+Motion: Universal Animation Library by Quaternius (quaternius.com), CC0 1.0.
+Mesh: KinemIQ mannequin (CC0), Quaternius Universal skeleton (66 bones), 30 fps.
+No attribution required; credit to Quaternius and KinemIQ is appreciated.

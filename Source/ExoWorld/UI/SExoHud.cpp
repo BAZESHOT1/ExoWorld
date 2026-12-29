@@ -25,6 +25,8 @@
 //    steps and '~' stands for a space (e.g. -ExoQAScript=open|type:Hello~world|enter|mark:done -ExoQADelay=11).
 //    The script is queued once when Gameplay starts, the first step runs ExoQADelay seconds later; every executed
 //    step is logged ("LogExoHud: QA op '<op>'") so an external driver can trigger screenshots on "mark:..." steps.
+//  - Exo.UI.QABar <0..100> (+ Exo.UI.QABarLabel "<label>")  Stage 5.1: forces the HUD progress bar preview to that
+//    percentage with the given label (default Постройка / Construction); -1 turns the preview off.
 #include "UI/ExoUIWidgets.h"
 #include "UI/ExoUISubsystem.h"
 #include "UI/ExoUIStyle.h"
@@ -66,6 +68,20 @@ static FAutoConsoleVariableRef CVarExoQAHudScript(
 	TEXT("Exo.UI.QAChat"), GExoQAHudScript,
 	TEXT("QA: semicolon-separated HUD/chat script (open, close, enter, tab, chan:<Ch>, type:<text>, append:<text>, send:<Ch>:<Target>:<text>, burst:<Ch>:<text>, notice:<text>, count, build:<BlockId|off>, lang:<ru|en>)."),
 	ECVF_Default);
+
+// Stage 5.1 QA hook (harmless debug cvars, never read by gameplay code): force the HUD progress bar preview so the
+// bar can be screenshotted without chopping a real tree / aiming at a real incomplete block.
+//   Exo.UI.QABar -1 = off, 0..100 = forced percentage; Exo.UI.QABarLabel = optional label (default Постройка / Construction).
+static int32 GExoUIQABar = -1;
+static FAutoConsoleVariableRef CVarExoUIQABar(
+	TEXT("Exo.UI.QABar"), GExoUIQABar,
+	TEXT("ExoWorld UI QA: -1 off; 0..100 forces the HUD progress bar preview to that percentage (label: Exo.UI.QABarLabel)."),
+	ECVF_Cheat);
+static FString GExoUIQABarLabel;
+static FAutoConsoleVariableRef CVarExoUIQABarLabel(
+	TEXT("Exo.UI.QABarLabel"), GExoUIQABarLabel,
+	TEXT("ExoWorld UI QA: label for the Exo.UI.QABar preview bar (default: Постройка / Construction)."),
+	ECVF_Cheat);
 
 DEFINE_LOG_CATEGORY_STATIC(LogExoHud, Log, All);
 
@@ -346,6 +362,7 @@ private:
 
 	// ------------------------------------------------------------------ per-frame state
 	void UpdatePromptState(AExoPlayerController* PC, float DeltaTime);
+	void UpdateProgressState(AExoPlayerController* PC, float DeltaTime);
 	void TickQA(AExoPlayerController* PC, UExoUISubsystem* U);
 	void ExecuteQAOp(const FString& Op, AExoPlayerController* PC, UExoUISubsystem* U);
 
@@ -364,6 +381,7 @@ private:
 	void PaintNetworkPill(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, AExoPlayerController* PC, UExoUISubsystem* U) const;
 	void PaintStats(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, AExoPlayerController* PC) const;
 	void PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const;
+	void PaintProgressBar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const;
 	void PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const;
 	void PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const;
 	void PaintChat(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC, UExoUISubsystem* U, bool bChatOpen) const;
@@ -410,6 +428,17 @@ private:
 	FString PromptAction;
 	FString PromptTarget;
 	FString PromptSub;
+	/** Last ExoInteraction::Compute result (reused by the progress bar for UpgradeBlock Progress01). */
+	FExoInteractionInfo PromptInfo;
+	/** Top Y (local px) of the interaction prompt pill painted this frame; -1 when no prompt is drawn. */
+	mutable float LastPromptTopY = -1.0f;
+
+	// Stage 5.1 progress bar (tree chopping / placed block construction): one shared widget, single fade.
+	bool bBarValid = false;
+	float BarAlpha = 0.0f;
+	float BarValue = 0.0f;      // 0..1
+	bool bBarDanger = false;    // tree health < 30% → red fill + red percentage
+	FString BarLabel;
 
 	// Chat input
 	bool bChatWasOpen = false;
@@ -606,8 +635,9 @@ void SExoHud::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime
 		SmoothedHeading = FRotator::NormalizeAxis(FMath::FixedTurn(SmoothedHeading, TargetHeading, FMath::Max(1.0f, 1080.0f * InDeltaTime)));
 	}
 
-	// ---- interaction prompt (compute + fade)
+	// ---- interaction prompt (compute + fade) + Stage 5.1 progress bar (tree health / block construction)
 	UpdatePromptState(PC, InDeltaTime);
+	UpdateProgressState(PC, InDeltaTime);
 
 	// ---- build mode hotkeys (polls only while gameplay input is live and the HUD is visible).
 	// Stage 5: G grid, Tab alignment, H snap, V horizontal snap, R/Shift+R yaw ±90°, T/Shift+T pitch ±90°,
@@ -678,6 +708,7 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 	FString Key, Action, Target, Sub;
 
 	const FExoInteractionInfo Info = ExoInteraction::Compute(PC);
+	PromptInfo = Info; // reused by UpdateProgressState (UpgradeBlock Progress01)
 	if (Info.bValid)
 	{
 		bValid = true;
@@ -689,6 +720,9 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 		// Stage 5: Info.Action is already localized by ExoInteraction (mallet hint / control panel prompt).
 		case EExoInteractKind::UpgradeBlock: Action = Info.Action.IsEmpty() ? EXOLOC("Построить", "Build") : Info.Action; break;
 		case EExoInteractKind::UseBlock:     Action = Info.Action.IsEmpty() ? EXOLOC("Управление", "Controls") : Info.Action; break;
+		// Stage 5.1: loose rock [F] "Подобрать" / "Pick up" (Info.Action / Info.Target / Info.SubTarget filled by
+		// ExoInteraction → UExoLooseRockSubsystem::FindRockTarget; key badge comes from Info.KeyLabel "F").
+		case EExoInteractKind::PickRock:     Action = Info.Action.IsEmpty() ? EXOLOC("Подобрать", "Pick up") : Info.Action; break;
 		case EExoInteractKind::HarvestLog:   Action = EXOLOC("Добыть брёвна", "Get logs"); break;
 		case EExoInteractKind::ChopTree:     Action = EXOLOC("Срубить", "Chop"); break;
 		case EExoInteractKind::MineTerrain:  Action = EXOLOC("Добыть", "Mine"); break;
@@ -748,6 +782,71 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 	if (FMath::Abs(PromptAlpha - TargetAlpha) < 0.002f)
 	{
 		PromptAlpha = TargetAlpha;
+	}
+}
+
+// Stage 5.1 — one shared HUD progress bar for:
+//   (a) chopping a tree: live Health / MaxHealth of the aimed tree from AExoPlayerCharacter::GetAxeTarget()
+//       (refreshed every tick by the character; covers both axe mode and bare-hand chopping), label = species name
+//       ("Ольха чёрная" / "Black Alder"), fill turns red below 30%; and
+//   (b) a damaged / incomplete placed block: ExoInteraction::Compute → UpgradeBlock with Progress01 (0..1) while
+//       aiming with the mallet, label = block name, fill = Progress01 (0% shows the empty track as a frame).
+// Tree bar wins when both would somehow apply. QA preview: Exo.UI.QABar 0..100 (+ Exo.UI.QABarLabel).
+void SExoHud::UpdateProgressState(AExoPlayerController* PC, float DeltaTime)
+{
+	bool bValid = false;
+	FString Label;
+	float Value = 0.0f;
+	bool bDanger = false;
+
+	// ---- QA preview (forced percentage; harmless debug hook).
+	if (GExoUIQABar >= 0)
+	{
+		bValid = true;
+		Label = GExoUIQABarLabel.IsEmpty() ? EXOLOC("Постройка", "Construction") : GExoUIQABarLabel;
+		Value = Clamp01(static_cast<float>(GExoUIQABar) / 100.0f);
+	}
+
+	// ---- (a) tree chopping progress.
+	if (!bValid)
+	{
+		if (const AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(PC->GetPawn()))
+		{
+			const FExoAxeTarget& Target = Char->GetAxeTarget();
+			if (Target.bHit && Target.Kind == EVegetationKind::Tree && Target.MaxHealth > 0.0f)
+			{
+				bValid = true;
+				Label = FExoVegetationSpeciesRegistry::GetDisplayName(Target.Species);
+				Value = Clamp01(Target.Health / Target.MaxHealth);
+				bDanger = Value < 0.30f;
+			}
+		}
+	}
+
+	// ---- (b) placed block construction progress (mallet hint). 0% shows the empty frame, 100% hides the bar.
+	if (!bValid && PromptInfo.bValid && PromptInfo.Kind == EExoInteractKind::UpgradeBlock
+		&& FMath::IsFinite(PromptInfo.Progress01) && PromptInfo.Progress01 < 0.999f)
+	{
+		bValid = true;
+		Label = PromptInfo.Target.IsEmpty() ? EXOLOC("Постройка", "Construction") : PromptInfo.Target;
+		Value = Clamp01(PromptInfo.Progress01); // 0% → empty track frame (aiming at a frame with the mallet)
+		bDanger = false;
+	}
+
+	if (bValid)
+	{
+		BarLabel = Label;
+		BarValue = Value;
+		bBarDanger = bDanger;
+	}
+	bBarValid = bValid;
+
+	// Smooth show / hide fade over ~0.15 s (same constant-speed lerp as the interaction prompt).
+	const float TargetAlpha = bValid ? 1.0f : 0.0f;
+	BarAlpha = FMath::FInterpConstantTo(BarAlpha, TargetAlpha, FMath::Max(DeltaTime, 0.0f), 1.0f / 0.15f);
+	if (FMath::Abs(BarAlpha - TargetAlpha) < 0.002f)
+	{
+		BarAlpha = TargetAlpha;
 	}
 }
 
@@ -958,6 +1057,7 @@ int32 SExoHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry
 	PaintStats(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC);
 	PaintHotbar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
 	PaintInteractionPrompt(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
+	PaintProgressBar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H);
 	PaintBuildPanel(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
 	PaintChat(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC, U, bChatOpen);
 
@@ -1185,6 +1285,7 @@ void SExoHud::PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId
 {
 	if (PromptAlpha <= 0.01f || PromptAction.IsEmpty())
 	{
+		LastPromptTopY = -1.0f; // progress bar falls back to its default anchor above the hotbar
 		return;
 	}
 	const float A = Clamp01(PromptAlpha);
@@ -1220,6 +1321,7 @@ void SExoHud::PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId
 	const float X = (W - PillW) * 0.5f;
 	const float BottomY = H - 160.0f * S;
 	const float Y = BottomY - PillH;
+	LastPromptTopY = Y; // the progress bar is anchored 12·S above this line (no overlap with the prompt pill)
 
 	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), 10.0f * S, 10.0f * S, 0.35f * A);
 	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), 10.0f * S, Fade(FLinearColor(0.045f, 0.050f, 0.060f, 0.86f), A), Fade(ExoUI::ColBorder, A), 1.0f * S);
@@ -1243,6 +1345,76 @@ void SExoHud::PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId
 	if (!PromptSub.IsEmpty())
 	{
 		ExoUI::DrawText(Out, LT, Geo, FVector2D(TX, TY), PromptSub, SubFont, Fade(ExoUI::ColTextFaint, A), false, 0.0f, false);
+	}
+}
+
+// ---------------------------------------------------------------------------- Stage 5.1 progress bar
+// Compact dark-glass pill: label (left) + NN% (right) on top, 220·S × 7·S rounded track below with an orange fill
+// (red when the tree is below 30% health). Sits 12·S above the interaction prompt pill when a prompt is visible (so the
+// two never overlap regardless of prompt height), otherwise above the hotbar at H-200·S. Fades in/out over ~0.15 s.
+void SExoHud::PaintProgressBar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const
+{
+	// Note: the fade-out keeps painting the last stored label/value (bBarValid is already false by then).
+	if (BarAlpha <= 0.01f)
+	{
+		return;
+	}
+	const float A = Clamp01(BarAlpha);
+	const float Value = Clamp01(BarValue);
+
+	const float PillW = 244.0f * S;
+	const float PadX = 12.0f * S;
+	const float TrackW = PillW - PadX * 2.0f; // 220·S
+	const float TrackH = 7.0f * S;
+	const float LabelFont = 13.0f * S;
+	const float PctFont = 13.0f * S;
+	const float RowH = 17.0f * S;
+	const float PadY = 10.0f * S;
+	const float Gap = 6.0f * S;
+	const float PillH = PadY + RowH + Gap + TrackH + PadY;
+
+	const float X = (W - PillW) * 0.5f;
+	const float AnchorBottom = (LastPromptTopY > 0.0f) ? (LastPromptTopY - 12.0f * S) : (H - 200.0f * S);
+	const float Y = AnchorBottom - PillH;
+	const FLinearColor Glass(0.045f, 0.050f, 0.060f, 0.90f * A);
+
+	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), 12.0f * S, 10.0f * S, 0.38f * A);
+	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), 12.0f * S, Glass, Fade(ExoUI::ColBorder, A), 1.0f * S);
+
+	// Label (left, bold, shadowed for readability) + NN% (right, bold, accent / red when low).
+	const float RowCy = Y + PadY + RowH * 0.5f;
+	const int32 PctInt = FMath::Clamp(FMath::RoundToInt(Value * 100.0f), 0, 100);
+	const FString PctText = FString::Printf(TEXT("%d%%"), PctInt);
+	const float LabelMaxW = FMath::Max(20.0f * S, TrackW - 64.0f * S);
+	const FString ShownLabel = ExoUI::Ellipsize(BarLabel, LabelFont, true, LabelMaxW);
+	ExoUI::DrawText(Out, LT, Geo, FVector2D(X + PadX, RowCy - ExoUI::MeasureText(ShownLabel, LabelFont, true).Y * 0.5f), ShownLabel, LabelFont,
+		Fade(ExoUI::ColText, A), true, 0.0f, true);
+	const FLinearColor PctCol = bBarDanger ? Fade(ExoUI::ColRed, A) : Fade(ExoUI::ColAccentHi, A);
+	ExoUI::DrawText(Out, LT, Geo, FVector2D(X + PadX + TrackW, RowCy - ExoUI::MeasureText(PctText, PctFont, true).Y * 0.5f), PctText, PctFont,
+		PctCol, true, 1.0f, true);
+
+	// Track (dark glass groove) + fill (horizontal gradient rounded pill).
+	const float TrackX = X + PadX;
+	const float TrackY = Y + PadY + RowH + Gap;
+	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(TrackX, TrackY), FVector2D(TrackW, TrackH), TrackH * 0.5f,
+		FLinearColor(1.0f, 1.0f, 1.0f, 0.13f * A), FLinearColor(1.0f, 1.0f, 1.0f, 0.12f * A), 1.0f * S);
+	if (Value > 0.001f)
+	{
+		const float FillW = FMath::Clamp(TrackW * Value, TrackH, TrackW);
+		const FLinearColor FillL = bBarDanger ? FLinearColor(1.0f, 0.38f, 0.30f, A) : FLinearColor(ExoUI::ColAccentHi.R, ExoUI::ColAccentHi.G, ExoUI::ColAccentHi.B, A);
+		const FLinearColor FillR = bBarDanger ? FLinearColor(0.86f, 0.18f, 0.16f, A) : FLinearColor(ExoUI::ColAccent.R, ExoUI::ColAccent.G, ExoUI::ColAccent.B, A);
+		ExoUI::DrawGradient(Out, LB + 1, Geo, FVector2D(TrackX, TrackY), FVector2D(FillW, TrackH), FillL, FillR, false, TrackH * 0.5f);
+		// Thin glossy highlight along the top of the fill.
+		if (FillW > TrackH * 1.5f)
+		{
+			ExoUI::DrawRounded(Out, LT, Geo, FVector2D(TrackX + TrackH * 0.6f, TrackY + 1.3f * S), FVector2D(FillW - TrackH * 1.2f, 1.6f * S), 0.8f * S,
+				FLinearColor(1.0f, 1.0f, 1.0f, 0.30f * A));
+		}
+	}
+	// Small leading dot marker at the fill head for 0% (shows where the fill starts from).
+	if (Value <= 0.001f)
+	{
+		ExoUI::DrawCircle(Out, LT, Geo, FVector2D(TrackX + TrackH * 0.5f, TrackY + TrackH * 0.5f), TrackH * 0.32f, FLinearColor(1.0f, 1.0f, 1.0f, 0.35f * A));
 	}
 }
 

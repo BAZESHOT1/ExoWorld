@@ -45,7 +45,7 @@ public:
 	void Server_SetProfile(const FString& NewName, uint8 NewAccent);
 
 	// ------------------------------------------------------------------ survival stats (0..100, real mechanics)
-	/** Health: regenerates slowly while hydrated; drains when dehydrated; clamped to >= 1 (no hard death yet). */
+	/** Health: regenerates slowly while hydrated; drains to 0 when fully dehydrated. Stage 5.2: reaching 0 kills the player (spawn select). */
 	UPROPERTY(ReplicatedUsing = OnRep_Stats)
 	float Health = 100.0f;
 
@@ -62,13 +62,24 @@ public:
 	float GetWater01() const { return FMath::Clamp(Water / StatMax, 0.0f, 1.0f); }
 	float GetEnergy01() const { return FMath::Clamp(Energy / StatMax, 0.0f, 1.0f); }
 
-	/** Server: drink at water (sets Water up, returns false during cooldown). */
+	/** Server: drink at water (sets Water up, returns false during cooldown or while dead). */
 	bool Server_Drink();
-	/** Server: external damage (falls/future hazards). */
+	/** Server: external damage (falls/future hazards). Reaching 0 health triggers NotifyPlayerDied once. */
 	void Server_TakeDamage(float Amount, const TCHAR* Cause);
 	/** Client request used by [F] interaction on water. */
 	UFUNCTION(Server, Reliable)
 	void Server_RequestDrink();
+
+	// ------------------------------------------------------------------ death / respawn (Stage 5.2)
+	/** True once Health reached 0; cleared by ReviveAfterRespawn (server authority state). */
+	bool IsDead() const { return bDead; }
+	/** Server: kills the owner (Health = 0) and notifies the controller once (ExoKill / dehydration path). */
+	void Server_Kill(const TCHAR* Cause = TEXT("kill"));
+	/** Client request: ask the server to kill this player (ExoKill on a network client). */
+	UFUNCTION(Server, Reliable)
+	void Server_RequestKill();
+	/** Server: revive after choosing a respawn point: Health = 100, Water/Energy at least 60, bDead cleared. */
+	void ReviveAfterRespawn();
 
 	// ------------------------------------------------------------------ eating (edible food items: berries, mushroom)
 	/**
@@ -109,4 +120,6 @@ private:
 	double LastStatBroadcastRealTime = -1000.0;
 	bool bDirty = false;
 	bool bDiskLoaded = false;
+	/** Stage 5.2: set once Health hits 0 on the authority; cleared on respawn. */
+	bool bDead = false;
 };

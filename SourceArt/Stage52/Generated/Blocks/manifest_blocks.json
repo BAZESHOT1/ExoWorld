@@ -1,0 +1,673 @@
+{
+ "generator": "gen_stage52_blocks.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); pivot (0,0,0) = block cell min corner (rotor: hub centre)",
+ "meshes": [
+  {
+   "asset": "SM_Con_iron_sheathing",
+   "file": "SM_Con_iron_sheathing.gltf",
+   "family": "iron_sheathing",
+   "desc": "Iron sheathing 1 m cube: 12 dark edge straps, 24 recessed riveted steel plates, proud cross straps, 96 rivets",
+   "kind": "fill",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 4284,
+   "triangles_by_slot": {
+    "MetalDark": 2796,
+    "MetalPanel": 1056,
+    "MetalLight": 432
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "checks": {}
+  },
+  {
+   "asset": "SM_Con_iron_frame",
+   "file": "SM_Con_iron_frame.gltf",
+   "family": "iron_frame",
+   "desc": "Iron frame 1 m cube: 12 steel I-beams (9 cm), 8 dark corner castings, 24 light gusset plates, 48 bolts",
+   "kind": "fill",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 5008,
+   "triangles_by_slot": {
+    "MetalPanel": 1584,
+    "MetalDark": 2368,
+    "MetalLight": 1056
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "checks": {}
+  },
+  {
+   "asset": "SM_Con_pipe_corner",
+   "file": "SM_Con_pipe_corner.gltf",
+   "family": "pipe_corner",
+   "desc": "Corner pipe: hollow steel elbow R=50 from +X face (100,50,50) to +Y face (50,100,50), orange bolted flanges, dark collars",
+   "kind": "pipes",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2976,
+   "triangles_by_slot": {
+    "MetalPanel": 1152,
+    "MetalOrange": 384,
+    "MetalDark": 1440
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_pipe_t",
+   "file": "SM_Con_pipe_t.gltf",
+   "family": "pipe_t",
+   "desc": "T-pipe: hollow steel tube along X (-X/+X faces) + branch to +Y face, dark spherical junction, 3 orange bolted flanges",
+   "kind": "pipes",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 2984,
+   "triangles_by_slot": {
+    "MetalPanel": 384,
+    "MetalDark": 2024,
+    "MetalOrange": 576
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     67.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       0.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       -1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_pipe_x",
+   "file": "SM_Con_pipe_x.gltf",
+   "family": "pipe_x",
+   "desc": "Cross pipe: hollow steel tubes along X and Y, dark spherical junction, 4 collars, 4 orange bolted flanges",
+   "kind": "pipes",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3704,
+   "triangles_by_slot": {
+    "MetalPanel": 384,
+    "MetalDark": 2552,
+    "MetalOrange": 768
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       0.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       -1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       0.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       -1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_pipe_corner_t",
+   "file": "SM_Con_pipe_corner_t.gltf",
+   "family": "pipe_corner_t",
+   "desc": "Corner T-pipe: dark spherical junction at cube centre + 3 arms to +X, +Y, +Z faces with collars, webs, orange flanges",
+   "kind": "pipes",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3308,
+   "triangles_by_slot": {
+    "MetalPanel": 576,
+    "MetalDark": 2156,
+    "MetalOrange": 576
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     67.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       50.0,
+       100.0
+      ],
+      "dir": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_wind_turbine",
+   "file": "SM_Con_wind_turbine.gltf",
+   "family": "wind_turbine",
+   "desc": "Wind turbine 1x1x2 m: concrete base slab, steel foundation flange, tapered tower, orange bands, service door, junction box, nacelle with vents, hub mount at exactly (85,50,185) facing +X",
+   "kind": "turbine",
+   "cell_cm": [
+    100,
+    100,
+    200
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3132,
+   "triangles_by_slot": {
+    "Concrete": 44,
+    "MetalDark": 2042,
+    "MetalLight": 328,
+    "MetalPanel": 80,
+    "MetalOrange": 552,
+    "Rubber": 44,
+    "LED_Green": 12,
+    "LED_Red": 30
+   },
+   "slots": [
+    "Concrete",
+    "MetalDark",
+    "MetalLight",
+    "MetalPanel",
+    "MetalOrange",
+    "Rubber",
+    "LED_Green",
+    "LED_Red"
+   ],
+   "bounds_cm": {
+    "min": [
+     19.0,
+     19.0,
+     0.0
+    ],
+    "max": [
+     81.4,
+     81.0,
+     198.3
+    ],
+    "size": [
+     62.4,
+     62.0,
+     198.3
+    ]
+   },
+   "checks": {
+    "hub_cm": [
+     85.0,
+     50.0,
+     185.0
+    ],
+    "rotor_back_x_world_cm": 82.7,
+    "static_front_x_near_hub_cm": 81.4,
+    "gap_cm": 1.3,
+    "yz_radius_checked_cm": 47.0
+   }
+  },
+  {
+   "asset": "SM_Con_wind_turbine_rotor",
+   "file": "SM_Con_wind_turbine_rotor.gltf",
+   "family": "wind_turbine_rotor",
+   "desc": "Wind turbine rotor: pivot at hub centre (0,0,0), 3 twisted blades radius 46 cm in the YZ plane, axis +X, white blades with orange tips, orange spinner nose",
+   "kind": "rotor",
+   "cell_cm": [
+    93,
+    93,
+    93
+   ],
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 874,
+   "triangles_by_slot": {
+    "MetalLight": 548,
+    "MetalOrange": 248,
+    "MetalDark": 78
+   },
+   "slots": [
+    "MetalLight",
+    "MetalOrange",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -2.3,
+     -40.24,
+     -23.69
+    ],
+    "max": [
+     6.75,
+     40.24,
+     46.0
+    ],
+    "size": [
+     9.05,
+     80.47,
+     69.69
+    ]
+   },
+   "checks": {
+    "pivot": "hub centre (0,0,0)",
+    "axis": "+X",
+    "plane": "YZ",
+    "blade_radius_cm": 46.007,
+    "x_range_cm": [
+     -2.3,
+     6.75
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_assembler_advanced",
+   "file": "SM_Con_assembler_advanced.gltf",
+   "family": "assembler_advanced",
+   "desc": "Advanced assembler 2x1x1 m: dark armour panels, twin cyan/orange glow strips, hazard chevrons, overhead gantry rail with Z actuator + gripper, robotic arm, console with cyan screen, vent grilles, sensor mast, ports -X/+X",
+   "kind": "freestanding",
+   "cell_cm": [
+    200,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 6416,
+   "triangles_by_slot": {
+    "MetalDark": 3884,
+    "DeviceMetal": 396,
+    "LED_Orange": 276,
+    "LED_Cyan": 60,
+    "MetalOrange": 748,
+    "MetalLight": 824,
+    "Rubber": 100,
+    "LED_Green": 36,
+    "LED_Red": 12,
+    "Copper": 80
+   },
+   "slots": [
+    "MetalDark",
+    "DeviceMetal",
+    "LED_Orange",
+    "LED_Cyan",
+    "MetalOrange",
+    "MetalLight",
+    "Rubber",
+    "LED_Green",
+    "LED_Red",
+    "Copper"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.5,
+     100.0
+    ],
+    "size": [
+     200.0,
+     99.5,
+     100.0
+    ]
+   },
+   "checks": {}
+  },
+  {
+   "asset": "SM_Con_base_panel",
+   "file": "SM_Con_base_panel.gltf",
+   "family": "base_panel",
+   "desc": "Base control panel 1x1x1 m: pedestal with vents and orange door, desk with 18 keys, slanted cyan screen with orange graph, orange shoulder panels, LED strip, antenna with beacon",
+   "kind": "freestanding",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 3184,
+   "triangles_by_slot": {
+    "MetalDark": 1342,
+    "MetalOrange": 432,
+    "Rubber": 24,
+    "DeviceMetal": 64,
+    "MetalLight": 822,
+    "LED_Cyan": 88,
+    "LED_Orange": 252,
+    "LED_Green": 68,
+    "LED_Red": 12,
+    "Copper": 80
+   },
+   "slots": [
+    "MetalDark",
+    "MetalOrange",
+    "Rubber",
+    "DeviceMetal",
+    "MetalLight",
+    "LED_Cyan",
+    "LED_Orange",
+    "LED_Green",
+    "LED_Red",
+    "Copper"
+   ],
+   "bounds_cm": {
+    "min": [
+     16.37,
+     14.0,
+     0.0
+    ],
+    "max": [
+     97.8,
+     86.0,
+     99.4
+    ],
+    "size": [
+     81.43,
+     72.0,
+     99.4
+    ]
+   },
+   "checks": {}
+  }
+ ]
+}

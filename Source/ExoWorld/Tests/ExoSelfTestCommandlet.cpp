@@ -1,4 +1,5 @@
 ﻿#include "Tests/ExoSelfTestCommandlet.h"
+#include "Character/ExoPlayerCharacter.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoTypes.h"
 #include "Geology/ExoGeologyModel.h"
@@ -19,6 +20,8 @@
 #include "Construction/ExoItemNetwork.h"
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoBaseSummary.h"
+#include "UI/ExoLocalization.h"
 #include "Vegetation/ExoVegetationGenerator.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
 #include "Vegetation/ExoVegetationSpecies.h"
@@ -27,10 +30,12 @@
 #include "Trees/ExoTreeRegistry.h"
 #include "Trees/ExoTreeTypes.h"
 #include "Persistence/ExoWorldPersistence.h"
+#include "Rocks/ExoLooseRockSubsystem.h"
 #include "Voxel/ExoChunkMesher.h"
 #include "Voxel/ExoVoxelData.h"
 #include "Water/ExoHydrology.h"
 #include "Water/ExoHydrologyInternal.h"
+#include "Water/ExoRiverSources.h"
 #include "WorldGen/ExoWorldGenerator.h"
 #include "WorldGen/ExoTurfField.h"
 #include "Misc/Paths.h"
@@ -435,7 +440,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 	Check(!NoCollapse.bCollapseTriggered, TEXT("Stability solver respects bEnableCollapses=false"));
 
 	// ---------------------------------------------------------------- Tools + batching
-	Check(FExoMiningTools::NumTools() == 4, TEXT("Four mining tool profiles registered"));
+	Check(FExoMiningTools::NumTools() == 5, TEXT("Five mining tool profiles registered (Pulse Borer, Wide Bore, Tunnel Cutter, Directional Drill, Pickaxe)"));
 	for (int32 i = 0; i < FExoMiningTools::NumTools(); ++i)
 	{
 		const FExoToolSpec& Tool = FExoMiningTools::Get(i);
@@ -1795,7 +1800,12 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			TEXT("stone_block_item"), TEXT("tool_axe"), TEXT("tool_pickaxe"), TEXT("tool_mallet"), TEXT("water_skin"),
 			// Stage 5 engineering components (Agent CRAFTING)
 			TEXT("gold_ingot"), TEXT("silver_ingot"), TEXT("uranium_ingot"), TEXT("cobalt_ingot"), TEXT("philonite_ingot"),
-			TEXT("steel_plate"), TEXT("gear"), TEXT("wire"), TEXT("circuit"), TEXT("motor")
+			TEXT("steel_plate"), TEXT("gear"), TEXT("wire"), TEXT("circuit"), TEXT("motor"),
+			// Stage 5.1 craftable drills (Agent TOOLS)
+			TEXT("tool_borer"), TEXT("tool_widebore"), TEXT("tool_tunnel"), TEXT("tool_directional"),
+			// Stage 5.2 regular + rare components (Agent DATA)
+			TEXT("metal_pipe"), TEXT("metal_grid"), TEXT("copper_coil"), TEXT("bearing"), TEXT("fasteners"),
+			TEXT("servo_drive"), TEXT("energy_cell"), TEXT("composite_plate"), TEXT("philonite_core"), TEXT("gyro_stabilizer"), TEXT("ion_thruster")
 		};
 		int32 MissingItems = 0;
 		for (const TCHAR* Id : RequiredItems)
@@ -1818,7 +1828,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++BadItemDefs;
 			}
 		}
-		Check(Items.Num() >= 34 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines >= 34 items incl. all required ids + Stage 5 components (%d items, %d missing)"), Items.Num(), MissingItems));
+		Check(Items.Num() == 51 && MissingItems == 0, FString::Printf(TEXT("Stage 4 core: item registry defines 51 items incl. all required ids + Stage 5 components + Stage 5.1 drills + Stage 5.2 components (%d items, %d missing)"), Items.Num(), MissingItems));
 		Check(BadItemDefs == 0 && SeenItemIds.Num() == Items.Num(), FString::Printf(TEXT("Stage 4 core: item definitions valid (unique ids, localized name != id, description, icon, mass, max stack, tint; %d bad)"), BadItemDefs));
 		const FString StoneName = ExoItems::DisplayName(FName(TEXT("stone")));
 		const bool bItemLabelsOk = !StoneName.IsEmpty() && !ExoItems::Description(FName(TEXT("stone"))).IsEmpty()
@@ -1890,10 +1900,14 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& RecipeYields(TEXT("tool_mallet"), TEXT("tool_mallet"), 1, { {TEXT("stick"), 2}, {TEXT("plank"), 4} })
 			&& RecipeYields(TEXT("tool_axe"), TEXT("tool_axe"), 1, { {TEXT("stick"), 2}, {TEXT("stone"), 3} })
 			&& RecipeYields(TEXT("tool_pickaxe"), TEXT("tool_pickaxe"), 1, { {TEXT("stick"), 2}, {TEXT("stone"), 4} })
-			&& Recipes.Num() == 9
+			&& RecipeYields(TEXT("tool_borer"), TEXT("tool_borer"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1} })
+			&& RecipeYields(TEXT("tool_widebore"), TEXT("tool_widebore"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1}, {TEXT("circuit"), 1} })
+			&& RecipeYields(TEXT("tool_tunnel"), TEXT("tool_tunnel"), 1, { {TEXT("iron_ingot"), 3}, {TEXT("gear"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1} })
+			&& RecipeYields(TEXT("tool_directional"), TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} })
+			&& Recipes.Num() == 13
 			&& ExoItems::FindRecipe(FName(TEXT("iron_ingot"))) == nullptr
 			&& ExoItems::FindRecipe(FName(TEXT("copper_ingot"))) == nullptr;
-		Check(bRecipeTableOk, TEXT("Stage 4 core / Stage 5: recipe table matches the contract (plank x6, stick x2, frame, wood x6/stone x12 block items, nail x4, mallet, axe 2 stick+3 stone, pickaxe 2 stick+4 stone; ingot smelting removed)"));
+		Check(bRecipeTableOk, TEXT("Stage 4 core / Stage 5 / Stage 5.1 / Stage 5.2: recipe table matches the contract (plank x6, stick x2, frame, wood x6/stone x12 block items, nail x4, mallet, axe 2 stick+3 stone, pickaxe 2 stick+4 stone, pulse borer 2 stick+2 iron ingot+gear, wide bore +circuit, tunnel cutter 3 iron ingot+2 gear+circuit+motor+servo drive, directional drill 2 metal plate+2 gear+2 circuit+motor+energy cell+composite plate+servo drive; 13 recipes; ingot smelting removed)"));
 
 		// --- building registry: 6 blocks with resolving costs, sizes and categories
 		const TArray<FExoBuildBlockDef>& Blocks = ExoBuilding::Blocks();
@@ -2054,7 +2068,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Check(bImportCounts && bSlotsEqual && bHotbarRoundTrip && bReimportStable && bImportRejectsGarbage,
 			TEXT("Stage 4 core: inventory JSON export/import round-trips slots, hotbar and selection; corrupt payloads are rejected without changing state"));
 
-		// --- profile: sanitised display name, accent clamp, drink cooldown, damage floor
+		// --- profile: sanitised display name, accent clamp, drink cooldown, health clamp 0..100 (Stage 5.2: death at 0)
 		UExoProfileComponent* Prof = NewObject<UExoProfileComponent>(GetTransientPackage());
 		const bool bProfDefaults = Prof && FMath::IsNearlyEqual(Prof->Health, 100.0f) && FMath::IsNearlyEqual(Prof->Water, 100.0f)
 			&& FMath::IsNearlyEqual(Prof->Energy, 100.0f) && Prof->GetHealth01() == 1.0f && !Prof->GetEffectiveName().IsEmpty();
@@ -2069,9 +2083,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		Prof->Server_TakeDamage(30.0f, TEXT("self-test"));
 		const bool bDamageOk = FMath::IsNearlyEqual(Prof->Health, 70.0f);
 		Prof->Server_TakeDamage(500.0f, TEXT("self-test"));
-		const bool bHealthFloor = FMath::IsNearlyEqual(Prof->Health, 1.0f) && Prof->GetHealth01() > 0.0f;
+		const bool bHealthFloor = FMath::IsNearlyEqual(Prof->Health, 0.0f) && FMath::IsNearlyEqual(Prof->GetHealth01(), 0.0f);
 		Check(bProfDefaults && bNameSanitized && bNameFallback && bDrinkOk && bDrinkCoolingDown && bDamageOk && bHealthFloor,
-			TEXT("Stage 4 core: profile sanitises names (trim/control chars/20-char cap/fallback), clamps accent, enforces drink cooldown and 30-water restore, keeps health floor at 1.0"));
+			TEXT("Stage 4 core: profile sanitises names (trim/control chars/20-char cap/fallback), clamps accent, enforces drink cooldown and 30-water restore, clamps health to 0..100 (death at 0, Stage 5.2)"));
 
 		// --- voxel hook: ApplyDigOp reports removed solid samples per material (out-param + thread-local capture)
 		FExoChunkData VoxBase;
@@ -3005,6 +3019,826 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			PinInv->RemoveFromRoot();
 			RestoredInv->RemoveFromRoot();
 			AutoInv->RemoveFromRoot();
+		}
+	}
+
+	// ================================================================ Stage 5.2: data tables (Agent DATA)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.2: components, advanced assembler, new blocks, wind ---"));
+
+		// ---- item registry: 51 items / 13 player recipes; 16 components with RU/EN names, mass, icon and world mesh
+		const TArray<FExoItemDef>& AllItems52 = ExoItems::All();
+		Check(AllItems52.Num() == 51 && ExoItems::Recipes().Num() == 13,
+			FString::Printf(TEXT("Stage 5.2 data: item registry = 51 items (40 + 11 new components), player recipes = 13 (%d items, %d recipes)"), AllItems52.Num(), ExoItems::Recipes().Num()));
+
+		struct FComp52 { const TCHAR* Id; const TCHAR* Icon; const TCHAR* Ru; const TCHAR* En; float Mass; };
+		const FComp52 Comps52[] = {
+			{ TEXT("steel_plate"), TEXT("steel_plate"), TEXT("Металлическая пластина"), TEXT("Metal Plate"), 3.0f },
+			{ TEXT("gear"), TEXT("gear"), TEXT("Шестерня"), TEXT("Gear"), 0.8f },
+			{ TEXT("wire"), TEXT("wire"), TEXT("Провод"), TEXT("Wire"), 0.3f },
+			{ TEXT("circuit"), TEXT("circuit"), TEXT("Микросхема"), TEXT("Circuit"), 0.3f },
+			{ TEXT("motor"), TEXT("motor"), TEXT("Мотор"), TEXT("Motor"), 2.2f },
+			{ TEXT("metal_pipe"), TEXT("comp_metal_pipe"), TEXT("Металлическая труба"), TEXT("Metal Pipe"), 1.8f },
+			{ TEXT("metal_grid"), TEXT("comp_metal_grid"), TEXT("Металлическая решётка"), TEXT("Metal Grating"), 1.5f },
+			{ TEXT("copper_coil"), TEXT("comp_copper_coil"), TEXT("Медная катушка"), TEXT("Copper Coil"), 0.9f },
+			{ TEXT("bearing"), TEXT("comp_bearing"), TEXT("Подшипник"), TEXT("Bearing"), 0.6f },
+			{ TEXT("fasteners"), TEXT("comp_fasteners"), TEXT("Крепёж"), TEXT("Fasteners"), 0.3f },
+			{ TEXT("servo_drive"), TEXT("comp_servo_drive"), TEXT("Сервопривод"), TEXT("Servo Drive"), 1.8f },
+			{ TEXT("energy_cell"), TEXT("comp_energy_cell"), TEXT("Энергоячейка"), TEXT("Energy Cell"), 2.4f },
+			{ TEXT("composite_plate"), TEXT("comp_composite_plate"), TEXT("Композитная пластина"), TEXT("Composite Plate"), 1.6f },
+			{ TEXT("philonite_core"), TEXT("comp_philonite_core"), TEXT("Филонитовое ядро"), TEXT("Philonite Core"), 1.2f },
+			{ TEXT("gyro_stabilizer"), TEXT("comp_gyro_stabilizer"), TEXT("Гиростабилизатор"), TEXT("Gyro Stabilizer"), 2.8f },
+			{ TEXT("ion_thruster"), TEXT("comp_ion_thruster"), TEXT("Ионный двигатель"), TEXT("Ion Thruster"), 3.4f },
+		};
+		int32 BadComp52 = 0;
+		int32 CompWithMesh = 0;
+		for (const FComp52& C : Comps52)
+		{
+			const FExoItemDef* D = ExoItems::Find(FName(C.Id));
+			const FString WantMesh = FString::Printf(TEXT("/Game/Components/Meshes/SM_Comp_%s.SM_Comp_%s"), C.Id, C.Id);
+			if (!D || D->Category != EExoItemCategory::Component || D->IconId != FName(C.Icon) || D->MaxStack != 99
+				|| !FMath::IsNearlyEqual(D->MassKg, C.Mass, 0.001f) || D->MassKg < 0.3f || D->MassKg > 6.0f
+				|| D->Name != FString(C.Ru) || D->WorldMeshPath != WantMesh || D->Description.IsEmpty())
+			{
+				++BadComp52;
+			}
+			if (D && !D->WorldMeshPath.IsEmpty())
+			{
+				++CompWithMesh;
+			}
+		}
+		Check(BadComp52 == 0 && CompWithMesh == 16,
+			FString::Printf(TEXT("Stage 5.2 data: 16 components — steel_plate renamed Металлическая пластина / Metal Plate, wire = Провод / Wire, 11 new items with comp_<id> icons, mass 0.3-6 kg, WorldMeshPath /Game/Components/Meshes/SM_Comp_<id> (%d bad, %d meshes)"), BadComp52, CompWithMesh));
+		int32 NewIconOk = 0;
+		for (int32 i = 5; i < static_cast<int32>(UE_ARRAY_COUNT(Comps52)); ++i)
+		{
+			const FExoItemDef* D = ExoItems::Find(FName(Comps52[i].Id));
+			const FString WantIcon = FString::Printf(TEXT("comp_%s"), Comps52[i].Id);
+			if (D && D->IconId == FName(*WantIcon))
+			{
+				++NewIconOk;
+			}
+		}
+		Check(NewIconOk == 11, FString::Printf(TEXT("Stage 5.2 data: 11 new component items use IconId comp_<id> (metal_pipe, metal_grid, copper_coil, bearing, fasteners, servo_drive, energy_cell, composite_plate, philonite_core, gyro_stabilizer, ion_thruster; %d ok)"), NewIconOk));
+		int32 MeshPathOk = 0;
+		for (const FComp52& C : Comps52)
+		{
+			const FExoItemDef* D = ExoItems::Find(FName(C.Id));
+			if (D && D->WorldMeshPath == FString::Printf(TEXT("/Game/Components/Meshes/SM_Comp_%s.SM_Comp_%s"), C.Id, C.Id))
+			{
+				++MeshPathOk;
+			}
+		}
+		Check(MeshPathOk == 16, FString::Printf(TEXT("Stage 5.2 data: all 16 component items have WorldMeshPath /Game/Components/Meshes/SM_Comp_<id>.SM_Comp_<id> (%d ok)"), MeshPathOk));
+		const FExoItemDef* Steel52 = ExoItems::Find(FName(TEXT("steel_plate")));
+		const FExoItemDef* Wire52 = ExoItems::Find(FName(TEXT("wire")));
+		Check(Steel52 && Steel52->Name == FString(TEXT("Металлическая пластина")) && Wire52 && Wire52->Name == FString(TEXT("Провод"))
+			&& Steel52->MassKg >= 0.3f && Wire52->MassKg >= 0.3f && Steel52->MassKg <= 6.0f && Wire52->MassKg <= 6.0f,
+			TEXT("Stage 5.2 data: steel_plate renamed «Металлическая пластина» / Metal Plate (3.0 kg), wire = «Провод» / Wire (0.3 kg)"));
+		int32 RegNamesOk = 0, RareNamesOk = 0;
+		for (int32 i = 5; i < 10; ++i)
+		{
+			const FExoItemDef* D = ExoItems::Find(FName(Comps52[i].Id));
+			RegNamesOk += (D && D->Name == FString(Comps52[i].Ru) && D->Description.Contains(TEXT(".")) && D->Category == EExoItemCategory::Component) ? 1 : 0;
+		}
+		for (int32 i = 10; i < 16; ++i)
+		{
+			const FExoItemDef* D = ExoItems::Find(FName(Comps52[i].Id));
+			RareNamesOk += (D && D->Name == FString(Comps52[i].Ru) && D->Description.Contains(TEXT(".")) && D->Category == EExoItemCategory::Component) ? 1 : 0;
+		}
+		Check(RegNamesOk == 5, FString::Printf(TEXT("Stage 5.2 data: 5 new regular components — Металлическая труба, Металлическая решётка, Медная катушка, Подшипник, Крепёж (%d ok)"), RegNamesOk));
+		Check(RareNamesOk == 6, FString::Printf(TEXT("Stage 5.2 data: 6 rare components — Сервопривод, Энергоячейка, Композитная пластина, Филонитовое ядро, Гиростабилизатор, Ионный двигатель (%d ok)"), RareNamesOk));
+		// EN display names via language switch
+		const EExoLanguage SaveLang52 = ExoLoc::GetLanguage();
+		ExoLoc::SetLanguage(EExoLanguage::English);
+		int32 BadEnNames = 0;
+		for (const FComp52& C : Comps52)
+		{
+			if (ExoItems::DisplayName(FName(C.Id)) != FString(C.En) || ExoItems::Description(FName(C.Id)).IsEmpty())
+			{
+				++BadEnNames;
+			}
+		}
+		ExoLoc::SetLanguage(SaveLang52);
+		Check(BadEnNames == 0, FString::Printf(TEXT("Stage 5.2 data: English component names resolve (Metal Plate, Metal Pipe, Metal Grating, Copper Coil, Bearing, Fasteners, Servo Drive, Energy Cell, Composite Plate, Philonite Core, Gyro Stabilizer, Ion Thruster; %d bad)"), BadEnNames));
+
+		// ---- updated drill recipes using rare components
+		auto CraftIs52 = [](const TCHAR* RecipeId, const TCHAR* Result, int32 Count, std::initializer_list<TPair<const TCHAR*, int32>> Ings) -> bool
+		{
+			const FExoCraftRecipe* R = ExoItems::FindRecipe(FName(RecipeId));
+			if (!R || R->ResultItemId != FName(Result) || R->ResultCount != Count || R->Ingredients.Num() != static_cast<int32>(Ings.size()))
+			{
+				return false;
+			}
+			for (const TPair<const TCHAR*, int32>& E : Ings)
+			{
+				bool bFound = false;
+				for (const FExoCraftIngredient& I : R->Ingredients)
+				{
+					if (I.ItemId == FName(E.Key) && I.Count == E.Value) { bFound = true; break; }
+				}
+				if (!bFound) return false;
+			}
+			return true;
+		};
+		Check(CraftIs52(TEXT("tool_tunnel"), TEXT("tool_tunnel"), 1, { {TEXT("iron_ingot"), 3}, {TEXT("gear"), 2}, {TEXT("circuit"), 1}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1} }),
+			TEXT("Stage 5.2 data: tunnel cutter recipe = 3 iron_ingot + 2 gear + circuit + motor + servo_drive"));
+		Check(CraftIs52(TEXT("tool_directional"), TEXT("tool_directional"), 1, { {TEXT("steel_plate"), 2}, {TEXT("gear"), 2}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("energy_cell"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1} }),
+			TEXT("Stage 5.2 data: directional drill recipe = 2 metal plate + 2 gear + 2 circuit + motor + energy cell + composite plate + servo drive"));
+		Check(CraftIs52(TEXT("tool_borer"), TEXT("tool_borer"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1} })
+			&& CraftIs52(TEXT("tool_widebore"), TEXT("tool_widebore"), 1, { {TEXT("stick"), 2}, {TEXT("iron_ingot"), 2}, {TEXT("gear"), 1}, {TEXT("circuit"), 1} }),
+			TEXT("Stage 5.2 data: pulse borer (2 stick+2 iron_ingot+gear) and wide bore (+circuit) recipes unchanged"));
+
+		// ---- industry recipes: 23 = 7 refiner + 10 regular + 6 rare
+		ExoIndustry::EnsureInit();
+		ExoBlocks::EnsureInit();
+		int32 RefCnt = 0, RegCnt = 0, RareCnt = 0;
+		for (const FExoMachineRecipe& R : ExoIndustry::Recipes())
+		{
+			if (ExoIndustry::IsRefinerRecipe(R)) ++RefCnt;
+			else if (ExoIndustry::IsAdvancedRecipe(R)) ++RareCnt;
+			else if (ExoIndustry::IsAssemblerRecipe(R)) ++RegCnt;
+		}
+		Check(RefCnt == 7 && RegCnt == 10 && RareCnt == 6 && ExoIndustry::Recipes().Num() == 23,
+			FString::Printf(TEXT("Stage 5.2 data: industry recipes = 23 (7 refiner + 10 regular assembler + 6 rare assembler_advanced; actual %d/%d/%d/%d)"), RefCnt, RegCnt, RareCnt, ExoIndustry::Recipes().Num()));
+		auto MachineRecipeIs = [](const TCHAR* Id, const TCHAR* Machine, const TCHAR* Output, int32 OutCount, float Time, float Power, std::initializer_list<TPair<const TCHAR*, int32>> Ings) -> bool
+		{
+			const FExoMachineRecipe* R = ExoIndustry::FindRecipe(FName(Id));
+			if (!R || R->Machine != FName(Machine) || R->OutputItem != FName(Output) || R->OutputCount != OutCount
+				|| !FMath::IsNearlyEqual(R->TimeSeconds, Time, 0.001f) || !FMath::IsNearlyEqual(R->PowerW, Power, 0.001f))
+			{
+				return false;
+			}
+			TArray<FExoCraftIngredient> Got;
+			ExoIndustry::GetRecipeIngredients(*R, Got);
+			if (Got.Num() != static_cast<int32>(Ings.size())) return false;
+			for (const TPair<const TCHAR*, int32>& E : Ings)
+			{
+				bool bFound = false;
+				for (const FExoCraftIngredient& I : Got)
+				{
+					if (I.ItemId == FName(E.Key) && I.Count == E.Value) { bFound = true; break; }
+				}
+				if (!bFound) return false;
+			}
+			return true;
+		};
+		const bool bRefinerKept = MachineRecipeIs(TEXT("refine_iron"), TEXT("refiner"), TEXT("iron_ingot"), 1, 3.0f, 25.0f, { {TEXT("iron_ore"), 2} })
+			&& MachineRecipeIs(TEXT("refine_copper"), TEXT("refiner"), TEXT("copper_ingot"), 1, 3.0f, 25.0f, { {TEXT("copper_ore"), 2} })
+			&& MachineRecipeIs(TEXT("refine_gold"), TEXT("refiner"), TEXT("gold_ingot"), 1, 4.0f, 30.0f, { {TEXT("gold_ore"), 2} })
+			&& MachineRecipeIs(TEXT("refine_silver"), TEXT("refiner"), TEXT("silver_ingot"), 1, 4.0f, 30.0f, { {TEXT("silver_ore"), 2} })
+			&& MachineRecipeIs(TEXT("refine_uranium"), TEXT("refiner"), TEXT("uranium_ingot"), 1, 5.0f, 35.0f, { {TEXT("uranium_ore"), 3} })
+			&& MachineRecipeIs(TEXT("refine_cobalt"), TEXT("refiner"), TEXT("cobalt_ingot"), 1, 5.0f, 35.0f, { {TEXT("cobalt_ore"), 3} })
+			&& MachineRecipeIs(TEXT("refine_philonite"), TEXT("refiner"), TEXT("philonite_ingot"), 1, 6.0f, 40.0f, { {TEXT("philonite_ore"), 3} });
+		Check(bRefinerKept, TEXT("Stage 5.2 data: all 7 refiner recipes unchanged (2-3 ore -> 1 ingot, 3-6 s, 25-40 W)"));
+		const bool bReg52 =
+			MachineRecipeIs(TEXT("asm_gear"), TEXT("assembler"), TEXT("gear"), 1, 2.0f, 20.0f, { {TEXT("iron_ingot"), 1} })
+			&& MachineRecipeIs(TEXT("asm_wire"), TEXT("assembler"), TEXT("wire"), 2, 2.0f, 20.0f, { {TEXT("copper_ingot"), 1} })
+			&& MachineRecipeIs(TEXT("asm_steel_plate"), TEXT("assembler"), TEXT("steel_plate"), 1, 3.0f, 25.0f, { {TEXT("iron_ingot"), 2} })
+			&& MachineRecipeIs(TEXT("asm_metal_pipe"), TEXT("assembler"), TEXT("metal_pipe"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 2} })
+			&& MachineRecipeIs(TEXT("asm_metal_grid"), TEXT("assembler"), TEXT("metal_grid"), 1, 2.0f, 20.0f, { {TEXT("steel_plate"), 1}, {TEXT("wire"), 1} })
+			&& MachineRecipeIs(TEXT("asm_copper_coil"), TEXT("assembler"), TEXT("copper_coil"), 1, 3.0f, 25.0f, { {TEXT("copper_ingot"), 2}, {TEXT("wire"), 1} })
+			&& MachineRecipeIs(TEXT("asm_circuit"), TEXT("assembler"), TEXT("circuit"), 1, 4.0f, 30.0f, { {TEXT("gold_ingot"), 1}, {TEXT("wire"), 2} })
+			&& MachineRecipeIs(TEXT("asm_bearing"), TEXT("assembler"), TEXT("bearing"), 1, 3.0f, 25.0f, { {TEXT("steel_plate"), 1}, {TEXT("gear"), 1} })
+			&& MachineRecipeIs(TEXT("asm_fasteners"), TEXT("assembler"), TEXT("fasteners"), 4, 2.0f, 20.0f, { {TEXT("steel_plate"), 1} })
+			&& MachineRecipeIs(TEXT("asm_motor"), TEXT("assembler"), TEXT("motor"), 1, 5.0f, 35.0f, { {TEXT("gear"), 1}, {TEXT("copper_coil"), 1}, {TEXT("steel_plate"), 1} });
+		Check(bReg52, TEXT("Stage 5.2 data: 10 regular assembler recipes exact (gear, wire x2, metal plate, metal pipe, metal grating, copper coil, circuit, bearing, fasteners x4, motor = gear+copper_coil+steel_plate)"));
+		const bool bRare52 =
+			MachineRecipeIs(TEXT("asm_servo_drive"), TEXT("assembler_advanced"), TEXT("servo_drive"), 1, 8.0f, 50.0f, { {TEXT("motor"), 1}, {TEXT("gear"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 1} })
+			&& MachineRecipeIs(TEXT("asm_energy_cell"), TEXT("assembler_advanced"), TEXT("energy_cell"), 1, 10.0f, 55.0f, { {TEXT("uranium_ingot"), 1}, {TEXT("cobalt_ingot"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
+			&& MachineRecipeIs(TEXT("asm_composite_plate"), TEXT("assembler_advanced"), TEXT("composite_plate"), 1, 8.0f, 50.0f, { {TEXT("steel_plate"), 2}, {TEXT("cobalt_ingot"), 1}, {TEXT("metal_grid"), 1} })
+			&& MachineRecipeIs(TEXT("asm_philonite_core"), TEXT("assembler_advanced"), TEXT("philonite_core"), 1, 12.0f, 65.0f, { {TEXT("philonite_ingot"), 1}, {TEXT("energy_cell"), 1}, {TEXT("circuit"), 1}, {TEXT("wire"), 2} })
+			&& MachineRecipeIs(TEXT("asm_gyro_stabilizer"), TEXT("assembler_advanced"), TEXT("gyro_stabilizer"), 1, 10.0f, 60.0f, { {TEXT("motor"), 1}, {TEXT("bearing"), 2}, {TEXT("servo_drive"), 1}, {TEXT("circuit"), 1} })
+			&& MachineRecipeIs(TEXT("asm_ion_thruster"), TEXT("assembler_advanced"), TEXT("ion_thruster"), 1, 14.0f, 75.0f, { {TEXT("philonite_core"), 1}, {TEXT("composite_plate"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_pipe"), 2}, {TEXT("circuit"), 1} });
+		Check(bRare52, TEXT("Stage 5.2 data: 6 rare assembler_advanced recipes exact (servo_drive, energy_cell, composite_plate, philonite_core, gyro_stabilizer, ion_thruster with outputs/time/power)"));
+
+		const FExoBlockDef* BlkRef52 = ExoBlocks::Find(FName(TEXT("refiner")));
+		const FExoBlockDef* BlkAsm52 = ExoBlocks::Find(FName(TEXT("assembler")));
+		const FExoBlockDef* BlkAdv52 = ExoBlocks::Find(FName(TEXT("assembler_advanced")));
+		const FExoBlockDef* BlkBox52 = ExoBlocks::Find(FName(TEXT("container")));
+		const FExoMachineRecipe* RecReg52 = ExoIndustry::FindRecipe(FName(TEXT("asm_metal_pipe")));
+		const FExoMachineRecipe* RecRare52 = ExoIndustry::FindRecipe(FName(TEXT("asm_ion_thruster")));
+		const FExoMachineRecipe* RecRef52 = ExoIndustry::FindRecipe(FName(TEXT("refine_iron")));
+		const bool bApi52 = BlkRef52 && BlkAsm52 && BlkAdv52 && BlkBox52 && RecReg52 && RecRare52 && RecRef52
+			&& ExoIndustry::IsAssemblerRecipe(*RecReg52) && ExoIndustry::IsAssemblerRecipe(*RecRare52) && !ExoIndustry::IsAssemblerRecipe(*RecRef52)
+			&& ExoIndustry::IsAdvancedRecipe(*RecRare52) && !ExoIndustry::IsAdvancedRecipe(*RecReg52)
+			&& ExoIndustry::RecipeAllowedForBlock(*BlkRef52, *RecRef52) && !ExoIndustry::RecipeAllowedForBlock(*BlkRef52, *RecReg52)
+			&& ExoIndustry::RecipeAllowedForBlock(*BlkAsm52, *RecReg52) && !ExoIndustry::RecipeAllowedForBlock(*BlkAsm52, *RecRare52)
+			&& ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecReg52) && ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecRare52) && !ExoIndustry::RecipeAllowedForBlock(*BlkAdv52, *RecRef52)
+			&& !ExoIndustry::RecipeAllowedForBlock(*BlkBox52, *RecReg52)
+			&& ExoIndustry::RecipesForBlock(*BlkRef52).Num() == 7 && ExoIndustry::RecipesForBlock(*BlkAsm52).Num() == 10
+			&& ExoIndustry::RecipesForBlock(*BlkAdv52).Num() == 16 && ExoIndustry::RecipesForBlock(*BlkBox52).Num() == 0
+			&& ExoIndustry::AssemblerRecipes().Num() == 16 && ExoIndustry::RecipesProducing(FName(TEXT("ion_thruster"))).Num() == 1
+			&& ExoIndustry::IsAssemblerIngredient(FName(TEXT("servo_drive"))) && ExoIndustry::IsAssemblerIngredient(FName(TEXT("philonite_ingot")));
+		Check(bApi52, TEXT("Stage 5.2 data: recipe API — IsAdvancedRecipe, RecipeAllowedForBlock matrix (refiner 7, assembler 10 regular only, advanced 16, container 0), AssemblerRecipes 16, RecipesProducing(ion_thruster) 1"));
+
+		// ---- blocks: 32 definitions (23 + 9 Stage 5.2 per plan table), new families/costs/ports/rotor
+		const TArray<FExoBlockDef>& AllBlocks52 = ExoBlocks::All();
+		Check(AllBlocks52.Num() == 32, FString::Printf(TEXT("Stage 5.2 data: block registry = 32 definitions (23 Stage 5 + 9 Stage 5.2 listed in plan §2; %d actual)"), AllBlocks52.Num()));
+
+		auto CostIs52 = [](const TCHAR* Id, int32 Grid, std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
+		{
+			const FExoBlockDef* D = ExoBlocks::Find(FName(Id));
+			if (!D) return false;
+			const TArray<FExoCraftIngredient>& Cost = (Grid == 0) ? D->CostBig : D->CostSmall;
+			if (Cost.Num() != static_cast<int32>(Expected.size())) return false;
+			for (const TPair<const TCHAR*, int32>& E : Expected)
+			{
+				bool bFound = false;
+				for (const FExoCraftIngredient& I : Cost)
+				{
+					if (I.ItemId == FName(E.Key) && I.Count == E.Value) { bFound = true; break; }
+				}
+				if (!bFound) return false;
+			}
+			return true;
+		};
+		auto HasPorts52 = [](const TCHAR* Id, std::initializer_list<FIntVector> Dirs, bool bIn, bool bOut) -> bool
+		{
+			const FExoBlockDef* D = ExoBlocks::Find(FName(Id));
+			if (!D || D->Ports.Num() != static_cast<int32>(Dirs.size())) return false;
+			for (const FIntVector& Dir : Dirs)
+			{
+				bool bFound = false;
+				for (const FExoPortDef& P : D->Ports)
+				{
+					if (P.Dir == Dir && P.CellOffset == FIntVector(0, 0, 0) && P.bInput == bIn && P.bOutput == bOut) bFound = true;
+				}
+				if (!bFound) return false;
+			}
+			return true;
+		};
+		const FIntVector PX52(1, 0, 0), MX52(-1, 0, 0), PY52(0, 1, 0), MY52(0, -1, 0), PZ52(0, 0, 1);
+		const FExoBlockDef* Sheath52 = ExoBlocks::Find(FName(TEXT("iron_sheathing")));
+		const FExoBlockDef* Frame52 = ExoBlocks::Find(FName(TEXT("iron_frame")));
+		const bool bNewDefs52 =
+			Sheath52 && Sheath52->Family == EExoBlockFamily::Block && Sheath52->Category == EExoBlockCategory::Metal && Sheath52->IconId == FName(TEXT("block_iron"))
+			&& Sheath52->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_sheathing.SM_Con_iron_sheathing") && Sheath52->NameRu == TEXT("Блок железной обшивки") && Sheath52->NameEn == TEXT("Iron Sheathing Block")
+			&& Frame52 && Frame52->Family == EExoBlockFamily::Frame && Frame52->Category == EExoBlockCategory::Metal && Frame52->IconId == FName(TEXT("frame_iron"))
+			&& Frame52->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_iron_frame.SM_Con_iron_frame") && Frame52->NameRu == TEXT("Блок железного каркаса") && Frame52->NameEn == TEXT("Iron Frame Block")
+			&& HasPorts52(TEXT("conveyor"), { PX52, MX52 }, true, true)
+			&& HasPorts52(TEXT("pipe_corner"), { PX52, PY52 }, true, true)
+			&& HasPorts52(TEXT("pipe_t"), { MX52, PX52, PY52 }, true, true)
+			&& HasPorts52(TEXT("pipe_x"), { MX52, PX52, MY52, PY52 }, true, true)
+			&& HasPorts52(TEXT("pipe_corner_t"), { PX52, PY52, PZ52 }, true, true)
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Metal) == ExoLoc::Tr(TEXT("Металл"), TEXT("Metal"));
+		Check(bNewDefs52, TEXT("Stage 5.2 data: metal blocks — iron_sheathing (Block, block_iron), iron_frame (Frame, frame_iron); conveyor ±X; pipe_corner +X/+Y, pipe_t -X/+X/+Y, pipe_x 4-way, pipe_corner_t +X/+Y/+Z (bidirectional, All filter); CategoryLabel Metal"));
+
+		const bool bCosts52 =
+			CostIs52(TEXT("iron_sheathing"), 0, { {TEXT("steel_plate"), 2}, {TEXT("metal_grid"), 1}, {TEXT("fasteners"), 2} })
+			&& CostIs52(TEXT("iron_sheathing"), 1, { {TEXT("steel_plate"), 1}, {TEXT("fasteners"), 2} })
+			&& CostIs52(TEXT("iron_frame"), 0, { {TEXT("metal_pipe"), 2}, {TEXT("steel_plate"), 1}, {TEXT("fasteners"), 2} })
+			&& CostIs52(TEXT("iron_frame"), 1, { {TEXT("metal_pipe"), 1}, {TEXT("fasteners"), 1} })
+			&& CostIs52(TEXT("pipe_corner"), 0, { {TEXT("metal_pipe"), 1}, {TEXT("fasteners"), 1} }) && CostIs52(TEXT("pipe_corner"), 1, { {TEXT("metal_pipe"), 1} })
+			&& CostIs52(TEXT("pipe_t"), 0, { {TEXT("metal_pipe"), 2}, {TEXT("fasteners"), 1} }) && CostIs52(TEXT("pipe_t"), 1, { {TEXT("metal_pipe"), 1}, {TEXT("fasteners"), 1} })
+			&& CostIs52(TEXT("pipe_x"), 0, { {TEXT("metal_pipe"), 2}, {TEXT("fasteners"), 2} }) && CostIs52(TEXT("pipe_x"), 1, { {TEXT("metal_pipe"), 1}, {TEXT("fasteners"), 1} })
+			&& CostIs52(TEXT("pipe_corner_t"), 0, { {TEXT("metal_pipe"), 2}, {TEXT("fasteners"), 1} }) && CostIs52(TEXT("pipe_corner_t"), 1, { {TEXT("metal_pipe"), 1}, {TEXT("fasteners"), 1} })
+			&& CostIs52(TEXT("wind_turbine_small"), 0, { {TEXT("steel_plate"), 2}, {TEXT("motor"), 1}, {TEXT("metal_grid"), 2}, {TEXT("wire"), 1}, {TEXT("fasteners"), 2} })
+			&& CostIs52(TEXT("wind_turbine_small"), 1, { {TEXT("steel_plate"), 1}, {TEXT("motor"), 1}, {TEXT("metal_grid"), 1}, {TEXT("fasteners"), 1} })
+			&& CostIs52(TEXT("assembler_advanced"), 0, { {TEXT("steel_plate"), 3}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_grid"), 2}, {TEXT("energy_cell"), 1} })
+			&& CostIs52(TEXT("assembler_advanced"), 1, { {TEXT("steel_plate"), 3}, {TEXT("circuit"), 2}, {TEXT("motor"), 1}, {TEXT("servo_drive"), 1}, {TEXT("metal_grid"), 1} })
+			&& CostIs52(TEXT("base_panel"), 0, { {TEXT("circuit"), 2}, {TEXT("steel_plate"), 2}, {TEXT("metal_grid"), 1}, {TEXT("wire"), 2} })
+			&& CostIs52(TEXT("base_panel"), 1, { {TEXT("circuit"), 1}, {TEXT("steel_plate"), 1}, {TEXT("metal_grid"), 1}, {TEXT("wire"), 1} });
+		Check(bCosts52, TEXT("Stage 5.2 data: all 9 new block cost tables exact for Big and Small grids (iron sheathing/frame, 4 pipes, wind turbine, advanced assembler, base panel)"));
+
+		const bool bAdvDef52 = BlkAdv52 && BlkAdv52->Family == EExoBlockFamily::AssemblerAdvanced && BlkAdv52->Category == EExoBlockCategory::Functional
+			&& BlkAdv52->SizeCellsBig == FIntVector(2, 1, 1) && BlkAdv52->SizeCellsSmall == FIntVector(8, 4, 4)
+			&& BlkAdv52->bFunctional && BlkAdv52->bConductive && BlkAdv52->bStoresItems && BlkAdv52->bConsumesPower
+			&& BlkAdv52->PowerUseW == 120.0f && BlkAdv52->InputSlots == 12 && BlkAdv52->OutputSlots == 6
+			&& BlkAdv52->IconId == FName(TEXT("block_assembler_advanced"))
+			&& BlkAdv52->MeshCompletePath == TEXT("/Game/Construction/Meshes/SM_Con_assembler_advanced.SM_Con_assembler_advanced")
+			&& BlkAdv52->Ports.Num() == 4;
+		bool bAdvPorts52 = false;
+		if (BlkAdv52)
+		{
+			bool bIn0 = false, bIn1 = false, bOutBig = false, bOutSmall = false;
+			for (const FExoPortDef& P : BlkAdv52->Ports)
+			{
+				if (P.Dir == FIntVector(-1, 0, 0) && P.bInput && !P.bOutput && P.CellOffset == FIntVector(0, 0, 0)) bIn0 = true;
+				if (P.Dir == FIntVector(-1, 0, 0) && P.bInput && !P.bOutput && P.CellOffset == FIntVector(1, 0, 0)) bIn1 = true;
+				if (P.Dir == FIntVector(1, 0, 0) && P.bOutput && !P.bInput && P.CellOffset == FIntVector(1, 0, 0)) bOutBig = true;
+				if (P.Dir == FIntVector(1, 0, 0) && P.bOutput && !P.bInput && P.CellOffset == FIntVector(7, 0, 0)) bOutSmall = true;
+			}
+			bAdvPorts52 = bIn0 && bIn1 && bOutBig && bOutSmall;
+		}
+		Check(bAdvDef52 && bAdvPorts52, TEXT("Stage 5.2 data: assembler_advanced — AssemblerAdvanced, 2x1x1 / 8x4x4, 120 W, 12 in / 6 out, input -X cells x=0,1, output +X x=1 (Big) / x=7 (Small)"));
+
+		const FExoBlockDef* WindDef52 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
+		const bool bWindDef52 = WindDef52 && WindDef52->Family == EExoBlockFamily::WindTurbine && WindDef52->Category == EExoBlockCategory::Functional
+			&& WindDef52->SizeCellsBig == FIntVector(1, 1, 2) && WindDef52->SizeCellsSmall == FIntVector(4, 4, 8)
+			&& WindDef52->bFunctional && WindDef52->bConductive && WindDef52->bGeneratesPower && !WindDef52->bConsumesPower && WindDef52->PowerPeakW == 450.0f
+			&& WindDef52->RotorMeshPath == TEXT("/Game/Construction/Meshes/SM_Con_wind_turbine_rotor.SM_Con_wind_turbine_rotor")
+			&& WindDef52->RotorOffsetCm.Equals(FVector(85.0, 50.0, 185.0), 0.001)
+			&& WindDef52->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.001) && FMath::IsNearlyEqual(WindDef52->RotorMaxRadPerSec, 9.0f, 0.001f)
+			&& WindDef52->IconId == FName(TEXT("block_turbine")) && WindDef52->NameRu == TEXT("Ветрогенератор малый");
+		Check(bWindDef52, TEXT("Stage 5.2 data: wind_turbine_small — WindTurbine, 1x1x2 / 4x4x8, 450 W peak, rotor SM_Con_wind_turbine_rotor, offset (85,50,185), axis (1,0,0), max 9 rad/s, icon block_turbine"));
+
+		const FExoBlockDef* Panel52 = ExoBlocks::Find(FName(TEXT("base_panel")));
+		const bool bPanel52 = Panel52 && Panel52->Family == EExoBlockFamily::BasePanel && Panel52->Category == EExoBlockCategory::Functional
+			&& Panel52->SizeCellsBig == FIntVector(1, 1, 1) && Panel52->SizeCellsSmall == FIntVector(4, 4, 4)
+			&& Panel52->bFunctional && Panel52->bConductive && !Panel52->bStoresItems && Panel52->PowerUseW == 0.0f
+			&& Panel52->IconId == FName(TEXT("block_base_panel")) && Panel52->NameRu == TEXT("Панель управления базой") && Panel52->NameEn == TEXT("Base Control Panel");
+		Check(bPanel52, TEXT("Stage 5.2 data: base_panel — BasePanel, 1x1x1 / 4x4x4, functional, conductive, no storage, 0 W, icon block_base_panel"));
+
+		// ---- wind formula direct checks (curve, height, combined output)
+		const float Curve6 = ExoPower::WindCurve(6.0f);
+		const bool bWindMath52 = ExoPower::WindCurve(2.5f) == 0.0f && ExoPower::WindCurve(2.4f) == 0.0f
+			&& ExoPower::WindCurve(11.0f) == 1.0f && ExoPower::WindCurve(27.99f) > 0.99f && ExoPower::WindCurve(28.0f) == 0.0f
+			&& FMath::IsNearlyEqual(Curve6, FMath::Pow((6.0f - 2.5f) / 8.5f, 1.5f), 0.0001f)
+			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(200.0f), 1.0f, 0.0001f)
+			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(4200.0f), 1.75f, 0.0001f)
+			&& FMath::IsNearlyEqual(ExoPower::WindHeightFactor(-3000.0f), 0.55f, 0.0001f);
+		const bool bWindOut52 = WindDef52
+			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f, true), 450.0f * 0.98f, 0.02f)
+			&& FMath::IsNearlyEqual(ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 6.0f, true), 450.0f * Curve6 * 0.98f, 0.02f)
+			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 11.0f, false) == 0.0f
+			&& ExoPower::WindTurbineOutputW(*WindDef52, 200.0f, 28.5f, true) == 0.0f;
+		Check(bWindMath52 && bWindOut52, TEXT("Stage 5.2 data: wind formula — curve (V-2.5)/8.5^1.5, cut-in 2.5, rated 11, cut-out >=28; height clamp 0.55..1.75 (2 m = 1.0, 42 m = 1.75); output = 450 * curve * height * 0.98 (441 W rated at 2 m), disabled/complete gating"));
+
+		// ---- rotated ports end-to-end: corner pipe rotated 90° routes refiner output into the rotated +Y container
+		{
+			FExoStructure RotS;
+			RotS.GridKind = 0;
+			auto AddRotBlock = [&RotS](const TCHAR* Id, FIntVector Cell, const FQuat& Rot) -> int32
+			{
+				const FExoBlockDef* D = ExoBlocks::Find(FName(Id));
+				FExoBlockInstance B;
+				B.Index = RotS.Blocks.Num();
+				B.DefId = FName(Id);
+				B.Cell = Cell;
+				B.LocalRot = Rot;
+				B.Progress = 100;
+				B.bEnabled = true;
+				if (D)
+				{
+					const FIntVector Size = ExoBlocks::SizeCellsFor(*D, RotS.GridKind);
+					B.InputItems.SetNum(FMath::Max(0, D->InputSlots));
+					B.OutputItems.SetNum(FMath::Max(0, D->OutputSlots));
+					for (int32 X = 0; X < Size.X; ++X)
+					{
+						for (int32 Y = 0; Y < Size.Y; ++Y)
+						{
+							for (int32 Z = 0; Z < Size.Z; ++Z)
+							{
+								RotS.CellToBlock.Add(Cell + FIntVector(X, Y, Z), B.Index);
+							}
+						}
+					}
+				}
+				RotS.Blocks.Add(B);
+				return B.Index;
+			};
+			const FQuat Yaw90 = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+			const int32 RRef = AddRotBlock(TEXT("refiner"), FIntVector(-2, 0, 0), FQuat::Identity);
+			const int32 RCorner = AddRotBlock(TEXT("pipe_corner"), FIntVector(0, 0, 0), Yaw90);
+			const int32 RCUp = AddRotBlock(TEXT("container"), FIntVector(0, 1, 0), FQuat::Identity);
+			const int32 RCWrong = AddRotBlock(TEXT("container"), FIntVector(1, 0, 0), FQuat::Identity);
+			RotS.Blocks[RRef].OutputItems[0].ItemId = FName(TEXT("iron_ingot"));
+			RotS.Blocks[RRef].OutputItems[0].Count = 2;
+			const bool bRotConn = ExoItemNetwork::AreBlocksConnected(RotS, RRef, RCorner) && ExoItemNetwork::AreBlocksConnected(RotS, RCorner, RCUp)
+				&& !ExoItemNetwork::AreBlocksConnected(RotS, RCorner, RCWrong);
+			for (int32 t = 0; t < 4; ++t)
+			{
+				ExoItemNetwork::TickStructure(RotS, 0.1f);
+			}
+			int32 Landed = 0;
+			for (const FExoItemStack& St : RotS.Blocks[RCUp].InputItems)
+			{
+				if (St.ItemId == FName(TEXT("iron_ingot")))
+				{
+					Landed += St.Count;
+				}
+			}
+			Check(bRotConn && Landed == 2, TEXT("Stage 5.2 data: rotation-aware ports — corner pipe rotated 90° about Z connects refiner -> pipe (+Y/-X faces) -> container at +Y and transfers 2 ingots; old +X neighbour stays disconnected"));
+
+			// rotated 2x1x1 refiner: input on +X, output on -X
+			FExoStructure RotR;
+			RotR.GridKind = 0;
+			auto AddRotBlock2 = [&RotR](const TCHAR* Id, FIntVector Cell, const FQuat& Rot) -> int32
+			{
+				const FExoBlockDef* D = ExoBlocks::Find(FName(Id));
+				FExoBlockInstance B;
+				B.Index = RotR.Blocks.Num();
+				B.DefId = FName(Id);
+				B.Cell = Cell;
+				B.LocalRot = Rot;
+				B.Progress = 100;
+				B.bEnabled = true;
+				if (D)
+				{
+					const FIntVector Size = ExoBlocks::SizeCellsFor(*D, RotR.GridKind);
+					B.InputItems.SetNum(FMath::Max(0, D->InputSlots));
+					B.OutputItems.SetNum(FMath::Max(0, D->OutputSlots));
+					for (int32 X = 0; X < Size.X; ++X)
+					{
+						for (int32 Y = 0; Y < Size.Y; ++Y)
+						{
+							for (int32 Z = 0; Z < Size.Z; ++Z)
+							{
+								RotR.CellToBlock.Add(Cell + FIntVector(X, Y, Z), B.Index);
+							}
+						}
+					}
+				}
+				RotR.Blocks.Add(B);
+				return B.Index;
+			};
+			const FQuat Yaw180 = FRotator(0.0f, 180.0f, 0.0f).Quaternion();
+			const int32 RIn = AddRotBlock2(TEXT("container"), FIntVector(2, 0, 0), FQuat::Identity);
+			const int32 RMid = AddRotBlock2(TEXT("refiner"), FIntVector(0, 0, 0), Yaw180);
+			const int32 ROut = AddRotBlock2(TEXT("container"), FIntVector(-1, 0, 0), FQuat::Identity);
+			RotR.Blocks[RIn].InputItems[0].ItemId = FName(TEXT("iron_ore"));
+			RotR.Blocks[RIn].InputItems[0].Count = 4;
+			RotR.Blocks[RMid].OutputItems[0].ItemId = FName(TEXT("iron_ingot"));
+			RotR.Blocks[RMid].OutputItems[0].Count = 2;
+			const bool bRotRConn = ExoItemNetwork::AreBlocksConnected(RotR, RIn, RMid) && ExoItemNetwork::AreBlocksConnected(RotR, RMid, ROut);
+			for (int32 t = 0; t < 6; ++t)
+			{
+				ExoItemNetwork::TickStructure(RotR, 0.1f);
+			}
+			int32 OreIn = 0, IngotOut = 0;
+			for (const FExoItemStack& St : RotR.Blocks[RMid].InputItems) { if (St.ItemId == FName(TEXT("iron_ore"))) OreIn += St.Count; }
+			for (const FExoItemStack& St : RotR.Blocks[ROut].InputItems) { if (St.ItemId == FName(TEXT("iron_ingot"))) IngotOut += St.Count; }
+			Check(bRotRConn && OreIn == 4 && IngotOut == 2, TEXT("Stage 5.2 data: rotation-aware non-cubic ports — refiner rotated 180° accepts ore on +X and outputs ingots on -X (2x1x1 footprint clamped to rotated faces)"));
+		}
+	}
+
+	// ================================================================ Stage 5.1: loose rocks (Agent ROCKS)
+	// Appended at the very end of the self-test (after the Stage 5 blocks above); pure helpers, no UWorld needed.
+	{
+		using namespace ExoLooseRocks;
+
+		// ---- hashing, rock ids, pick yield, chunk mapping
+		const uint64 RkH1 = Hash(20261227u, -3, 7, 42, 99u);
+		const uint64 RkH2 = Hash(20261227u, -3, 7, 42, 99u);
+		const uint64 RkH3 = Hash(20261227u, -3, 7, 43, 99u);
+		const uint64 RkH4 = Hash(20261228u, -3, 7, 42, 99u);
+		Check(RkH1 == RkH2 && RkH1 != RkH3 && RkH1 != RkH4, TEXT("Stage 5.1 rocks: hash(seed, chunk, index, salt) is deterministic and sensitive to seed / index"));
+
+		bool RkIdsOk = true;
+		for (int32 I = -50; I <= 50; ++I)
+		{
+			RkIdsOk &= MakeRockId(Hash(20261227u, 3, -9, I, 777u)) > 0;
+		}
+		Check(RkIdsOk && MakeRockId(0ull) == 1 && MakeRockId(0x80000000ull) == 1 && MakeRockId(0x7FFFFFFFull) == 0x7FFFFFFF,
+			TEXT("Stage 5.1 rocks: MakeRockId masks to a positive int32 and never returns 0"));
+
+		bool RkYieldOk = true;
+		for (int32 Id = 1; Id <= 32; ++Id)
+		{
+			const int32 RkN = PickAmountFor(Id);
+			RkYieldOk &= (RkN == 1 + (Id & 1)) && (RkN == 1 || RkN == 2);
+		}
+		Check(RkYieldOk && PickAmountFor(2) == 1 && PickAmountFor(3) == 2, TEXT("Stage 5.1 rocks: pick yield is deterministic 1 + (Id & 1) stone (1 or 2)"));
+
+		Check(WorldToChunk(FVector(0.0, 0.0, 0.0)) == FIntPoint(0, 0) && WorldToChunk(FVector(-1.0, 3200.0, 0.0)) == FIntPoint(-1, 1) && WorldToChunk(FVector(3199.9, 3200.5, 0.0)) == FIntPoint(0, 1),
+			TEXT("Stage 5.1 rocks: WorldToChunk uses floor division (negative coordinates map to the chunk below zero)"));
+
+		// ---- flat synthetic world: deterministic scatter, 1..3 rocks per chunk, ids unique / in range, embed / size sanity
+		auto RkFlatHeight = [](float, float) -> float { return 100.0f; };
+		auto RkDryWorld = [](float, float) -> bool { return false; };
+		TArray<FExoLooseRockGen> RkFlatA, RkFlatB, RkFlatOther;
+		const FVector RkFlatSpawn(999999.0, 999999.0, 0.0); // far away: no spawn hero rocks in this chunk
+		ScatterChunk(4242u, FIntPoint(5, -3), RkFlatSpawn, RkFlatHeight, RkDryWorld, RkFlatA);
+		ScatterChunk(4242u, FIntPoint(5, -3), RkFlatSpawn, RkFlatHeight, RkDryWorld, RkFlatB);
+		ScatterChunk(4243u, FIntPoint(5, -3), RkFlatSpawn, RkFlatHeight, RkDryWorld, RkFlatOther);
+		bool RkSame = RkFlatA.Num() == RkFlatB.Num() && RkFlatA.Num() >= MinRocksPerChunk && RkFlatA.Num() <= MaxRocksPerChunk;
+		bool RkOtherDiffers = RkFlatA.Num() != RkFlatOther.Num();
+		for (int32 I = 0; I < RkFlatA.Num() && I < RkFlatB.Num(); ++I)
+		{
+			RkSame &= RkFlatA[I].Id == RkFlatB[I].Id && RkFlatA[I].LocationCm == RkFlatB[I].LocationCm && RkFlatA[I].Variant == RkFlatB[I].Variant
+				&& RkFlatA[I].Scale == RkFlatB[I].Scale && RkFlatA[I].YawDeg == RkFlatB[I].YawDeg && RkFlatA[I].CenterCm == RkFlatB[I].CenterCm;
+		}
+		for (int32 I = 0; I < RkFlatA.Num() && I < RkFlatOther.Num(); ++I)
+		{
+			RkOtherDiffers |= RkFlatA[I].Id != RkFlatOther[I].Id || !RkFlatA[I].LocationCm.Equals(RkFlatOther[I].LocationCm, 0.01);
+		}
+		Check(RkSame && RkOtherDiffers, FString::Printf(TEXT("Stage 5.1 rocks: scatter is deterministic per seed/chunk (%d rocks, identical ids/positions/variants) and differs for another seed"), RkFlatA.Num()));
+
+		bool RkRange = true;
+		TSet<int32> RkFlatIds;
+		for (const FExoLooseRockGen& RkR : RkFlatA)
+		{
+			RkRange &= RkR.Id > 0 && !RkFlatIds.Contains(RkR.Id);
+			RkFlatIds.Add(RkR.Id);
+			RkRange &= RkR.Variant < NumVariants && RkR.Scale >= ScaleMin - 1e-4f && RkR.Scale <= ScaleMax + 1e-4f;
+			RkRange &= RkR.EmbedCm >= EmbedMinCm - 1e-4f && RkR.EmbedCm <= EmbedMaxCm + 1e-4f;
+			RkRange &= RkR.YawDeg >= 0.0f && RkR.YawDeg < 360.0f;
+			RkRange &= FMath::IsNearlyEqual(RkR.LocationCm.Z, static_cast<double>(100.0f - RkR.EmbedCm), 0.01);
+			RkRange &= RkR.CenterCm.Z > RkR.LocationCm.Z;
+			RkRange &= RkR.LocationCm.X >= 5.0 * ChunkSizeCm && RkR.LocationCm.X < 6.0 * ChunkSizeCm && RkR.LocationCm.Y >= -3.0 * ChunkSizeCm && RkR.LocationCm.Y < -2.0 * ChunkSizeCm;
+			const FTransform Xf = MakeRockTransform(RkR);
+			RkRange &= Xf.GetLocation().Equals(RkR.LocationCm, 0.001) && FMath::IsNearlyEqual(Xf.GetScale3D().X, static_cast<double>(RkR.Scale), 1e-4);
+		}
+		Check(RkRange, TEXT("Stage 5.1 rocks: rock ids nonzero/unique, variant 0..4, yaw 0..360, scale 0.8..1.3, embed 2..4 cm, inside chunk bounds, centre above base, transform matches"));
+
+		// ---- rejection: all-water and steep-slope fields place nothing; gentle slope keeps rocks
+		auto RkAllWater = [](float, float) -> bool { return true; };
+		auto RkSteepHeight = [](float X, float) -> float { return 0.8f * X; };  // tan slope 0.8 >= 0.6
+		auto RkGentleHeight = [](float X, float) -> float { return 0.2f * X; }; // tan slope 0.2 < 0.6
+		TArray<FExoLooseRockGen> RkWaterOut, RkSteepOut, RkGentleOut;
+		ScatterChunk(4242u, FIntPoint(5, -3), RkFlatSpawn, RkFlatHeight, RkAllWater, RkWaterOut);
+		ScatterChunk(4242u, FIntPoint(5, -3), RkFlatSpawn, RkSteepHeight, RkDryWorld, RkSteepOut);
+		ScatterChunk(4242u, FIntPoint(5, -3), RkFlatSpawn, RkGentleHeight, RkDryWorld, RkGentleOut);
+		Check(RkWaterOut.Num() == 0 && RkSteepOut.Num() == 0 && RkGentleOut.Num() >= MinRocksPerChunk,
+			TEXT("Stage 5.1 rocks: water cells and steep slopes (tan >= 0.6) are rejected; gentle slopes (tan 0.2) keep the rocks"));
+
+		// ---- real world (generator + hydrology): 3x3 chunks around spawn, constraints, ids, guaranteed spawn hero rocks
+		{
+			const uint32 RkTestSeed = 20261227u;
+			FExoWorldGenerator RkRockGen;
+			RkRockGen.Initialize(RkTestSeed, 32, 100.0f);
+			const FVector RkSpawn = RkRockGen.FindSpawnPointCm();
+			const FIntPoint RkSpawnChunk = WorldToChunk(RkSpawn);
+			auto RkHeightAt = [&RkRockGen](float X, float Y) -> float { return RkRockGen.GetHeightCm(X, Y); };
+			auto RkIsWaterAt = [RkTestSeed](float X, float Y) -> bool { return ExoHydrology::SampleColumn(RkTestSeed, X, Y).Type != EExoWaterBody::None; };
+			TArray<FExoLooseRockGen> RkRealRocks;
+			TSet<int32> RkRealIds;
+			bool RkNoWater = true, RkSlopeOk = true, RkTerrainOk = true, RkDimsOk = true;
+			double RkMinSpawnDist = 1.0e9, RkMaxSpawnDist = 0.0;
+			int32 RkSpawnRocks = 0, RkRegularRocks = 0;
+			for (int32 Dy = -1; Dy <= 1; ++Dy)
+			{
+				for (int32 Dx = -1; Dx <= 1; ++Dx)
+				{
+					TArray<FExoLooseRockGen> RkChunkRocks;
+					RkChunkRocks.Reserve(8);
+					ScatterChunk(RkTestSeed, RkSpawnChunk + FIntPoint(Dx, Dy), RkSpawn, RkHeightAt, RkIsWaterAt, RkChunkRocks);
+					for (const FExoLooseRockGen& RkR : RkChunkRocks)
+					{
+						RkNoWater &= !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y);
+						RkNoWater &= !RkIsWaterAt(RkR.LocationCm.X + WaterProbeCm, RkR.LocationCm.Y) && !RkIsWaterAt(RkR.LocationCm.X - WaterProbeCm, RkR.LocationCm.Y)
+							&& !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y + WaterProbeCm) && !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y - WaterProbeCm);
+						RkSlopeOk &= IsSlopeGentle(RkR.GroundZ, RkHeightAt(RkR.LocationCm.X + SlopeProbeCm, RkR.LocationCm.Y), RkHeightAt(RkR.LocationCm.X - SlopeProbeCm, RkR.LocationCm.Y),
+							RkHeightAt(RkR.LocationCm.X, RkR.LocationCm.Y + SlopeProbeCm), RkHeightAt(RkR.LocationCm.X, RkR.LocationCm.Y - SlopeProbeCm));
+						RkTerrainOk &= FMath::IsNearlyEqual(RkR.LocationCm.Z, static_cast<double>(RkR.GroundZ - RkR.EmbedCm), 0.01) && FMath::IsFinite(RkR.GroundZ);
+						RkDimsOk &= RkR.HeightCm >= 9.0f && RkR.HeightCm <= 18.0f && RkR.CenterCm.Z > RkR.GroundZ - RkR.EmbedCm;
+						const double D = FVector2D::Distance(FVector2D(RkR.LocationCm.X, RkR.LocationCm.Y), FVector2D(RkSpawn.X, RkSpawn.Y));
+						if (RkR.Source == 1)
+						{
+							++RkSpawnRocks;
+							RkMinSpawnDist = FMath::Min(RkMinSpawnDist, D);
+							RkMaxSpawnDist = FMath::Max(RkMaxSpawnDist, D);
+						}
+						else
+						{
+							++RkRegularRocks;
+						}
+						RkRealIds.Add(RkR.Id);
+						RkRealRocks.Add(RkR);
+					}
+				}
+			}
+			Check(RkRealRocks.Num() == RkRealIds.Num() && RkRegularRocks >= 9 * MinRocksPerChunk && RkRegularRocks <= 9 * MaxRocksPerChunk,
+				FString::Printf(TEXT("Stage 5.1 rocks: real-world sample around spawn has %d rocks in 9 chunks (%d regular, %d spawn hero), all ids unique"), RkRealRocks.Num(), RkRegularRocks, RkSpawnRocks));
+			Check(RkNoWater, TEXT("Stage 5.1 rocks: no rock of the real-world sample sits in a hydrology water cell (centre + 4 shoreline probes at 140 cm)"));
+			Check(RkSlopeOk && RkTerrainOk && RkDimsOk, TEXT("Stage 5.1 rocks: real-world rocks pass the slope limit (tan < 0.6), sit on terrain height minus 2..4 cm embed, and keep sane heights"));
+			Check(RkSpawnRocks >= 2 && RkSpawnRocks <= NumSpawnRocks && RkMinSpawnDist >= 600.0 && RkMaxSpawnDist <= 1500.0,
+				FString::Printf(TEXT("Stage 5.1 rocks: %d guaranteed spawn hero rocks within 6..15 m of spawn (actual %.1f..%.1f m) so pickable stones are visible immediately"), RkSpawnRocks, RkMinSpawnDist * 0.01, RkMaxSpawnDist * 0.01));
+
+			// a different seed produces different rocks for the same chunk
+			TArray<FExoLooseRockGen> RkSeedA, RkSeedB;
+			ScatterChunk(RkTestSeed, RkSpawnChunk, RkSpawn, RkHeightAt, RkIsWaterAt, RkSeedA);
+			ScatterChunk(RkTestSeed + 1u, RkSpawnChunk, RkSpawn, RkHeightAt, RkIsWaterAt, RkSeedB);
+			bool RkSeedDiffers = RkSeedA.Num() != RkSeedB.Num();
+			for (int32 I = 0; I < RkSeedA.Num() && I < RkSeedB.Num(); ++I)
+			{
+				RkSeedDiffers |= RkSeedA[I].Id != RkSeedB[I].Id || !RkSeedA[I].LocationCm.Equals(RkSeedB[I].LocationCm, 0.01);
+			}
+			Check(RkSeedDiffers, TEXT("Stage 5.1 rocks: a different world seed produces different rocks for the same chunk (ids / positions)"));
+
+			// find a water-bearing chunk near spawn (8x8 hydrology probes) and verify its scattered rocks avoid water
+			bool RkFoundWaterChunk = false;
+			bool RkWaterChunkClean = true;
+			int32 WaterChunkRocks = 0;
+			FIntPoint RkWaterChunk(0, 0);
+			for (int32 Ring = 1; Ring <= 14 && !RkFoundWaterChunk; ++Ring)
+			{
+				for (int32 Dy = -Ring; Dy <= Ring && !RkFoundWaterChunk; ++Dy)
+				{
+					for (int32 Dx = -Ring; Dx <= Ring && !RkFoundWaterChunk; ++Dx)
+					{
+						if (FMath::Max(FMath::Abs(Dx), FMath::Abs(Dy)) != Ring)
+						{
+							continue;
+						}
+						const FIntPoint C = RkSpawnChunk + FIntPoint(Dx, Dy);
+						int32 RkWet = 0;
+						for (int32 Sy = 0; Sy < 8; ++Sy)
+						{
+							for (int32 Sx = 0; Sx < 8; ++Sx)
+							{
+								const float X = (static_cast<float>(C.X) + (static_cast<float>(Sx) + 0.5f) / 8.0f) * ChunkSizeCm;
+								const float Y = (static_cast<float>(C.Y) + (static_cast<float>(Sy) + 0.5f) / 8.0f) * ChunkSizeCm;
+								RkWet += RkIsWaterAt(X, Y) ? 1 : 0;
+							}
+						}
+						if (RkWet >= 4)
+						{
+							RkFoundWaterChunk = true;
+							RkWaterChunk = C;
+						}
+					}
+				}
+			}
+			if (RkFoundWaterChunk)
+			{
+				TArray<FExoLooseRockGen> W;
+				ScatterChunk(RkTestSeed, RkWaterChunk, RkSpawn, RkHeightAt, RkIsWaterAt, W);
+				WaterChunkRocks = W.Num();
+				for (const FExoLooseRockGen& RkR : W)
+				{
+					RkWaterChunkClean &= !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y);
+					RkWaterChunkClean &= !RkIsWaterAt(RkR.LocationCm.X + WaterProbeCm, RkR.LocationCm.Y) && !RkIsWaterAt(RkR.LocationCm.X - WaterProbeCm, RkR.LocationCm.Y)
+						&& !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y + WaterProbeCm) && !RkIsWaterAt(RkR.LocationCm.X, RkR.LocationCm.Y - WaterProbeCm);
+				}
+			}
+			Check(RkFoundWaterChunk && RkWaterChunkClean, RkFoundWaterChunk
+				? FString::Printf(TEXT("Stage 5.1 rocks: water-bearing chunk (%d, %d) near spawn places %d rock(s), none in water"), RkWaterChunk.X, RkWaterChunk.Y, WaterChunkRocks)
+				: FString(TEXT("Stage 5.1 rocks: water-bearing chunk near spawn not found within 14 chunks")));
+		}
+
+		// ---- persistence: rocks.exost serialize / parse / file round-trip
+		{
+			TSet<int32> RkPicked;
+			RkPicked.Add(17);
+			RkPicked.Add(5);
+			RkPicked.Add(2147483647);
+			RkPicked.Add(5);
+			RkPicked.Add(0);
+			RkPicked.Add(-3);
+			const FString RkText = ExoLooseRockPersistence::Serialize(20261227u, RkPicked);
+			TSet<int32> RkOut;
+			const bool RkParse = ExoLooseRockPersistence::Parse(RkText, 20261227u, RkOut);
+			const bool RkEqual = RkOut.Num() == 3 && RkOut.Contains(5) && RkOut.Contains(17) && RkOut.Contains(2147483647);
+			const bool RkSorted = RkText.StartsWith(TEXT("EXOROCK 1 20261227 3\n")) && RkText.Find(TEXT("R 5\nR 17\nR 2147483647\n")) != INDEX_NONE;
+			Check(RkParse && RkEqual && RkSorted, TEXT("Stage 5.1 rocks persistence: serialize -> parse round-trip keeps valid unique ids sorted (zero/negative dropped)"));
+
+			TSet<int32> RkBad;
+			RkBad.Add(9);
+			const bool RkWrongSeed = !ExoLooseRockPersistence::Parse(RkText, 999u, RkBad) && RkBad.Num() == 0;
+			RkBad.Add(9);
+			const bool RkCorrupt = !ExoLooseRockPersistence::Parse(TEXT("not a rocks file\nR 5\n"), 20261227u, RkBad) && RkBad.Num() == 0;
+			RkBad.Add(9);
+			const bool RkBadVersion = !ExoLooseRockPersistence::Parse(TEXT("EXOROCK 2 20261227 1\nR 5\n"), 20261227u, RkBad) && RkBad.Num() == 0;
+			RkBad.Add(9);
+			const bool RkTruncatedHeader = !ExoLooseRockPersistence::Parse(TEXT("EXOROCK 1 20261227\nR 5\n"), 20261227u, RkBad) && RkBad.Num() == 0;
+			RkBad.Add(9);
+			const bool RkEmptyText = !ExoLooseRockPersistence::Parse(FString(), 20261227u, RkBad) && RkBad.Num() == 0;
+			const bool RkMixed = ExoLooseRockPersistence::Parse(TEXT("EXOROCK 1 20261227 5\nR 42\nR abc\nR 0\nR -5\nR 99999999999\nX 77\nR 43\n\nR 42\n"), 20261227u, RkBad)
+				&& RkBad.Num() == 2 && RkBad.Contains(42) && RkBad.Contains(43);
+			Check(RkWrongSeed && RkCorrupt && RkBadVersion && RkTruncatedHeader && RkEmptyText && RkMixed,
+				TEXT("Stage 5.1 rocks persistence: foreign seed, corrupt header/version, truncated header and empty text are rejected (output cleared); malformed/duplicate record lines are skipped"));
+
+			TSet<int32> RkEmptySet, RkEmptyOut;
+			RkEmptyOut.Add(1);
+			const bool RkEmptyRound = ExoLooseRockPersistence::Parse(ExoLooseRockPersistence::Serialize(20261227u, RkEmptySet), 20261227u, RkEmptyOut) && RkEmptyOut.Num() == 0;
+
+			const FString RkSlotDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("WorldSaves"), TEXT("ST5RocksSlot"));
+			IFileManager::Get().MakeDirectory(*RkSlotDir, true);
+			const FString RkPath = FPaths::Combine(RkSlotDir, ExoLooseRockPersistence::FileName());
+			TSet<int32> RkFileOut;
+			const bool RkSave = ExoLooseRockPersistence::SaveToFile(RkPath, 20261227u, RkPicked);
+			const bool RkNoTmp = !FPaths::FileExists(RkPath + TEXT(".tmp"));
+			const bool RkLoad = ExoLooseRockPersistence::LoadFromFile(RkPath, 20261227u, RkFileOut) && RkFileOut.Num() == 3 && RkFileOut.Contains(17) && RkFileOut.Contains(5) && RkFileOut.Contains(2147483647);
+			const bool RkLoadWrongSeed = !ExoLooseRockPersistence::LoadFromFile(RkPath, 5u, RkFileOut) && RkFileOut.Num() == 0;
+			const bool RkMissing = !ExoLooseRockPersistence::LoadFromFile(FPaths::Combine(RkSlotDir, TEXT("missing.exost")), 20261227u, RkFileOut);
+			IFileManager::Get().DeleteDirectory(*RkSlotDir, false, true);
+			Check(RkEmptyRound && RkSave && RkNoTmp && RkLoad && RkLoadWrongSeed && RkMissing, TEXT("Stage 5.1 rocks persistence: rocks.exost save/load round-trip (atomic tmp+move, empty set, wrong seed and missing file handled)"));
+		}
+
+		// ---- content assets present on disk (meshes, materials, highlight)
+		{
+			const FString RkContentDir = FPaths::ProjectContentDir();
+			bool RkMeshes = true;
+			for (int32 I = 1; I <= 5; ++I)
+			{
+				RkMeshes &= FPaths::FileExists(RkContentDir / FString::Printf(TEXT("Rocks/Meshes/SM_LooseRock_%d.uasset"), I));
+			}
+			const bool RkMats = FPaths::FileExists(RkContentDir / TEXT("Rocks/Materials/M_RockHighlight.uasset"))
+				&& FPaths::FileExists(RkContentDir / TEXT("Rocks/Materials/M_Rock_PBR.uasset"))
+				&& FPaths::FileExists(RkContentDir / TEXT("Rocks/Materials/MI_Rock_StoneA.uasset"))
+				&& FPaths::FileExists(RkContentDir / TEXT("Rocks/Materials/MI_Rock_Moss.uasset"))
+				&& FPaths::FileExists(RkContentDir / TEXT("Rocks/Materials/MI_Rock_Soil.uasset"));
+			Check(RkMeshes && RkMats, TEXT("Stage 5.1 rocks assets: SM_LooseRock_1..5, M_Rock_PBR, M_RockHighlight and rock material instances exist under Content/Rocks"));
+		}
+	}
+
+	// ================================================================ Stage 5.2: held item -> action (Agent TOOLS)
+	{
+		// ---- item in hand (selected hotbar stack item id) -> held mode + mining spec index (pure helper).
+		int32 Idx = -1;
+		bool bMapOk = true;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_axe")), Idx) == EExoHeldMode::Axe && Idx == INDEX_NONE;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_mallet")), Idx) == EExoHeldMode::Mallet && Idx == INDEX_NONE;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_pickaxe")), Idx) == EExoHeldMode::Mining && Idx == 4;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_borer")), Idx) == EExoHeldMode::Mining && Idx == 0;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_widebore")), Idx) == EExoHeldMode::Mining && Idx == 1;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_tunnel")), Idx) == EExoHeldMode::Mining && Idx == 2;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("tool_directional")), Idx) == EExoHeldMode::Mining && Idx == 3;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("stone")), Idx) == EExoHeldMode::Hands && Idx == INDEX_NONE;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(FName(TEXT("berries")), Idx) == EExoHeldMode::Hands && Idx == INDEX_NONE;
+		bMapOk &= AExoPlayerCharacter::ResolveHeldModeForItem(NAME_None, Idx) == EExoHeldMode::Hands && Idx == INDEX_NONE;
+		Check(bMapOk, TEXT("Stage 5.2 tools: item in hand -> action mapping (tool_axe=Axe, tool_mallet=Mallet, tool_pickaxe/drills=Mining with spec index 4/0/1/2/3, stone/berries/empty=Hands)"));
+
+		// ---- Q cycle order over OWNED tool kinds: Axe -> best owned mining tool -> Mallet -> Axe.
+		const FName ToolAxe(TEXT("tool_axe"));
+		const FName ToolPick(TEXT("tool_pickaxe"));
+		const FName ToolMallet(TEXT("tool_mallet"));
+		const bool bCycleOk =
+			AExoPlayerCharacter::GetNextOwnedToolItemForCycle(NAME_None, false, INDEX_NONE, false) == NAME_None
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolAxe, true, INDEX_NONE, false) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(NAME_None, true, INDEX_NONE, false) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolAxe, true, 4, false) == ToolPick
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolPick, true, 4, false) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolAxe, true, 4, true) == ToolPick
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolPick, true, 4, true) == ToolMallet
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolMallet, true, 4, true) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(FName(TEXT("stone")), true, 4, true) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolAxe, true, 2, false) == FName(TEXT("tool_tunnel"))
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolAxe, true, INDEX_NONE, true) == ToolMallet
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolMallet, true, INDEX_NONE, true) == ToolAxe
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolPick, false, 4, true) == ToolMallet
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolMallet, false, 4, true) == ToolPick
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(ToolPick, false, 4, false) == ToolPick
+			&& AExoPlayerCharacter::GetNextOwnedToolItemForCycle(NAME_None, false, 4, true) == ToolPick;
+		Check(bCycleOk, TEXT("Stage 5.2 tools: Q cycle order over owned kinds — Axe -> best owned mining tool -> Mallet -> Axe (unowned kinds skipped, hands start at first owned kind, none owned -> no-op)"));
+
+		const bool bLabelsOk = FString(AExoPlayerCharacter::HeldModeLabel(EExoHeldMode::Axe)) == TEXT("AXE")
+			&& FString(AExoPlayerCharacter::HeldModeLabel(EExoHeldMode::Mining)) == TEXT("MINER")
+			&& FString(AExoPlayerCharacter::HeldModeLabel(EExoHeldMode::Mallet)) == TEXT("MALLET")
+			&& FString(AExoPlayerCharacter::HeldModeLabel(EExoHeldMode::Hands)) == TEXT("HANDS");
+		Check(bLabelsOk, TEXT("Stage 5.2 tools: held mode labels AXE / MINER / MALLET / HANDS"));
+
+		// ---- item truly in hand = selected hotbar stack: auto-bound tools land in cells 0..3, switching cells switches the held item.
+		UExoInventoryComponent* HandInv = NewObject<UExoInventoryComponent>(GetTransientPackage());
+		HandInv->AddToRoot();
+		HandInv->GrantItem(FName(TEXT("tool_axe")), 1);
+		HandInv->GrantItem(FName(TEXT("tool_pickaxe")), 1);
+		HandInv->GrantItem(FName(TEXT("tool_mallet")), 1);
+		HandInv->GrantItem(FName(TEXT("tool_borer")), 1);
+		HandInv->GrantItem(FName(TEXT("stone")), 12);
+		auto HeldItem = [HandInv]() -> FName
+		{
+			const FExoItemStack Stack = HandInv->GetSelectedHotbarStack();
+			return Stack.IsEmpty() ? NAME_None : Stack.ItemId;
+		};
+		int32 HeldIdx = -1;
+		bool bHandOk = HeldItem() == FName(TEXT("tool_axe")) && HandInv->GetSelectedHotbar() == 0
+			&& AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Axe;
+		HandInv->PreviewSelectHotbar(1);
+		bHandOk &= HeldItem() == ToolPick && AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Mining && HeldIdx == 4;
+		HandInv->PreviewSelectHotbar(2);
+		bHandOk &= HeldItem() == ToolMallet && AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Mallet && HeldIdx == INDEX_NONE;
+		HandInv->PreviewSelectHotbar(3);
+		bHandOk &= HeldItem() == FName(TEXT("tool_borer")) && AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Mining && HeldIdx == 0;
+		HandInv->PreviewSelectHotbar(6); // empty cell (stone is not auto-bound) -> hands
+		bHandOk &= HeldItem().IsNone() && AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Hands;
+		HandInv->PreviewSelectHotbar(0);
+		bHandOk &= HeldItem() == ToolAxe;
+		HandInv->ConsumeItem(ToolAxe, 1); // the axe leaves the inventory: its cell is now empty -> hands
+		bHandOk &= HeldItem().IsNone() && AExoPlayerCharacter::ResolveHeldModeForItem(HeldItem(), HeldIdx) == EExoHeldMode::Hands;
+		Check(bHandOk, TEXT("Stage 5.2 tools: held item follows the selected hotbar stack (axe cell 0, pickaxe cell 1, mallet cell 2, drill cell 3, empty cell / consumed item -> hands)"));
+		HandInv->RemoveFromRoot();
+	}
+
+	// ================================================================ Stage 5.2: rivers (Agent RIVERS)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.2: rivers (sources, network, bank confinement, persistence) ---"));
+		TArray<FString> RiverPass;
+		TArray<FString> RiverFail;
+		ExoRiver::SelfTests(RiverPass, RiverFail);
+		for (const FString& Label : RiverPass)
+		{
+			Check(true, Label);
+		}
+		for (const FString& Label : RiverFail)
+		{
+			Check(false, Label);
+		}
+		if (RiverPass.Num() + RiverFail.Num() == 0)
+		{
+			Check(false, TEXT("Stage 5.2 rivers: ExoRiver::SelfTests produced no checks"));
+		}
+	}
+
+	// ================================================================ Stage 5.2: base systems (Agent BACKEND)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.2: base systems (permissions, respawn, queue, transfer, summary, rotor, refund) ---"));
+		TArray<FString> BasePass;
+		TArray<FString> BaseFail;
+		ExoBase::SelfTests(BasePass, BaseFail);
+		for (const FString& Label : BasePass)
+		{
+			Check(true, Label);
+		}
+		for (const FString& Label : BaseFail)
+		{
+			Check(false, Label);
+		}
+		if (BasePass.Num() + BaseFail.Num() == 0)
+		{
+			Check(false, TEXT("Stage 5.2 base: ExoBase::SelfTests produced no checks"));
 		}
 	}
 

@@ -1,0 +1,763 @@
+{
+ "generator": "gen_stage52_components.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up); centred at origin, +Z up",
+ "pivot": "bbox centre at (0,0,0)",
+ "meshes": [
+  {
+   "asset": "SM_Comp_steel_plate",
+   "file": "SM_Comp_steel_plate.gltf",
+   "component_id": "steel_plate",
+   "desc": "Stacked brushed steel plates with rivets, ribs and dark sub-plate",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 504,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 300,
+    "Comp_Steel": 160,
+    "Comp_SteelLight": 44
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_SteelLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.19,
+     -8.48,
+     -1.91
+    ],
+    "max": [
+     11.19,
+     8.48,
+     1.91
+    ],
+    "size": [
+     22.39,
+     16.96,
+     3.82
+    ]
+   },
+   "center_offset_before": [
+    0.19,
+    -0.3,
+    -0.19
+   ]
+  },
+  {
+   "asset": "SM_Comp_gear",
+   "file": "SM_Comp_gear.gltf",
+   "component_id": "gear",
+   "desc": "14-tooth steel spur gear with hub, bore and 5 lightening holes",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1408,
+   "triangles_by_slot": {
+    "Comp_Steel": 728,
+    "Comp_SteelLight": 152,
+    "Comp_DarkSteel": 84,
+    "Comp_Plastic": 444
+   },
+   "slots": [
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_DarkSteel",
+    "Comp_Plastic"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.4,
+     -10.25,
+     -2.75
+    ],
+    "max": [
+     10.4,
+     10.25,
+     2.75
+    ],
+    "size": [
+     20.8,
+     20.5,
+     5.5
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "asset": "SM_Comp_wire",
+   "file": "SM_Comp_wire.gltf",
+   "component_id": "wire",
+   "desc": "Copper wire coiled on an orange plastic spool (5 turns + loose ends)",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1966,
+   "triangles_by_slot": {
+    "Comp_PlasticOrange": 192,
+    "Comp_Plastic": 32,
+    "Comp_Copper": 1552,
+    "Comp_DarkSteel": 128,
+    "Comp_SteelLight": 44,
+    "Comp_Steel": 18
+   },
+   "slots": [
+    "Comp_PlasticOrange",
+    "Comp_Plastic",
+    "Comp_Copper",
+    "Comp_DarkSteel",
+    "Comp_SteelLight",
+    "Comp_Steel"
+   ],
+   "bounds_cm": {
+    "min": [
+     -8.22,
+     -6.0,
+     -6.86
+    ],
+    "max": [
+     8.22,
+     6.0,
+     6.86
+    ],
+    "size": [
+     16.43,
+     12.0,
+     13.72
+    ]
+   },
+   "center_offset_before": [
+    0.41,
+    0.0,
+    0.26
+   ]
+  },
+  {
+   "asset": "SM_Comp_circuit",
+   "file": "SM_Comp_circuit.gltf",
+   "component_id": "circuit",
+   "desc": "Green PCB with QFP MCU, SOIC, crystal, capacitors, gold fingers and pin header",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1384,
+   "triangles_by_slot": {
+    "Comp_PCB": 44,
+    "Comp_Gold": 336,
+    "Comp_Plastic": 356,
+    "Comp_SteelLight": 576,
+    "Comp_DarkSteel": 72
+   },
+   "slots": [
+    "Comp_PCB",
+    "Comp_Gold",
+    "Comp_Plastic",
+    "Comp_SteelLight",
+    "Comp_DarkSteel"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.0,
+     -6.53,
+     -1.62
+    ],
+    "max": [
+     10.0,
+     6.53,
+     1.62
+    ],
+    "size": [
+     20.0,
+     13.05,
+     3.25
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    -0.02,
+    1.12
+   ]
+  },
+  {
+   "asset": "SM_Comp_motor",
+   "file": "SM_Comp_motor.gltf",
+   "component_id": "motor",
+   "desc": "Electric motor: finned cylinder, orange end bell, keyed shaft, terminal box, mounting foot",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1548,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 468,
+    "Comp_Steel": 668,
+    "Comp_PlasticOrange": 116,
+    "Comp_SteelLight": 84,
+    "Comp_Plastic": 152,
+    "Comp_Copper": 60
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_Copper"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.1,
+     -6.4,
+     -8.59
+    ],
+    "max": [
+     11.1,
+     6.4,
+     8.59
+    ],
+    "size": [
+     22.2,
+     12.8,
+     17.17
+    ]
+   },
+   "center_offset_before": [
+    1.35,
+    0.0,
+    -0.33
+   ]
+  },
+  {
+   "asset": "SM_Comp_metal_pipe",
+   "file": "SM_Comp_metal_pipe.gltf",
+   "component_id": "metal_pipe",
+   "desc": "Hollow steel pipe section 24 cm with orange bolted flanges and centre collar",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1416,
+   "triangles_by_slot": {
+    "Comp_Steel": 192,
+    "Comp_PlasticOrange": 384,
+    "Comp_DarkSteel": 696,
+    "Comp_Plastic": 144
+   },
+   "slots": [
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_DarkSteel",
+    "Comp_Plastic"
+   ],
+   "bounds_cm": {
+    "min": [
+     -12.0,
+     -7.6,
+     -7.6
+    ],
+    "max": [
+     12.0,
+     7.6,
+     7.6
+    ],
+    "size": [
+     24.0,
+     15.2,
+     15.2
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "asset": "SM_Comp_metal_grid",
+   "file": "SM_Comp_metal_grid.gltf",
+   "component_id": "metal_grid",
+   "desc": "Square steel grating: dark frame, 14 lattice bars, fasteners, orange lift handles",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1120,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 176,
+    "Comp_Steel": 308,
+    "Comp_SteelLight": 548,
+    "Comp_PlasticOrange": 88
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_PlasticOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.0,
+     -11.7,
+     -1.47
+    ],
+    "max": [
+     11.0,
+     11.7,
+     1.47
+    ],
+    "size": [
+     22.0,
+     23.4,
+     2.93
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.11
+   ]
+  },
+  {
+   "asset": "SM_Comp_copper_coil",
+   "file": "SM_Comp_copper_coil.gltf",
+   "component_id": "copper_coil",
+   "desc": "7-turn copper winding on orange bobbin with ferrite core, leads and label",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2366,
+   "triangles_by_slot": {
+    "Comp_PlasticOrange": 160,
+    "Comp_DarkSteel": 108,
+    "Comp_Copper": 1876,
+    "Comp_GlowOrange": 160,
+    "Comp_SteelLight": 44,
+    "Comp_Steel": 18
+   },
+   "slots": [
+    "Comp_PlasticOrange",
+    "Comp_DarkSteel",
+    "Comp_Copper",
+    "Comp_GlowOrange",
+    "Comp_SteelLight",
+    "Comp_Steel"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.44,
+     -6.1,
+     -7.04
+    ],
+    "max": [
+     7.44,
+     6.1,
+     7.04
+    ],
+    "size": [
+     14.88,
+     12.2,
+     14.07
+    ]
+   },
+   "center_offset_before": [
+    0.5,
+    0.0,
+    0.08
+   ]
+  },
+  {
+   "asset": "SM_Comp_bearing",
+   "file": "SM_Comp_bearing.gltf",
+   "component_id": "bearing",
+   "desc": "Ball bearing: outer/inner races, 10 chrome balls, brass cage",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2376,
+   "triangles_by_slot": {
+    "Comp_SteelLight": 1896,
+    "Comp_Steel": 192,
+    "Comp_Brass": 288
+   },
+   "slots": [
+    "Comp_SteelLight",
+    "Comp_Steel",
+    "Comp_Brass"
+   ],
+   "bounds_cm": {
+    "min": [
+     -8.0,
+     -8.0,
+     -1.67
+    ],
+    "max": [
+     8.0,
+     8.0,
+     1.67
+    ],
+    "size": [
+     16.0,
+     16.0,
+     3.34
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "asset": "SM_Comp_fasteners",
+   "file": "SM_Comp_fasteners.gltf",
+   "component_id": "fasteners",
+   "desc": "Fastener assortment on dark tray: 2 hex bolts, 2 screws, 2 nuts, washers, cap nut",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2080,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 44,
+    "Comp_Rubber": 44,
+    "Comp_Steel": 1056,
+    "Comp_SteelLight": 592,
+    "Comp_Plastic": 232,
+    "Comp_Brass": 48,
+    "Comp_Copper": 64
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Rubber",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_Brass",
+    "Comp_Copper"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.0,
+     -6.65,
+     -3.85
+    ],
+    "max": [
+     10.0,
+     6.65,
+     3.85
+    ],
+    "size": [
+     20.0,
+     13.3,
+     7.7
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    -0.15,
+    3.05
+   ]
+  },
+  {
+   "asset": "SM_Comp_servo_drive",
+   "file": "SM_Comp_servo_drive.gltf",
+   "component_id": "servo_drive",
+   "desc": "Servo drive: finned motor, dark gearbox, orange cross servo horn, connectors, mounting flanges",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1526,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 546,
+    "Comp_Steel": 540,
+    "Comp_PlasticOrange": 148,
+    "Comp_Plastic": 88,
+    "Comp_Gold": 108,
+    "Comp_SteelLight": 84,
+    "Comp_GlowOrange": 12
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_Plastic",
+    "Comp_Gold",
+    "Comp_SteelLight",
+    "Comp_GlowOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -11.71,
+     -5.89,
+     -5.92
+    ],
+    "max": [
+     11.71,
+     5.89,
+     5.92
+    ],
+    "size": [
+     23.42,
+     11.78,
+     11.85
+    ]
+   },
+   "center_offset_before": [
+    -1.64,
+    -0.0,
+    1.33
+   ]
+  },
+  {
+   "asset": "SM_Comp_energy_cell",
+   "file": "SM_Comp_energy_cell.gltf",
+   "component_id": "energy_cell",
+   "desc": "Uranium energy cell: glowing cyan-green core in a ribbed steel cage with copper terminals",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1228,
+   "triangles_by_slot": {
+    "Comp_Steel": 192,
+    "Comp_GlowUranium": 48,
+    "Comp_DarkSteel": 764,
+    "Comp_Plastic": 72,
+    "Comp_Copper": 72,
+    "Comp_GlowCyan": 36,
+    "Comp_PlasticOrange": 44
+   },
+   "slots": [
+    "Comp_Steel",
+    "Comp_GlowUranium",
+    "Comp_DarkSteel",
+    "Comp_Plastic",
+    "Comp_Copper",
+    "Comp_GlowCyan",
+    "Comp_PlasticOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.35,
+     -5.35,
+     -10.32
+    ],
+    "max": [
+     5.35,
+     5.35,
+     10.32
+    ],
+    "size": [
+     10.7,
+     10.7,
+     20.65
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.23
+   ]
+  },
+  {
+   "asset": "SM_Comp_composite_plate",
+   "file": "SM_Comp_composite_plate.gltf",
+   "component_id": "composite_plate",
+   "desc": "Woven carbon composite plate with cobalt frame, diagonal inlay and centre pad",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 684,
+   "triangles_by_slot": {
+    "Comp_Carbon": 132,
+    "Comp_Cobalt": 274,
+    "Comp_DarkSteel": 44,
+    "Comp_SteelLight": 114,
+    "Comp_Rubber": 120
+   },
+   "slots": [
+    "Comp_Carbon",
+    "Comp_Cobalt",
+    "Comp_DarkSteel",
+    "Comp_SteelLight",
+    "Comp_Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     -12.25,
+     -8.3,
+     -1.52
+    ],
+    "max": [
+     12.25,
+     8.3,
+     1.52
+    ],
+    "size": [
+     24.5,
+     16.6,
+     3.04
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.4
+   ]
+  },
+  {
+   "asset": "SM_Comp_philonite_core",
+   "file": "SM_Comp_philonite_core.gltf",
+   "component_id": "philonite_core",
+   "desc": "Violet glowing crystal core in a kinked-bar cage with brass rings and steel caps",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 1752,
+   "triangles_by_slot": {
+    "Comp_CrystalViolet": 60,
+    "Comp_GlowBlue": 80,
+    "Comp_DarkSteel": 480,
+    "Comp_Brass": 980,
+    "Comp_GlowCyan": 80,
+    "Comp_Steel": 72
+   },
+   "slots": [
+    "Comp_CrystalViolet",
+    "Comp_GlowBlue",
+    "Comp_DarkSteel",
+    "Comp_Brass",
+    "Comp_GlowCyan",
+    "Comp_Steel"
+   ],
+   "bounds_cm": {
+    "min": [
+     -5.1,
+     -5.18,
+     -10.5
+    ],
+    "max": [
+     5.1,
+     5.18,
+     10.5
+    ],
+    "size": [
+     10.2,
+     10.36,
+     21.0
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    0.4
+   ]
+  },
+  {
+   "asset": "SM_Comp_gyro_stabilizer",
+   "file": "SM_Comp_gyro_stabilizer.gltf",
+   "component_id": "gyro_stabilizer",
+   "desc": "Three nested gimbal rings (steel/copper/brass) on posts over a dark base with glowing core",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2620,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 536,
+    "Comp_Plastic": 144,
+    "Comp_Steel": 616,
+    "Comp_SteelLight": 284,
+    "Comp_PlasticOrange": 44,
+    "Comp_GlowOrange": 228,
+    "Comp_Copper": 384,
+    "Comp_Brass": 384
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Plastic",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_PlasticOrange",
+    "Comp_GlowOrange",
+    "Comp_Copper",
+    "Comp_Brass"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.95,
+     -8.99,
+     -9.78
+    ],
+    "max": [
+     10.95,
+     8.99,
+     9.78
+    ],
+    "size": [
+     21.9,
+     17.97,
+     19.55
+    ]
+   },
+   "center_offset_before": [
+    0.0,
+    0.0,
+    9.78
+   ]
+  },
+  {
+   "asset": "SM_Comp_ion_thruster",
+   "file": "SM_Comp_ion_thruster.gltf",
+   "component_id": "ion_thruster",
+   "desc": "Ion thruster: copper-coiled reactor, glowing violet ring, flared hollow nozzle, feed pipes",
+   "family": "component",
+   "collision": "none",
+   "nanite_requested": true,
+   "triangles": 2796,
+   "triangles_by_slot": {
+    "Comp_DarkSteel": 1004,
+    "Comp_PlasticOrange": 80,
+    "Comp_GlowBlue": 96,
+    "Comp_Copper": 916,
+    "Comp_Steel": 84,
+    "Comp_CrystalViolet": 320,
+    "Comp_SteelLight": 240,
+    "Comp_Plastic": 44,
+    "Comp_GlowOrange": 12
+   },
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_PlasticOrange",
+    "Comp_GlowBlue",
+    "Comp_Copper",
+    "Comp_Steel",
+    "Comp_CrystalViolet",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_GlowOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -12.01,
+     -8.62,
+     -8.62
+    ],
+    "max": [
+     12.01,
+     8.62,
+     8.62
+    ],
+    "size": [
+     24.02,
+     17.24,
+     17.24
+    ]
+   },
+   "center_offset_before": [
+    -0.61,
+    0.0,
+    0.0
+   ]
+  }
+ ]
+}

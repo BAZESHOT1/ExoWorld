@@ -1,0 +1,1564 @@
+{
+ "meshes": {
+  "SM_Comp_steel_plate": {
+   "path": "/Game/Components/Meshes/SM_Comp_steel_plate",
+   "kind": "component",
+   "bounds_min_cm": [
+    -11.19,
+    -8.48,
+    -1.91
+   ],
+   "bounds_max_cm": [
+    11.19,
+    8.48,
+    1.91
+   ],
+   "size_cm": [
+    22.38,
+    16.96,
+    3.82
+   ],
+   "nanite": false,
+   "tris_fallback": 504,
+   "source_tris": 504,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_SteelLight"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_gear": {
+   "path": "/Game/Components/Meshes/SM_Comp_gear",
+   "kind": "component",
+   "bounds_min_cm": [
+    -10.4,
+    -10.25,
+    -2.75
+   ],
+   "bounds_max_cm": [
+    10.4,
+    10.25,
+    2.75
+   ],
+   "size_cm": [
+    20.8,
+    20.5,
+    5.5
+   ],
+   "nanite": false,
+   "tris_fallback": 1408,
+   "source_tris": 1408,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic"
+   ],
+   "slots": [
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_DarkSteel",
+    "Comp_Plastic"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_wire": {
+   "path": "/Game/Components/Meshes/SM_Comp_wire",
+   "kind": "component",
+   "bounds_min_cm": [
+    -8.22,
+    -6.0,
+    -6.86
+   ],
+   "bounds_max_cm": [
+    8.22,
+    6.0,
+    6.86
+   ],
+   "size_cm": [
+    16.44,
+    12.0,
+    13.72
+   ],
+   "nanite": false,
+   "tris_fallback": 1966,
+   "source_tris": 1966,
+   "materials": [
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel"
+   ],
+   "slots": [
+    "Comp_PlasticOrange",
+    "Comp_Plastic",
+    "Comp_Copper",
+    "Comp_DarkSteel",
+    "Comp_SteelLight",
+    "Comp_Steel"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_circuit": {
+   "path": "/Game/Components/Meshes/SM_Comp_circuit",
+   "kind": "component",
+   "bounds_min_cm": [
+    -10.0,
+    -6.53,
+    -1.62
+   ],
+   "bounds_max_cm": [
+    10.0,
+    6.53,
+    1.62
+   ],
+   "size_cm": [
+    20.0,
+    13.06,
+    3.24
+   ],
+   "nanite": false,
+   "tris_fallback": 1384,
+   "source_tris": 1384,
+   "materials": [
+    "MI_Comp_PCB",
+    "MI_Comp_Gold",
+    "MI_Comp_Plastic",
+    "MI_Comp_SteelLight",
+    "MI_Comp_DarkSteel"
+   ],
+   "slots": [
+    "Comp_PCB",
+    "Comp_Gold",
+    "Comp_Plastic",
+    "Comp_SteelLight",
+    "Comp_DarkSteel"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_motor": {
+   "path": "/Game/Components/Meshes/SM_Comp_motor",
+   "kind": "component",
+   "bounds_min_cm": [
+    -11.1,
+    -6.4,
+    -8.59
+   ],
+   "bounds_max_cm": [
+    11.1,
+    6.4,
+    8.59
+   ],
+   "size_cm": [
+    22.2,
+    12.8,
+    17.18
+   ],
+   "nanite": false,
+   "tris_fallback": 1548,
+   "source_tris": 1548,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_Copper"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_metal_pipe": {
+   "path": "/Game/Components/Meshes/SM_Comp_metal_pipe",
+   "kind": "component",
+   "bounds_min_cm": [
+    -12.0,
+    -7.6,
+    -7.6
+   ],
+   "bounds_max_cm": [
+    12.0,
+    7.6,
+    7.6
+   ],
+   "size_cm": [
+    24.0,
+    15.2,
+    15.2
+   ],
+   "nanite": false,
+   "tris_fallback": 1416,
+   "source_tris": 1416,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic"
+   ],
+   "slots": [
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_DarkSteel",
+    "Comp_Plastic"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_metal_grid": {
+   "path": "/Game/Components/Meshes/SM_Comp_metal_grid",
+   "kind": "component",
+   "bounds_min_cm": [
+    -11.0,
+    -11.7,
+    -1.47
+   ],
+   "bounds_max_cm": [
+    11.0,
+    11.7,
+    1.47
+   ],
+   "size_cm": [
+    22.0,
+    23.4,
+    2.94
+   ],
+   "nanite": false,
+   "tris_fallback": 1120,
+   "source_tris": 1120,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_PlasticOrange"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_PlasticOrange"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_copper_coil": {
+   "path": "/Game/Components/Meshes/SM_Comp_copper_coil",
+   "kind": "component",
+   "bounds_min_cm": [
+    -7.44,
+    -6.1,
+    -7.03
+   ],
+   "bounds_max_cm": [
+    7.44,
+    6.1,
+    7.03
+   ],
+   "size_cm": [
+    14.88,
+    12.2,
+    14.06
+   ],
+   "nanite": true,
+   "nanite_tris": 2366,
+   "nanite_valid": true,
+   "tris_fallback": 2046,
+   "source_tris": 2366,
+   "materials": [
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Copper",
+    "MI_Comp_GlowOrange",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel"
+   ],
+   "slots": [
+    "Comp_PlasticOrange",
+    "Comp_DarkSteel",
+    "Comp_Copper",
+    "Comp_GlowOrange",
+    "Comp_SteelLight",
+    "Comp_Steel"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.01,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_bearing": {
+   "path": "/Game/Components/Meshes/SM_Comp_bearing",
+   "kind": "component",
+   "bounds_min_cm": [
+    -8.0,
+    -8.0,
+    -1.67
+   ],
+   "bounds_max_cm": [
+    8.0,
+    8.0,
+    1.67
+   ],
+   "size_cm": [
+    16.0,
+    16.0,
+    3.34
+   ],
+   "nanite": true,
+   "nanite_tris": 2376,
+   "nanite_valid": true,
+   "tris_fallback": 1958,
+   "source_tris": 2376,
+   "materials": [
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel",
+    "MI_Comp_Brass"
+   ],
+   "slots": [
+    "Comp_SteelLight",
+    "Comp_Steel",
+    "Comp_Brass"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_fasteners": {
+   "path": "/Game/Components/Meshes/SM_Comp_fasteners",
+   "kind": "component",
+   "bounds_min_cm": [
+    -10.0,
+    -6.65,
+    -3.85
+   ],
+   "bounds_max_cm": [
+    10.0,
+    6.65,
+    3.85
+   ],
+   "size_cm": [
+    20.0,
+    13.3,
+    7.7
+   ],
+   "nanite": true,
+   "nanite_tris": 2080,
+   "nanite_valid": true,
+   "tris_fallback": 1786,
+   "source_tris": 2080,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Rubber",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_Brass",
+    "MI_Comp_Copper"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Rubber",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_Brass",
+    "Comp_Copper"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_servo_drive": {
+   "path": "/Game/Components/Meshes/SM_Comp_servo_drive",
+   "kind": "component",
+   "bounds_min_cm": [
+    -11.71,
+    -5.89,
+    -5.93
+   ],
+   "bounds_max_cm": [
+    11.71,
+    5.89,
+    5.93
+   ],
+   "size_cm": [
+    23.42,
+    11.78,
+    11.86
+   ],
+   "nanite": false,
+   "tris_fallback": 1526,
+   "source_tris": 1526,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_Plastic",
+    "MI_Comp_Gold",
+    "MI_Comp_SteelLight",
+    "MI_Comp_GlowOrange"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Steel",
+    "Comp_PlasticOrange",
+    "Comp_Plastic",
+    "Comp_Gold",
+    "Comp_SteelLight",
+    "Comp_GlowOrange"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.01,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_energy_cell": {
+   "path": "/Game/Components/Meshes/SM_Comp_energy_cell",
+   "kind": "component",
+   "bounds_min_cm": [
+    -5.35,
+    -5.35,
+    -10.32
+   ],
+   "bounds_max_cm": [
+    5.35,
+    5.35,
+    10.32
+   ],
+   "size_cm": [
+    10.7,
+    10.7,
+    20.64
+   ],
+   "nanite": false,
+   "tris_fallback": 1228,
+   "source_tris": 1228,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_GlowUranium",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper",
+    "MI_Comp_GlowCyan",
+    "MI_Comp_PlasticOrange"
+   ],
+   "slots": [
+    "Comp_Steel",
+    "Comp_GlowUranium",
+    "Comp_DarkSteel",
+    "Comp_Plastic",
+    "Comp_Copper",
+    "Comp_GlowCyan",
+    "Comp_PlasticOrange"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_composite_plate": {
+   "path": "/Game/Components/Meshes/SM_Comp_composite_plate",
+   "kind": "component",
+   "bounds_min_cm": [
+    -12.25,
+    -8.3,
+    -1.52
+   ],
+   "bounds_max_cm": [
+    12.25,
+    8.3,
+    1.52
+   ],
+   "size_cm": [
+    24.5,
+    16.6,
+    3.04
+   ],
+   "nanite": false,
+   "tris_fallback": 684,
+   "source_tris": 684,
+   "materials": [
+    "MI_Comp_Carbon",
+    "MI_Comp_Cobalt",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Rubber"
+   ],
+   "slots": [
+    "Comp_Carbon",
+    "Comp_Cobalt",
+    "Comp_DarkSteel",
+    "Comp_SteelLight",
+    "Comp_Rubber"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_philonite_core": {
+   "path": "/Game/Components/Meshes/SM_Comp_philonite_core",
+   "kind": "component",
+   "bounds_min_cm": [
+    -5.1,
+    -5.18,
+    -10.5
+   ],
+   "bounds_max_cm": [
+    5.1,
+    5.18,
+    10.5
+   ],
+   "size_cm": [
+    10.2,
+    10.36,
+    21.0
+   ],
+   "nanite": false,
+   "tris_fallback": 1752,
+   "source_tris": 1752,
+   "materials": [
+    "MI_Comp_CrystalViolet",
+    "MI_Comp_GlowBlue",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Brass",
+    "MI_Comp_GlowCyan",
+    "MI_Comp_Steel"
+   ],
+   "slots": [
+    "Comp_CrystalViolet",
+    "Comp_GlowBlue",
+    "Comp_DarkSteel",
+    "Comp_Brass",
+    "Comp_GlowCyan",
+    "Comp_Steel"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_gyro_stabilizer": {
+   "path": "/Game/Components/Meshes/SM_Comp_gyro_stabilizer",
+   "kind": "component",
+   "bounds_min_cm": [
+    -10.95,
+    -8.99,
+    -9.77
+   ],
+   "bounds_max_cm": [
+    10.95,
+    8.99,
+    9.77
+   ],
+   "size_cm": [
+    21.9,
+    17.98,
+    19.54
+   ],
+   "nanite": true,
+   "nanite_tris": 2620,
+   "nanite_valid": true,
+   "tris_fallback": 2064,
+   "source_tris": 2620,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_GlowOrange",
+    "MI_Comp_Copper",
+    "MI_Comp_Brass"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_Plastic",
+    "Comp_Steel",
+    "Comp_SteelLight",
+    "Comp_PlasticOrange",
+    "Comp_GlowOrange",
+    "Comp_Copper",
+    "Comp_Brass"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.01,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Comp_ion_thruster": {
+   "path": "/Game/Components/Meshes/SM_Comp_ion_thruster",
+   "kind": "component",
+   "bounds_min_cm": [
+    -12.01,
+    -8.62,
+    -8.62
+   ],
+   "bounds_max_cm": [
+    12.01,
+    8.62,
+    8.62
+   ],
+   "size_cm": [
+    24.02,
+    17.24,
+    17.24
+   ],
+   "nanite": true,
+   "nanite_tris": 2796,
+   "nanite_valid": true,
+   "tris_fallback": 2249,
+   "source_tris": 2796,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_GlowBlue",
+    "MI_Comp_Copper",
+    "MI_Comp_Steel",
+    "MI_Comp_CrystalViolet",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_GlowOrange"
+   ],
+   "slots": [
+    "Comp_DarkSteel",
+    "Comp_PlasticOrange",
+    "Comp_GlowBlue",
+    "Comp_Copper",
+    "Comp_Steel",
+    "Comp_CrystalViolet",
+    "Comp_SteelLight",
+    "Comp_Plastic",
+    "Comp_GlowOrange"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_iron_sheathing": {
+   "path": "/Game/Construction/Meshes/SM_Con_iron_sheathing",
+   "kind": "block",
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "nanite": true,
+   "nanite_tris": 4284,
+   "nanite_valid": true,
+   "tris_fallback": 1075,
+   "source_tris": 4284,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalLight"
+   ],
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_iron_frame": {
+   "path": "/Game/Construction/Meshes/SM_Con_iron_frame",
+   "kind": "block",
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "nanite": true,
+   "nanite_tris": 5008,
+   "nanite_valid": true,
+   "tris_fallback": 1743,
+   "source_tris": 5008,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalLight"
+   ],
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_pipe_corner": {
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_corner",
+   "kind": "block",
+   "bounds_min_cm": [
+    33.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size_cm": [
+    67.0,
+    67.0,
+    34.0
+   ],
+   "nanite": true,
+   "nanite_tris": 2976,
+   "nanite_valid": true,
+   "tris_fallback": 1241,
+   "source_tris": 2976,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalDark"
+   ],
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalDark"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_pipe_t": {
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_t",
+   "kind": "block",
+   "bounds_min_cm": [
+    0.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size_cm": [
+    100.0,
+    67.0,
+    34.0
+   ],
+   "nanite": true,
+   "nanite_tris": 2984,
+   "nanite_valid": true,
+   "tris_fallback": 1334,
+   "source_tris": 2984,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_pipe_x": {
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_x",
+   "kind": "block",
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    33.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size_cm": [
+    100.0,
+    100.0,
+    34.0
+   ],
+   "nanite": true,
+   "nanite_tris": 3704,
+   "nanite_valid": true,
+   "tris_fallback": 1494,
+   "source_tris": 3704,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_pipe_corner_t": {
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_corner_t",
+   "kind": "block",
+   "bounds_min_cm": [
+    33.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size_cm": [
+    67.0,
+    67.0,
+    67.0
+   ],
+   "nanite": true,
+   "nanite_tris": 3308,
+   "nanite_valid": true,
+   "tris_fallback": 1436,
+   "source_tris": 3308,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_wind_turbine": {
+   "path": "/Game/Construction/Meshes/SM_Con_wind_turbine",
+   "kind": "block",
+   "bounds_min_cm": [
+    19.0,
+    19.0,
+    0.0
+   ],
+   "bounds_max_cm": [
+    81.4,
+    81.0,
+    198.3
+   ],
+   "size_cm": [
+    62.4,
+    62.0,
+    198.3
+   ],
+   "nanite": true,
+   "nanite_tris": 3132,
+   "nanite_valid": true,
+   "tris_fallback": 1076,
+   "source_tris": 3132,
+   "materials": [
+    "MI_Con_Concrete",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalLight",
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalOrange",
+    "MI_Con_Rubber",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red"
+   ],
+   "slots": [
+    "Concrete",
+    "MetalDark",
+    "MetalLight",
+    "MetalPanel",
+    "MetalOrange",
+    "Rubber",
+    "LED_Green",
+    "LED_Red"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_wind_turbine_rotor": {
+   "path": "/Game/Construction/Meshes/SM_Con_wind_turbine_rotor",
+   "kind": "block",
+   "bounds_min_cm": [
+    -2.3,
+    -40.24,
+    -23.69
+   ],
+   "bounds_max_cm": [
+    6.75,
+    40.24,
+    46.0
+   ],
+   "size_cm": [
+    9.05,
+    80.48,
+    69.69
+   ],
+   "nanite": false,
+   "tris_fallback": 874,
+   "source_tris": 874,
+   "materials": [
+    "MI_Con_MetalLight",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalDark"
+   ],
+   "slots": [
+    "MetalLight",
+    "MetalOrange",
+    "MetalDark"
+   ],
+   "collision_boxes": 0,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_assembler_advanced": {
+   "path": "/Game/Construction/Meshes/SM_Con_assembler_advanced",
+   "kind": "block",
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max_cm": [
+    200.0,
+    99.5,
+    100.0
+   ],
+   "size_cm": [
+    200.0,
+    99.5,
+    100.0
+   ],
+   "nanite": true,
+   "nanite_tris": 6416,
+   "nanite_valid": true,
+   "tris_fallback": 2211,
+   "source_tris": 6416,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_DeviceMetal",
+    "MI_Con_LED_Orange",
+    "MI_Con_LED_Cyan",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalLight",
+    "MI_Con_Rubber",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red",
+    "MI_Con_Copper"
+   ],
+   "slots": [
+    "MetalDark",
+    "DeviceMetal",
+    "LED_Orange",
+    "LED_Cyan",
+    "MetalOrange",
+    "MetalLight",
+    "Rubber",
+    "LED_Green",
+    "LED_Red",
+    "Copper"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  },
+  "SM_Con_base_panel": {
+   "path": "/Game/Construction/Meshes/SM_Con_base_panel",
+   "kind": "block",
+   "bounds_min_cm": [
+    16.37,
+    14.0,
+    0.0
+   ],
+   "bounds_max_cm": [
+    97.8,
+    86.0,
+    99.4
+   ],
+   "size_cm": [
+    81.43,
+    72.0,
+    99.4
+   ],
+   "nanite": true,
+   "nanite_tris": 3184,
+   "nanite_valid": true,
+   "tris_fallback": 1189,
+   "source_tris": 3184,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange",
+    "MI_Con_Rubber",
+    "MI_Con_DeviceMetal",
+    "MI_Con_MetalLight",
+    "MI_Con_LED_Cyan",
+    "MI_Con_LED_Orange",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red",
+    "MI_Con_Copper"
+   ],
+   "slots": [
+    "MetalDark",
+    "MetalOrange",
+    "Rubber",
+    "DeviceMetal",
+    "MetalLight",
+    "LED_Cyan",
+    "LED_Orange",
+    "LED_Green",
+    "LED_Red",
+    "Copper"
+   ],
+   "collision_boxes": 1,
+   "collision_complex": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "bounds_dev_cm": 0.0,
+   "problems": [],
+   "ok": true
+  }
+ },
+ "material_instances": {
+  "/Game/Components/Materials/MI_Comp_Steel": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.62,
+    0.67,
+    0.74
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.0,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_SteelLight": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.86,
+    0.89,
+    0.93
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 0.72,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_DarkSteel": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.24,
+    0.27,
+    0.32
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 0.9,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Iron": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.4,
+    0.36,
+    0.32
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.15,
+   "metallic_scale": 0.9,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Copper": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.95,
+    0.48,
+    0.22
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.05,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Brass": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.86,
+    0.66,
+    0.26
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 0.95,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Gold": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.95,
+    0.76,
+    0.32
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 0.75,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Cobalt": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.12,
+    0.3,
+    0.82
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 0.8,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompMetal_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Plastic": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.085,
+    0.09,
+    0.1
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.1,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_PlasticOrange": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.96,
+    0.36,
+    0.06
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.0,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_PlasticWhite": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.88,
+    0.89,
+    0.9
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.2,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_PCB": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.0,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompPCB_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Carbon": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.3,
+    0.32,
+    0.36
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.0,
+   "metallic_scale": 1.0,
+   "ok": true,
+   "base_color_tex": "T_CompCarbon_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_CrystalViolet": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.36,
+    0.12,
+    0.72
+   ],
+   "emissive": [
+    2.4,
+    0.55,
+    7.2
+   ],
+   "roughness_scale": 0.55,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_GlowCyan": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.04,
+    0.3,
+    0.42
+   ],
+   "emissive": [
+    0.25,
+    3.6,
+    7.0
+   ],
+   "roughness_scale": 0.7,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_GlowOrange": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.45,
+    0.15,
+    0.02
+   ],
+   "emissive": [
+    8.0,
+    2.6,
+    0.25
+   ],
+   "roughness_scale": 0.7,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_GlowUranium": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.08,
+    0.42,
+    0.3
+   ],
+   "emissive": [
+    0.35,
+    6.5,
+    4.0
+   ],
+   "roughness_scale": 0.6,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_GlowBlue": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.06,
+    0.16,
+    0.5
+   ],
+   "emissive": [
+    0.5,
+    1.8,
+    8.5
+   ],
+   "roughness_scale": 0.6,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Components/Materials/MI_Comp_Rubber": {
+   "parent": "M_Comp_PBR",
+   "tint": [
+    0.07,
+    0.07,
+    0.075
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.25,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "base_color_tex": "T_CompDark_D",
+   "problems": []
+  },
+  "/Game/Construction/Materials/MI_Con_Concrete": {
+   "parent": "M_Con_Stone",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "roughness_scale": 1.0,
+   "metallic_scale": 0.0,
+   "ok": true,
+   "BaseColorTex": "T_Con_Concrete_D",
+   "NormalTex": "T_Con_Concrete_N",
+   "ORMTex": "T_Con_Concrete_ORM",
+   "problems": []
+  }
+ },
+ "masters": {
+  "/Game/Components/Materials/M_Comp_PBR": {
+   "pixel_instructions": 214,
+   "samplers": 4,
+   "used_with_static_mesh": true,
+   "used_with_instanced_static_meshes": true,
+   "used_with_nanite": true,
+   "blend_mode": "<BlendMode.BLEND_OPAQUE: 0>"
+  }
+ },
+ "inventory": {
+  "/Game/Components": [],
+  "/Game/Components/Textures": [
+   "/Game/Components/Textures/T_CompCarbon_D.T_CompCarbon_D",
+   "/Game/Components/Textures/T_CompCarbon_N.T_CompCarbon_N",
+   "/Game/Components/Textures/T_CompCarbon_ORM.T_CompCarbon_ORM",
+   "/Game/Components/Textures/T_CompDark_D.T_CompDark_D",
+   "/Game/Components/Textures/T_CompDark_N.T_CompDark_N",
+   "/Game/Components/Textures/T_CompDark_ORM.T_CompDark_ORM",
+   "/Game/Components/Textures/T_CompMetal_D.T_CompMetal_D",
+   "/Game/Components/Textures/T_CompMetal_N.T_CompMetal_N",
+   "/Game/Components/Textures/T_CompMetal_ORM.T_CompMetal_ORM",
+   "/Game/Components/Textures/T_CompPCB_D.T_CompPCB_D",
+   "/Game/Components/Textures/T_CompPCB_N.T_CompPCB_N",
+   "/Game/Components/Textures/T_CompPCB_ORM.T_CompPCB_ORM"
+  ],
+  "/Game/Components/Materials": [
+   "/Game/Components/Materials/M_Comp_PBR.M_Comp_PBR",
+   "/Game/Components/Materials/MI_Comp_Brass.MI_Comp_Brass",
+   "/Game/Components/Materials/MI_Comp_Carbon.MI_Comp_Carbon",
+   "/Game/Components/Materials/MI_Comp_Cobalt.MI_Comp_Cobalt",
+   "/Game/Components/Materials/MI_Comp_Copper.MI_Comp_Copper",
+   "/Game/Components/Materials/MI_Comp_CrystalViolet.MI_Comp_CrystalViolet",
+   "/Game/Components/Materials/MI_Comp_DarkSteel.MI_Comp_DarkSteel",
+   "/Game/Components/Materials/MI_Comp_GlowBlue.MI_Comp_GlowBlue",
+   "/Game/Components/Materials/MI_Comp_GlowCyan.MI_Comp_GlowCyan",
+   "/Game/Components/Materials/MI_Comp_GlowOrange.MI_Comp_GlowOrange",
+   "/Game/Components/Materials/MI_Comp_GlowUranium.MI_Comp_GlowUranium",
+   "/Game/Components/Materials/MI_Comp_Gold.MI_Comp_Gold",
+   "/Game/Components/Materials/MI_Comp_Iron.MI_Comp_Iron",
+   "/Game/Components/Materials/MI_Comp_PCB.MI_Comp_PCB",
+   "/Game/Components/Materials/MI_Comp_Plastic.MI_Comp_Plastic",
+   "/Game/Components/Materials/MI_Comp_PlasticOrange.MI_Comp_PlasticOrange",
+   "/Game/Components/Materials/MI_Comp_PlasticWhite.MI_Comp_PlasticWhite",
+   "/Game/Components/Materials/MI_Comp_Rubber.MI_Comp_Rubber",
+   "/Game/Components/Materials/MI_Comp_Steel.MI_Comp_Steel",
+   "/Game/Components/Materials/MI_Comp_SteelLight.MI_Comp_SteelLight"
+  ],
+  "/Game/Components/Meshes": [
+   "/Game/Components/Meshes/SM_Comp_bearing.SM_Comp_bearing",
+   "/Game/Components/Meshes/SM_Comp_circuit.SM_Comp_circuit",
+   "/Game/Components/Meshes/SM_Comp_composite_plate.SM_Comp_composite_plate",
+   "/Game/Components/Meshes/SM_Comp_copper_coil.SM_Comp_copper_coil",
+   "/Game/Components/Meshes/SM_Comp_energy_cell.SM_Comp_energy_cell",
+   "/Game/Components/Meshes/SM_Comp_fasteners.SM_Comp_fasteners",
+   "/Game/Components/Meshes/SM_Comp_gear.SM_Comp_gear",
+   "/Game/Components/Meshes/SM_Comp_gyro_stabilizer.SM_Comp_gyro_stabilizer",
+   "/Game/Components/Meshes/SM_Comp_ion_thruster.SM_Comp_ion_thruster",
+   "/Game/Components/Meshes/SM_Comp_metal_grid.SM_Comp_metal_grid",
+   "/Game/Components/Meshes/SM_Comp_metal_pipe.SM_Comp_metal_pipe",
+   "/Game/Components/Meshes/SM_Comp_motor.SM_Comp_motor",
+   "/Game/Components/Meshes/SM_Comp_philonite_core.SM_Comp_philonite_core",
+   "/Game/Components/Meshes/SM_Comp_servo_drive.SM_Comp_servo_drive",
+   "/Game/Components/Meshes/SM_Comp_steel_plate.SM_Comp_steel_plate",
+   "/Game/Components/Meshes/SM_Comp_wire.SM_Comp_wire"
+  ]
+ },
+ "problems": [],
+ "summary": {
+  "inventory": {
+   "/Game/Components": 0,
+   "/Game/Components/Textures": 12,
+   "/Game/Components/Materials": 20,
+   "/Game/Components/Meshes": 16
+  },
+  "meshes_checked": 26,
+  "meshes_ok": 26,
+  "component_meshes_ok": 16,
+  "block_meshes_ok": 10,
+  "material_instances_checked": 20,
+  "material_instances_ok": 20,
+  "problems": 0
+ },
+ "ok": true
+}

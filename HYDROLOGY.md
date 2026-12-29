@@ -241,3 +241,34 @@ O(1), `GenerateChunk` carve ≤ ~6 ms ✓. The small pass keeps ordinary tiles f
 * **Waterfalls**: seed 20261227 nearest `(-53200, 17200)` cm (cell `(-67, 21)`, top 1728 → bottom 1418 cm,
   drop 310 cm, 97 m from spawn); seed 12346 nearest `(-42800, 15600)` cm (cell `(-54, 19)`, top 1397 → bottom
   1183 cm, drop 214 cm, 46 m from spawn). Use `ExoTeleport X Y` (cm) to jump there.
+
+---
+
+## 9. Stage 5.2 addendum — river sources, bodies, `CollectRiversInBox`
+
+The grid, priority-flood, lake trust rule, stream/river thresholds, surface construction, carving,
+waterfalls and measured counts above are **unchanged**. Stage 5.2 adds metadata computed in the same
+tile pass (full description, formulas and tests: `STAGE_5_2_RIVERS.md`):
+
+* **Headwater sources.** A flowing cell with no upstream flowing contributor and no upstream lake is
+  a baseline source (`SourceId = 31-bit hash(seed, head GX, GY)`, `SourcePowerM3s = clamp(0.002 ·
+  Acc[head], 0.05, 25) m³/s`, `SourceHeadZcm`, `SourceGX/GY`, `bIsSourceHead`). Every flow cell
+  inherits the dominant (largest `Acc`) upstream source; `DischargeM3s = 0.002 · Acc[c]` accumulates
+  all merged tributaries. Lake outflows have `SourceId = 0` (fed by the lake) and report
+  `clamp(0.002 · Acc)` as power.
+* **River bodies (`RegionId`).** Flow cells get a river-body id distinct from lake ids:
+  `Hash16(seed, lakeRegionId)` when the river reaches a lake in the padded grid (stable across tiles),
+  otherwise `Hash16(seed, outletCell)` for the rare outlet/terminal pool. Tributaries that merge
+  share the body id; lake cells keep their own ids. `FExoHydroSample::SourceId` carries the dominant
+  source of a flowing column (0 for lakes / non-water).
+* **Capacity metadata.** `HeadDropCm`, `TerminusSteps`, `SlopeCapacityCm` (safe per-cell steady
+  gradient keeping the downstream reach within +8 cm of baseline; 0.85 safety factor).
+* **New API.** `CollectRiversInBox` (mist segments: start/end centreline, width, surface Z, body
+  id, source power), `CollectRiverSourcesInBox` (headwater sources whose head lies in a box),
+  `GetRiverCellInfo` (flow-cell metadata), `ExoHydrologyInternal::GetCarvedGroundHeightCm`.
+  All are tile-cache only, deterministic and thread-safe. Used by `ExoRiverSources.*`, the live
+  simulation bank-confinement rule and source feed, and river mist (FOG).
+* Measured (seed 20261227): 2 km box → 2 660 mist segments, 89 river bodies, 139 headwater sources
+  (0.220–0.506 m³/s), segment power 0.220–4.048 m³/s; 5×5 tiles → 1 056 flowing cells, 98.7 % with a
+  source, 56 heads merging into 30 bodies, 36 confluences, 0 outlet/terminal cells.
+  `CollectRiversInBox` ≈ 150–200 ms first call (tile builds included), ≈ 0.6 ms cached.

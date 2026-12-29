@@ -71,6 +71,13 @@ namespace ExoHydrology
 	/** One-shot variant: prepares the column and applies the carve. Used by SampleField / CarveSdfCm. */
 	float ApplyCarveCm(uint32 WorldSeed, float XCm, float YCm, float ZCm, float NaturalHeightCm, float InSdfCm, uint8& InOutMaterial);
 
+	/**
+	 * Stage 5.2: carved ground elevation (cm) at world XY: the hydrology carve target when the column is
+	 * carved (river/lake bank or bed), otherwise the natural terrain height. Used as the bank-crest basis
+	 * of the live bank-confinement rule and for source head caps. Thread-safe, deterministic.
+	 */
+	float GetCarvedGroundHeightCm(uint32 WorldSeed, float XCm, float YCm);
+
 	/** Cheap test: does any hydrology water footprint (plus bank margin) overlap the XY box? Builds/looks up the overlapping tiles. */
 	bool ChunkNeedsCarve(uint32 WorldSeed, float MinXCm, float MaxXCm, float MinYCm, float MaxYCm);
 

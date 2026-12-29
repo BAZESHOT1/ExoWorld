@@ -2,6 +2,7 @@
 // Server-authoritative structures: placement / mallet upgrade / removal+split / merge, power+industry+item sim at 10 Hz,
 // 2 Hz functional structure sync, persistence load/save, client sync requests + event application, ISM actor management.
 #include "Construction/ExoConstructionSubsystem.h"
+#include "Construction/ExoBaseSummary.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoGridMath.h"
@@ -15,7 +16,11 @@
 #include "Core/ExoLog.h"
 #include "Rendering/ExoWorldEnvironment.h"
 #include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
+#include "UI/ExoLocalization.h"
+#include "Vegetation/ExoWindSubsystem.h"
+#include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 
 #include "Components/DirectionalLightComponent.h"
@@ -542,27 +547,107 @@ int32 UExoConstructionSubsystem::FindNearestFunctionalBlock(int32 StructureId, c
 	return Best;
 }
 
-bool UExoConstructionSubsystem::IsStructureAccessAllowed(const FExoStructure& S, const AExoPlayerController* PC, bool bForBuild) const
+bool UExoConstructionSubsystem::StructureAllowsUse(const FExoStructure& S, int32 PlayerId)
+{
+	if (S.OwnerPlayerId == PlayerId)
+	{
+		return true;
+	}
+	return S.AccessMode >= 1 || S.AllowedUsePlayers.Contains(PlayerId);
+}
+
+bool UExoConstructionSubsystem::StructureAllowsBuild(const FExoStructure& S, int32 PlayerId)
+{
+	if (S.OwnerPlayerId == PlayerId)
+	{
+		return true;
+	}
+	return S.AccessMode >= 2 || S.AllowedBuildPlayers.Contains(PlayerId);
+}
+
+bool UExoConstructionSubsystem::CanUseStructure(const FExoStructure& S, const AExoPlayerController* PC) const
 {
 	if (!PC)
 	{
 		return false;
-	}
-	const int32 Pid = PlayerIdOf(PC);
-	if (S.OwnerPlayerId == Pid)
-	{
-		return true;
 	}
 	if (IsNoPlayerStateHost(PC) && S.OwnerPlayerId == 0)
 	{
 		// Standalone / test controllers without a PlayerState own the default structures.
 		return true;
 	}
-	if (bForBuild)
+	return StructureAllowsUse(S, PlayerIdOf(PC));
+}
+
+bool UExoConstructionSubsystem::CanBuildStructure(const FExoStructure& S, const AExoPlayerController* PC) const
+{
+	if (!PC)
 	{
-		return S.AccessMode >= 2;
+		return false;
 	}
-	return S.AccessMode >= 1;
+	if (IsNoPlayerStateHost(PC) && S.OwnerPlayerId == 0)
+	{
+		return true;
+	}
+	return StructureAllowsBuild(S, PlayerIdOf(PC));
+}
+
+bool UExoConstructionSubsystem::IsStructureAccessAllowed(const FExoStructure& S, const AExoPlayerController* PC, bool bForBuild) const
+{
+	// Stage 5.2: delegates to the per-player permission matrix (owner / public mode / AllowedUse / AllowedBuild lists).
+	// The existing signature and owner/public behaviour are unchanged.
+	return bForBuild ? CanBuildStructure(S, PC) : CanUseStructure(S, PC);
+}
+
+bool UExoConstructionSubsystem::IsLocationProtectedForPlayer(int32 PlayerId, const FVector& WorldLocCm) const
+{
+	if (WorldLocCm.ContainsNaN())
+	{
+		return false;
+	}
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		const FExoStructure* S = Pair.Value.Get();
+		if (!S || S->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		if (S->OwnerPlayerId == 0 || S->OwnerPlayerId == PlayerId)
+		{
+			continue; // unowned or the player's own structure never protects
+		}
+		if (StructureAllowsBuild(*S, PlayerId))
+		{
+			continue; // build permission (public build or per-player grant) lifts protection
+		}
+		const FBox Bounds = S->GetBoundsWorld();
+		if (!Bounds.IsValid)
+		{
+			continue;
+		}
+		const double R = static_cast<double>(ExoBase::ProtectionRadiusCm);
+		if (WorldLocCm.X >= Bounds.Min.X - R && WorldLocCm.X <= Bounds.Max.X + R
+			&& WorldLocCm.Y >= Bounds.Min.Y - R && WorldLocCm.Y <= Bounds.Max.Y + R
+			&& WorldLocCm.Z >= Bounds.Min.Z - R && WorldLocCm.Z <= Bounds.Max.Z + R)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool UExoConstructionSubsystem::IsLocationProtectedFor(const AExoPlayerController* PC, const FVector& WorldLocCm) const
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const UWorld* World = GetWorld();
+	if (World && World->GetNetMode() == NM_Standalone)
+	{
+		return false; // single player is never blocked
+	}
+	return IsLocationProtectedForPlayer(PlayerIdOf(PC), WorldLocCm);
 }
 
 bool UExoConstructionSubsystem::GetStructurePower(int32 StructureId, FExoStructure& OutCopy) const
@@ -628,6 +713,11 @@ void UExoConstructionSubsystem::HandleRequestServer(AExoPlayerController* PC, co
 	case EExoConRequestType::MoveItem:        HandleMoveItem(PC, Req); break;
 	case EExoConRequestType::SetAccess:       HandleSetAccess(PC, Req); break;
 	case EExoConRequestType::ClaimStructure:  HandleClaimStructure(PC, Req); break;
+	case EExoConRequestType::SetPlayerAccess: HandleSetPlayerAccess(PC, Req); break;
+	case EExoConRequestType::SetRespawnPoint: HandleSetRespawnPoint(PC, Req); break;
+	case EExoConRequestType::AdjustQueue:     HandleAdjustQueue(PC, Req); break;
+	case EExoConRequestType::MoveItemBetween: HandleMoveItemBetween(PC, Req); break;
+	case EExoConRequestType::RequestPlayerList: HandleRequestPlayerList(PC, Req); break;
 	default:
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: unknown request type %d from player %d."), static_cast<int32>(Req.Type), PlayerIdOf(PC));
 		break;
@@ -889,6 +979,63 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 	const FExoBlockDef* RemovedDef = ExoBlocks::Find(Removed.DefId);
 	const FIntVector RemovedSize = ExoStructureOps::BlockSizeCells(RemovedDef, S->GridKind);
 
+	// ---- Stage 5.2 follow-up: material refund for player removals (RMB mallet dismantle / RemoveBlock requests).
+	// Access and range rejections returned above, so a rejected removal never reaches this point. System removals
+	// (By == nullptr) get no refund. Refund = materials actually invested so far (placement frame + hits applied);
+	// at Progress 100 this is the full block cost. Items that do not fit in the inventory drop as a pickup at the feet.
+	TArray<FExoCraftIngredient> Refund;
+	if (By && By->GetInventory() && RemovedDef)
+	{
+		ExoBase::ComputeInvestedMaterials(ExoBlocks::CostFor(*RemovedDef, S->GridKind), static_cast<int32>(Removed.Progress), Refund);
+		for (const FExoCraftIngredient& Entry : Refund)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock refund structure=%d block=%d '%s' progress=%d -> %s x%d"),
+				StructureId, BlockIndex, *Removed.DefId.ToString(), static_cast<int32>(Removed.Progress), *Entry.ItemId.ToString(), Entry.Count);
+		}
+		TArray<FExoCraftIngredient> RefundOverflow;
+		const int32 RefundLeftover = ExoBase::GrantRemoveRefund(By->GetInventory(), Refund, &RefundOverflow);
+		if (RefundLeftover > 0)
+		{
+			UWorld* RefundWorld = GetWorld();
+			APawn* RefundPawn = By->GetPawn();
+			for (const FExoCraftIngredient& Entry : RefundOverflow)
+			{
+				if (Entry.Count <= 0 || Entry.ItemId.IsNone())
+				{
+					continue;
+				}
+				if (RefundWorld && RefundPawn)
+				{
+					// Inventory full: drop the remaining refund in front of the player (same fallback as the inventory's overflow drop).
+					FVector Forward = RefundPawn->GetActorForwardVector().GetSafeNormal2D();
+					if (Forward.IsNearlyZero())
+					{
+						Forward = FVector::ForwardVector;
+					}
+					const FVector Origin = RefundPawn->GetActorLocation() + Forward * 70.0 + FVector(0.0, 0.0, -40.0);
+					const FVector Velocity = Forward * 240.0 + FVector(0.0, 0.0, 200.0);
+					AExoItemPickupActor* Pickup = RefundWorld->SpawnActor<AExoItemPickupActor>(AExoItemPickupActor::StaticClass(), FTransform(FRotator::ZeroRotator, Origin));
+					if (Pickup)
+					{
+						Pickup->InitPickupServer(Entry.ItemId, Entry.Count, Velocity);
+						UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock refund overflow structure=%d '%s' x%d dropped as a pickup at the player's feet (inventory full)."),
+							StructureId, *Entry.ItemId.ToString(), Entry.Count);
+					}
+					else
+					{
+						UE_LOG(LogExoWorld, Warning, TEXT("Con: RemoveBlock refund overflow structure=%d '%s' x%d could not be dropped (pickup spawn failed)."),
+							StructureId, *Entry.ItemId.ToString(), Entry.Count);
+					}
+				}
+				else
+				{
+					UE_LOG(LogExoWorld, Warning, TEXT("Con: RemoveBlock refund overflow structure=%d '%s' x%d lost (no world / pawn to drop it)."),
+						StructureId, *Entry.ItemId.ToString(), Entry.Count);
+				}
+			}
+		}
+	}
+
 	S->Vacate(Removed, RemovedSize);
 	S->Blocks.RemoveAt(BlockIndex);
 	ExoStructureOps::FillOccupancyFromBlocks(*S);
@@ -950,6 +1097,11 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 		NewS->OriginCm = S->OriginCm;
 		NewS->Rotation = S->Rotation;
 		NewS->GridKind = S->GridKind;
+		// Stage 5.2: split components inherit the respawn point + per-player permissions of the original structure.
+		NewS->bHasRespawnPoint = S->bHasRespawnPoint;
+		NewS->RespawnLocationCm = S->RespawnLocationCm;
+		NewS->AllowedUsePlayers = S->AllowedUsePlayers;
+		NewS->AllowedBuildPlayers = S->AllowedBuildPlayers;
 		NewS->Version = 1;
 		NewS->bDirtyPower = true;
 		for (const int32 SrcIdx : Comps[c])
@@ -1016,10 +1168,17 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 			const ExoGrid::FBasis Basis = ExoGrid::ComputeFirstBasis(Loc, FVector::UpVector, FQuat::Identity, EExoBuildAlign::World, GridKind);
 			Origin = Basis.OriginCm;
 		}
-		const double CenterDist = FVector::Dist(Eye, Origin + RotQ.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (Cell * 0.5)));
+		const FVector NewCenter = Origin + RotQ.RotateVector(FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (Cell * 0.5));
+		const double CenterDist = FVector::Dist(Eye, NewCenter);
 		if (CenterDist > static_cast<double>(GConBlockOpReachCm) + SizeCells.Size() * Cell * 0.5 + GConReachSlackCm)
 		{
 			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: new structure too far (%.0f cm)."), CenterDist);
+			return false;
+		}
+		if (IsLocationProtectedFor(PC, NewCenter))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: location protected by another player's base at (%.0f,%.0f,%.0f) (player %d)."),
+				NewCenter.X, NewCenter.Y, NewCenter.Z, PlayerIdOf(PC));
 			return false;
 		}
 		const FBox BlockBox = MakeWorldBlockBox(Origin, RotQ, SizeCells, Cell);
@@ -1088,6 +1247,12 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	if (CenterDist > static_cast<double>(GConBlockOpReachCm) + SizeCells.Size() * CellCm * 0.5 + GConReachSlackCm)
 	{
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: too far (%.0f cm) for cell (%d,%d,%d) on structure %d."), CenterDist, Cell.X, Cell.Y, Cell.Z, S->Id);
+		return false;
+	}
+	if (IsLocationProtectedFor(PC, Center))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: location protected by another player's base for cell (%d,%d,%d) on structure %d at (%.0f,%.0f,%.0f) (player %d)."),
+			Cell.X, Cell.Y, Cell.Z, S->Id, Center.X, Center.Y, Center.Z, PlayerIdOf(PC));
 		return false;
 	}
 	const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, GridKind);
@@ -1204,15 +1369,16 @@ bool UExoConstructionSubsystem::HandleQueueRecipe(AExoPlayerController* PC, cons
 	{
 		return false;
 	}
-	if (Def->Family != EExoBlockFamily::Assembler)
+	// Stage 5.2: regular assembler + advanced assembler (the advanced machine also accepts the rare recipes).
+	if (Def->Family != EExoBlockFamily::Assembler && Def->Family != EExoBlockFamily::AssemblerAdvanced)
 	{
 		UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: block %d '%s' is not an assembler."), Req.B, *Def->Id.ToString());
 		return false;
 	}
 	const FExoMachineRecipe* Recipe = ExoIndustry::FindRecipe(Req.Key);
-	if (!Recipe || Recipe->Machine != FName(TEXT("assembler")))
+	if (!Recipe || !ExoIndustry::IsAssemblerRecipe(*Recipe) || !ExoIndustry::RecipeAllowedForBlock(*Def, *Recipe))
 	{
-		UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: unknown assembler recipe '%s'."), *Req.Key.ToString());
+		UE_LOG(LogExoWorld, Log, TEXT("Con: QueueRecipe rejected: recipe '%s' is not available in '%s'."), *Req.Key.ToString(), *Def->Id.ToString());
 		return false;
 	}
 	const int32 Count = FMath::Clamp(Req.C <= 0 ? 1 : Req.C, 1, GConMaxQueueItemCount);
@@ -1517,6 +1683,147 @@ bool UExoConstructionSubsystem::HandleClaimStructure(AExoPlayerController* PC, c
 	return true;
 }
 
+// ============================================================================ Stage 5.2 handlers (permissions / respawn / base panel requests)
+
+bool UExoConstructionSubsystem::HandleSetPlayerAccess(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetPlayerAccess rejected: structure %d not found."), Req.A);
+		return false;
+	}
+	const int32 Pid = PlayerIdOf(PC);
+	const bool bOwner = (S->OwnerPlayerId == Pid) || (IsNoPlayerStateHost(PC) && S->OwnerPlayerId == 0);
+	if (!bOwner)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetPlayerAccess rejected: player %d is not the owner of structure %d (owner %d)."), Pid, S->Id, S->OwnerPlayerId);
+		return false;
+	}
+	const bool bAllow = Req.D != 0;
+	if (!ExoBase::ApplySetPlayerAccess(*S, Req.B, Req.C, bAllow))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetPlayerAccess rejected: invalid target=%d flags=%d allow=%d (structure %d, requester %d)."),
+			Req.B, Req.C, Req.D, S->Id, Pid);
+		return false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SetPlayerAccess structure=%d target=%d flags=%d allow=%d -> use=[%s] build=[%s] (owner %d)."),
+		S->Id, Req.B, Req.C, Req.D,
+		*FString::JoinBy(S->AllowedUsePlayers, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }),
+		*FString::JoinBy(S->AllowedBuildPlayers, TEXT(","), [](int32 Id) { return FString::FromInt(Id); }), Pid);
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleSetRespawnPoint(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetRespawnPoint rejected: structure %d not found."), Req.A);
+		return false;
+	}
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetRespawnPoint rejected: use access denied (structure %d, player %d, owner %d)."), S->Id, PlayerIdOf(PC), S->OwnerPlayerId);
+		return false;
+	}
+	const UWorld* World = GetWorld();
+	const UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
+	const bool bAdd = Req.B != 0;
+	if (!ExoBase::ApplySetRespawnPoint(*S, bAdd, Chunks))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: SetRespawnPoint rejected: could not compute a finite location (structure %d, add=%d)."), S->Id, bAdd ? 1 : 0);
+		return false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: SetRespawnPoint structure=%d %s respawn=(%.1f, %.1f, %.1f) (player %d)."),
+		S->Id, bAdd ? TEXT("added") : TEXT("removed"), S->RespawnLocationCm.X, S->RespawnLocationCm.Y, S->RespawnLocationCm.Z, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleAdjustQueue(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: AdjustQueue rejected: structure %d not found."), Req.A);
+		return false;
+	}
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: AdjustQueue rejected: use access denied (structure %d, player %d, owner %d)."), S->Id, PlayerIdOf(PC), S->OwnerPlayerId);
+		return false;
+	}
+	if (!ExoBase::ApplyAdjustQueue(*S, Req.B, Req.Key, Req.C))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: AdjustQueue rejected: structure=%d block=%d recipe='%s' delta=%d (player %d)."),
+			S->Id, Req.B, *Req.Key.ToString(), Req.C, PlayerIdOf(PC));
+		return false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: AdjustQueue structure=%d block=%d recipe='%s' delta=%+d (player %d)."), S->Id, Req.B, *Req.Key.ToString(), Req.C, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleMoveItemBetween(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItemBetween rejected: structure %d not found."), Req.A);
+		return false;
+	}
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItemBetween rejected: use access denied (structure %d, player %d, owner %d)."), S->Id, PlayerIdOf(PC), S->OwnerPlayerId);
+		return false;
+	}
+	int32 Moved = 0;
+	if (!ExoBase::ApplyMoveItemBetween(*S, Req.B, Req.C, Req.D, Req.E, Req.F, Req.G, Req.FloatA, &Moved))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItemBetween rejected: structure=%d block %d:%d:%d -> %d:%d:%d count=%.1f (player %d)."),
+			S->Id, Req.B, Req.C, Req.D, Req.E, Req.F, Req.G, Req.FloatA, PlayerIdOf(PC));
+		return false;
+	}
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: MoveItemBetween structure=%d block %d:%d:%d -> %d:%d:%d moved=%d (player %d)."),
+		S->Id, Req.B, Req.C, Req.D, Req.E, Req.F, Req.G, Moved, PlayerIdOf(PC));
+	BroadcastStructureSync(S->Id);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleRequestPlayerList(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TArray<FExoPlayerInfo> Players = ExoBase::BuildPlayerList(GetWorld(), this);
+	PC->Client_ReceivePlayerList(Players);
+	UE_LOG(LogExoWorld, Log, TEXT("Con: RequestPlayerList -> %d player(s) sent to %s (requester %d)."), Players.Num(), *PC->GetName(), PlayerIdOf(PC));
+	return true;
+}
+
 // ============================================================================ merge / split helpers
 int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 {
@@ -1586,6 +1893,29 @@ int32 UExoConstructionSubsystem::MergeAdjacentStructures(int32 StructureId)
 			UE_LOG(LogExoWorld, Warning, TEXT("Con: Merge skipped structure %d: incompatible lattice with keeper %d."), Ids[i], KeeperId);
 			continue;
 		}
+		// Stage 5.2: merged structures keep the keeper's respawn point (or adopt the absorbed one when the keeper has none)
+		// and the union of the per-player permission lists.
+		if (Other->bHasRespawnPoint && !Keeper->bHasRespawnPoint)
+		{
+			Keeper->bHasRespawnPoint = true;
+			Keeper->RespawnLocationCm = Other->RespawnLocationCm;
+		}
+		for (const int32 AllowedPid : Other->AllowedUsePlayers)
+		{
+			if (AllowedPid > 0 && !Keeper->AllowedUsePlayers.Contains(AllowedPid))
+			{
+				Keeper->AllowedUsePlayers.Add(AllowedPid);
+			}
+		}
+		for (const int32 AllowedPid : Other->AllowedBuildPlayers)
+		{
+			if (AllowedPid > 0 && !Keeper->AllowedBuildPlayers.Contains(AllowedPid))
+			{
+				Keeper->AllowedBuildPlayers.Add(AllowedPid);
+			}
+		}
+		Keeper->AllowedUsePlayers.Sort();
+		Keeper->AllowedBuildPlayers.Sort();
 		ExoStructureOps::MergeBlocksInto(*Keeper, *Other, Offset);
 		Absorbed.Add(Ids[i]);
 	}
@@ -1617,7 +1947,16 @@ void UExoConstructionSubsystem::SimTick(float Dt)
 	{
 		return;
 	}
-	const ExoPower::FExoPowerEnv Env = BuildPowerEnv(World);
+	ExoPower::FExoPowerEnv Env = BuildPowerEnv(World);
+	// Stage 5.2: real wind speed for wind turbines (default 6 m/s when no wind subsystem is available).
+	if (const UExoWindSubsystem* Wind = UExoWindSubsystem::Get(World))
+	{
+		const float SpeedMps = Wind->GetWindState().SpeedMetersPerSecond;
+		if (FMath::IsFinite(SpeedMps))
+		{
+			Env.WindSpeedMps = FMath::Max(0.0f, SpeedMps);
+		}
+	}
 	for (TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 	{
 		const TSharedPtr<FExoStructure> Ptr = Pair.Value;

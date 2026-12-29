@@ -14,11 +14,14 @@ UENUM()
 enum class EExoBlockFamily : uint8
 {
 	Block = 0, Wall, Floor, Ceiling, Corner, Stairs, Slope, Frame,
-	Pipe, Container, Battery, Solar, Refiner, Assembler
+	Pipe, Container, Battery, Solar, Refiner, Assembler,
+	AssemblerAdvanced, // Stage 5.2: crafts normal + rare components
+	WindTurbine,       // Stage 5.2: wind generator (output from wind + height, animated rotor)
+	BasePanel          // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
 };
 
 UENUM()
-enum class EExoBlockCategory : uint8 { Wood = 0, Stone = 1, Functional = 2 };
+enum class EExoBlockCategory : uint8 { Wood = 0, Stone = 1, Functional = 2, Metal = 3 };
 
 UENUM()
 enum class EExoBatteryMode : uint8 { Auto = 0, ChargeOnly = 1, DischargeOnly = 2 };
@@ -44,7 +47,12 @@ enum class EExoConRequestType : uint8
 	PrioritizeQueue = 10, // A=StructureId, B=BlockIndex, C=queue index, IntD=delta (-1/+1)
 	MoveItem = 11,      // inventory transfer: A=StructureId, B=BlockIndex, IntA=fromInv (0 input/container,1 output,2 player), IntB=fromSlot, IntC=toInv, IntD=toSlot, IntE=count (<=0 all), Key=ItemId hint
 	SetAccess = 12,     // A=StructureId, C=mode (0 private, 1 public use, 2 public build)
-	ClaimStructure = 13 // A=StructureId
+	ClaimStructure = 13, // A=StructureId
+	SetPlayerAccess = 14, // A=StructureId, B=PlayerId, C=flags (1 = use blocks, 2 = build/destroy blocks & terrain within 50 m), D=allow (1/0)
+	SetRespawnPoint = 15, // A=StructureId, B=1 add / 0 remove respawn point (server computes safe ground at the structure)
+	AdjustQueue = 16,     // A=StructureId, B=BlockIndex (-1 = auto: any capable assembler in the structure), Key=RecipeId, C=delta (positive queue more, negative remove up to |C|)
+	MoveItemBetween = 17, // base transfer between two blocks of one structure: A=StructureId, B=FromBlock, C=FromInv, D=FromSlot, E=ToBlock, F=ToInv, G=ToSlot, FloatA=count (<=0 whole stack)
+	RequestPlayerList = 18 // server answers with Client_ReceivePlayerList (online players for the base access page)
 };
 
 UENUM()
@@ -119,6 +127,12 @@ struct FExoBlockDef
 	TArray<FExoPortDef> Ports;    // item ports (local cells/directions)
 	/** Default item filter for containers. */
 	EExoItemFilter DefaultFilter = EExoItemFilter::All;
+	/** Wind turbine rotor (Stage 5.2): separate spinning mesh path, hub offset from the block min corner (block local cm at mesh scale 1) and spin axis (block local, unit). */
+	FString RotorMeshPath;
+	FVector RotorOffsetCm = FVector::ZeroVector;
+	FVector RotorAxis = FVector(1.0, 0.0, 0.0);
+	/** Rotor angular speed at rated output (rad/s); 0 = no rotor. */
+	float RotorMaxRadPerSec = 0.0f;
 };
 
 /** Crafting machine recipe (ExoIndustry registry). */
@@ -211,6 +225,11 @@ struct FExoStructure
 	float BalanceW = 0.0f;
 	uint32 Version = 0;
 	uint8 bDirtyPower : 1;
+	// Stage 5.2: respawn point + per-player permissions (owner always has full access)
+	bool bHasRespawnPoint = false;
+	FVector RespawnLocationCm = FVector::ZeroVector;
+	TArray<int32> AllowedUsePlayers;   // player ids granted "use blocks"
+	TArray<int32> AllowedBuildPlayers; // player ids granted "build/destroy blocks & terrain within 50 m"
 	// helpers implemented in ExoStructure.cpp (Agent 1)
 	FVector CellToLocalCm(const FIntVector& Cell) const;      // cell min corner -> local cm (25 cm units)
 	FVector CellToWorldCm(const FIntVector& Cell) const;

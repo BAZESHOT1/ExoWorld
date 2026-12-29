@@ -11,7 +11,9 @@ class UCameraComponent;
 class USpotLightComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
 class UMaterialInstanceDynamic;
+class UExoCharacterVisuals;
 class UExoVegetationEffectsComponent;
 class AExoPlayerController;
 class UExoChunkSubsystem;
@@ -28,6 +30,23 @@ enum class EExoPlayerWaterState : uint8
 	Wading = 1,
 	/** Deep water: 3D swimming on camera-forward, Space rises, Ctrl/C dives, buoyancy holds the capsule at the surface line. */
 	Swimming = 2
+};
+
+/**
+ * Stage 5.2: what the item in hand lets the player do. Derived every Tick from the selected hotbar stack
+ * (the item actually in hand), so selecting a tool with 1-8 / wheel immediately switches the action.
+ */
+UENUM(BlueprintType)
+enum class EExoHeldMode : uint8
+{
+	/** tool_axe in hand: chop trees/shrubs (34 dmg) + dig loose Soil/Sand (pickaxe dig op at x0.60 speed). */
+	Axe = 0,
+	/** tool_pickaxe / drill in hand: dig every mineable material with that tool's own spec (radius / power / cooldown). */
+	Mining = 1,
+	/** tool_mallet in hand: LMB = mallet hits on incomplete placed blocks only (no chop, no digging). */
+	Mallet = 2,
+	/** Any other item / empty / pinned-block hotbar cell: hand chop (10 dmg) + hand dig loose Soil/Sand (x0.55). */
+	Hands = 3
 };
 
 /**
@@ -56,6 +75,9 @@ class EXOWORLD_API AExoPlayerCharacter : public ACharacter
 {
 	GENERATED_BODY()
 
+	/** Stage 5.1 character visuals helper (held-item viewmodel + remote-body animation) reads tool/movement state. */
+	friend class UExoCharacterVisuals;
+
 public:
 	AExoPlayerCharacter();
 
@@ -81,16 +103,25 @@ public:
 	void MineReleased();
 	void CycleToolPressed();
 	void ToggleHeadlampPressed();
-	/** R key: toggles between axe mode (Stage 2 default) and the Stage 1 mining tools. */
+	/** R key: toggles between axe and the best owned pickaxe/drill via the hotbar selection. */
 	void ToggleAxeMode();
 
 	// ==================================================================== Axe mode (Stage 2)
-	/** Switches between axe mode (true) and mining mode (false), cancelling the other mode's action. */
+	/** Legacy debug switch: false = force MINING with the best owned pickaxe/drill (QA override, ignores the hotbar); true = drop the override and put the axe in hand when owned. */
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Axe")
 	void SetAxeMode(bool bEnabled);
 
+	/** True in AXE and HANDS modes (tree/shrub chop + loose digging path); false in MINING and MALLET. */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	bool IsAxeMode() const { return bAxeMode; }
+
+	/** Stage 5.2: true when the mallet is the item in hand (MALLET mode: LMB = block building hits only). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	bool IsMalletMode() const { return HeldMode == EExoHeldMode::Mallet; }
+
+	/** Stage 5.2: action currently derived from the selected hotbar item. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	EExoHeldMode GetHeldMode() const { return HeldMode; }
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	bool IsAxeSwinging() const { return bAxeSwinging; }
@@ -106,19 +137,57 @@ public:
 	/** Latest axe target from the per-frame aim trace (HUD crosshair / info panel). */
 	const FExoAxeTarget& GetAxeTarget() const { return AxeTarget; }
 
-	/** "AXE" or "MINER" (HUD mode label). */
+	/** "AXE", "MINER", "MALLET" or "HANDS" (HUD mode label). */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	FString GetAxeModeName() const;
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	float GetAxeReachCm() const { return AxeReachCm; }
 
-	/** Effective axe damage per hit: 34 with tool_axe owned (Stage 5), 20 without. */
+	/** Effective chop damage per hit: 34 with the axe in hand, 10 with bare hands, 8 with any other held tool (mallet / pickaxe / drill). */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Axe")
 	float GetAxeDamage() const { return GetEffectiveAxeDamage(); }
 
 	/** True when the owning player's inventory holds at least one of ItemId. */
 	bool PlayerOwnsItem(FName ItemId) const;
+
+	// ==================================================================== Owned tools / held item (Stage 5.1 / 5.2)
+	/** True only in HANDS mode (the selected hotbar cell holds no tool): hand chop (10) + hand dig of loose Soil/Sand. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	bool IsHandMode() const { return bHandMode; }
+
+	/** Localized name of the tool in hand ("Топор", "Кирка", "Пульсовый бур", "Киянка", ...) or «Руки» / "Hands". */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	FString GetHeldToolName() const;
+
+	/** True when the inventory holds the axe (tool_axe). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	bool OwnsAxe() const;
+
+	/** True when the inventory holds the mallet (tool_mallet). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	bool OwnsMallet() const;
+
+	/** True when the inventory holds a pickaxe or any drill. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	bool OwnsAnyMiningTool() const { return GetBestOwnedMiningToolIndex() != INDEX_NONE; }
+
+	/** Fastest owned mining tool spec index (drills 0..3 or pickaxe 4, highest Power wins); INDEX_NONE when none is owned. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Tool")
+	int32 GetBestOwnedMiningToolIndex() const;
+
+	/** Pure Stage 5.2 helper: held mode + mining spec index for the item in hand (selected hotbar stack item id). */
+	static EExoHeldMode ResolveHeldModeForItem(FName ItemId, int32& OutMiningToolIndex);
+
+	/** Pure Stage 5.2 helper: mode label for a held mode ("AXE" / "MINER" / "MALLET" / "HANDS"). */
+	static const TCHAR* HeldModeLabel(EExoHeldMode Mode);
+
+	/**
+	 * Pure Stage 5.2 helper: next tool item id in the Q cycle over OWNED tool kinds in the order
+	 * Axe -> best owned mining tool (pickaxe/drill with highest spec Power) -> Mallet -> Axe.
+	 * Returns NAME_None when no tool is owned. Unknown current item (hands / non-tool) starts at the first owned kind.
+	 */
+	static FName GetNextOwnedToolItemForCycle(FName CurrentItemId, bool bOwnsAxe, int32 BestOwnedMiningToolIndex, bool bOwnsMallet);
 
 	// ==================================================================== Tool / lamp control
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Mining")
@@ -210,6 +279,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	UStaticMeshComponent* GetToolMesh() const { return ToolMesh; }
 
+	/** Stage 5.1 character visuals helper (held-item viewmodel + remote-body animation). */
+	UExoCharacterVisuals* GetCharacterVisuals() const { return CharacterVisuals; }
+
+	/** Stage 5.1 third-person human model (skeletal, shown to other players; see UExoCharacterVisuals). */
+	USkeletalMeshComponent* GetRemoteBodySkeletal() const { return RemoteBodySkeletal; }
+
+	/** Stage 5.2 first-person hand: Survival Character right arm/hand (owner-only, attached to the camera). */
+	USkeletalMeshComponent* GetFpArmSkeletal() const { return FpArmSkeletal; }
+
 	// ==================================================================== Water (Stage 3)
 	/** True when the pawn is Wading or Swimming (feet in a wet column). */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Water")
@@ -259,6 +337,15 @@ public:
 	/** Called by the controller after it teleported this pawn (ExoTeleport / world regeneration). */
 	void NotifyTeleported();
 
+	/**
+	 * Stage 5.2 death state: while dead the character ignores all input (CanProcessInput() == false), Tick skips
+	 * gameplay updates and CharacterMovement is stopped / disabled (MOVE_None) with zero velocity. SetDeadState(false)
+	 * restores falling/walking. Called by AExoPlayerController::NotifyPlayerDied / Server_RequestRespawn.
+	 */
+	void SetDeadState(bool bInDead);
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
+	bool IsDeadState() const { return bDeadState; }
+
 	/** Client -> Server: request an authoritative respawn at the world spawn point (sent when falling out of the world). */
 	UFUNCTION(Server, Reliable)
 	void Server_Respawn();
@@ -280,6 +367,45 @@ protected:
 	float GetEffectiveAxeDamage() const;
 	void PerformAxeHit();
 	void ApplyToolMeshForMode();
+
+	// -----------------------------------------------------------------=== held item -> action selection (Stage 5.1 / 5.2)
+	/** True when the inventory holds the mining tool backing spec Index (0..3 drills, 4 pickaxe). */
+	bool OwnsMiningToolIndex(int32 Index) const;
+	/**
+	 * Per-frame local sync (Stage 5.2): derives the held action from the selected hotbar stack item id every Tick
+	 * (AXE / MINING with that tool's spec / MALLET / HANDS). A change of the selected hotbar cell clears the ExoTool
+	 * debug override. Silent; skipped while the inventory is missing or not replicated yet.
+	 */
+	void RefreshOwnedToolState();
+	/**
+	 * Applies a held mode (MiningToolIndex is the spec index for MINING). Cancels stale swing / charge / target state
+	 * of the previous mode and refreshes the tool mesh; shows the held-tool toast when bShowToast.
+	 */
+	void ApplyHeldMode(EExoHeldMode NewMode, int32 MiningToolIndex, bool bShowToast);
+	/** HANDS mode (non-tool or empty hotbar cell). bAxeMode stays true so the hand chop + loose dig path runs. */
+	void EnterHandMode(bool bShowToast);
+	/** Debug/QA override (ExoTool / SetToolIndex / CycleTool): forces MINING with InToolIndex regardless of the hotbar. */
+	void SetDebugMiningOverride(int32 InToolIndex, bool bShowToast);
+	/**
+	 * MALLET mode update (Stage 5.2):
+	 *  - LMB held: continuous mallet hits on the aimed incomplete block at the brisk mallet cadence (0.30 s swing +
+	 *    0.06 s cooldown = 0.36 s per hit, 25% per hit); a single click = exactly one hit;
+	 *  - RMB pressed/held: dismantles the aimed block (any progress 0..100) immediately, repeating every 0.40 s while
+	 *    held (next aimed block each cycle); one press removes at most one block.
+	 * No tree trace, no digging, no hints; dormant while build mode is active or input is blocked.
+	 */
+	void UpdateMallet(float DeltaSeconds);
+	/** Switches the swing / cooldown tuning used by the shared swing envelope: short mallet cadence in MALLET mode, axe tuning otherwise. */
+	void SetMalletCadence(bool bEnable);
+	/** Advances an active axe / mallet swing envelope; lands PerformAxeHit for axe swings only (never for the mallet). */
+	void AdvanceSwingEnvelope(float DeltaSeconds);
+	/** MALLET mode: starts the mallet swing and fires UExoBuildComponent::TryMalletHit for an incomplete block in reach. */
+	bool TryStartMalletHit();
+	/** Selects the hotbar cell holding ItemId (binds it to the current cell when unbound). False when not owned. */
+	bool SelectHotbarItem(FName ItemId, bool bShowToast);
+	/** True while the build ghost is active: LMB belongs to the build component (no chop / dig / mallet actions). */
+	bool IsBuildModeActive() const;
+	void ShowHeldToolToast() const;
 
 	// -----------------------------------------------------------------=== water movement (Stage 3)
 	/** Samples water around the pawn, drives the Dry/Wading/Swimming state machine and applies water forces. */
@@ -310,9 +436,25 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ExoWorld|Tool")
 	TObjectPtr<UStaticMeshComponent> ToolMesh;
 
-	/** Simple body proxy shown to other players (capsule-like cylinder); hidden from the owner. */
+	/** Simple body proxy shown to other players (capsule-like cylinder); hidden from the owner. Fallback only: hidden
+	 *  whenever the Stage 5.1 skeletal RemoteBodySkeletal is available. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ExoWorld|Body")
 	TObjectPtr<UStaticMeshComponent> RemoteBodyMesh;
+
+	/** Stage 5.2 third-person human model shown to OTHER players (Survival Character SK_Survival_Character + its Manny
+	 *  animations, driven by UExoCharacterVisuals::UpdateRemoteBody). Hidden from the owning player unless QA forces it. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ExoWorld|Body")
+	TObjectPtr<USkeletalMeshComponent> RemoteBodySkeletal;
+
+	/** Stage 5.2 first-person hand: the Survival Character's right arm/hand (owner-only, attached to the camera, kept in
+	 *  its reference A-pose and masked to the upperarm_r chain by UExoFpArmComponent; carries the held item in the hand
+	 *  bone frame). */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "ExoWorld|Tool")
+	TObjectPtr<USkeletalMeshComponent> FpArmSkeletal;
+
+	/** Stage 5.1/5.2 character visuals helper (held-item viewmodel + FP arm + remote-body animation, created in BeginPlay). */
+	UPROPERTY(Transient)
+	TObjectPtr<UExoCharacterVisuals> CharacterVisuals;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> ToolMaterial;
@@ -379,6 +521,9 @@ protected:
 	/** Falling below this world Z (cm) counts as "out of world" and triggers a respawn. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
 	float KillPlaneZ = -9000.0f;
+
+	/** Stage 5.2: true while waiting for a respawn choice (input gated, movement disabled, Tick gameplay skipped). */
+	bool bDeadState = false;
 
 	/** How far into the surface the material probe reaches when the hit point itself reports Air. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Mining")
@@ -588,8 +733,19 @@ protected:
 	// Tool visual animation.
 	float ToolKick = 0.0f;
 
-	// Axe mode state (Stage 2: axe is the default mode, R toggles to the Stage 1 mining tools).
+	// Held item / action state (Stage 5.1/5.2: follows the selected hotbar stack item id).
+	/** Stage 5.2: action derived from the item in hand (AXE / MINING / MALLET / HANDS). */
+	EExoHeldMode HeldMode = EExoHeldMode::Axe;
+	/** Compatibility flag: true in AXE and HANDS modes, false in MINING and MALLET (IsAxeMode(), UExoCharacterVisuals). */
 	bool bAxeMode = true;
+	/** True only in HANDS mode (selected hotbar cell holds no tool). */
+	bool bHandMode = false;
+	/** Debug/QA override (ExoTool / SetToolIndex / SetAxeMode(false)): forces MINING with ToolIndex regardless of the hotbar. */
+	bool bToolDebugOverride = false;
+	/** Last selected hotbar cell seen by RefreshOwnedToolState; a change clears the debug override. */
+	int32 LastSelectedHotbar = INDEX_NONE;
+	/** Throttle for the "Need a pickaxe or drill" HUD hint (hands / axe on hard materials). */
+	double LastHandDigHintTime = -1000.0;
 	bool bAxeHeld = false;
 	bool bAxeSwinging = false;
 	bool bAxeHitApplied = false;
@@ -597,6 +753,19 @@ protected:
 	float AxeCooldownRemaining = 0.0f;
 	uint32 AxeHitCounter = 0;
 	FExoAxeTarget AxeTarget;
+
+	// Stage 5.2 mallet hold-to-repeat state (LMB build cadence override + RMB dismantle cadence).
+	/** Real-time seconds of the last RMB dismantle request (hold-repeat every GMalletDismantleSeconds). */
+	double LastMalletDismantleTime = -1000.0;
+	/** RMB state seen on the previous poll (rising-edge detection: one press = one dismantle). */
+	bool bRmbWasHeld = false;
+	/** True while an RMB press/hold is pending a dismantle (fires as soon as the shared swing/cooldown is free). */
+	bool bRmbHoldActive = false;
+	/** True while the shorter MALLET swing/cooldown cadence override is active (saved axe tuning is restored afterwards). */
+	bool bMalletCadenceActive = false;
+	float SavedAxeSwingDuration = 0.52f;
+	float SavedAxeHitTime = 0.24f;
+	float SavedAxeCooldownSeconds = 0.12f;
 
 	// Respawn throttling.
 	bool bRespawnPending = false;

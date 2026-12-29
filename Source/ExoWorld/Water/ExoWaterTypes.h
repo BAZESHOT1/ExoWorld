@@ -66,6 +66,8 @@ struct FExoHydroSample
 	uint16 RegionId = 0;
 	/** Nominal channel/body depth (cm). */
 	float DepthCm = 0.0f;
+	/** Stage 5.2: dominant river source id for flowing cells (0 for lakes / lake-fed outflows / non-water). */
+	int32 SourceId = 0;
 };
 
 /** State of one live water cell (query / debug / render / physics). */
@@ -141,8 +143,26 @@ struct FExoWaterMassLedger
 	double BoundaryOutflowCm3 = 0.0;
 	double DebugInjectedCm3 = 0.0;
 	double DebugRemovedCm3 = 0.0;
+	/** Stage 5.2: continuous river-source inflow (also included in InflowCm3). */
+	double SourceInflowCm3 = 0.0;
 	/** Initial + Inflow - Outflow - Current (should stay ~0 within floating error). */
 	double ErrorCm3 = 0.0;
+};
+
+/** Stage 5.2: one active river source fed into the live water simulation (source cell + nominal power). */
+struct FExoRiverInflowSource
+{
+	int32 SourceId = 0;
+	/** Source column XY + injection layer Z (cell coords; Z = floor((baseline surface - eps)/100) for baseline sources). */
+	FIntVector Cell = FIntVector(0, 0, 0);
+	/** Nominal source discharge m^3/s (the simulation further caps it to channel capacity). */
+	float PowerM3s = 0.0f;
+	/** Hard surface head cap at the source (cm): bank crest + overflow head + margin. */
+	float MaxHeadCm = 0.0f;
+	/** Normal baseline surface at the source (cm): the normal inlet head cap is this + SourceNormalHeadCm. */
+	float BaseSurfaceZcm = 0.0f;
+	/** True for a hydrology baseline headwater source, false for a player/creative custom source. */
+	bool bBaseline = false;
 };
 
 /** Water event kinds (persisted journal + RPC; see WATER_NETWORKING.md). */
@@ -291,5 +311,8 @@ struct FExoWaterStats
 	int32 SimStepsLastTick = 0;
 	uint64 TickCount = 0;
 	uint64 MassErrorCells = 0;
+	/** Stage 5.2: active river sources in the simulation and suppressed river bodies. */
+	int32 RiverSources = 0;
+	int32 SuppressedRivers = 0;
 	FExoWaterMassLedger Mass;
 };

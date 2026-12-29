@@ -1,0 +1,46 @@
+{
+  "generator": "Scripts/mist/gen_mist_assets.py",
+  "texture": {
+    "file": "T_MistNoise.png",
+    "size": 512,
+    "desk": "R low cloud, G mid detail, B vertical wisps, A broad mask",
+    "channels": {
+      "R": {
+        "mean": 0.5112476944923401,
+        "std": 0.2724684476852417,
+        "tile_ratio": 1.0298821926116943
+      },
+      "G": {
+        "mean": 0.4964260756969452,
+        "std": 0.2741709053516388,
+        "tile_ratio": 0.9823676943778992
+      },
+      "B": {
+        "mean": 0.5077157616615295,
+        "std": 0.28447282314300537,
+        "tile_ratio": 1.110036849975586
+      },
+      "A": {
+        "mean": 0.4811142683029175,
+        "std": 0.29558292031288147,
+        "tile_ratio": 1.269763469696045
+      }
+    }
+  },
+  "mesh": {
+    "file": "SM_MistPuff.gltf",
+    "radius_cm": 50.0,
+    "bounds_cm": [
+      -50,
+      -50,
+      -50,
+      50,
+      50,
+      50
+    ],
+    "verts": 375,
+    "tris": 672,
+    "material_slot": "M_MistSoft",
+    "buffer_bytes": 16032
+  }
+}

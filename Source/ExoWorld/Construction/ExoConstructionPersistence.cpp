@@ -184,6 +184,46 @@ namespace
 		return O;
 	}
 
+	/** Sorted unique positive player id array (deterministic JSON for the stable export -> import -> export round-trip). */
+	TArray<TSharedPtr<FJsonValue>> PlayerIdsToJsonArray(const TArray<int32>& Ids)
+	{
+		TArray<int32> Sorted = Ids;
+		Sorted.Sort();
+		TArray<TSharedPtr<FJsonValue>> Arr;
+		for (int32 i = 0; i < Sorted.Num(); ++i)
+		{
+			if (Sorted[i] > 0 && (i == 0 || Sorted[i] != Sorted[i - 1]))
+			{
+				Arr.Add(MakeShared<FJsonValueNumber>(Sorted[i]));
+			}
+		}
+		return Arr;
+	}
+
+	/** Stage 5.2: reads an optional player id array; tolerates missing field, ignores non-positive / non-numeric entries. */
+	void ReadPlayerIdsArray(const TSharedPtr<FJsonObject>& O, const TCHAR* Key, TArray<int32>& Out)
+	{
+		Out.Reset();
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		if (!O.IsValid() || !O->TryGetArrayField(Key, Arr) || !Arr)
+		{
+			return;
+		}
+		for (const TSharedPtr<FJsonValue>& Value : *Arr)
+		{
+			double Num = 0.0;
+			if (Value.IsValid() && Value->TryGetNumber(Num) && FMath::IsFinite(Num))
+			{
+				const int32 Id = static_cast<int32>(FMath::RoundToInt(Num));
+				if (Id > 0)
+				{
+					Out.AddUnique(Id);
+				}
+			}
+		}
+		Out.Sort();
+	}
+
 	TArray<TSharedPtr<FJsonValue>> StacksToJsonArray(const TArray<FExoItemStack>& Stacks)
 	{
 		TArray<TSharedPtr<FJsonValue>> Arr;
@@ -362,6 +402,16 @@ namespace
 		O->SetObjectField(TEXT("power"), Pow);
 		O->SetNumberField(TEXT("version"), static_cast<double>(S.Version));
 
+		// Stage 5.2 additive fields: respawn point {enabled, x, y, z} + per-player permission id arrays.
+		const TSharedRef<FJsonObject> Resp = MakeShared<FJsonObject>();
+		Resp->SetBoolField(TEXT("enabled"), S.bHasRespawnPoint);
+		Resp->SetNumberField(TEXT("x"), S.RespawnLocationCm.X);
+		Resp->SetNumberField(TEXT("y"), S.RespawnLocationCm.Y);
+		Resp->SetNumberField(TEXT("z"), S.RespawnLocationCm.Z);
+		O->SetObjectField(TEXT("respawn"), Resp);
+		O->SetArrayField(TEXT("allowedUse"), PlayerIdsToJsonArray(S.AllowedUsePlayers));
+		O->SetArrayField(TEXT("allowedBuild"), PlayerIdsToJsonArray(S.AllowedBuildPlayers));
+
 		TArray<TSharedPtr<FJsonValue>> BlockArr;
 		BlockArr.Reserve(S.Blocks.Num());
 		for (const FExoBlockInstance& B : S.Blocks)
@@ -427,6 +477,20 @@ namespace
 			Tmp.CapacityWh = ReadFloat(Pow, TEXT("capacity"), 0.0f);
 			Tmp.BalanceW = ReadFloat(Pow, TEXT("balance"), 0.0f);
 		}
+		// Stage 5.2 additive fields (missing in older saves -> no respawn point, empty permission lists).
+		const TSharedPtr<FJsonObject>* RespPtr = nullptr;
+		if (O->TryGetObjectField(TEXT("respawn"), RespPtr) && RespPtr && RespPtr->IsValid())
+		{
+			Tmp.bHasRespawnPoint = ReadBool(*RespPtr, TEXT("enabled"), false);
+			double RX = 0.0, RY = 0.0, RZ = 0.0;
+			if ((*RespPtr)->TryGetNumberField(TEXT("x"), RX) && (*RespPtr)->TryGetNumberField(TEXT("y"), RY) && (*RespPtr)->TryGetNumberField(TEXT("z"), RZ)
+				&& FMath::IsFinite(RX) && FMath::IsFinite(RY) && FMath::IsFinite(RZ))
+			{
+				Tmp.RespawnLocationCm = FVector(RX, RY, RZ);
+			}
+		}
+		ReadPlayerIdsArray(O, TEXT("allowedUse"), Tmp.AllowedUsePlayers);
+		ReadPlayerIdsArray(O, TEXT("allowedBuild"), Tmp.AllowedBuildPlayers);
 
 		int32 SkippedUnknown = 0;
 		int32 SkippedOverlap = 0;

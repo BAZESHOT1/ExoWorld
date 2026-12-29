@@ -12,10 +12,11 @@ namespace
 
 	/**
 	 * Tool table. Index order is part of the input / save contract (CycleTool walks it).
-	 *  0 Pulse Borer     : starter sphere, quick cooldown
-	 *  1 Wide Bore       : large sphere, more power, slow cooldown, destabilises weak roofs
-	 *  2 Tunnel Cutter   : capsule along the dig axis, best mining power
+	 *  0 Pulse Borer      : starter sphere, quick cooldown
+	 *  1 Wide Bore        : large sphere, more power, slow cooldown, destabilises weak roofs
+	 *  2 Tunnel Cutter    : capsule along the dig axis, best mining power
 	 *  3 Directional Drill: narrow, deep directional bore
+	 *  4 Pickaxe          : Stage 5.1 basic mining tool (radius 110 cm, Power 0.625 = 1.6x the base mining time)
 	 */
 	const FExoToolSpec* GetSpecs()
 	{
@@ -40,12 +41,27 @@ namespace
 				3, TEXT("Directional Drill"),
 				TEXT("Focused directional drill that reaches deep into a rock face with little collateral."),
 				EExoDigProfile::Directional, 75.0f, 260.0f, 1.45f, 0.5f
+			},
+			{
+				4, TEXT("Pickaxe"),
+				TEXT("Basic hand pick. Small sphere carve; 1.6x slower than the base mining time and far slower than powered drills."),
+				EExoDigProfile::Sphere, 110.0f, 0.0f, 0.625f, 0.35f
 			}
 		};
 		return Specs;
 	}
 
-	constexpr int32 GNumToolSpecs = 4;
+	constexpr int32 GNumToolSpecs = FExoMiningTools::NumToolSpecs;
+
+	/** Inventory item ids parallel to the spec table (indices 0..4). */
+	const TCHAR* const GToolItemIds[GNumToolSpecs] =
+	{
+		TEXT("tool_borer"),
+		TEXT("tool_widebore"),
+		TEXT("tool_tunnel"),
+		TEXT("tool_directional"),
+		TEXT("tool_pickaxe")
+	};
 
 	FORCEINLINE bool IsFiniteVector(const FVector& V)
 	{
@@ -83,6 +99,31 @@ const FExoToolSpec& FExoMiningTools::Get(int32 ToolIndex)
 FString FExoMiningTools::GetName(int32 ToolIndex)
 {
 	return Get(ToolIndex).Name;
+}
+
+const TCHAR* FExoMiningTools::ItemIdForTool(int32 ToolIndex)
+{
+	if (ToolIndex < 0 || ToolIndex >= GNumToolSpecs)
+	{
+		return nullptr;
+	}
+	return GToolItemIds[ToolIndex];
+}
+
+int32 FExoMiningTools::ToolIndexForItem(FName ItemId)
+{
+	if (ItemId.IsNone())
+	{
+		return INDEX_NONE;
+	}
+	for (int32 Index = 0; Index < GNumToolSpecs; ++Index)
+	{
+		if (ItemId == FName(GToolItemIds[Index]))
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
 }
 
 FExoDigOp FExoMiningTools::MakeDigOp(int32 ToolIndex, const FVector& HitPointCm, const FVector& SurfaceNormal, uint8 Seed, uint32 Sequence)

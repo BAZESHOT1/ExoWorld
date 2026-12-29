@@ -1,0 +1,50 @@
+wait 15
+remote 1
+thirdperson 1
+wait 1.5
+yaw 165
+wait 1.2
+log body_idle
+move 1 0
+wait 0.34
+log run
+wait 0.45
+move 0 0
+wait 0.9
+yaw 180
+wait 0.7
+sprint 1
+move 1 0
+wait 0.30
+log sprint
+wait 0.30
+move 0 0
+sprint 0
+wait 0.9
+yaw 90
+wait 0.6
+move 0.35 0
+wait 0.70
+log walk
+wait 0.45
+move 0 0
+wait 0.6
+crouch 1
+wait 1.0
+log crouch_idle
+wait 0.45
+move 0.7 0
+wait 0.70
+log crouch_walk
+wait 0.45
+move 0 0
+wait 0.3
+crouch 0
+wait 1.2
+jump
+wait 0.22
+log jump_rise
+wait 0.30
+log jump_fall
+wait 1.3
+log land_done

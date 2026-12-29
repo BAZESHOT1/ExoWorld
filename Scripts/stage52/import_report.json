@@ -1,0 +1,4513 @@
+{
+ "textures": [
+  {
+   "path": "/Game/Components/Textures/T_CompMetal_D",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompMetal_D.png",
+   "kind": "D",
+   "sha1": "3330bba0ce0cda7760a758079d338ddd978e92e7",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompMetal_N",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompMetal_N.png",
+   "kind": "N",
+   "sha1": "33e575b94cb0c962dec4bf1e6ccb18a4377f475a",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompMetal_ORM",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompMetal_ORM.png",
+   "kind": "ORM",
+   "sha1": "d4de528ee8183f6327d91306d47df4de33d5d18b",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompDark_D",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompDark_D.png",
+   "kind": "D",
+   "sha1": "261357401f7fa200270357298e03c7cae78da25b",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompDark_N",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompDark_N.png",
+   "kind": "N",
+   "sha1": "917293eff527cdb1cdc29f0d41fb8521d7512956",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompDark_ORM",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompDark_ORM.png",
+   "kind": "ORM",
+   "sha1": "eec76a5596023cdf2b17a4fdff710db87b243325",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompCarbon_D",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompCarbon_D.png",
+   "kind": "D",
+   "sha1": "80338c0e49317b0085376a3ac5f6201135bc30e1",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompCarbon_N",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompCarbon_N.png",
+   "kind": "N",
+   "sha1": "ec90da7359ed4b30f32ff731e3e48d019f0b7975",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompCarbon_ORM",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompCarbon_ORM.png",
+   "kind": "ORM",
+   "sha1": "b724a91ee790545fbab03a4a004d2336b02e3e20",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompPCB_D",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompPCB_D.png",
+   "kind": "D",
+   "sha1": "ab5fa92f09525e64e5c62d9f1d76feeb5bc977a9",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompPCB_N",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompPCB_N.png",
+   "kind": "N",
+   "sha1": "1b0ce1781ef26d141fbe689b480ab5385bfe8e7a",
+   "reused": true
+  },
+  {
+   "path": "/Game/Components/Textures/T_CompPCB_ORM",
+   "source": "SourceArt\\Stage52\\Textures\\T_CompPCB_ORM.png",
+   "kind": "ORM",
+   "sha1": "eb337c038f9e3ab50471433046d76a4a29a503a5",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Con_Concrete_D",
+   "source": "SourceArt\\Stage52\\Textures\\T_Con_Concrete_D.png",
+   "kind": "D",
+   "sha1": "ed658add19cd763a31942dff031a9346daa063f3",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Con_Concrete_N",
+   "source": "SourceArt\\Stage52\\Textures\\T_Con_Concrete_N.png",
+   "kind": "N",
+   "sha1": "a484e688a08aca223341e2b9a42a20bf45e4cd5e",
+   "reused": true
+  },
+  {
+   "path": "/Game/Construction/Textures/T_Con_Concrete_ORM",
+   "source": "SourceArt\\Stage52\\Textures\\T_Con_Concrete_ORM.png",
+   "kind": "ORM",
+   "sha1": "0d99529a66b90899d34ede3a71014a618f78712f",
+   "reused": true
+  }
+ ],
+ "materials": {
+  "/Game/Components/Materials/M_Comp_PBR": {
+   "kind": "comp_pbr_master",
+   "blend": "OPAQUE",
+   "two_sided": false,
+   "used_with_nanite": true,
+   "used_with_instanced_static_meshes": true,
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 153,
+    "pixel_instructions": 214,
+    "samplers": 4
+   }
+  }
+ },
+ "instances": {
+  "/Game/Components/Materials/MI_Comp_Steel": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.62,
+    0.67,
+    0.74
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_SteelLight": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.86,
+    0.89,
+    0.93
+   ],
+   "roughness_scale": 0.72,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_DarkSteel": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.24,
+    0.27,
+    0.32
+   ],
+   "roughness_scale": 0.9,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Iron": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.4,
+    0.36,
+    0.32
+   ],
+   "roughness_scale": 1.15,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 0.9
+  },
+  "/Game/Components/Materials/MI_Comp_Copper": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.95,
+    0.48,
+    0.22
+   ],
+   "roughness_scale": 1.05,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Brass": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.86,
+    0.66,
+    0.26
+   ],
+   "roughness_scale": 0.95,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Gold": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.95,
+    0.76,
+    0.32
+   ],
+   "roughness_scale": 0.75,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Cobalt": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompMetal",
+   "tint": [
+    0.12,
+    0.3,
+    0.82
+   ],
+   "roughness_scale": 0.8,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Plastic": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.085,
+    0.09,
+    0.1
+   ],
+   "roughness_scale": 1.1,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_PlasticOrange": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.96,
+    0.36,
+    0.06
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_PlasticWhite": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.88,
+    0.89,
+    0.9
+   ],
+   "roughness_scale": 1.2,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_PCB": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompPCB",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_Carbon": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompCarbon",
+   "tint": [
+    0.3,
+    0.32,
+    0.36
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 1.0
+  },
+  "/Game/Components/Materials/MI_Comp_CrystalViolet": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.36,
+    0.12,
+    0.72
+   ],
+   "roughness_scale": 0.55,
+   "emissive": [
+    2.4,
+    0.55,
+    7.2
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_GlowCyan": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.04,
+    0.3,
+    0.42
+   ],
+   "roughness_scale": 0.7,
+   "emissive": [
+    0.25,
+    3.6,
+    7.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_GlowOrange": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.45,
+    0.15,
+    0.02
+   ],
+   "roughness_scale": 0.7,
+   "emissive": [
+    8.0,
+    2.6,
+    0.25
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_GlowUranium": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.08,
+    0.42,
+    0.3
+   ],
+   "roughness_scale": 0.6,
+   "emissive": [
+    0.35,
+    6.5,
+    4.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_GlowBlue": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.06,
+    0.16,
+    0.5
+   ],
+   "roughness_scale": 0.6,
+   "emissive": [
+    0.5,
+    1.8,
+    8.5
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Components/Materials/MI_Comp_Rubber": {
+   "parent": "M_Comp_PBR",
+   "tex_set": "CompDark",
+   "tint": [
+    0.07,
+    0.07,
+    0.075
+   ],
+   "roughness_scale": 1.25,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "metallic_scale": 0.0
+  },
+  "/Game/Construction/Materials/MI_Con_Concrete": {
+   "parent": "M_Con_Stone",
+   "tex_set": "Con_Concrete",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "roughness_scale": 1.0,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "new_construction_asset": true,
+   "note": "child of existing M_Con_Stone; overrides BaseColorTex/NormalTex/ORMTex with T_Con_Concrete_*"
+  }
+ },
+ "meshes": {
+  "SM_Comp_steel_plate": {
+   "asset": "SM_Comp_steel_plate",
+   "path": "/Game/Components/Meshes/SM_Comp_steel_plate.SM_Comp_steel_plate",
+   "kind": "component",
+   "family": "component",
+   "desc": "Stacked brushed steel plates with rivets, ribs and dark sub-plate",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 504,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 300,
+    "Comp_Steel": 160,
+    "Comp_SteelLight": 44
+   },
+   "bounds_cm": {
+    "min": [
+     -11.19,
+     -8.48,
+     -1.91
+    ],
+    "max": [
+     11.19,
+     8.48,
+     1.91
+    ],
+    "size": [
+     22.39,
+     16.96,
+     3.82
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "51852394cf72cad42adec72114177c9dd6a13da4",
+   "manifest_bounds_cm": {
+    "min": [
+     -11.19,
+     -8.48,
+     -1.91
+    ],
+    "max": [
+     11.19,
+     8.48,
+     1.91
+    ],
+    "size": [
+     22.39,
+     16.96,
+     3.82
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 504,
+   "vertices_ue": 976,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_gear": {
+   "asset": "SM_Comp_gear",
+   "path": "/Game/Components/Meshes/SM_Comp_gear.SM_Comp_gear",
+   "kind": "component",
+   "family": "component",
+   "desc": "14-tooth steel spur gear with hub, bore and 5 lightening holes",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1408,
+   "tris_by_slot": {
+    "Comp_Steel": 728,
+    "Comp_SteelLight": 152,
+    "Comp_DarkSteel": 84,
+    "Comp_Plastic": 444
+   },
+   "bounds_cm": {
+    "min": [
+     -10.4,
+     -10.25,
+     -2.75
+    ],
+    "max": [
+     10.4,
+     10.25,
+     2.75
+    ],
+    "size": [
+     20.8,
+     20.5,
+     5.5
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "b1eb30fca49d73285ad36ae0201c1327eb71e44f",
+   "manifest_bounds_cm": {
+    "min": [
+     -10.4,
+     -10.25,
+     -2.75
+    ],
+    "max": [
+     10.4,
+     10.25,
+     2.75
+    ],
+    "size": [
+     20.8,
+     20.5,
+     5.5
+    ]
+   },
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 1408,
+   "vertices_ue": 2756,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_wire": {
+   "asset": "SM_Comp_wire",
+   "path": "/Game/Components/Meshes/SM_Comp_wire.SM_Comp_wire",
+   "kind": "component",
+   "family": "component",
+   "desc": "Copper wire coiled on an orange plastic spool (5 turns + loose ends)",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1966,
+   "tris_by_slot": {
+    "Comp_PlasticOrange": 192,
+    "Comp_Plastic": 32,
+    "Comp_Copper": 1552,
+    "Comp_DarkSteel": 128,
+    "Comp_SteelLight": 44,
+    "Comp_Steel": 18
+   },
+   "bounds_cm": {
+    "min": [
+     -8.22,
+     -6.0,
+     -6.86
+    ],
+    "max": [
+     8.22,
+     6.0,
+     6.86
+    ],
+    "size": [
+     16.43,
+     12.0,
+     13.72
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "96a775b5235aaeca437523c52ba71bc4d5261933",
+   "manifest_bounds_cm": {
+    "min": [
+     -8.22,
+     -6.0,
+     -6.86
+    ],
+    "max": [
+     8.22,
+     6.0,
+     6.86
+    ],
+    "size": [
+     16.43,
+     12.0,
+     13.72
+    ]
+   },
+   "lods": 1,
+   "sections": 6,
+   "triangles_ue": 1966,
+   "vertices_ue": 1744,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_circuit": {
+   "asset": "SM_Comp_circuit",
+   "path": "/Game/Components/Meshes/SM_Comp_circuit.SM_Comp_circuit",
+   "kind": "component",
+   "family": "component",
+   "desc": "Green PCB with QFP MCU, SOIC, crystal, capacitors, gold fingers and pin header",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1384,
+   "tris_by_slot": {
+    "Comp_PCB": 44,
+    "Comp_Gold": 336,
+    "Comp_Plastic": 356,
+    "Comp_SteelLight": 576,
+    "Comp_DarkSteel": 72
+   },
+   "bounds_cm": {
+    "min": [
+     -10.0,
+     -6.53,
+     -1.62
+    ],
+    "max": [
+     10.0,
+     6.53,
+     1.62
+    ],
+    "size": [
+     20.0,
+     13.05,
+     3.25
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_PCB",
+     "mi": "/Game/Components/Materials/MI_Comp_PCB",
+     "mi_name": "MI_Comp_PCB"
+    },
+    {
+     "slot": "Comp_Gold",
+     "mi": "/Game/Components/Materials/MI_Comp_Gold",
+     "mi_name": "MI_Comp_Gold"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "4025812f129187303fd1b0f2d64e3505d68bb3c8",
+   "manifest_bounds_cm": {
+    "min": [
+     -10.0,
+     -6.53,
+     -1.62
+    ],
+    "max": [
+     10.0,
+     6.53,
+     1.62
+    ],
+    "size": [
+     20.0,
+     13.05,
+     3.25
+    ]
+   },
+   "lods": 1,
+   "sections": 5,
+   "triangles_ue": 1384,
+   "vertices_ue": 2618,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_motor": {
+   "asset": "SM_Comp_motor",
+   "path": "/Game/Components/Meshes/SM_Comp_motor.SM_Comp_motor",
+   "kind": "component",
+   "family": "component",
+   "desc": "Electric motor: finned cylinder, orange end bell, keyed shaft, terminal box, mounting foot",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1548,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 468,
+    "Comp_Steel": 668,
+    "Comp_PlasticOrange": 116,
+    "Comp_SteelLight": 84,
+    "Comp_Plastic": 152,
+    "Comp_Copper": 60
+   },
+   "bounds_cm": {
+    "min": [
+     -11.1,
+     -6.4,
+     -8.59
+    ],
+    "max": [
+     11.1,
+     6.4,
+     8.59
+    ],
+    "size": [
+     22.2,
+     12.8,
+     17.17
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "cfd03d9e8910a9b0c06c90077fa98c6bb5f5833c",
+   "manifest_bounds_cm": {
+    "min": [
+     -11.1,
+     -6.4,
+     -8.59
+    ],
+    "max": [
+     11.1,
+     6.4,
+     8.59
+    ],
+    "size": [
+     22.2,
+     12.8,
+     17.17
+    ]
+   },
+   "lods": 1,
+   "sections": 6,
+   "triangles_ue": 1548,
+   "vertices_ue": 2971,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_metal_pipe": {
+   "asset": "SM_Comp_metal_pipe",
+   "path": "/Game/Components/Meshes/SM_Comp_metal_pipe.SM_Comp_metal_pipe",
+   "kind": "component",
+   "family": "component",
+   "desc": "Hollow steel pipe section 24 cm with orange bolted flanges and centre collar",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1416,
+   "tris_by_slot": {
+    "Comp_Steel": 192,
+    "Comp_PlasticOrange": 384,
+    "Comp_DarkSteel": 696,
+    "Comp_Plastic": 144
+   },
+   "bounds_cm": {
+    "min": [
+     -12.0,
+     -7.6,
+     -7.6
+    ],
+    "max": [
+     12.0,
+     7.6,
+     7.6
+    ],
+    "size": [
+     24.0,
+     15.2,
+     15.2
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "605033ef1ccfd1abd7e3af4c5e4b968566863f78",
+   "manifest_bounds_cm": {
+    "min": [
+     -12.0,
+     -7.6,
+     -7.6
+    ],
+    "max": [
+     12.0,
+     7.6,
+     7.6
+    ],
+    "size": [
+     24.0,
+     15.2,
+     15.2
+    ]
+   },
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 1416,
+   "vertices_ue": 1886,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_metal_grid": {
+   "asset": "SM_Comp_metal_grid",
+   "path": "/Game/Components/Meshes/SM_Comp_metal_grid.SM_Comp_metal_grid",
+   "kind": "component",
+   "family": "component",
+   "desc": "Square steel grating: dark frame, 14 lattice bars, fasteners, orange lift handles",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1120,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 176,
+    "Comp_Steel": 308,
+    "Comp_SteelLight": 548,
+    "Comp_PlasticOrange": 88
+   },
+   "bounds_cm": {
+    "min": [
+     -11.0,
+     -11.7,
+     -1.47
+    ],
+    "max": [
+     11.0,
+     11.7,
+     1.47
+    ],
+    "size": [
+     22.0,
+     23.4,
+     2.93
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "1eb2e511921aaf862237c15584a9a56c3424e940",
+   "manifest_bounds_cm": {
+    "min": [
+     -11.0,
+     -11.7,
+     -1.47
+    ],
+    "max": [
+     11.0,
+     11.7,
+     1.47
+    ],
+    "size": [
+     22.0,
+     23.4,
+     2.93
+    ]
+   },
+   "lods": 1,
+   "sections": 4,
+   "triangles_ue": 1120,
+   "vertices_ue": 2328,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_copper_coil": {
+   "asset": "SM_Comp_copper_coil",
+   "path": "/Game/Components/Meshes/SM_Comp_copper_coil.SM_Comp_copper_coil",
+   "kind": "component",
+   "family": "component",
+   "desc": "7-turn copper winding on orange bobbin with ferrite core, leads and label",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 2366,
+   "tris_by_slot": {
+    "Comp_PlasticOrange": 160,
+    "Comp_DarkSteel": 108,
+    "Comp_Copper": 1876,
+    "Comp_GlowOrange": 160,
+    "Comp_SteelLight": 44,
+    "Comp_Steel": 18
+   },
+   "bounds_cm": {
+    "min": [
+     -7.44,
+     -6.1,
+     -7.03
+    ],
+    "max": [
+     7.44,
+     6.1,
+     7.03
+    ],
+    "size": [
+     14.88,
+     12.2,
+     14.07
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    },
+    {
+     "slot": "Comp_GlowOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowOrange",
+     "mi_name": "MI_Comp_GlowOrange"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "ffad5093f920fe6dd11bd4115acfb3c78e8bbb8e",
+   "manifest_bounds_cm": {
+    "min": [
+     -7.44,
+     -6.1,
+     -7.04
+    ],
+    "max": [
+     7.44,
+     6.1,
+     7.04
+    ],
+    "size": [
+     14.88,
+     12.2,
+     14.07
+    ]
+   },
+   "lods": 1,
+   "sections": 6,
+   "triangles_ue": 2046,
+   "vertices_ue": 1622,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2366,
+   "reused_import": true
+  },
+  "SM_Comp_bearing": {
+   "asset": "SM_Comp_bearing",
+   "path": "/Game/Components/Meshes/SM_Comp_bearing.SM_Comp_bearing",
+   "kind": "component",
+   "family": "component",
+   "desc": "Ball bearing: outer/inner races, 10 chrome balls, brass cage",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 2376,
+   "tris_by_slot": {
+    "Comp_SteelLight": 1896,
+    "Comp_Steel": 192,
+    "Comp_Brass": 288
+   },
+   "bounds_cm": {
+    "min": [
+     -8.0,
+     -8.0,
+     -1.67
+    ],
+    "max": [
+     8.0,
+     8.0,
+     1.67
+    ],
+    "size": [
+     16.0,
+     16.0,
+     3.34
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_Brass",
+     "mi": "/Game/Components/Materials/MI_Comp_Brass",
+     "mi_name": "MI_Comp_Brass"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "87a109a08a4e62b992d0335d67e33e455c018a7f",
+   "manifest_bounds_cm": {
+    "min": [
+     -8.0,
+     -8.0,
+     -1.67
+    ],
+    "max": [
+     8.0,
+     8.0,
+     1.67
+    ],
+    "size": [
+     16.0,
+     16.0,
+     3.34
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1958,
+   "vertices_ue": 1525,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2376,
+   "reused_import": true
+  },
+  "SM_Comp_fasteners": {
+   "asset": "SM_Comp_fasteners",
+   "path": "/Game/Components/Meshes/SM_Comp_fasteners.SM_Comp_fasteners",
+   "kind": "component",
+   "family": "component",
+   "desc": "Fastener assortment on dark tray: 2 hex bolts, 2 screws, 2 nuts, washers, cap nut",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 2080,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 44,
+    "Comp_Rubber": 44,
+    "Comp_Steel": 1056,
+    "Comp_SteelLight": 592,
+    "Comp_Plastic": 232,
+    "Comp_Brass": 48,
+    "Comp_Copper": 64
+   },
+   "bounds_cm": {
+    "min": [
+     -10.0,
+     -6.65,
+     -3.85
+    ],
+    "max": [
+     10.0,
+     6.65,
+     3.85
+    ],
+    "size": [
+     20.0,
+     13.3,
+     7.7
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Rubber",
+     "mi": "/Game/Components/Materials/MI_Comp_Rubber",
+     "mi_name": "MI_Comp_Rubber"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Brass",
+     "mi": "/Game/Components/Materials/MI_Comp_Brass",
+     "mi_name": "MI_Comp_Brass"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    }
+   ],
+   "slot_count": 7,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "37ace0d474de4b7e69b094503bb32c45a9e4eb4b",
+   "manifest_bounds_cm": {
+    "min": [
+     -10.0,
+     -6.65,
+     -3.85
+    ],
+    "max": [
+     10.0,
+     6.65,
+     3.85
+    ],
+    "size": [
+     20.0,
+     13.3,
+     7.7
+    ]
+   },
+   "lods": 1,
+   "sections": 7,
+   "triangles_ue": 1786,
+   "vertices_ue": 2722,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2080,
+   "reused_import": true
+  },
+  "SM_Comp_servo_drive": {
+   "asset": "SM_Comp_servo_drive",
+   "path": "/Game/Components/Meshes/SM_Comp_servo_drive.SM_Comp_servo_drive",
+   "kind": "component",
+   "family": "component",
+   "desc": "Servo drive: finned motor, dark gearbox, orange cross servo horn, connectors, mounting flanges",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1526,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 546,
+    "Comp_Steel": 540,
+    "Comp_PlasticOrange": 148,
+    "Comp_Plastic": 88,
+    "Comp_Gold": 108,
+    "Comp_SteelLight": 84,
+    "Comp_GlowOrange": 12
+   },
+   "bounds_cm": {
+    "min": [
+     -11.71,
+     -5.89,
+     -5.93
+    ],
+    "max": [
+     11.71,
+     5.89,
+     5.93
+    ],
+    "size": [
+     23.42,
+     11.78,
+     11.85
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Gold",
+     "mi": "/Game/Components/Materials/MI_Comp_Gold",
+     "mi_name": "MI_Comp_Gold"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_GlowOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowOrange",
+     "mi_name": "MI_Comp_GlowOrange"
+    }
+   ],
+   "slot_count": 7,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "a92cb8484c9d0eb44c9edd68c617b4dff4c1fac7",
+   "manifest_bounds_cm": {
+    "min": [
+     -11.71,
+     -5.89,
+     -5.92
+    ],
+    "max": [
+     11.71,
+     5.89,
+     5.92
+    ],
+    "size": [
+     23.42,
+     11.78,
+     11.85
+    ]
+   },
+   "lods": 1,
+   "sections": 7,
+   "triangles_ue": 1526,
+   "vertices_ue": 2834,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_energy_cell": {
+   "asset": "SM_Comp_energy_cell",
+   "path": "/Game/Components/Meshes/SM_Comp_energy_cell.SM_Comp_energy_cell",
+   "kind": "component",
+   "family": "component",
+   "desc": "Uranium energy cell: glowing cyan-green core in a ribbed steel cage with copper terminals",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1228,
+   "tris_by_slot": {
+    "Comp_Steel": 192,
+    "Comp_GlowUranium": 48,
+    "Comp_DarkSteel": 764,
+    "Comp_Plastic": 72,
+    "Comp_Copper": 72,
+    "Comp_GlowCyan": 36,
+    "Comp_PlasticOrange": 44
+   },
+   "bounds_cm": {
+    "min": [
+     -5.35,
+     -5.35,
+     -10.32
+    ],
+    "max": [
+     5.35,
+     5.35,
+     10.32
+    ],
+    "size": [
+     10.7,
+     10.7,
+     20.65
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_GlowUranium",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowUranium",
+     "mi_name": "MI_Comp_GlowUranium"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    },
+    {
+     "slot": "Comp_GlowCyan",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowCyan",
+     "mi_name": "MI_Comp_GlowCyan"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    }
+   ],
+   "slot_count": 7,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "6b301245648748aece19c1e415aa05e5227859e2",
+   "manifest_bounds_cm": {
+    "min": [
+     -5.35,
+     -5.35,
+     -10.32
+    ],
+    "max": [
+     5.35,
+     5.35,
+     10.32
+    ],
+    "size": [
+     10.7,
+     10.7,
+     20.65
+    ]
+   },
+   "lods": 1,
+   "sections": 7,
+   "triangles_ue": 1228,
+   "vertices_ue": 1954,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_composite_plate": {
+   "asset": "SM_Comp_composite_plate",
+   "path": "/Game/Components/Meshes/SM_Comp_composite_plate.SM_Comp_composite_plate",
+   "kind": "component",
+   "family": "component",
+   "desc": "Woven carbon composite plate with cobalt frame, diagonal inlay and centre pad",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 684,
+   "tris_by_slot": {
+    "Comp_Carbon": 132,
+    "Comp_Cobalt": 274,
+    "Comp_DarkSteel": 44,
+    "Comp_SteelLight": 114,
+    "Comp_Rubber": 120
+   },
+   "bounds_cm": {
+    "min": [
+     -12.25,
+     -8.3,
+     -1.52
+    ],
+    "max": [
+     12.25,
+     8.3,
+     1.52
+    ],
+    "size": [
+     24.5,
+     16.6,
+     3.04
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_Carbon",
+     "mi": "/Game/Components/Materials/MI_Comp_Carbon",
+     "mi_name": "MI_Comp_Carbon"
+    },
+    {
+     "slot": "Comp_Cobalt",
+     "mi": "/Game/Components/Materials/MI_Comp_Cobalt",
+     "mi_name": "MI_Comp_Cobalt"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Rubber",
+     "mi": "/Game/Components/Materials/MI_Comp_Rubber",
+     "mi_name": "MI_Comp_Rubber"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "0a41da0f104a7d6da2c2cc52aa1b19ce18b42395",
+   "manifest_bounds_cm": {
+    "min": [
+     -12.25,
+     -8.3,
+     -1.52
+    ],
+    "max": [
+     12.25,
+     8.3,
+     1.52
+    ],
+    "size": [
+     24.5,
+     16.6,
+     3.04
+    ]
+   },
+   "lods": 1,
+   "sections": 5,
+   "triangles_ue": 684,
+   "vertices_ue": 1361,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_philonite_core": {
+   "asset": "SM_Comp_philonite_core",
+   "path": "/Game/Components/Meshes/SM_Comp_philonite_core.SM_Comp_philonite_core",
+   "kind": "component",
+   "family": "component",
+   "desc": "Violet glowing crystal core in a kinked-bar cage with brass rings and steel caps",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 1752,
+   "tris_by_slot": {
+    "Comp_CrystalViolet": 60,
+    "Comp_GlowBlue": 80,
+    "Comp_DarkSteel": 480,
+    "Comp_Brass": 980,
+    "Comp_GlowCyan": 80,
+    "Comp_Steel": 72
+   },
+   "bounds_cm": {
+    "min": [
+     -5.1,
+     -5.18,
+     -10.5
+    ],
+    "max": [
+     5.1,
+     5.18,
+     10.5
+    ],
+    "size": [
+     10.2,
+     10.36,
+     21.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_CrystalViolet",
+     "mi": "/Game/Components/Materials/MI_Comp_CrystalViolet",
+     "mi_name": "MI_Comp_CrystalViolet"
+    },
+    {
+     "slot": "Comp_GlowBlue",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowBlue",
+     "mi_name": "MI_Comp_GlowBlue"
+    },
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Brass",
+     "mi": "/Game/Components/Materials/MI_Comp_Brass",
+     "mi_name": "MI_Comp_Brass"
+    },
+    {
+     "slot": "Comp_GlowCyan",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowCyan",
+     "mi_name": "MI_Comp_GlowCyan"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "a0903bc48f44b1d6e28e0a9e5cb6434564f4b519",
+   "manifest_bounds_cm": {
+    "min": [
+     -5.1,
+     -5.18,
+     -10.5
+    ],
+    "max": [
+     5.1,
+     5.18,
+     10.5
+    ],
+    "size": [
+     10.2,
+     10.36,
+     21.0
+    ]
+   },
+   "lods": 1,
+   "sections": 6,
+   "triangles_ue": 1752,
+   "vertices_ue": 1931,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Comp_gyro_stabilizer": {
+   "asset": "SM_Comp_gyro_stabilizer",
+   "path": "/Game/Components/Meshes/SM_Comp_gyro_stabilizer.SM_Comp_gyro_stabilizer",
+   "kind": "component",
+   "family": "component",
+   "desc": "Three nested gimbal rings (steel/copper/brass) on posts over a dark base with glowing core",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 2620,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 536,
+    "Comp_Plastic": 144,
+    "Comp_Steel": 616,
+    "Comp_SteelLight": 284,
+    "Comp_PlasticOrange": 44,
+    "Comp_GlowOrange": 228,
+    "Comp_Copper": 384,
+    "Comp_Brass": 384
+   },
+   "bounds_cm": {
+    "min": [
+     -10.95,
+     -8.99,
+     -9.77
+    ],
+    "max": [
+     10.95,
+     8.99,
+     9.77
+    ],
+    "size": [
+     21.9,
+     17.97,
+     19.55
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_GlowOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowOrange",
+     "mi_name": "MI_Comp_GlowOrange"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    },
+    {
+     "slot": "Comp_Brass",
+     "mi": "/Game/Components/Materials/MI_Comp_Brass",
+     "mi_name": "MI_Comp_Brass"
+    }
+   ],
+   "slot_count": 8,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "113eb9ffa2fced75a1ef599fba6639c2f6d6faa8",
+   "manifest_bounds_cm": {
+    "min": [
+     -10.95,
+     -8.99,
+     -9.78
+    ],
+    "max": [
+     10.95,
+     8.99,
+     9.78
+    ],
+    "size": [
+     21.9,
+     17.97,
+     19.55
+    ]
+   },
+   "lods": 1,
+   "sections": 8,
+   "triangles_ue": 2064,
+   "vertices_ue": 2122,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2620,
+   "reused_import": true
+  },
+  "SM_Comp_ion_thruster": {
+   "asset": "SM_Comp_ion_thruster",
+   "path": "/Game/Components/Meshes/SM_Comp_ion_thruster.SM_Comp_ion_thruster",
+   "kind": "component",
+   "family": "component",
+   "desc": "Ion thruster: copper-coiled reactor, glowing violet ring, flared hollow nozzle, feed pipes",
+   "cell_cm": null,
+   "size_cm": null,
+   "source_tris": 2796,
+   "tris_by_slot": {
+    "Comp_DarkSteel": 1004,
+    "Comp_PlasticOrange": 80,
+    "Comp_GlowBlue": 96,
+    "Comp_Copper": 916,
+    "Comp_Steel": 84,
+    "Comp_CrystalViolet": 320,
+    "Comp_SteelLight": 240,
+    "Comp_Plastic": 44,
+    "Comp_GlowOrange": 12
+   },
+   "bounds_cm": {
+    "min": [
+     -12.01,
+     -8.62,
+     -8.62
+    ],
+    "max": [
+     12.01,
+     8.62,
+     8.62
+    ],
+    "size": [
+     24.02,
+     17.24,
+     17.24
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Comp_DarkSteel",
+     "mi": "/Game/Components/Materials/MI_Comp_DarkSteel",
+     "mi_name": "MI_Comp_DarkSteel"
+    },
+    {
+     "slot": "Comp_PlasticOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_PlasticOrange",
+     "mi_name": "MI_Comp_PlasticOrange"
+    },
+    {
+     "slot": "Comp_GlowBlue",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowBlue",
+     "mi_name": "MI_Comp_GlowBlue"
+    },
+    {
+     "slot": "Comp_Copper",
+     "mi": "/Game/Components/Materials/MI_Comp_Copper",
+     "mi_name": "MI_Comp_Copper"
+    },
+    {
+     "slot": "Comp_Steel",
+     "mi": "/Game/Components/Materials/MI_Comp_Steel",
+     "mi_name": "MI_Comp_Steel"
+    },
+    {
+     "slot": "Comp_CrystalViolet",
+     "mi": "/Game/Components/Materials/MI_Comp_CrystalViolet",
+     "mi_name": "MI_Comp_CrystalViolet"
+    },
+    {
+     "slot": "Comp_SteelLight",
+     "mi": "/Game/Components/Materials/MI_Comp_SteelLight",
+     "mi_name": "MI_Comp_SteelLight"
+    },
+    {
+     "slot": "Comp_Plastic",
+     "mi": "/Game/Components/Materials/MI_Comp_Plastic",
+     "mi_name": "MI_Comp_Plastic"
+    },
+    {
+     "slot": "Comp_GlowOrange",
+     "mi": "/Game/Components/Materials/MI_Comp_GlowOrange",
+     "mi_name": "MI_Comp_GlowOrange"
+    }
+   ],
+   "slot_count": 9,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "7c9d2706179ab78cc64198259fa64829ade268c4",
+   "manifest_bounds_cm": {
+    "min": [
+     -12.01,
+     -8.62,
+     -8.62
+    ],
+    "max": [
+     12.01,
+     8.62,
+     8.62
+    ],
+    "size": [
+     24.02,
+     17.24,
+     17.24
+    ]
+   },
+   "lods": 1,
+   "sections": 9,
+   "triangles_ue": 2249,
+   "vertices_ue": 2029,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2796,
+   "reused_import": true
+  },
+  "SM_Con_iron_sheathing": {
+   "asset": "SM_Con_iron_sheathing",
+   "path": "/Game/Construction/Meshes/SM_Con_iron_sheathing.SM_Con_iron_sheathing",
+   "kind": "block",
+   "family": "iron_sheathing",
+   "desc": "Iron sheathing 1 m cube: 12 dark edge straps, 24 recessed riveted steel plates, proud cross straps, 96 rivets",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 4284,
+   "tris_by_slot": {
+    "MetalDark": 2796,
+    "MetalPanel": 1056,
+    "MetalLight": 432
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "f5a7c743ee3f44113a7ce2ea9e358ec9e4754cd8",
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "checks": {},
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1075,
+   "vertices_ue": 1945,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 4284,
+   "reused_import": true
+  },
+  "SM_Con_iron_frame": {
+   "asset": "SM_Con_iron_frame",
+   "path": "/Game/Construction/Meshes/SM_Con_iron_frame.SM_Con_iron_frame",
+   "kind": "block",
+   "family": "iron_frame",
+   "desc": "Iron frame 1 m cube: 12 steel I-beams (9 cm), 8 dark corner castings, 24 light gusset plates, 48 bolts",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 5008,
+   "tris_by_slot": {
+    "MetalPanel": 1584,
+    "MetalDark": 2368,
+    "MetalLight": 1056
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "34e5da4513f9c9570d52d51656d67247127e3796",
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "checks": {},
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1743,
+   "vertices_ue": 3785,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 5008,
+   "reused_import": true
+  },
+  "SM_Con_pipe_corner": {
+   "asset": "SM_Con_pipe_corner",
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_corner.SM_Con_pipe_corner",
+   "kind": "block",
+   "family": "pipe_corner",
+   "desc": "Corner pipe: hollow steel elbow R=50 from +X face (100,50,50) to +Y face (50,100,50), orange bolted flanges, dark collars",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 2976,
+   "tris_by_slot": {
+    "MetalPanel": 1152,
+    "MetalOrange": 384,
+    "MetalDark": 1440
+   },
+   "bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     34.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     67.0,
+     67.0,
+     34.0
+    ],
+    "box_center_cm": [
+     66.5,
+     66.5,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "de887850ff2150218094379f1577e05d08b0368a",
+   "manifest_bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1241,
+   "vertices_ue": 1309,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2976,
+   "reused_import": true
+  },
+  "SM_Con_pipe_t": {
+   "asset": "SM_Con_pipe_t",
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_t.SM_Con_pipe_t",
+   "kind": "block",
+   "family": "pipe_t",
+   "desc": "T-pipe: hollow steel tube along X (-X/+X faces) + branch to +Y face, dark spherical junction, 3 orange bolted flanges",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 2984,
+   "tris_by_slot": {
+    "MetalPanel": 384,
+    "MetalDark": 2024,
+    "MetalOrange": 576
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     67.0,
+     34.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     67.0,
+     34.0
+    ],
+    "box_center_cm": [
+     50.0,
+     66.5,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "aa2ab3255d1d339373d7721a330aeab80e6c80a2",
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     67.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       0.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       -1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1334,
+   "vertices_ue": 1523,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 2984,
+   "reused_import": true
+  },
+  "SM_Con_pipe_x": {
+   "asset": "SM_Con_pipe_x",
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_x.SM_Con_pipe_x",
+   "kind": "block",
+   "family": "pipe_x",
+   "desc": "Cross pipe: hollow steel tubes along X and Y, dark spherical junction, 4 collars, 4 orange bolted flanges",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 3704,
+   "tris_by_slot": {
+    "MetalPanel": 384,
+    "MetalDark": 2552,
+    "MetalOrange": 768
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     34.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     34.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "9b768ea04a6cf4dce7c525d9c49b9357d2b019a6",
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     67.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     34.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       0.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       -1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       0.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       -1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1494,
+   "vertices_ue": 1679,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3704,
+   "reused_import": true
+  },
+  "SM_Con_pipe_corner_t": {
+   "asset": "SM_Con_pipe_corner_t",
+   "path": "/Game/Construction/Meshes/SM_Con_pipe_corner_t.SM_Con_pipe_corner_t",
+   "kind": "block",
+   "family": "pipe_corner_t",
+   "desc": "Corner T-pipe: dark spherical junction at cube centre + 3 arms to +X, +Y, +Z faces with collars, webs, orange flanges",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 3308,
+   "tris_by_slot": {
+    "MetalPanel": 576,
+    "MetalDark": 2156,
+    "MetalOrange": 576
+   },
+   "bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     67.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     67.0,
+     67.0,
+     67.0
+    ],
+    "box_center_cm": [
+     66.5,
+     66.5,
+     66.5
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "a29e31a61fd554cf0376b22ac8bb25cddb9f4265",
+   "manifest_bounds_cm": {
+    "min": [
+     33.0,
+     33.0,
+     33.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     67.0,
+     67.0,
+     67.0
+    ]
+   },
+   "checks": {
+    "ports": [
+     {
+      "face_cm": [
+       100.0,
+       50.0,
+       50.0
+      ],
+      "dir": [
+       1.0,
+       0.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       100.0,
+       50.0
+      ],
+      "dir": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     },
+     {
+      "face_cm": [
+       50.0,
+       50.0,
+       100.0
+      ],
+      "dir": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "inner_ring_on_face": true,
+      "outer_ring_on_face": true
+     }
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 1436,
+   "vertices_ue": 1675,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3308,
+   "reused_import": true
+  },
+  "SM_Con_wind_turbine": {
+   "asset": "SM_Con_wind_turbine",
+   "path": "/Game/Construction/Meshes/SM_Con_wind_turbine.SM_Con_wind_turbine",
+   "kind": "block",
+   "family": "wind_turbine",
+   "desc": "Wind turbine 1x1x2 m: concrete base slab, steel foundation flange, tapered tower, orange bands, service door, junction box, nacelle with vents, hub mount at exactly (85,50,185) facing +X",
+   "cell_cm": [
+    100,
+    100,
+    200
+   ],
+   "size_cm": null,
+   "source_tris": 3132,
+   "tris_by_slot": {
+    "Concrete": 44,
+    "MetalDark": 2042,
+    "MetalLight": 328,
+    "MetalPanel": 80,
+    "MetalOrange": 552,
+    "Rubber": 44,
+    "LED_Green": 12,
+    "LED_Red": 30
+   },
+   "bounds_cm": {
+    "min": [
+     19.0,
+     19.0,
+     0.0
+    ],
+    "max": [
+     81.4,
+     81.0,
+     198.3
+    ],
+    "size": [
+     62.4,
+     62.0,
+     198.3
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Concrete",
+     "mi": "/Game/Construction/Materials/MI_Con_Concrete",
+     "mi_name": "MI_Con_Concrete"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green",
+     "mi_name": "MI_Con_LED_Green"
+    },
+    {
+     "slot": "LED_Red",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Red",
+     "mi_name": "MI_Con_LED_Red"
+    }
+   ],
+   "slot_count": 8,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     62.4,
+     62.0,
+     198.3
+    ],
+    "box_center_cm": [
+     50.2,
+     50.0,
+     99.15
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "7b75ea60531ec40ebc7846860bb7bd61a4698278",
+   "manifest_bounds_cm": {
+    "min": [
+     19.0,
+     19.0,
+     0.0
+    ],
+    "max": [
+     81.4,
+     81.0,
+     198.3
+    ],
+    "size": [
+     62.4,
+     62.0,
+     198.3
+    ]
+   },
+   "checks": {
+    "hub_cm": [
+     85.0,
+     50.0,
+     185.0
+    ],
+    "rotor_back_x_world_cm": 82.7,
+    "static_front_x_near_hub_cm": 81.4,
+    "gap_cm": 1.3,
+    "yz_radius_checked_cm": 47.0
+   },
+   "lods": 1,
+   "sections": 8,
+   "triangles_ue": 1076,
+   "vertices_ue": 1727,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3132,
+   "reused_import": true
+  },
+  "SM_Con_wind_turbine_rotor": {
+   "asset": "SM_Con_wind_turbine_rotor",
+   "path": "/Game/Construction/Meshes/SM_Con_wind_turbine_rotor.SM_Con_wind_turbine_rotor",
+   "kind": "block",
+   "family": "wind_turbine_rotor",
+   "desc": "Wind turbine rotor: pivot at hub centre (0,0,0), 3 twisted blades radius 46 cm in the YZ plane, axis +X, white blades with orange tips, orange spinner nose",
+   "cell_cm": [
+    93,
+    93,
+    93
+   ],
+   "size_cm": null,
+   "source_tris": 874,
+   "tris_by_slot": {
+    "MetalLight": 548,
+    "MetalOrange": 248,
+    "MetalDark": 78
+   },
+   "bounds_cm": {
+    "min": [
+     -2.3,
+     -40.24,
+     -23.69
+    ],
+    "max": [
+     6.75,
+     40.24,
+     46.0
+    ],
+    "size": [
+     9.05,
+     80.47,
+     69.69
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "41aff31fdcb2a77615281683aa45b779d3fe1fcf",
+   "manifest_bounds_cm": {
+    "min": [
+     -2.3,
+     -40.24,
+     -23.69
+    ],
+    "max": [
+     6.75,
+     40.24,
+     46.0
+    ],
+    "size": [
+     9.05,
+     80.47,
+     69.69
+    ]
+   },
+   "checks": {
+    "pivot": "hub centre (0,0,0)",
+    "axis": "+X",
+    "plane": "YZ",
+    "blade_radius_cm": 46.007,
+    "x_range_cm": [
+     -2.3,
+     6.75
+    ]
+   },
+   "lods": 1,
+   "sections": 3,
+   "triangles_ue": 874,
+   "vertices_ue": 713,
+   "nanite_enabled": false,
+   "reused_import": true
+  },
+  "SM_Con_assembler_advanced": {
+   "asset": "SM_Con_assembler_advanced",
+   "path": "/Game/Construction/Meshes/SM_Con_assembler_advanced.SM_Con_assembler_advanced",
+   "kind": "block",
+   "family": "assembler_advanced",
+   "desc": "Advanced assembler 2x1x1 m: dark armour panels, twin cyan/orange glow strips, hazard chevrons, overhead gantry rail with Z actuator + gripper, robotic arm, console with cyan screen, vent grilles, sensor mast, ports -X/+X",
+   "cell_cm": [
+    200,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 6416,
+   "tris_by_slot": {
+    "MetalDark": 3884,
+    "DeviceMetal": 396,
+    "LED_Orange": 276,
+    "LED_Cyan": 60,
+    "MetalOrange": 748,
+    "MetalLight": 824,
+    "Rubber": 100,
+    "LED_Green": 36,
+    "LED_Red": 12,
+    "Copper": 80
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.5,
+     100.0
+    ],
+    "size": [
+     200.0,
+     99.5,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "LED_Orange",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Orange",
+     "mi_name": "MI_Con_LED_Orange"
+    },
+    {
+     "slot": "LED_Cyan",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Cyan",
+     "mi_name": "MI_Con_LED_Cyan"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green",
+     "mi_name": "MI_Con_LED_Green"
+    },
+    {
+     "slot": "LED_Red",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Red",
+     "mi_name": "MI_Con_LED_Red"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper",
+     "mi_name": "MI_Con_Copper"
+    }
+   ],
+   "slot_count": 10,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     200.0,
+     99.5,
+     100.0
+    ],
+    "box_center_cm": [
+     100.0,
+     49.75,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "56aafe98d14a5d45cfc6e5798b6cadf7896d1efe",
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     200.0,
+     99.5,
+     100.0
+    ],
+    "size": [
+     200.0,
+     99.5,
+     100.0
+    ]
+   },
+   "checks": {},
+   "lods": 1,
+   "sections": 10,
+   "triangles_ue": 2211,
+   "vertices_ue": 4352,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 6416,
+   "reused_import": true
+  },
+  "SM_Con_base_panel": {
+   "asset": "SM_Con_base_panel",
+   "path": "/Game/Construction/Meshes/SM_Con_base_panel.SM_Con_base_panel",
+   "kind": "block",
+   "family": "base_panel",
+   "desc": "Base control panel 1x1x1 m: pedestal with vents and orange door, desk with 18 keys, slanted cyan screen with orange graph, orange shoulder panels, LED strip, antenna with beacon",
+   "cell_cm": [
+    100,
+    100,
+    100
+   ],
+   "size_cm": null,
+   "source_tris": 3184,
+   "tris_by_slot": {
+    "MetalDark": 1342,
+    "MetalOrange": 432,
+    "Rubber": 24,
+    "DeviceMetal": 64,
+    "MetalLight": 822,
+    "LED_Cyan": 88,
+    "LED_Orange": 252,
+    "LED_Green": 68,
+    "LED_Red": 12,
+    "Copper": 80
+   },
+   "bounds_cm": {
+    "min": [
+     16.37,
+     14.0,
+     0.0
+    ],
+    "max": [
+     97.8,
+     86.0,
+     99.4
+    ],
+    "size": [
+     81.43,
+     72.0,
+     99.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "LED_Cyan",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Cyan",
+     "mi_name": "MI_Con_LED_Cyan"
+    },
+    {
+     "slot": "LED_Orange",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Orange",
+     "mi_name": "MI_Con_LED_Orange"
+    },
+    {
+     "slot": "LED_Green",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Green",
+     "mi_name": "MI_Con_LED_Green"
+    },
+    {
+     "slot": "LED_Red",
+     "mi": "/Game/Construction/Materials/MI_Con_LED_Red",
+     "mi_name": "MI_Con_LED_Red"
+    },
+    {
+     "slot": "Copper",
+     "mi": "/Game/Construction/Materials/MI_Con_Copper",
+     "mi_name": "MI_Con_Copper"
+    }
+   ],
+   "slot_count": 10,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     81.43,
+     72.0,
+     99.4
+    ],
+    "box_center_cm": [
+     57.08,
+     50.0,
+     49.7
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "774b025ac052af44e91d366fb319d8cc098dd92a",
+   "manifest_bounds_cm": {
+    "min": [
+     16.37,
+     14.0,
+     0.0
+    ],
+    "max": [
+     97.8,
+     86.0,
+     99.4
+    ],
+    "size": [
+     81.43,
+     72.0,
+     99.4
+    ]
+   },
+   "checks": {},
+   "lods": 1,
+   "sections": 10,
+   "triangles_ue": 1189,
+   "vertices_ue": 2403,
+   "nanite_enabled": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 3184,
+   "reused_import": true
+  }
+ },
+ "verification": {
+  "SM_Comp_steel_plate": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -11.19,
+    -8.48,
+    -1.91
+   ],
+   "bounds_max": [
+    11.19,
+    8.48,
+    1.91
+   ],
+   "size": [
+    22.39,
+    16.96,
+    3.82
+   ],
+   "tris_ue": 504,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.004,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_gear": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -10.4,
+    -10.25,
+    -2.75
+   ],
+   "bounds_max": [
+    10.4,
+    10.25,
+    2.75
+   ],
+   "size": [
+    20.8,
+    20.5,
+    5.5
+   ],
+   "tris_ue": 1408,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.001,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic"
+   ],
+   "slot_count": 4,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_wire": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -8.22,
+    -6.0,
+    -6.86
+   ],
+   "bounds_max": [
+    8.22,
+    6.0,
+    6.86
+   ],
+   "size": [
+    16.43,
+    12.0,
+    13.72
+   ],
+   "tris_ue": 1966,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.004,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel"
+   ],
+   "slot_count": 6,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_circuit": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -10.0,
+    -6.53,
+    -1.62
+   ],
+   "bounds_max": [
+    10.0,
+    6.53,
+    1.62
+   ],
+   "size": [
+    20.0,
+    13.05,
+    3.25
+   ],
+   "tris_ue": 1384,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_PCB",
+    "MI_Comp_Gold",
+    "MI_Comp_Plastic",
+    "MI_Comp_SteelLight",
+    "MI_Comp_DarkSteel"
+   ],
+   "slot_count": 5,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_motor": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -11.1,
+    -6.4,
+    -8.59
+   ],
+   "bounds_max": [
+    11.1,
+    6.4,
+    8.59
+   ],
+   "size": [
+    22.2,
+    12.8,
+    17.17
+   ],
+   "tris_ue": 1548,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper"
+   ],
+   "slot_count": 6,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_metal_pipe": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -12.0,
+    -7.6,
+    -7.6
+   ],
+   "bounds_max": [
+    12.0,
+    7.6,
+    7.6
+   ],
+   "size": [
+    24.0,
+    15.2,
+    15.2
+   ],
+   "tris_ue": 1416,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic"
+   ],
+   "slot_count": 4,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_metal_grid": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -11.0,
+    -11.7,
+    -1.47
+   ],
+   "bounds_max": [
+    11.0,
+    11.7,
+    1.47
+   ],
+   "size": [
+    22.0,
+    23.4,
+    2.93
+   ],
+   "tris_ue": 1120,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_PlasticOrange"
+   ],
+   "slot_count": 4,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_copper_coil": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -7.44,
+    -6.1,
+    -7.03
+   ],
+   "bounds_max": [
+    7.44,
+    6.1,
+    7.03
+   ],
+   "size": [
+    14.88,
+    12.2,
+    14.07
+   ],
+   "tris_ue": 2046,
+   "nanite_tris": 2366,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Copper",
+    "MI_Comp_GlowOrange",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel"
+   ],
+   "slot_count": 6,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_bearing": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -8.0,
+    -8.0,
+    -1.67
+   ],
+   "bounds_max": [
+    8.0,
+    8.0,
+    1.67
+   ],
+   "size": [
+    16.0,
+    16.0,
+    3.34
+   ],
+   "tris_ue": 1958,
+   "nanite_tris": 2376,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.002,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_SteelLight",
+    "MI_Comp_Steel",
+    "MI_Comp_Brass"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_fasteners": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -10.0,
+    -6.65,
+    -3.85
+   ],
+   "bounds_max": [
+    10.0,
+    6.65,
+    3.85
+   ],
+   "size": [
+    20.0,
+    13.3,
+    7.7
+   ],
+   "tris_ue": 1786,
+   "nanite_tris": 2080,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Rubber",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_Brass",
+    "MI_Comp_Copper"
+   ],
+   "slot_count": 7,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_servo_drive": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -11.71,
+    -5.89,
+    -5.93
+   ],
+   "bounds_max": [
+    11.71,
+    5.89,
+    5.93
+   ],
+   "size": [
+    23.42,
+    11.78,
+    11.85
+   ],
+   "tris_ue": 1526,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Steel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_Plastic",
+    "MI_Comp_Gold",
+    "MI_Comp_SteelLight",
+    "MI_Comp_GlowOrange"
+   ],
+   "slot_count": 7,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_energy_cell": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -5.35,
+    -5.35,
+    -10.32
+   ],
+   "bounds_max": [
+    5.35,
+    5.35,
+    10.32
+   ],
+   "size": [
+    10.7,
+    10.7,
+    20.65
+   ],
+   "tris_ue": 1228,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_Steel",
+    "MI_Comp_GlowUranium",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic",
+    "MI_Comp_Copper",
+    "MI_Comp_GlowCyan",
+    "MI_Comp_PlasticOrange"
+   ],
+   "slot_count": 7,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_composite_plate": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -12.25,
+    -8.3,
+    -1.52
+   ],
+   "bounds_max": [
+    12.25,
+    8.3,
+    1.52
+   ],
+   "size": [
+    24.5,
+    16.6,
+    3.04
+   ],
+   "tris_ue": 684,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_Carbon",
+    "MI_Comp_Cobalt",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Rubber"
+   ],
+   "slot_count": 5,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_philonite_core": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -5.1,
+    -5.18,
+    -10.5
+   ],
+   "bounds_max": [
+    5.1,
+    5.18,
+    10.5
+   ],
+   "size": [
+    10.2,
+    10.36,
+    21.0
+   ],
+   "tris_ue": 1752,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.001,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_CrystalViolet",
+    "MI_Comp_GlowBlue",
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Brass",
+    "MI_Comp_GlowCyan",
+    "MI_Comp_Steel"
+   ],
+   "slot_count": 6,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_gyro_stabilizer": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -10.95,
+    -8.99,
+    -9.77
+   ],
+   "bounds_max": [
+    10.95,
+    8.99,
+    9.77
+   ],
+   "size": [
+    21.9,
+    17.97,
+    19.55
+   ],
+   "tris_ue": 2064,
+   "nanite_tris": 2620,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.005,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_Plastic",
+    "MI_Comp_Steel",
+    "MI_Comp_SteelLight",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_GlowOrange",
+    "MI_Comp_Copper",
+    "MI_Comp_Brass"
+   ],
+   "slot_count": 8,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Comp_ion_thruster": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -12.01,
+    -8.62,
+    -8.62
+   ],
+   "bounds_max": [
+    12.01,
+    8.62,
+    8.62
+   ],
+   "size": [
+    24.02,
+    17.24,
+    17.24
+   ],
+   "tris_ue": 2249,
+   "nanite_tris": 2796,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Comp_DarkSteel",
+    "MI_Comp_PlasticOrange",
+    "MI_Comp_GlowBlue",
+    "MI_Comp_Copper",
+    "MI_Comp_Steel",
+    "MI_Comp_CrystalViolet",
+    "MI_Comp_SteelLight",
+    "MI_Comp_Plastic",
+    "MI_Comp_GlowOrange"
+   ],
+   "slot_count": 9,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Con_iron_sheathing": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "tris_ue": 1075,
+   "nanite_tris": 4284,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalLight"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "ok": true
+  },
+  "SM_Con_iron_frame": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "tris_ue": 1743,
+   "nanite_tris": 5008,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalLight"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "ok": true
+  },
+  "SM_Con_pipe_corner": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    33.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size": [
+    67.0,
+    67.0,
+    34.0
+   ],
+   "tris_ue": 1241,
+   "nanite_tris": 2976,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalDark"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    67.0,
+    67.0,
+    34.0
+   ],
+   "ok": true
+  },
+  "SM_Con_pipe_t": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    0.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size": [
+    100.0,
+    67.0,
+    34.0
+   ],
+   "tris_ue": 1334,
+   "nanite_tris": 2984,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    100.0,
+    67.0,
+    34.0
+   ],
+   "ok": true
+  },
+  "SM_Con_pipe_x": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    0.0,
+    0.0,
+    33.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    67.0
+   ],
+   "size": [
+    100.0,
+    100.0,
+    34.0
+   ],
+   "tris_ue": 1494,
+   "nanite_tris": 3704,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    100.0,
+    100.0,
+    34.0
+   ],
+   "ok": true
+  },
+  "SM_Con_pipe_corner_t": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    33.0,
+    33.0,
+    33.0
+   ],
+   "bounds_max": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "size": [
+    67.0,
+    67.0,
+    67.0
+   ],
+   "tris_ue": 1436,
+   "nanite_tris": 3308,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    67.0,
+    67.0,
+    67.0
+   ],
+   "ok": true
+  },
+  "SM_Con_wind_turbine": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    19.0,
+    19.0,
+    0.0
+   ],
+   "bounds_max": [
+    81.4,
+    81.0,
+    198.3
+   ],
+   "size": [
+    62.4,
+    62.0,
+    198.3
+   ],
+   "tris_ue": 1076,
+   "nanite_tris": 3132,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_Concrete",
+    "MI_Con_MetalDark",
+    "MI_Con_MetalLight",
+    "MI_Con_MetalPanel",
+    "MI_Con_MetalOrange",
+    "MI_Con_Rubber",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red"
+   ],
+   "slot_count": 8,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    62.4,
+    62.0,
+    198.3
+   ],
+   "ok": true
+  },
+  "SM_Con_wind_turbine_rotor": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    -2.3,
+    -40.24,
+    -23.69
+   ],
+   "bounds_max": [
+    6.75,
+    40.24,
+    46.0
+   ],
+   "size": [
+    9.05,
+    80.47,
+    69.69
+   ],
+   "tris_ue": 874,
+   "nanite_tris": null,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.004,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalLight",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalDark"
+   ],
+   "slot_count": 3,
+   "slots_ok": true,
+   "nanite_enabled": false,
+   "collision_boxes": 0,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "ok": true
+  },
+  "SM_Con_assembler_advanced": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_max": [
+    200.0,
+    99.5,
+    100.0
+   ],
+   "size": [
+    200.0,
+    99.5,
+    100.0
+   ],
+   "tris_ue": 2211,
+   "nanite_tris": 6416,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.0,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_DeviceMetal",
+    "MI_Con_LED_Orange",
+    "MI_Con_LED_Cyan",
+    "MI_Con_MetalOrange",
+    "MI_Con_MetalLight",
+    "MI_Con_Rubber",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red",
+    "MI_Con_Copper"
+   ],
+   "slot_count": 10,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    200.0,
+    99.5,
+    100.0
+   ],
+   "ok": true
+  },
+  "SM_Con_base_panel": {
+   "exists": true,
+   "problems": [],
+   "reloaded": true,
+   "bounds_min": [
+    16.37,
+    14.0,
+    0.0
+   ],
+   "bounds_max": [
+    97.8,
+    86.0,
+    99.4
+   ],
+   "size": [
+    81.43,
+    72.0,
+    99.4
+   ],
+   "tris_ue": 1189,
+   "nanite_tris": 3184,
+   "triangles_ok": true,
+   "bounds_max_dev_cm": 0.001,
+   "bounds_ok": true,
+   "materials": [
+    "MI_Con_MetalDark",
+    "MI_Con_MetalOrange",
+    "MI_Con_Rubber",
+    "MI_Con_DeviceMetal",
+    "MI_Con_MetalLight",
+    "MI_Con_LED_Cyan",
+    "MI_Con_LED_Orange",
+    "MI_Con_LED_Green",
+    "MI_Con_LED_Red",
+    "MI_Con_Copper"
+   ],
+   "slot_count": 10,
+   "slots_ok": true,
+   "nanite_enabled": true,
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    81.43,
+    72.0,
+    99.4
+   ],
+   "ok": true
+  },
+  "_missing_assets": []
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 6.6,
+ "summary": {
+  "textures": 15,
+  "component_textures": 12,
+  "construction_textures_new": 3,
+  "master_materials": 1,
+  "master_paths": [
+   "/Game/Components/Materials/M_Comp_PBR"
+  ],
+  "material_instances": 20,
+  "component_instances": 19,
+  "construction_instances_new": 1,
+  "meshes": 26,
+  "component_meshes": 16,
+  "block_meshes": 10,
+  "nanite_on": 14,
+  "verified_ok": 26,
+  "errors": 0,
+  "warnings": 0
+ }
+}

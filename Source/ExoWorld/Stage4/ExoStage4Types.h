@@ -49,6 +49,8 @@ struct FExoItemDef
 	FLinearColor Tint = FLinearColor::White;
 	/** Tool tier (0 for non-tools). */
 	int32 Tier = 0;
+	/** Stage 5.1/5.2: first-person held world model path (e.g. /Game/Components/Meshes/SM_Comp_gear.SM_Comp_gear); empty = generic tinted fallback. */
+	FString WorldMeshPath;
 };
 
 /** One inventory / hotbar stack. ItemId.IsNone() or Count <= 0 means empty. */
@@ -155,7 +157,8 @@ enum class EExoInteractKind : uint8
 	ChopTree = 4,     // [ЛКМ] Срубить — дерево (показывает HUD)
 	MineTerrain = 5,  // [ЛКМ] Добыть — руда/порода (показывает HUD)
 	HarvestLog = 6,   // [F] Добыть брёвна — сваленное бревно (Black Alder, Agent ALDER)
-	UseBlock = 7      // [F] Управление — завершённый функциональный блок (Stage 5 control panel)
+	UseBlock = 7,     // [F] Управление — завершённый функциональный блок (Stage 5 control panel)
+	PickRock = 8      // [F] Подобрать — лежащий небольшой камень (Stage 5.1; TargetId = rock id)
 };
 
 struct FExoInteractionInfo
@@ -179,4 +182,6 @@ struct FExoInteractionInfo
 	/** Stage 5 construction block payload (UseBlock / UpgradeBlock): structure id and block index. */
 	int32 StructureId = 0;
 	int32 BlockIndex = -1;
+	/** Build progress 0..1 of the aimed placed block (UpgradeBlock prompts; HUD progress bar). */
+	float Progress01 = 0.0f;
 };

@@ -1,7 +1,10 @@
 ﻿// ExoWorld Stage 4/5 — interaction prompt query + F-key execution (Agent CORE / Stage 5 CRAFTING).
-// Stage 5: placed construction blocks (UExoConstructionSubsystem) replace the legacy ExoBuildBlockActor flow:
-//   - completed functional block within 330 cm -> UseBlock [F] "Управление" (opens the structure control panel)
-//   - incomplete block (Progress < 100) within 330 cm while owning tool_mallet -> UpgradeBlock hint [ЛКМ] "Построить"
+// Stage 5.2: placed construction blocks (UExoConstructionSubsystem) replace the legacy ExoBuildBlockActor flow:
+//   - completed functional block within 330 cm -> UseBlock [F] "Управление" (opens the structure control panel;
+//     with tool_mallet in hand the subtitle also shows "· ПКМ разобрать" / "· RMB dismantle")
+//   - incomplete block (Progress < 100) within 330 cm while tool_mallet IS THE ITEM IN HAND (selected hotbar stack)
+//     -> UpgradeBlock hint [ЛКМ] "Построить" with "ПКМ разобрать" in the subtitle; owning a mallet elsewhere is not enough
+//   - complete non-functional block with tool_mallet in hand -> UpgradeBlock hint [ПКМ] "Разобрать" / "Dismantle"
 #include "Stage4/ExoInteraction.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemPickupActor.h"
@@ -11,6 +14,11 @@
 #include "Character/ExoPlayerController.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionSubsystem.h"
+// Stage 5.1 loose rocks (Agent ROCKS owns Rocks/ExoLooseRockSubsystem.h; guard so this file still builds if it is missing).
+#if __has_include("Rocks/ExoLooseRockSubsystem.h")
+#include "Rocks/ExoLooseRockSubsystem.h"
+#define EXO_HAS_LOOSE_ROCKS 1
+#endif
 #include "Trees/ExoStickPileActor.h"
 #include "Trees/ExoTreeSubsystem.h"
 #include "UI/ExoLocalization.h"
@@ -20,6 +28,8 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
+
+#include <type_traits>
 
 namespace
 {
@@ -37,10 +47,43 @@ namespace
 		int32 StructureId = 0;
 		int32 BlockIndex = -1;
 		bool bFunctional = false;
+		EExoBlockFamily Family = EExoBlockFamily::Block;
 		uint8 Progress = 0;
 		FString Name;
 		FVector CenterCm = FVector::ZeroVector;
 	};
+
+	// Stage 5.2: UI-BASE adds OpenBasePanel / IsBasePanelOpen to UExoUISubsystem in parallel. The detection idiom keeps
+	// this file compiling before they land and routes the BasePanel block prompt to the base panel as soon as they exist.
+	template <typename T, typename = void>
+	struct THasOpenBasePanel : std::false_type {};
+	template <typename T>
+	struct THasOpenBasePanel<T, std::void_t<decltype(std::declval<T&>().OpenBasePanel(0, 0))>> : std::true_type {};
+
+	template <typename T, typename = void>
+	struct THasIsBasePanelOpen : std::false_type {};
+	template <typename T>
+	struct THasIsBasePanelOpen<T, std::void_t<decltype(std::declval<T&>().IsBasePanelOpen())>> : std::true_type {};
+
+	bool IsAnyControlPanelOpen(const UExoUISubsystem* UI)
+	{
+		if (!UI)
+		{
+			return false;
+		}
+		if (UI->IsControlPanelOpen())
+		{
+			return true;
+		}
+		if constexpr (THasIsBasePanelOpen<UExoUISubsystem>::value)
+		{
+			if (UI->IsBasePanelOpen())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 
 	FTargetBlock TraceTargetBlock(AExoPlayerController* PC, const FVector& ViewLoc, const FVector& Dir)
 	{
@@ -67,6 +110,7 @@ namespace
 		Out.StructureId = StructureId;
 		Out.BlockIndex = BlockIndex;
 		Out.bFunctional = Def->bFunctional;
+		Out.Family = Def->Family;
 		Out.Progress = Block->Progress;
 		Out.Name = ExoBlocks::DisplayName(Def->Id);
 		Out.CenterCm = HitCm;
@@ -112,21 +156,75 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 	// ---------------------------------------------------------------- 0) placed construction block under the crosshair
 	const FTargetBlock TargetBlock = TraceTargetBlock(PC, ViewLoc, Dir);
 	const UExoInventoryComponent* Inventory = PC->GetInventory();
-	const bool bHasMallet = Inventory && Inventory->CountItem(FName(TEXT("tool_mallet"))) > 0;
+	const FExoItemStack SelectedStack = Inventory ? Inventory->GetSelectedHotbarStack() : FExoItemStack();
+	// Stage 5.2: blocks are built only with the mallet actually in hand (selected hotbar stack == tool_mallet);
+	// merely owning a mallet in the inventory no longer shows the [ЛКМ] Построить hint while another tool / hands are in hand.
+	const bool bMalletInHand = !SelectedStack.IsEmpty() && SelectedStack.ItemId == FName(TEXT("tool_mallet"));
 
 	// ---------------------------------------------------------------- 1) UseBlock: completed functional block -> control panel
+	// Stage 5.2: the BasePanel block (Def.Family == BasePanel) opens the base control panel (overview / crafting / access / respawn).
 	if (TargetBlock.bValid && TargetBlock.bFunctional && TargetBlock.Progress >= 100)
 	{
 		Info.bValid = true;
 		Info.Kind = EExoInteractKind::UseBlock;
 		Info.KeyLabel = TEXT("F");
-		Info.Action = EXOLOC("Управление", "Controls");
-		Info.Target = TargetBlock.Name;
+		if (TargetBlock.Family == EExoBlockFamily::BasePanel)
+		{
+			Info.Action = EXOLOC("Управление", "Control");
+			Info.Target = TargetBlock.Name;
+			Info.SubTarget = EXOLOC("Сводка базы, крафт, доступ", "Base overview, crafting, access");
+		}
+		else
+		{
+			Info.Action = EXOLOC("Управление", "Controls");
+			Info.Target = TargetBlock.Name;
+		}
+		// Stage 5.2: completed functional blocks keep [F] as the shown prompt; with the mallet in hand RMB still
+		// dismantles them, so append the dismantle hint to the subtitle.
+		if (bMalletInHand)
+		{
+			const FString DismantleHint = EXOLOC("ПКМ разобрать", "RMB dismantle");
+			Info.SubTarget = Info.SubTarget.IsEmpty() ? DismantleHint : FString::Printf(TEXT("%s · %s"), *Info.SubTarget, *DismantleHint);
+		}
 		Info.WorldLocation = TargetBlock.CenterCm;
 		Info.StructureId = TargetBlock.StructureId;
 		Info.BlockIndex = TargetBlock.BlockIndex;
+		Info.Progress01 = 1.0f;
 		return Info;
 	}
+
+	// ---------------------------------------------------------------- 1b) PickRock: small loose stone aimed at (Stage 5.1, Agent ROCKS)
+	// Priority: UseBlock -> PickRock -> item pickups / stick pile / harvest log -> drink -> mallet hint.
+	// A placed block aimed at with the mallet in hand is the exception: the build/dismantle hint wins over a rock in front of it.
+	const bool bMalletHintBlock = TargetBlock.bValid && bMalletInHand;
+#if defined(EXO_HAS_LOOSE_ROCKS)
+	if (!bMalletHintBlock)
+	{
+		if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(PC))
+		{
+			FExoInteractionInfo RockInfo;
+			if (Rocks->FindRockTarget(PC, RockInfo))
+			{
+				// Trust the subsystem payload but make sure the contract fields are always filled.
+				RockInfo.bValid = true;
+				RockInfo.Kind = EExoInteractKind::PickRock;
+				if (RockInfo.KeyLabel.IsEmpty())
+				{
+					RockInfo.KeyLabel = TEXT("F");
+				}
+				if (RockInfo.Action.IsEmpty())
+				{
+					RockInfo.Action = EXOLOC("Подобрать", "Pick up");
+				}
+				if (RockInfo.Target.IsEmpty())
+				{
+					RockInfo.Target = EXOLOC("Камень", "Stone");
+				}
+				return RockInfo;
+			}
+		}
+	}
+#endif
 
 	// ---------------------------------------------------------------- 2) item pickup: nearest within 320 cm & ~8° cone
 	{
@@ -272,20 +370,37 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 4) mallet hint: incomplete placed block within 330 cm
-	// The hit itself is LMB (handled by AExoPlayerCharacter -> UExoBuildComponent::TryMalletHit); the F key ignores it.
-	if (TargetBlock.bValid && TargetBlock.Progress < 100 && bHasMallet)
+	// ---------------------------------------------------------------- 4) mallet in hand (within 330 cm)
+	//  - incomplete block (Progress < 100): [ЛКМ] Построить (LMB mallet hits, hold = continuous) with "ПКМ разобрать" in the subtitle;
+	//  - complete non-functional block: [ПКМ] Разобрать (RMB dismantle; complete functional blocks were already returned as
+	//    UseBlock [F] above, with the dismantle hint appended there).
+	// The actions themselves are handled by AExoPlayerCharacter MALLET mode (TryMalletHit / TryMalletDismantle); F ignores
+	// UpgradeBlock, so Execute() returns false for it. With any other tool or bare hands in hand no hint is shown.
+	if (TargetBlock.bValid && bMalletInHand)
 	{
 		Info.bValid = true;
 		Info.Kind = EExoInteractKind::UpgradeBlock;
-		Info.KeyLabel = EXOLOC("ЛКМ", "LMB");
-		Info.Action = EXOLOC("Построить", "Build");
 		Info.Target = TargetBlock.Name;
-		Info.SubTarget = FString::Printf(TEXT("%s · %d%%"), *EXOLOC("Киянка", "Mallet"), static_cast<int32>(TargetBlock.Progress));
 		Info.WorldLocation = TargetBlock.CenterCm;
 		Info.Actor = nullptr;
 		Info.StructureId = TargetBlock.StructureId;
 		Info.BlockIndex = TargetBlock.BlockIndex;
+		if (TargetBlock.Progress < 100)
+		{
+			Info.KeyLabel = EXOLOC("ЛКМ", "LMB");
+			Info.Action = EXOLOC("Построить", "Build");
+			Info.SubTarget = FString::Printf(TEXT("%s · %d%% · %s"), *EXOLOC("Киянка", "Mallet"), static_cast<int32>(TargetBlock.Progress), *EXOLOC("ПКМ разобрать", "RMB dismantle"));
+			// Stage 5.1: build progress 0..1 for the HUD progress bar ("Постройка N%").
+			Info.Progress01 = FMath::Clamp(static_cast<float>(TargetBlock.Progress) / 100.0f, 0.0f, 1.0f);
+		}
+		else
+		{
+			Info.KeyLabel = EXOLOC("ПКМ", "RMB");
+			Info.Action = EXOLOC("Разобрать", "Dismantle");
+			Info.SubTarget = EXOLOC("Киянка", "Mallet");
+			// 1.0 -> the HUD block progress bar (only drawn for < 0.999) stays hidden for complete blocks.
+			Info.Progress01 = 1.0f;
+		}
 		return Info;
 	}
 
@@ -309,12 +424,46 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 	case EExoInteractKind::UseBlock:
 	{
 		UExoUISubsystem* UI = UExoUISubsystem::Get(PC);
-		if (!UI || UI->IsControlPanelOpen() || Info.StructureId <= 0 || Info.BlockIndex < 0)
+		if (!UI || Info.StructureId <= 0 || Info.BlockIndex < 0)
+		{
+			return false;
+		}
+		// Stage 5.2: BasePanel blocks open the base control panel; all other functional blocks keep the machine control panel.
+		const FExoBlockInstance* TargetBlock = nullptr;
+		const FExoBlockDef* TargetDef = nullptr;
+		const UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(PC);
+		const bool bBasePanel = Con && Con->GetBlock(Info.StructureId, Info.BlockIndex, TargetBlock, TargetDef) && TargetDef && TargetDef->Family == EExoBlockFamily::BasePanel;
+		if (bBasePanel)
+		{
+			if (IsAnyControlPanelOpen(UI))
+			{
+				return false;
+			}
+			if constexpr (THasOpenBasePanel<UExoUISubsystem>::value)
+			{
+				UI->OpenBasePanel(Info.StructureId, Info.BlockIndex);
+				return true;
+			}
+			return false;
+		}
+		if (IsAnyControlPanelOpen(UI))
 		{
 			return false;
 		}
 		UI->OpenControlPanel(Info.StructureId, Info.BlockIndex);
 		return true;
+	}
+	case EExoInteractKind::PickRock:
+	{
+		// Loose stone pickup (Stage 5.1, Agent ROCKS): routed through the subsystem so host authority / RPC + save work.
+#if defined(EXO_HAS_LOOSE_ROCKS)
+		if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(PC))
+		{
+			Rocks->RequestPickRock(PC, static_cast<int32>(Info.TargetId));
+			return true;
+		}
+#endif
+		return false;
 	}
 	case EExoInteractKind::Pickup:
 	{
@@ -361,7 +510,8 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 		return true;
 	}
 	case EExoInteractKind::UpgradeBlock:
-		// Mallet hits are left-mouse-button actions handled by the character (TryMalletHit); F never consumes this.
+		// Mallet actions are mouse-button actions handled by the character MALLET mode: LMB = TryMalletHit (build),
+		// RMB = TryMalletDismantle (dismantle). F never consumes this prompt.
 		return false;
 	default:
 		return false;

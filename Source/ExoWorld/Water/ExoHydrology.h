@@ -70,4 +70,66 @@ namespace ExoHydrology
 	};
 	/** Lakes whose centre lies inside the XY box (used for mist placement / debug). Deterministic. */
 	void CollectLakesInBox(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FDebugLake>& OutLakes);
+
+	/** Stage 5.2: river mist segment (centreline piece of a river/stream inside the query box). */
+	struct FExoRiverMistSegment
+	{
+		FVector2D StartCm = FVector2D::ZeroVector;
+		FVector2D EndCm = FVector2D::ZeroVector;
+		float WidthCm = 0.0f;      // channel width
+		float SurfaceZcm = 0.0f;   // water surface elevation
+		uint16 RegionId = 0;       // stable river body id
+		float Power = 0.0f;        // river power at its source (0..1 normalized or m^3/s, see RIVERS docs)
+	};
+	/** Stage 5.2: river/stream centreline segments whose bounds intersect the XY box (used for river mist). Deterministic, thread-safe. */
+	void CollectRiversInBox(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FExoRiverMistSegment>& OutSegments);
+
+	/**
+	 * Stage 5.2: baseline river source (the headwater cell of a river branch).
+	 *  - SourceId: stable nonzero id derived from the world seed and the head hydro-cell position;
+	 *  - RegionId: river-body id of the head cell (flow cells draining to the same terminus share it);
+	 *  - XCm/YCm/SurfaceZcm: head cell centre and baseline water surface;
+	 *  - PowerM3s: the source's own power = nominal discharge at the head (m^3/s).
+	 */
+	struct FExoRiverSourceInfo
+	{
+		int32 SourceId = 0;
+		uint16 RegionId = 0;
+		float XCm = 0.0f;
+		float YCm = 0.0f;
+		float SurfaceZcm = 0.0f;
+		float PowerM3s = 0.0f;
+		/** Downstream flow links from the head to its terminus (lake inflow cell / outlet) and total surface drop (cm). */
+		int32 StepsToTerminus = 1;
+		float DropToTerminusCm = 0.0f;
+		/** Safe per-cell water-surface gradient (cm/m-cell) that keeps the whole downstream reach within +8 cm of its baseline surface. */
+		float SlopeCapacityCm = 0.0f;
+	};
+	/** Baseline river sources (headwaters) whose head cell centre lies inside the XY box. Deterministic, thread-safe, cached like tiles. */
+	void CollectRiverSourcesInBox(uint32 WorldSeed, const FBox2D& BoxCm, TArray<FExoRiverSourceInfo>& OutSources);
+
+	/** Stage 5.2: detailed baseline flow-cell description (ExoRiverInfo, source runtime, tests). */
+	struct FExoRiverCellInfo
+	{
+		int32 GX = 0, GY = 0;                 // global 8 m hydro cell
+		EExoWaterBody Type = EExoWaterBody::None;
+		EExoWaterBody RecType = EExoWaterBody::None; // downstream D8 receiver type (None = outlet/terminal pool)
+		int32 RecGX = 0, RecGY = 0;
+		float SurfaceZcm = 0.0f;
+		float DepthCm = 0.0f;
+		float WidthCm = 0.0f;
+		float SpeedCmS = 0.0f;
+		uint16 RegionId = 0;                  // river-body id (stable within a body; lake-anchored when the river ends in a lake)
+		int32 SourceId = 0;                   // dominant headwater source; 0 = lake-fed outflow (no separate source)
+		bool bSourceHead = false;             // this cell is the headwater source cell itself
+		int32 SourceGX = 0, SourceGY = 0;     // dominant source head cell
+		float SourceSurfaceZcm = 0.0f;        // baseline surface at the source head
+		float SourcePowerM3s = 0.0f;          // power at the dominant source (m^3/s), constant along the mainstem
+		float DischargeM3s = 0.0f;            // accumulated discharge at this cell (m^3/s) = runoff * upstream cells
+		int32 StepsToTerminus = 1;            // downstream flow links from this cell to its terminus (lake inflow / outlet)
+		float DropToTerminusCm = 0.0f;        // surface drop from this cell to the terminus (cm)
+		float SlopeCapacityCm = 0.0f;         // safe per-cell steady gradient (cm/cell) keeping the reach in banks
+	};
+	/** Flow-cell info at a global 8 m hydro cell. Returns false when the cell is not a flowing water cell. Deterministic, thread-safe. */
+	bool GetRiverCellInfo(uint32 WorldSeed, int32 GX, int32 GY, FExoRiverCellInfo& OutInfo);
 }

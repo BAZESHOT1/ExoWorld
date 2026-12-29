@@ -329,3 +329,34 @@ What changed versus `water_river_stream.png` / `water_lake_mist_final.png`:
   grass grows up to the grassy bank top, the submerged bed (Sand/Stone, depth > 24 cm) stays bare. Shallower
   exposed margins are Soil and may carry sparse grass right at the water edge. `GetBaselineWetness` is exposed
   if vegetation or shading wants to use it.
+
+---
+
+## 9. Stage 5.2 addendum — river network, sources and live-sim containment
+
+Visual geometry, carving, basin levels, freeboard targets and waterfalls are unchanged. Stage 5.2
+adds deterministic river metadata and a live-simulation rework; see **`STAGE_5_2_RIVERS.md`** for
+the full description, formulas, commands, persistence and measurements. Summary:
+
+* Every flowing branch starts at a **headwater source** on high ground (flow cell with no upstream
+  flowing contributor and no upstream lake). Sources have stable ids and their own power
+  `clamp(0.002 · Acc[head], 0.05, 25) m³/s`; downstream cells inherit the dominant source and
+  accumulate discharge; tributaries merge, rivers end in lakes (lake-anchored river-body
+  `RegionId`) or, with 0 measured cells in 5×5 tiles, an outlet/terminal pool. Lake outflows are
+  fed by the lake (`SourceId = 0`).
+* `ExoHydrology::CollectRiversInBox(Seed, Box, Out)` returns centreline segments (start/end,
+  width cm, surface Z cm, river-body `RegionId`, source `Power` m³/s) from cached tiles (≈ 0.6 ms
+  cached for a 2 km box, 2 660 segments); `CollectRiverSourcesInBox` lists headwater sources.
+* **Live simulation**: sources feed the sim at the head (pressure-capped inlet at baseline + 10 cm,
+  normal per-step cap ≈ 0.19 m³/s) and reaches whose source lies outside the active region are fed
+  by the upstream baseline boundary reservoir; bank freeboard confinement (bank crest = carved
+  ground + 25 cm, overflow only when the donor surface > crest + 30 cm) keeps normal flow inside
+  the carved channel (dry meadow cells stay at exactly 0 volume), while a dam/barrier or raised
+  level triggers the stagnation boost (after 8 quiet steps at the cap) and the water overtops and
+  floods naturally (mass-conserving). Suppressing a baseline source (creative command
+  `ExoRiverSourceRemove`, persisted in `rivers.exost`) drains and stops its river; restoring it
+  refills it. Custom sources: `ExoRiverSourceAdd [powerM3s]`, `ExoRiverSourceRemove [radiusCm]`,
+  `ExoRiverSourceList`, `ExoRiverInfo`.
+* No change to lake levels/ids, spawn avoidance, baseline fills, lake collection or waterfall
+  counts (self-test hydrology numbers identical: 453 water cells / 1.77 % in the spawn 5×5 chunks,
+  16 lakes / 2 km, 13 deep lakes, 522 waterfall cells).

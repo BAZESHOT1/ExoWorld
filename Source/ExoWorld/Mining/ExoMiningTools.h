@@ -20,14 +20,30 @@ struct FExoToolSpec
 
 /**
  * Pure helper for tool definitions and turning a surface hit into an authoritative dig shape.
- * Tool 0 = Sphere borer, 1 = Wide bore, 2 = Tunnel capsule, 3 = Directional drill.
+ * Tool 0 = Sphere borer (tool_borer), 1 = Wide bore (tool_widebore), 2 = Tunnel capsule (tool_tunnel),
+ * 3 = Directional drill (tool_directional), 4 = Pickaxe (tool_pickaxe; slower than drills, small radius).
+ * Indices 0..3 are the crafted drills; index 4 is the basic hand pickaxe from the starting kit.
  */
 class EXOWORLD_API FExoMiningTools
 {
 public:
+	/** Tool spec indices (stable input / inventory mapping contract, Stage 5.1). */
+	static constexpr int32 PulseBorerToolIndex = 0;
+	static constexpr int32 WideBoreToolIndex = 1;
+	static constexpr int32 TunnelCutterToolIndex = 2;
+	static constexpr int32 DirectionalDrillToolIndex = 3;
+	static constexpr int32 PickaxeToolIndex = 4;
+	static constexpr int32 NumToolSpecs = 5;
+
 	static int32 NumTools();
 	static const FExoToolSpec& Get(int32 ToolIndex);
 	static FString GetName(int32 ToolIndex);
+
+	/** Inventory item id backing a tool spec ("tool_borer" / "tool_widebore" / "tool_tunnel" / "tool_directional" / "tool_pickaxe"); nullptr for an invalid index. */
+	static const TCHAR* ItemIdForTool(int32 ToolIndex);
+
+	/** Tool spec index for an inventory item id; INDEX_NONE when the item is not a mining tool. */
+	static int32 ToolIndexForItem(FName ItemId);
 
 	/** Creates the dig op centered so that most of the shape lies inside the surface. */
 	static FExoDigOp MakeDigOp(int32 ToolIndex, const FVector& HitPointCm, const FVector& SurfaceNormal, uint8 Seed, uint32 Sequence);

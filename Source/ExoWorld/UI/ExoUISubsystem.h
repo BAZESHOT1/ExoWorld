@@ -8,14 +8,18 @@
 //   Gameplay  — playing: Slate HUD visible; Enter chat / I inventory / B build / Esc pause handled by the manager
 //   Paused    — pause menu overlay (main-menu widget in pause mode); world paused in standalone only
 // Modals inside Gameplay: Inventory panel (tabs: Inventory / Craft / Build; B opens it on the Build tab),
-// the Stage 5 structure control panel (F on a completed functional block; OpenControlPanel/CloseControlPanel) and
-// Chat input (overlay inside the HUD; blocks character input while typing).
+// the Stage 5 structure control panel (F on a completed functional block; OpenControlPanel/CloseControlPanel),
+// the Stage 5.2 base control panel (F on a completed BasePanel block; OpenBasePanel/CloseBasePanel — overview,
+// component crafting, base↔base / base↔player item transfer, access rights, respawn point), the Stage 5.2 death /
+// spawn-select screen (ShowSpawnSelect/HideSpawnSelect; Esc does not dismiss it) and Chat input (overlay inside the HUD).
+// IsGameplayInputBlocked() covers all of them; ApplyInputMode() shows the cursor while a modal is open.
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Widgets/SWidget.h"
 #include "Rendering/ExoQualitySubsystem.h"
+#include "Construction/ExoBaseSummary.h"
 #include "ExoUISubsystem.generated.h"
 
 class AExoPlayerController;
@@ -92,8 +96,8 @@ public:
 	int32 GetControlPanelBlockIndex() const { return ControlPanelBlockIndex; }
 	/** HUD is drawn in Gameplay and Paused (hidden in MainMenu; inventory / control panel overlay it). */
 	bool IsHudVisible() const { return State == EExoUIState::Gameplay || State == EExoUIState::Paused; }
-	/** True while a UI surface owns the mouse/keyboard (main menu, pause, inventory, chat input, control panel). */
-	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen; }
+	/** True while a UI surface owns the mouse/keyboard (main menu, pause, inventory, chat input, control panel, base panel, spawn select). */
+	bool IsGameplayInputBlocked() const { return State != EExoUIState::Gameplay || bInventoryOpen || bChatInputOpen || bControlPanelOpen || bBasePanelOpen || bSpawnSelectOpen; }
 	/** True while the build-mode HUD hints should be visible. */
 	bool IsBuildModeActive() const;
 
@@ -120,6 +124,53 @@ public:
 	void CloseControlPanel();
 	/** Selects another functional block of the currently open control panel (ignored when closed / invalid). */
 	void SetControlPanelBlock(int32 BlockIndex);
+
+	// ------------------------------------------------------------------ base control panel modal (Stage 5.2)
+	/**
+	 * Opens the base control panel on a completed BasePanel block (StructureId + BlockIndex from ExoInteraction).
+	 * Closes the inventory / chat / control panel modals, requests the player list from the server (both host and
+	 * client call PC->Server_RequestPlayerList(); the host executes locally) and refreshes the structure snapshot view.
+	 * Invalid / missing BlockIndex falls back to the first complete BasePanel block, then the first functional block.
+	 */
+	void OpenBasePanel(int32 StructureId, int32 BlockIndex);
+	void CloseBasePanel();
+	bool IsBasePanelOpen() const { return bBasePanelOpen; }
+	int32 GetBasePanelStructureId() const { return BasePanelStructureId; }
+	int32 GetBasePanelBlockIndex() const { return BasePanelBlockIndex; }
+	/** Active tab of the base panel: 0 Overview, 1 Component crafting, 2 Inventories, 3 Access. */
+	int32 GetBasePanelTab() const { return BasePanelTab; }
+	void SetBasePanelTab(int32 Tab);
+	/** QA debug hook: jumps the base panel to a tab (0..3); also stores the tab for the next open. */
+	void SetBasePanelQATab(int32 Tab);
+	/**
+	 * Sidebar selection of the base panel. SelA / SelB are block indices (INDEX_NONE = none) and InvA / InvB the
+	 * inventory kind inside that block (0 = input/container storage, 1 = machine output).
+	 */
+	int32 GetBasePanelSelA() const { return BasePanelSelA; }
+	int32 GetBasePanelSelB() const { return BasePanelSelB; }
+	int32 GetBasePanelSelAInv() const { return BasePanelSelAInv; }
+	int32 GetBasePanelSelBInv() const { return BasePanelSelBInv; }
+	void SetBasePanelSelection(int32 InSelA, int32 InInvA, int32 InSelB, int32 InInvB);
+	/**
+	 * Sidebar click helper: selects BlockIndex as the primary storage (bAsSecondary = false, like Shift/right click:
+	 * target storage B). Returns true when the block is a complete storage / machine block (the widget then switches
+	 * to the Inventories tab for primary clicks). Non-storage functional blocks are ignored (returns false).
+	 */
+	bool SelectBasePanelBlock(int32 BlockIndex, bool bAsSecondary);
+
+	// ------------------------------------------------------------------ death / spawn select modal (Stage 5.2)
+	/** Shows the full-screen respawn point selection screen (Client_ShowSpawnSelect → here). */
+	void ShowSpawnSelect(const TArray<FExoSpawnOption>& Options);
+	void HideSpawnSelect();
+	bool IsSpawnSelectOpen() const { return bSpawnSelectOpen; }
+	/** Dead flag mirrored from the controller (SetPlayerDead(false) also hides the spawn select screen). */
+	void SetPlayerDead(bool bDead);
+	bool IsPlayerDead() const { return bPlayerDead; }
+	/** Options currently listed by the spawn select screen (index 0 = start point). */
+	const TArray<FExoSpawnOption>& GetSpawnOptions() const { return SpawnOptions; }
+	/** Player list for the base panel «Access» tab (Client_ReceivePlayerList → here; cached in the controller too). */
+	void SetPlayerList(const TArray<FExoPlayerInfo>& InPlayers);
+	const TArray<FExoPlayerInfo>& GetPlayerList() const { return PlayerList; }
 
 	// ------------------------------------------------------------------ input entry points (called by AExoPlayerController / widgets)
 	void OnGameKey_Inventory();
@@ -174,6 +225,8 @@ public:
 	TSharedPtr<SWidget> GetHudWidget() const { return HudWidget; }
 	TSharedPtr<SWidget> GetInventoryWidget() const { return InventoryWidget; }
 	TSharedPtr<SWidget> GetControlPanelWidget() const { return ControlPanelWidget; }
+	TSharedPtr<SWidget> GetBasePanelWidget() const { return BasePanelWidget; }
+	TSharedPtr<SWidget> GetSpawnSelectWidget() const { return SpawnSelectWidget; }
 
 private:
 	void EnsureWidgets();
@@ -194,10 +247,26 @@ private:
 	int32 ControlPanelBlockIndex = INDEX_NONE;
 	EExoInventoryTab InventoryTab = EExoInventoryTab::Inventory;
 
+	// Stage 5.2: base control panel + death spawn-select state
+	bool bBasePanelOpen = false;
+	int32 BasePanelStructureId = 0;
+	int32 BasePanelBlockIndex = INDEX_NONE;
+	int32 BasePanelTab = 0;
+	int32 BasePanelSelA = INDEX_NONE;
+	int32 BasePanelSelAInv = 0;
+	int32 BasePanelSelB = INDEX_NONE;
+	int32 BasePanelSelBInv = 0;
+	bool bSpawnSelectOpen = false;
+	bool bPlayerDead = false;
+	TArray<FExoSpawnOption> SpawnOptions;
+	TArray<FExoPlayerInfo> PlayerList;
+
 	TSharedPtr<SWidget> MainMenuWidget;
 	TSharedPtr<SWidget> HudWidget;
 	TSharedPtr<SWidget> InventoryWidget;
 	TSharedPtr<SWidget> ControlPanelWidget;
+	TSharedPtr<SWidget> BasePanelWidget;
+	TSharedPtr<SWidget> SpawnSelectWidget;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ACameraActor> MenuCamera;

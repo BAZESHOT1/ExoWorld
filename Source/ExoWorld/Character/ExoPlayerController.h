@@ -13,6 +13,7 @@
 #include "Stage4/ExoProfileComponent.h"
 #include "Stage4/ExoBuildComponent.h"
 #include "Construction/ExoConstructionTypes.h"
+#include "Construction/ExoBaseSummary.h"
 #include "Trees/ExoTreeTypes.h"
 #include "ExoPlayerController.generated.h"
 
@@ -196,6 +197,77 @@ public:
 	UFUNCTION(Client, Reliable)
 	void Client_ReceiveConEvent(const FExoConEvent& Event);
 
+	// ==================================================================== Base panel / respawn RPC contract (Stage 5.2)
+	/** Client -> Server: send the player list (online PCs + offline ids from access lists) to the requester. */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestPlayerList();
+
+	/** Server -> Client: player list answer for the base access page (also cached in GetCachedPlayerList()). */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceivePlayerList(const TArray<FExoPlayerInfo>& Players);
+
+	/** Client -> Server: while dead, re-send the respawn options (late join / relog / reopen). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestSpawnOptions();
+
+	/** Server -> Client: show the death / spawn-select screen with the given options. */
+	UFUNCTION(Client, Reliable)
+	void Client_ShowSpawnSelect(const TArray<FExoSpawnOption>& Options);
+
+	/** Client -> Server: respawn at the chosen option (StructureId = -1 -> world start point). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestRespawn(int32 StructureId);
+
+	/** Server -> Client: hide the spawn-select screen. */
+	UFUNCTION(Client, Reliable)
+	void Client_HideSpawnSelect();
+
+	/** Server -> Client: respawn finished (revive state, dead flag cleared). */
+	UFUNCTION(Client, Reliable)
+	void Client_OnRespawned();
+
+	/** Server -> Client: a dig was rejected because the location is protected by another player's base (throttled). */
+	UFUNCTION(Client, Reliable)
+	void Client_NotifyProtectedDenied();
+
+	/** Server/standalone: the local player died (health reached 0): disable the pawn and show the spawn select. */
+	void NotifyPlayerDied();
+	/** True while the player is dead and waiting for a respawn choice (authoritative on the server; synced to the owner via the RPCs). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
+	bool IsDead() const { return bDead; }
+	/** Server: teleport + revive to the chosen option. Routes to the server RPC on clients. */
+	void RequestRespawn(int32 StructureId);
+	/** Kill-plane respawn hook (called by AExoPlayerCharacter::PerformRespawn): clears a pending dead state + revives on authority. */
+	void HandleKillPlaneRespawn();
+	/** Last player list received from the server (base access page). */
+	const TArray<FExoPlayerInfo>& GetCachedPlayerList() const { return CachedPlayerList; }
+	/** Last spawn options received from the server (death screen). */
+	const TArray<FExoSpawnOption>& GetCachedSpawnOptions() const { return CachedSpawnOptions; }
+
+	// ==================================================================== Loose rock RPC contract (Stage 5.1, Agent ROCKS)
+	/** Client -> Server: pick the loose rock RockId (validated by UExoLooseRockSubsystem: loaded, unpicked, distance <= 350 cm). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestPickRock(int32 RockId);
+
+	/** Client -> Server: request the full picked-rock snapshot once the world is ready (late join / reconnect). */
+	UFUNCTION(Server, Reliable, WithValidation)
+	void Server_RequestRockSync();
+
+	/** Server -> Client: the loose rock RockId was picked (live pick or sync replay); applied through UExoLooseRockSubsystem::HandlePickEvent. */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveRockPick(int32 RockId);
+
+	/** Server -> Client: the picked-rock sync replay is complete. */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceiveRockSyncDone(int32 PickedCount);
+
+	/** True on the authority, or on a client once the picked-rock sync finished. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	bool IsRockSyncComplete() const { return HasAuthority() || bRockSyncComplete; }
+
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
+	int32 GetRockEventsReceived() const { return RockEventsReceived; }
+
 	// ==================================================================== UI / input state
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|UI")
 	void SetMenuOpen(bool bOpen);
@@ -369,6 +441,59 @@ public:
 	UFUNCTION(Exec)
 	void ExoConBuild(const FString& BlockId);
 
+	// ---------------------------------------------------------------- Stage 5.2 base / respawn debug commands
+	/** QA: kill the local player through the profile authority path (Health = 0 -> spawn select screen). */
+	UFUNCTION(Exec)
+	void ExoKill();
+
+	/** QA: respawn at the given option (-1 = world start point, >= 1 = base structure id). Requires the dead state. */
+	UFUNCTION(Exec)
+	void ExoRespawn(int32 StructureId = -1);
+
+	/** QA: log the Stage 5.2 base summary (blocks, weight, energy, storages, respawn, permissions) for StructureId (-1 = all structures). */
+	UFUNCTION(Exec)
+	void ExoBaseInfo(int32 StructureId = -1);
+
+	/** QA: run ExoBase::SelfTests (permissions, 50 m protection, respawn, queue, item transfer, summary, persistence, rotor) and log [PASS]/[FAIL] lines. */
+	UFUNCTION(Exec)
+	void ExoBaseSelfTest();
+
+	/** QA: add (1) or remove (0) the respawn point of StructureId through the real SetRespawnPoint request pipeline. */
+	UFUNCTION(Exec)
+	void ExoBaseSetRespawn(int32 StructureId = -1, int32 bAdd = 1);
+
+	/** QA: grant (1) or revoke (0) per-player access (flags: bit0 use, bit1 build) through the real SetPlayerAccess request pipeline. */
+	UFUNCTION(Exec)
+	void ExoBaseAccess(int32 StructureId = -1, int32 PlayerId = 0, int32 Flags = 3, int32 bAllow = 1);
+
+	/**
+	 * QA: stand 2.3 m in front of the first complete BasePanel block, aim at it, log the ExoInteraction::Compute prompt
+	 * (UseBlock / F / action / target / sub-target) and run ExoInteraction::Execute (F) to open the base panel.
+	 */
+	UFUNCTION(Exec)
+	void ExoBaseUsePanel();
+
+	/** QA: send a RemoveBlock request (RMB mallet dismantle path) for BlockIndex of the lowest structure (default: last block) and log the refund. */
+	UFUNCTION(Exec)
+	void ExoBaseDismantle(int32 BlockIndex = -1);
+
+	// ---------------------------------------------------------------- Stage 5.1 loose rock debug command (Agent ROCKS)
+	/** Log loose rock statistics (chunks, loaded rocks, HISM instances, picked ids, highlight, sync state) and the nearest rocks around the local player. */
+	UFUNCTION(Exec)
+	void ExoLooseRocksInfo();
+
+	/**
+	 * Host/standalone QA: walks the real loose-rock pipeline on the nearest unpicked rock: teleports 150 cm in front of
+	 * it, aims at it, checks ExoInteraction::Compute (PickRock prompt: "F" / Подобрать / Камень / TargetId) and the
+	 * hover highlight shell, holds the aim for ~3.5 s (screenshot window), presses F through ExoInteraction::Execute
+	 * (-> RequestPickRock -> ServerPickRock), then verifies the rock is removed, the highlight is hidden,
+	 * `stone` was granted (1 + (Id & 1)) and rocks.exost was written. Logs "ExoLooseRocksTest: AIM OK/MISMATCH ..." and
+	 * "ExoLooseRocksTest: PASS/FAIL ...". Also auto-starts from the command line switch -ExoLooseRocksTest
+	 * (-ExoLooseRocksTestIndex=<N> selects the N-th nearest rock instead of the nearest one). Run again to cancel.
+	 */
+	UFUNCTION(Exec)
+	void ExoLooseRocksTest(int32 RockIndex = -1);
+
 	// ---------------------------------------------------------------- Stage 3 water debug commands
 	/** Log water subsystem statistics (cells, regions, mass ledger, sim ms, pending events) and show a toast. */
 	UFUNCTION(Exec)
@@ -493,8 +618,14 @@ protected:
 	void UpdateVegSync(float DeltaSeconds);
 	void UpdateTreeSync(float DeltaSeconds);
 	void UpdateWaterSync(float DeltaSeconds);
+	void UpdateRockSync(float DeltaSeconds);
+	void TickRockTest();
 	void TickAxeTest();
 	void TickConDemo();
+	/** Stage 5.2: true (and throttle-logs / toasts) when Op digs/fills inside another player's protected base area (50 m). */
+	bool IsDigOpBlockedByBaseProtection(const FExoDigOp& Op);
+	/** Stage 5.2 QA: deferred second half of ExoBaseUsePanel (runs a few frames after the teleport so the camera view is up to date). */
+	void TickBaseUsePanel();
 	void UpdatePing(float DeltaSeconds);
 	void ResetSyncState(uint32 NewSeed, bool bPinTracker);
 	void ResetVegSyncState(uint32 NewSeed);
@@ -585,6 +716,26 @@ protected:
 	double LastWaterSyncRequestTimeSeconds = -1.0;
 	double LastWaterSyncProgressTimeSeconds = -1.0;
 
+	// Client loose-rock sync state (Stage 5.1, Agent ROCKS)
+	uint32 ObservedRockSeed = 0;
+	bool bRockSyncRequested = false;
+	bool bRockSyncComplete = false;
+	int32 RockEventsReceived = 0;
+	double LastRockSyncRequestTimeSeconds = -1.0;
+
+	// ExoLooseRocksTest (QA) state machine
+	bool bRockTestAutoChecked = false;
+	bool bRockTestPending = false;
+	bool bRockTestActive = false;
+	bool bRockTestExecOk = false;
+	int32 RockTestState = 0;
+	int32 RockTestRockId = 0;
+	int32 RockTestRequestedIndex = 0;
+	int32 RockTestStoneBefore = 0;
+	double RockTestStartRealTime = 0.0;
+	double RockTestNextTime = 0.0;
+	FVector RockTestRockCenter = FVector::ZeroVector;
+
 	// ExoAxeTest (QA) state machine
 	bool bAxeTestActive = false;
 	uint64 AxeTestTreeId = 0;
@@ -603,4 +754,19 @@ protected:
 	// Ping
 	float PingSeconds = 0.0f;
 	float JitterSeconds = 0.0f;
+
+	// Stage 5.2 base panel / respawn state
+	/** Deferred ExoBaseSelfTest start (-ExoBaseSelfTest command line switch fires before the world is ready). */
+	bool bBaseSelfTestPending = false;
+	double BaseSelfTestRequestTime = 0.0;
+	/** Deferred ExoBaseUsePanel prompt check (runs after the teleport camera update). */
+	bool bBaseUsePanelPending = false;
+	double BaseUsePanelTime = 0.0;
+	int32 BaseUsePanelStructureId = 0;
+	int32 BaseUsePanelBlockIndex = INDEX_NONE;
+	/** Server-authoritative dead flag (owner client mirrors it from Client_ShowSpawnSelect / Client_OnRespawned). */
+	bool bDead = false;
+	TArray<FExoPlayerInfo> CachedPlayerList;
+	TArray<FExoSpawnOption> CachedSpawnOptions;
+	double LastProtectDenyLogTime = -100.0;
 };

@@ -44,6 +44,24 @@ public:
 	/** Power/industry/item graph totals for a structure (copied from the structure snapshot). */
 	bool GetStructurePower(int32 StructureId, FExoStructure& OutCopy) const;
 
+	// ------------------------------------------------------------------ Stage 5.2 permissions (server authoritative)
+	/**
+	 * Pure permission rules for a player id: CanUse = owner || AccessMode >= 1 || AllowedUsePlayers.Contains(Pid);
+	 * CanBuild = owner || AccessMode == 2 || AllowedBuildPlayers.Contains(Pid). OwnerPlayerId 0 counts as owned by Pid 0.
+	 */
+	static bool StructureAllowsUse(const FExoStructure& S, int32 PlayerId);
+	static bool StructureAllowsBuild(const FExoStructure& S, int32 PlayerId);
+	/** Controller wrappers (player id from PlayerState; no-PlayerState host owns unowned structures). */
+	bool CanUseStructure(const FExoStructure& S, const AExoPlayerController* PC) const;
+	bool CanBuildStructure(const FExoStructure& S, const AExoPlayerController* PC) const;
+	/**
+	 * 50 m protection: true when ANY structure owned by another player (OwnerPlayerId != 0 and != Pid) has WorldLocCm
+	 * inside its block bounds expanded by 5000 cm AND the player has no build permission on that structure.
+	 * Single player (NM_Standalone) is never protected.
+	 */
+	bool IsLocationProtectedFor(const AExoPlayerController* PC, const FVector& WorldLocCm) const;
+	bool IsLocationProtectedForPlayer(int32 PlayerId, const FVector& WorldLocCm) const;
+
 	// ------------------------------------------------------------------ requests (UI / gameplay -> server)
 	/** Routes a request: applies locally on the authority, otherwise calls PC->Server_ConRequest. */
 	void SendRequest(AExoPlayerController* PC, const FExoConRequest& Req);
@@ -118,6 +136,12 @@ private:
 	bool HandleMoveItem(AExoPlayerController* PC, const FExoConRequest& Req);
 	bool HandleSetAccess(AExoPlayerController* PC, const FExoConRequest& Req);
 	bool HandleClaimStructure(AExoPlayerController* PC, const FExoConRequest& Req);
+	// Stage 5.2
+	bool HandleSetPlayerAccess(AExoPlayerController* PC, const FExoConRequest& Req);
+	bool HandleSetRespawnPoint(AExoPlayerController* PC, const FExoConRequest& Req);
+	bool HandleAdjustQueue(AExoPlayerController* PC, const FExoConRequest& Req);
+	bool HandleMoveItemBetween(AExoPlayerController* PC, const FExoConRequest& Req);
+	bool HandleRequestPlayerList(AExoPlayerController* PC, const FExoConRequest& Req);
 
 	TMap<int32, TSharedPtr<FExoStructure>> Structures;
 	TMap<int32, TWeakObjectPtr<AExoStructureActor>> StructureActors;
