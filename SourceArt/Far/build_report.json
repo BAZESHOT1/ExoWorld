@@ -1,0 +1,39 @@
+{
+  "material": {
+    "path": "/Game/Far/M_FarTerrain",
+    "shading_model": "<MaterialShadingModel.MSM_DEFAULT_LIT: 1>",
+    "blend_mode": "<BlendMode.BLEND_OPAQUE: 0>",
+    "two_sided": true,
+    "used_with_static_mesh": true,
+    "stage": "5.5 far terrain vertex-colour material (haze + far-water gloss)",
+    "parameters": {
+      "Brightness": 1.0,
+      "Haze": 0.5199999809265137,
+      "HazeStart": 120000.0,
+      "HazeEnd": 320000.0,
+      "GroundRoughness": 0.9200000166893005,
+      "WaterRoughness": 0.10000000149011612,
+      "GroundSpecular": 0.3499999940395355,
+      "WaterSpecular": 0.6000000238418579,
+      "DetailStrength": 1.149999976158142,
+      "DetailNearEnd": 6000.0,
+      "DetailMidEnd": 40000.0,
+      "DetailFarEnd": 240000.0,
+      "HazeColor": [
+        0.07,
+        0.23,
+        0.32
+      ]
+    },
+    "compile_errors": [],
+    "compile_stats": {
+      "vertex_instructions": 152,
+      "pixel_instructions": 245,
+      "samplers": 1
+    }
+  },
+  "warnings": [],
+  "errors": [],
+  "seconds": 4.52,
+  "ok": true
+}

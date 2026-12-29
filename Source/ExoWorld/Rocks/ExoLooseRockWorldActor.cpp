@@ -170,7 +170,27 @@ bool AExoLooseRockWorldActor::AddRock(int32 RockId, int32 Variant, const FTransf
 	{
 		return false;
 	}
-	const int32 Index = Comp->AddInstance(WorldTransform, /*bWorldSpace*/ true);
+	// Stage 5.5: rocks streamed in close to the player scale in from 0.22 to 1.0 over 0.35-0.6 s; rocks
+	// beyond GrowthNearRadiusCm are tiny/far and inserted at full size directly (no per-frame cost).
+	float StartScale = 1.0f;
+	float Delay = 0.0f;
+	float Duration = 0.45f;
+	if (bSpawnAnimEnabled && FVector::Dist2D(WorldTransform.GetLocation(), GrowthFocusCm) <= GrowthNearRadiusCm)
+	{
+		uint64 H = static_cast<uint64>(static_cast<uint32>(RockId));
+		H ^= H >> 33;
+		H *= 0xff51afd7ed558ccdULL;
+		H ^= H >> 33;
+		StartScale = 0.22f;
+		Delay = 0.15f * static_cast<float>(H & 0xFFFFu) / 65535.0f;
+		Duration = 0.35f + 0.25f * static_cast<float>((H >> 16) & 0xFFFFu) / 65535.0f;
+	}
+	FTransform InsertTransform = WorldTransform;
+	if (StartScale < 0.999f)
+	{
+		InsertTransform.SetScale3D(WorldTransform.GetScale3D() * static_cast<double>(StartScale));
+	}
+	const int32 Index = Comp->AddInstance(InsertTransform, /*bWorldSpace*/ true);
 	if (Index == INDEX_NONE)
 	{
 		return false;
@@ -181,6 +201,21 @@ bool AExoLooseRockWorldActor::AddRock(int32 RockId, int32 Variant, const FTransf
 	}
 	IndexToRockId[V][Index] = RockId;
 	RockToInstance.Add(RockId, TPair<int32, int32>(V, Index));
+	if (StartScale < 0.999f)
+	{
+		FGrowthInstance G;
+		G.Variant = V;
+		G.InstanceIndex = Index;
+		G.RockId = RockId;
+		G.FullTransform = WorldTransform;
+		G.StartClock = GrowthClock;
+		G.Delay = Delay;
+		G.Duration = Duration;
+		G.StartScale = StartScale;
+		G.bFinished = false;
+		Growing.Add(G);
+		++SpawnAnimatedTotal;
+	}
 	return true;
 }
 
@@ -207,6 +242,7 @@ bool AExoLooseRockWorldActor::RemoveRock(int32 RockId)
 	const int32 LastIndex = Mirror.Num() - 1;
 	const int32 LastId = Mirror[LastIndex];
 	Comp->RemoveInstance(Index); // ISM swap-removes the last instance into Index
+	PatchGrowthOnRemove(V, Index, LastIndex != Index ? LastIndex : -1);
 	Mirror[Index] = LastId;
 	Mirror.Pop(EAllowShrinking::No);
 	if (LastId != 0 && LastId != RockId)
@@ -234,6 +270,84 @@ void AExoLooseRockWorldActor::ClearAllRocks()
 		}
 	}
 	RockToInstance.Reset();
+	Growing.Reset();
+}
+
+// ============================================================================ Stage 5.5 spawn-in growth (scale-in)
+
+void AExoLooseRockWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
+{
+	if (Growing.Num() == 0)
+	{
+		return;
+	}
+	const double StartSeconds = FPlatformTime::Seconds();
+	GrowthClock += FMath::Max(0.0f, DeltaSeconds);
+	int32 Write = 0;
+	for (int32 k = 0; k < Growing.Num(); ++k)
+	{
+		FGrowthInstance& E = Growing[k];
+		UInstancedStaticMeshComponent* Comp = VariantComponents.IsValidIndex(E.Variant) ? VariantComponents[E.Variant].Get() : nullptr;
+		if (Comp == nullptr || E.InstanceIndex < 0 || E.InstanceIndex >= Comp->GetInstanceCount())
+		{
+			continue; // stale entry: drop
+		}
+		const float Age = GrowthClock - E.StartClock - E.Delay;
+		float Factor;
+		bool bDone = false;
+		if (Age <= 0.0f)
+		{
+			Factor = E.StartScale;
+		}
+		else if (Age >= E.Duration)
+		{
+			Factor = 1.0f;
+			bDone = true;
+		}
+		else
+		{
+			const float T = Age / E.Duration;
+			const float Inv = 1.0f - T;
+			Factor = FMath::Lerp(E.StartScale, 1.0f, 1.0f - Inv * Inv * Inv);
+		}
+		FTransform T = E.FullTransform;
+		T.SetScale3D(E.FullTransform.GetScale3D() * static_cast<double>(Factor));
+		// World-space transform; bMarkRenderStateDirty=false keeps this a cheap in-place instance data update.
+		Comp->UpdateInstanceTransform(E.InstanceIndex, T, /*bWorldSpace*/ true, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ true);
+		if (!bDone)
+		{
+			if (Write != k)
+			{
+				Growing[Write] = E;
+			}
+			++Write;
+		}
+	}
+	Growing.SetNum(Write, EAllowShrinking::No);
+	LastAnimMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+}
+
+void AExoLooseRockWorldActor::PatchGrowthOnRemove(int32 Variant, int32 RemovedIndex, int32 LastIndex)
+{
+	if (Growing.Num() == 0)
+	{
+		return;
+	}
+	for (int32 i = Growing.Num() - 1; i >= 0; --i)
+	{
+		if (Growing[i].Variant != Variant)
+		{
+			continue;
+		}
+		if (Growing[i].InstanceIndex == RemovedIndex)
+		{
+			Growing.RemoveAtSwap(i, 1, EAllowShrinking::No);
+		}
+		else if (LastIndex >= 0 && Growing[i].InstanceIndex == LastIndex)
+		{
+			Growing[i].InstanceIndex = RemovedIndex;
+		}
+	}
 }
 
 int32 AExoLooseRockWorldActor::GetInstanceCount() const

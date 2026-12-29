@@ -6,6 +6,7 @@
 #include "ExoChunkMeshComponent.generated.h"
 
 class UMaterialInterface;
+class UBodySetup;
 
 /**
  * Render + collision component for one voxel chunk.
@@ -51,6 +52,29 @@ public:
 	 */
 	void RefreshCollision();
 
+	// ------------------------------------------------------------------ Stage 5.5 async collision / fast paths
+	/**
+	 * True while an asynchronous collision cook is in flight for the current mesh. In a begun game world
+	 * ApplyMesh() / EnableCollisionOnly() cook the complex collision off the game thread (Chaos trimesh cook
+	 * takes 2-6 ms synchronously and was a major stutter source at chunk borders); the body becomes usable
+	 * when PollAsyncCollision() reports completion.
+	 */
+	bool IsAsyncCollisionPending() const { return bAsyncCollisionPending; }
+	/**
+	 * Polls the in-flight async collision cook (call once per frame for components with a pending cook). Returns
+	 * true once the cooked body is installed (or after a 3 s timeout, when a synchronous cook is used as fallback
+	 * and bOutTimedOut is set). Returns false while the background cook is still running.
+	 */
+	bool PollAsyncCollision(bool& bOutTimedOut);
+	/** True when render geometry is installed (non-empty mesh sections). */
+	bool HasRenderMesh() const { return NumTriangles > 0; }
+	/**
+	 * Enables collision on an already installed mesh WITHOUT rebuilding render sections (used when a streamed
+	 * chunk enters the collision radius: geometry is unchanged, only the collision flag flips). Cooks async when
+	 * possible; otherwise synchronous.
+	 */
+	void EnableCollisionOnly();
+
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Voxel")
 	int32 GetMeshVertexCount() const { return NumVertices; }
 
@@ -83,4 +107,8 @@ private:
 	/** Last section that contains geometry; used to trigger one UpdateCollision for the whole mesh. */
 	int32 LastCollisionSection = INDEX_NONE;
 	bool bCollisionRequested = false;
+	/** Stage 5.5 async collision state. */
+	bool bAsyncCollisionPending = false;
+	double AsyncCollisionStartReal = 0.0;
+	TWeakObjectPtr<UBodySetup> CollisionBodyBeforeAsync;
 };

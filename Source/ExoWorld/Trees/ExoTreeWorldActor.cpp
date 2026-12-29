@@ -1,4 +1,5 @@
 #include "Trees/ExoTreeWorldActor.h"
+#include "Core/ExoLog.h"
 #include "Trees/ExoTreeMaterials.h"
 #include "Trees/ExoTreeRegistry.h"
 
@@ -7,6 +8,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "UnrealEngine.h"
 
 AExoTreeWorldActor::AExoTreeWorldActor()
 {
@@ -21,6 +23,8 @@ AExoTreeWorldActor::AExoTreeWorldActor()
 	const int32 NumVariants = FExoTreeRegistry::Num();
 	Components.SetNum(NumVariants);
 	IndexToTreeId.SetNum(NumVariants);
+	Growing.SetNum(NumVariants);
+	GrowthDirty.SetNumZeroed(NumVariants);
 }
 
 void AExoTreeWorldActor::SetFarCullDistanceCm(float InFarCm)
@@ -79,30 +83,16 @@ UHierarchicalInstancedStaticMeshComponent* AExoTreeWorldActor::EnsureComponent(u
 
 bool AExoTreeWorldActor::AddTree(uint64 TreeId, uint8 Variant, const FVector& BasePos, float YawDeg, float Scale)
 {
-	const int32 V = FMath::Clamp(static_cast<int32>(Variant), 0, Components.Num() - 1);
-	UHierarchicalInstancedStaticMeshComponent* Comp = EnsureComponent(static_cast<uint8>(V));
-	if (!Comp)
-	{
-		return false;
-	}
 	if (TreeToInstance.Contains(TreeId))
 	{
 		return true; // already present
 	}
-	const FTransform Xf(FRotator(0.0f, YawDeg, 0.0f), BasePos, FVector(Scale));
-	const int32 Index = Comp->AddInstance(Xf, /*bWorldSpace*/ false);
-	if (Index == INDEX_NONE)
-	{
-		return false;
-	}
-	// Defensive: HISM appends at the end.
-	while (IndexToTreeId[V].Num() <= Index)
-	{
-		IndexToTreeId[V].Add(0);
-	}
-	IndexToTreeId[V][Index] = TreeId;
-	TreeToInstance.Add(TreeId, TPair<uint8, int32>(static_cast<uint8>(V), Index));
-	return true;
+	const uint8 V = static_cast<uint8>(FMath::Clamp(static_cast<int32>(Variant), 0, FMath::Max(0, Components.Num() - 1)));
+	TArray<FTransform> One;
+	TArray<uint64> OneId;
+	One.Add(FTransform(FRotator(0.0f, YawDeg, 0.0f), BasePos, FVector(Scale)));
+	OneId.Add(TreeId);
+	return AddTrees(V, One, OneId) > 0;
 }
 
 int32 AExoTreeWorldActor::AddTrees(uint8 Variant, const TArray<FTransform>& Transforms, const TArray<uint64>& TreeIds)
@@ -118,14 +108,17 @@ int32 AExoTreeWorldActor::AddTrees(uint8 Variant, const TArray<FTransform>& Tran
 		return 0;
 	}
 	TArray<FTransform> NewTransforms;
+	TArray<FTransform> FullTransforms;
 	TArray<uint64> NewIds;
 	NewTransforms.Reserve(Transforms.Num());
+	FullTransforms.Reserve(Transforms.Num());
 	NewIds.Reserve(TreeIds.Num());
 	for (int32 i = 0; i < Transforms.Num(); ++i)
 	{
 		if (TreeIds[i] != 0 && !TreeToInstance.Contains(TreeIds[i]))
 		{
 			NewTransforms.Add(Transforms[i]);
+			FullTransforms.Add(Transforms[i]);
 			NewIds.Add(TreeIds[i]);
 		}
 	}
@@ -133,6 +126,45 @@ int32 AExoTreeWorldActor::AddTrees(uint8 Variant, const TArray<FTransform>& Tran
 	{
 		return 0;
 	}
+
+	// Stage 5.5 spawn-in growth: trees streamed in near the player are inserted at ~0.82-0.88 scale (same base
+	// position / yaw) and grow to 1.0 over ~0.65-0.9 s; trees far beyond the cull distance (invisible) are
+	// inserted at full scale directly. The first frame never shows a growing tree at full size.
+	TArray<float> StartScales;
+	StartScales.SetNumZeroed(NewIds.Num());
+	TArray<float> Delays;
+	TArray<float> Durations;
+	Delays.SetNumZeroed(NewIds.Num());
+	Durations.SetNumZeroed(NewIds.Num());
+	bool bAnyGrowth = false;
+	for (int32 i = 0; i < NewIds.Num(); ++i)
+	{
+		float S = 1.0f;
+		if (bSpawnAnimEnabled)
+		{
+			const float BaseS = ComputeSpawnStartScale(static_cast<float>(FVector::Dist2D(FullTransforms[i].GetLocation(), GrowthFocusCm)));
+			if (BaseS < 0.999f)
+			{
+				const uint64 Id = NewIds[i];
+				uint64 H = Id ^ (Id >> 33);
+				H *= 0xff51afd7ed558ccdULL;
+				H ^= H >> 33;
+				const float R0 = static_cast<float>(H & 0xFFFFu) / 65535.0f;
+				const float R1 = static_cast<float>((H >> 16) & 0xFFFFu) / 65535.0f;
+				const float R2 = static_cast<float>((H >> 32) & 0xFFFFu) / 65535.0f;
+				S = 0.82f + 0.06f * R0;
+				Delays[i] = 0.25f * R1;
+				Durations[i] = 0.65f + 0.25f * R2;
+			}
+		}
+		StartScales[i] = S;
+		if (S < 0.999f)
+		{
+			NewTransforms[i].SetScale3D(FullTransforms[i].GetScale3D() * static_cast<double>(S));
+			bAnyGrowth = true;
+		}
+	}
+
 	const int32 FirstIndex = Comp->GetInstanceCount();
 	Comp->AddInstances(NewTransforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ false, /*bUpdateNavigation*/ false);
 	for (int32 i = 0; i < NewIds.Num(); ++i)
@@ -145,6 +177,57 @@ int32 AExoTreeWorldActor::AddTrees(uint8 Variant, const TArray<FTransform>& Tran
 		IndexToTreeId[V][Index] = NewIds[i];
 		TreeToInstance.Add(NewIds[i], TPair<uint8, int32>(static_cast<uint8>(V), Index));
 	}
+
+	if (bAnyGrowth)
+	{
+		if (!Growing.IsValidIndex(V))
+		{
+			Growing.SetNum(Components.Num());
+		}
+		if (!GrowthDirty.IsValidIndex(V))
+		{
+			GrowthDirty.SetNumZeroed(Components.Num());
+		}
+		TArray<FGrowthInstance>& List = Growing[V];
+		for (int32 i = 0; i < NewIds.Num(); ++i)
+		{
+			if (StartScales[i] >= 0.999f)
+			{
+				continue;
+			}
+			FGrowthInstance G;
+			G.InstanceIndex = FirstIndex + i;
+			G.TreeId = NewIds[i];
+			G.FullTransform = FullTransforms[i];
+			G.StartClock = GrowthClock;
+			G.Delay = Delays[i];
+			G.Duration = FMath::Max(0.1f, Durations[i]);
+			G.StartScale = StartScales[i];
+			G.bFinished = false;
+			List.Add(G);
+			++SpawnAnimatedTotal;
+		}
+		GrowthDirty[V] = true;
+	}
+	if (ExoStreamLogEnabled())
+	{
+		for (int32 i = 0; i < NewIds.Num(); ++i)
+		{
+			++GrowLogAdded;
+			const float S = StartScales[i];
+			if (S < 0.999f)
+			{
+				++GrowLogGrow;
+				GrowLogMinStart = FMath::Min(GrowLogMinStart, S);
+				GrowLogMaxStart = FMath::Max(GrowLogMaxStart, S);
+			}
+			else
+			{
+				++GrowLogFull;
+			}
+		}
+	}
+
 	Comp->BuildTreeIfOutdated(/*bAsync*/ true, /*bForceUpdate*/ false);
 	return NewIds.Num();
 }
@@ -163,11 +246,13 @@ bool AExoTreeWorldActor::RemoveTree(uint64 TreeId)
 	UHierarchicalInstancedStaticMeshComponent* Comp = Components.IsValidIndex(V) ? Components[V].Get() : nullptr;
 	if (!Comp || !Mirror.IsValidIndex(Index))
 	{
+		PatchGrowthOnRemove(V, Index, -1);
 		return false;
 	}
 	const int32 LastIndex = Mirror.Num() - 1;
 	const uint64 LastId = Mirror[LastIndex];
 	Comp->RemoveInstance(Index); // HISM swap-removes the last instance into Index
+	PatchGrowthOnRemove(V, Index, LastIndex != Index ? LastIndex : -1);
 	Mirror[Index] = LastId;
 	Mirror.Pop(EAllowShrinking::No);
 	if (LastId != 0 && LastId != TreeId)
@@ -302,6 +387,14 @@ void AExoTreeWorldActor::RemoveAllTrees()
 			Components[V]->ClearInstances();
 		}
 		IndexToTreeId[V].Reset();
+		if (Growing.IsValidIndex(V))
+		{
+			Growing[V].Reset();
+		}
+		if (GrowthDirty.IsValidIndex(V))
+		{
+			GrowthDirty[V] = false;
+		}
 	}
 	TreeToInstance.Reset();
 }
@@ -323,6 +416,223 @@ UHierarchicalInstancedStaticMeshComponent* AExoTreeWorldActor::GetComponent(uint
 {
 	const int32 V = FMath::Clamp(static_cast<int32>(Variant), 0, Components.Num() - 1);
 	return Components.IsValidIndex(V) ? Components[V].Get() : nullptr;
+}
+
+// ============================================================================ Stage 5.5 spawn-in growth
+
+float AExoTreeWorldActor::ComputeSpawnStartScale(float DistanceCm) const
+{
+	if (!bSpawnAnimEnabled)
+	{
+		return 1.0f;
+	}
+	// HISM instance cull distances are multiplied by r.ViewDistanceScale on the render thread (1.0 in this project).
+	const float ViewScale = FMath::Clamp(FMath::Max(1.0f, GetCachedScalabilityCVars().ViewDistanceScale), 1.0f, 4.0f);
+	const float EffFar = (FarCullCm + 1500.0f) * ViewScale;
+	if (DistanceCm > EffFar + GrowthLeadCm)
+	{
+		return 1.0f; // beyond the cull distance + lead: invisible, insert mature (no per-frame growth cost)
+	}
+	return 0.84f;
+}
+
+void AExoTreeWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
+{
+	const double StartSeconds = FPlatformTime::Seconds();
+	GrowthClock += FMath::Max(0.0f, DeltaSeconds);
+	int32 Budget = 1500;
+	constexpr double MaxFrameSeconds = 0.0008; // 0.8 ms
+
+	for (int32 V = 0; V < Growing.Num(); ++V)
+	{
+		TArray<FGrowthInstance>& List = Growing[V];
+		if (List.Num() == 0)
+		{
+			continue;
+		}
+		UHierarchicalInstancedStaticMeshComponent* Comp = Components.IsValidIndex(V) ? Components[V].Get() : nullptr;
+		if (Comp == nullptr)
+		{
+			List.Reset();
+			continue;
+		}
+		if (GrowthDirty.IsValidIndex(V) && GrowthDirty[V] && List.Num() > 1)
+		{
+			List.Sort([](const FGrowthInstance& A, const FGrowthInstance& B) { return A.InstanceIndex < B.InstanceIndex; });
+			GrowthDirty[V] = false;
+		}
+		const int32 InstanceCount = Comp->GetInstanceCount();
+		const int32 NumEntries = List.Num();
+		int32 Read = 0;
+		int32 Write = 0;
+		bool bStop = false;
+		while (Read < NumEntries)
+		{
+			if (List[Read].InstanceIndex < 0 || List[Read].InstanceIndex >= InstanceCount)
+			{
+				++Read;
+				continue;
+			}
+			int32 RunEnd = Read + 1;
+			while (RunEnd < NumEntries
+				&& List[RunEnd].InstanceIndex == List[RunEnd - 1].InstanceIndex + 1
+				&& List[RunEnd].InstanceIndex < InstanceCount)
+			{
+				++RunEnd;
+			}
+			const int32 RunLen = RunEnd - Read;
+			if (Budget < RunLen || FPlatformTime::Seconds() - StartSeconds > MaxFrameSeconds)
+			{
+				for (int32 k = Read; k < NumEntries; ++k)
+				{
+					if (List[k].InstanceIndex >= 0 && List[k].InstanceIndex < InstanceCount)
+					{
+						if (Write != k)
+						{
+							List[Write] = List[k];
+						}
+						++Write;
+					}
+				}
+				Read = NumEntries;
+				bStop = true;
+				break;
+			}
+			GrowthScratch.Reset();
+			GrowthScratch.Reserve(RunLen);
+			const int32 RunStart = List[Read].InstanceIndex;
+			for (int32 k = Read; k < RunEnd; ++k)
+			{
+				FGrowthInstance& E = List[k];
+				const float Age = GrowthClock - E.StartClock - E.Delay;
+				float Factor;
+				bool bDone = false;
+				if (Age <= 0.0f)
+				{
+					Factor = E.StartScale;
+				}
+				else if (Age >= E.Duration)
+				{
+					Factor = 1.0f;
+					bDone = true;
+				}
+				else
+				{
+					const float T = Age / E.Duration;
+					const float Inv = 1.0f - T;
+					const float Ease = 1.0f - Inv * Inv * Inv; // ease-out cubic
+					Factor = FMath::Lerp(E.StartScale, 1.0f, Ease);
+				}
+				FTransform T = E.FullTransform;
+				T.SetScale3D(E.FullTransform.GetScale3D() * static_cast<double>(Factor));
+				GrowthScratch.Add(T);
+				E.bFinished = bDone;
+			}
+			Comp->BatchUpdateInstancesTransforms(RunStart, GrowthScratch, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ true);
+			Budget -= RunLen;
+			for (int32 k = Read; k < RunEnd; ++k)
+			{
+				if (!List[k].bFinished)
+				{
+					if (Write != k)
+					{
+						List[Write] = List[k];
+					}
+					++Write;
+				}
+				else
+				{
+					++SpawnCompletedTotal;
+				}
+			}
+			Read = RunEnd;
+			if (bStop)
+			{
+				break;
+			}
+		}
+		List.SetNum(Write, EAllowShrinking::No);
+	}
+	LastAnimMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+	if (ExoStreamLogEnabled() && GrowLogAdded > 0 && (StartSeconds - GrowLogLastReal) >= 0.25)
+	{
+		GrowLogLastReal = StartSeconds;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeGrow: added=%d trees (growing=%d startScale %.2f..%.2f, full-size far=%d) growingNow=%d anim=%.2fms farCull=%.0f"),
+			GrowLogAdded, GrowLogGrow, GrowLogGrow > 0 ? GrowLogMinStart : 1.0f, GrowLogGrow > 0 ? GrowLogMaxStart : 1.0f, GrowLogFull, GetGrowingInstanceCount(), LastAnimMs, FarCullCm + 1500.0f);
+		GrowLogAdded = 0;
+		GrowLogGrow = 0;
+		GrowLogFull = 0;
+		GrowLogMinStart = 1.0f;
+		GrowLogMaxStart = 0.0f;
+	}
+}
+
+void AExoTreeWorldActor::FinishAllSpawnAnimation(uint64 OnlyTreeId)
+{
+	for (int32 V = 0; V < Growing.Num(); ++V)
+	{
+		TArray<FGrowthInstance>& List = Growing[V];
+		if (List.Num() == 0)
+		{
+			continue;
+		}
+		UHierarchicalInstancedStaticMeshComponent* Comp = Components.IsValidIndex(V) ? Components[V].Get() : nullptr;
+		int32 Write = 0;
+		for (int32 k = 0; k < List.Num(); ++k)
+		{
+			const FGrowthInstance& E = List[k];
+			if (OnlyTreeId != 0 && E.TreeId != OnlyTreeId)
+			{
+				if (Write != k)
+				{
+					List[Write] = List[k];
+				}
+				++Write;
+				continue;
+			}
+			if (Comp != nullptr)
+			{
+				Comp->UpdateInstanceTransform(E.InstanceIndex, E.FullTransform, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ true);
+			}
+			++SpawnCompletedTotal;
+		}
+		List.SetNum(Write, EAllowShrinking::No);
+	}
+}
+
+int32 AExoTreeWorldActor::GetGrowingInstanceCount() const
+{
+	int32 Count = 0;
+	for (const TArray<FGrowthInstance>& List : Growing)
+	{
+		Count += List.Num();
+	}
+	return Count;
+}
+
+void AExoTreeWorldActor::PatchGrowthOnRemove(int32 Variant, int32 RemovedIndex, int32 LastIndex)
+{
+	if (!Growing.IsValidIndex(Variant) || Growing[Variant].Num() == 0)
+	{
+		return;
+	}
+	TArray<FGrowthInstance>& List = Growing[Variant];
+	for (int32 i = List.Num() - 1; i >= 0; --i)
+	{
+		const int32 Idx = List[i].InstanceIndex;
+		if (Idx == RemovedIndex)
+		{
+			List.RemoveAtSwap(i, 1, EAllowShrinking::No);
+		}
+		else if (LastIndex >= 0 && Idx == LastIndex)
+		{
+			List[i].InstanceIndex = RemovedIndex;
+			if (GrowthDirty.IsValidIndex(Variant))
+			{
+				GrowthDirty[Variant] = true;
+			}
+		}
+	}
 }
 
 void AExoTreeWorldActor::RebuildOutdated()

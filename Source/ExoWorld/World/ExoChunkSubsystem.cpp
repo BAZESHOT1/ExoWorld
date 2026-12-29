@@ -7,6 +7,10 @@
 #include "Voxel/ExoChunkMesher.h"
 #include "Mining/ExoStabilitySolver.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
+#include "Trees/ExoTreeSubsystem.h"
+#include "Rocks/ExoLooseRockSubsystem.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoHydrology.h"
 #include "Async/AsyncWork.h"
@@ -16,6 +20,27 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "Stats/Stats.h"
+#include "HAL/IConsoleManager.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/Pawn.h"
+
+// ============================================================================
+// Stage 5.5 streaming diagnostics (cvar Exo.Stream.Log / -ExoStreamLog)
+// ============================================================================
+
+static TAutoConsoleVariable<int32> CVarExoStreamLog(
+	TEXT("Exo.Stream.Log"),
+	0,
+	TEXT("Stage 5.5 streaming diagnostics: 1 = log chunk/vegetation/tree/rock streaming timings, pawn-gate transitions and ")
+	TEXT("slow streaming frames (LogExoWorld). Also enabled by -ExoStreamLog on the command line."),
+	ECVF_Default);
+
+static const bool GExoStreamLogCmdLine = FParse::Param(FCommandLine::Get(), TEXT("ExoStreamLog"));
+
+bool ExoStreamLogEnabled()
+{
+	return GExoStreamLogCmdLine || CVarExoStreamLog.GetValueOnGameThread() != 0;
+}
 
 // ============================================================================
 // Background work
@@ -397,6 +422,7 @@ void UExoChunkSubsystem::ShutdownWorld()
 	DesiredChunks.Reset();
 	PendingApplies.Reset();
 	PendingRemoveKeys.Reset();
+	PendingCollisionKeys.Reset();
 	OverlayOps.Reset();
 	DirtyOpKeys.Reset();
 	InstabilityMarkers.Reset();
@@ -415,6 +441,20 @@ void UExoChunkSubsystem::ShutdownWorld()
 	bLoggedPendingRemoval = false;
 	StreamFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
 	DesiredFocusChunk = FIntVector(INT32_MAX, INT32_MAX, INT32_MAX);
+	FlushStreamCsv(true);
+	StreamCsvBuffer.Reset();
+	StreamCsvOpenReal = -1.0;
+	StreamCsvLastFlushReal = 0.0;
+	StreamCsvPath.Reset();
+	bGateEverChecked = false;
+	bGateWasReady = true;
+	GateFalseStartWorld = -1.0;
+	GateFalseStartReal = -1.0;
+	GateFlickerCount = 0;
+	GateFalseFrames = 0;
+	GateCheckCount = 0;
+	GateFalseCount = 0;
+	LastTickRealSeconds = 0.0;
 	WorldSeed = 0;
 	OpsApplied = 0;
 	LastGenMs = 0.0;
@@ -477,8 +517,10 @@ void UExoChunkSubsystem::SetStreamFocus(const FVector& FocusCm)
 	if (Speed2D > 120.0)
 	{
 		LastFocusMoveTime = Now;
-		const double LeadSeconds = 1.0;
-		const double MaxLeadCm = 700.0;
+		// Stage 5.5: lead the streaming disc by ~1.25 s of travel (up to 10 m) so the chunks the player is about
+		// to enter are generated, applied and collision-cooked long before the chunk border is crossed.
+		const double LeadSeconds = 1.25;
+		const double MaxLeadCm = 1000.0;
 		FVector Lead(SmoothedFocusVelocity.X * LeadSeconds, SmoothedFocusVelocity.Y * LeadSeconds, 0.0);
 		const double LeadLen = Lead.Size2D();
 		if (LeadLen > MaxLeadCm)
@@ -544,9 +586,16 @@ bool UExoChunkSubsystem::IsCollisionWantedForCoord(const FIntVector& Coord) cons
 {
 	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
 	const int32 Radius = FMath::Clamp(Settings ? Settings->CollisionRadiusChunks : 1, 0, 3);
-	const int32 DX = FMath::Abs(Coord.X - StreamFocusChunk.X);
-	const int32 DY = FMath::Abs(Coord.Y - StreamFocusChunk.Y);
-	return DX <= Radius && DY <= Radius;
+	// Stage 5.5: collision follows the pawn's chunk AND the lead (prefetch) chunk. Without the lead column the
+	// chunk at pawn+2 only became collision-wanted in the same frame the pawn crossed into the next chunk (where
+	// it enters the 3x3 pawn gate as the new +1 neighbour), so the gate flickered false for 0.1-0.2 s until the
+	// collision remesh finished. With the lead column the cook starts ~1-1.8 s before it can enter the gate.
+	const FIntVector LeadChunk = FloorDivChunk(StreamFocusCm + LeadOffsetCm, ChunkExtentCm);
+	auto Within = [Radius](const FIntVector& A, const FIntVector& B)
+	{
+		return FMath::Abs(A.X - B.X) <= Radius && FMath::Abs(A.Y - B.Y) <= Radius;
+	};
+	return Within(Coord, StreamFocusChunk) || Within(Coord, LeadChunk);
 }
 
 void UExoChunkSubsystem::RefreshDesiredChunks()
@@ -614,7 +663,11 @@ void UExoChunkSubsystem::RefreshDesiredChunks()
 			// The 3x3x2 chunk neighbourhood that gates the pawn (IsAreaReadyForPawn) must ALWAYS be desired around
 			// the streaming focus, even on cliffs, overhangs or deep lakes where a neighbouring column's natural
 			// height (and therefore its own Z window) differs strongly from the focus column.
-			if (FMath::Abs(CX - Focus.X) <= 1 && FMath::Abs(CY - Focus.Y) <= 1)
+			// Stage 5.5: the forced column ring is widened to +-2 chunks around the focus so the column that is
+			// about to enter the 3x3 pawn gate after the next border crossing already has the pawn's Z layers
+			// loaded before the crossing (otherwise walking over a slope/cliff left the gate missing a fresh
+			// chunk layer and froze the pawn for 0.2-0.5 s at the border).
+			if (FMath::Abs(CX - Focus.X) <= 2 && FMath::Abs(CY - Focus.Y) <= 2)
 			{
 				ZTop = FMath::Max(ZTop, Focus.Z + 1);
 				ZBottom = FMath::Min(ZBottom, Focus.Z - 2);
@@ -697,10 +750,13 @@ int32 UExoChunkSubsystem::PumpPendingRemovals(int32 Budget)
 		}
 		if (Records.Contains(Key))
 		{
+			const double RemoveStart = FPlatformTime::Seconds();
+			FIntVector RemovedCoord(0, 0, 0);
 			if (TSharedPtr<FChunkRecord>* RecordPtr = Records.Find(Key))
 			{
 				if ((*RecordPtr).IsValid())
 				{
+					RemovedCoord = (*RecordPtr)->Coord;
 					if ((*RecordPtr)->bVegLoaded && Veg)
 					{
 						Veg->OnChunkUnloading((*RecordPtr)->Coord);
@@ -721,6 +777,15 @@ int32 UExoChunkSubsystem::PumpPendingRemovals(int32 Budget)
 				ChunkActors.Remove(Key);
 			}
 			Records.Remove(Key);
+			if (ExoStreamLogEnabled())
+			{
+				const double RemoveMs = (FPlatformTime::Seconds() - RemoveStart) * 1000.0;
+				if (RemoveMs >= 1.0)
+				{
+					UE_LOG(LogExoWorld, Log, TEXT("ExoStreamRemove: t=%.3f coord=(%d,%d,%d) removeMs=%.2f pendingRemove=%d loaded=%d"),
+						GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, RemovedCoord.X, RemovedCoord.Y, RemovedCoord.Z, RemoveMs, PendingRemoveKeys.Num(), Records.Num());
+				}
+			}
 			++Removed;
 		}
 		PendingRemoveKeys.Remove(Key);
@@ -784,40 +849,75 @@ void UExoChunkSubsystem::ScheduleJobs()
 		return;
 	}
 
-	// 1) LOD remesh jobs for already loaded chunks.
-	for (auto& Pair : Records)
+	// 1) LOD remesh / collision-enable jobs for already loaded chunks, NEAREST FIRST. Stage 5.5: sorting by
+	// priority matters because a chunk at the edge of the collision radius (the column about to enter the pawn
+	// gate) must get its collision remesh before far chunks compete for the limited job slots.
 	{
-		if (Jobs.Num() >= MaxJobs)
+		struct FRemeshCandidate
 		{
-			break;
-		}
-		const int64 Key = Pair.Key;
-		FChunkRecord& Record = *Pair.Value;
-		const FDesiredChunk* Desired = DesiredChunks.Find(Key);
-		if (!Desired || ActiveJobKeys.Contains(Key) || !Record.Data.IsValid())
+			int64 Key = 0;
+			float Priority = 0.0f;
+			bool bNeedLOD = false;
+		};
+		TArray<FRemeshCandidate> RemeshCandidates;
+		for (auto& Pair : Records)
 		{
-			continue;
+			const int64 Key = Pair.Key;
+			FChunkRecord& Record = *Pair.Value;
+			const FDesiredChunk* Desired = DesiredChunks.Find(Key);
+			if (!Desired || ActiveJobKeys.Contains(Key) || !Record.Data.IsValid())
+			{
+				continue;
+			}
+			const bool bWantsCollision = IsCollisionWantedForCoord(Record.Coord);
+			// Stage 5.5: collision is sticky (a cooked chunk keeps its collision body until it unloads) and chunks
+			// only ever gain collision when they approach the player; leaving the collision radius no longer
+			// triggers a remesh / re-cook. Remesh when the LOD changes or collision is wanted but not yet applied.
+			const bool bNeedsCollision = bWantsCollision && !Record.bCollisionApplied;
+			const bool bNeedLOD = Record.LOD != Desired->LOD;
+			if (!bNeedLOD && !bNeedsCollision)
+			{
+				continue;
+			}
+			FRemeshCandidate C;
+			C.Key = Key;
+			C.Priority = Desired->Priority + (bNeedLOD ? 0.0f : 0.05f);
+			C.bNeedLOD = bNeedLOD;
+			RemeshCandidates.Add(C);
 		}
-		const bool bWantsCollision = IsCollisionWantedForCoord(Record.Coord);
-		// Remesh when the LOD changes, or when the chunk enters/leaves the collision radius
-		// (collision is independent of render LOD and must follow the player across chunks).
-		if (Record.LOD == Desired->LOD && Record.bCollisionApplied == bWantsCollision)
+		RemeshCandidates.Sort([](const FRemeshCandidate& A, const FRemeshCandidate& B)
 		{
-			continue;
+			if (A.Priority != B.Priority)
+			{
+				return A.Priority < B.Priority;
+			}
+			return A.Key < B.Key;
+		});
+		for (const FRemeshCandidate& Candidate : RemeshCandidates)
+		{
+			if (Jobs.Num() >= MaxJobs)
+			{
+				break;
+			}
+			const int64 Key = Candidate.Key;
+			FChunkRecord& Record = *Records.FindChecked(Key);
+			FExoChunkJobSpec Spec;
+			Spec.Coord = Record.Coord;
+			Spec.LOD = DesiredChunks.FindChecked(Key).LOD;
+			Spec.Serial = Record.Serial;
+			Spec.Cells = ChunkCells;
+			Spec.VoxelSizeCm = VoxelSizeCm;
+			Spec.bGeneration = false;
+			Spec.Snapshot = MakeShared<FExoChunkData>(*Record.Data);
+			if (ExoStreamLogEnabled() && !Candidate.bNeedLOD)
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("ExoStreamRemeshJob: t=%.3f coord=(%d,%d,%d) collision-enable priority=%.2f (jobs=%d)"),
+					GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Record.Coord.X, Record.Coord.Y, Record.Coord.Z, Candidate.Priority, Jobs.Num());
+			}
+			ActiveJobKeys.Add(Key);
+			ActiveJobOpCount.Add(Key, -1);
+			Jobs.Add(TSharedPtr<FExoBuildJobHandle>(FExoBuildJobHandle::Launch(Spec)));
 		}
-
-		FExoChunkJobSpec Spec;
-		Spec.Coord = Record.Coord;
-		Spec.LOD = Desired->LOD;
-		Spec.Serial = Record.Serial;
-		Spec.Cells = ChunkCells;
-		Spec.VoxelSizeCm = VoxelSizeCm;
-		Spec.bGeneration = false;
-		Spec.Snapshot = MakeShared<FExoChunkData>(*Record.Data);
-
-		ActiveJobKeys.Add(Key);
-		ActiveJobOpCount.Add(Key, -1);
-		Jobs.Add(TSharedPtr<FExoBuildJobHandle>(FExoBuildJobHandle::Launch(Spec)));
 	}
 
 	if (Jobs.Num() >= MaxJobs)
@@ -944,12 +1044,13 @@ void UExoChunkSubsystem::ReleasePendingJobKey(int64 Key)
 	ActiveJobOpCount.Remove(Key);
 }
 
-int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget)
+int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget, double MaxSeconds)
 {
 	if (PendingApplies.Num() == 0 || Budget <= 0)
 	{
 		return 0;
 	}
+	const double PumpStart = FPlatformTime::Seconds();
 	int32 Applied = 0;
 	// Reject stale results first and release their job keys.
 	for (int32 Index = PendingApplies.Num() - 1; Index >= 0; --Index)
@@ -963,6 +1064,12 @@ int32 UExoChunkSubsystem::PumpPendingApplies(int32 Budget)
 	}
 	while (Applied < Budget && PendingApplies.Num() > 0)
 	{
+		// Stage 5.5: time-slice the burst: always allow the first apply, further applies only while the pump
+		// stays inside MaxSeconds (keeps a ring-shift burst of far chunks from adding up to a frame spike).
+		if (Applied > 0 && (FPlatformTime::Seconds() - PumpStart) > MaxSeconds)
+		{
+			break;
+		}
 		// Pick the most important valid result: nearest to the actual focus chunk (collision remeshes
 		// and the pawn's own column naturally come first).
 		int32 BestIndex = 0;
@@ -1023,7 +1130,9 @@ void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
 	}
 	FChunkRecord& Record = **Found;
 	// Collision radius is independent of render LOD: only the chunks around the player are cooked.
-	const bool bCollision = IsCollisionWantedForCoord(Result.Coord);
+	// Stage 5.5: collision is sticky once applied (keeps its body until the chunk unloads) so walking away never
+	// triggers a re-cook or render rebuild; chunks only gain collision as they approach the player.
+	const bool bCollision = IsCollisionWantedForCoord(Result.Coord) || Record.bCollisionApplied;
 
 	AExoChunkActor* Actor = nullptr;
 	if (TObjectPtr<AExoChunkActor>* Existing = ChunkActors.Find(Key))
@@ -1044,14 +1153,54 @@ void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
 		ChunkActors.Add(Key, Actor);
 	}
 
+	// Stage 5.5: a remesh result for an unchanged chunk that only turns collision on (chunk entered the collision
+	// radius) does not need to re-upload the render geometry: flip the collision flag / cook collision only.
+	UExoChunkMeshComponent* ChunkMesh = Actor->GetChunkMesh();
+	const bool bSameGeometry = Record.bReady && Record.LOD == Result.LOD && Record.Serial == Result.Serial
+		&& ChunkMesh != nullptr && ChunkMesh->HasRenderMesh() && Record.Triangles == Result.Mesh->NumTriangles;
+	const bool bCollisionOnly = bSameGeometry && bCollision && !Record.bCollisionApplied;
+
 	Record.Data = Result.Data;
 	Record.LOD = Result.LOD;
-	Actor->ApplyMeshData(*Result.Mesh, RenderMaterialPtrs, bCollision);
-	Record.bReady = true;
-	Record.bCollisionApplied = bCollision;
-	Record.bHasCollision = bCollision && !Result.Mesh->IsEmpty();
-	Record.Triangles = Result.Mesh->NumTriangles;
-	Record.LastBuildMs = static_cast<float>(Result.MeshMs);
+	const bool bWasCollisionOnly = bCollisionOnly;
+	Record.CollisionCookStartReal = FPlatformTime::Seconds();
+
+	int32 bAppliedAsyncCooking = 0;
+	const double ApplyStart = FPlatformTime::Seconds();
+	if (bWasCollisionOnly)
+	{
+		ChunkMesh->EnableCollisionOnly();
+		Actor->NotifyCollisionEnabled(true);
+		Record.bReady = true;
+		Record.bCollisionApplied = true;
+		Record.bHasCollision = true;
+		Record.bCollisionCooking = ChunkMesh->IsAsyncCollisionPending();
+		Record.bCollisionReady = !Record.bCollisionCooking;
+		if (Record.bCollisionCooking)
+		{
+			PendingCollisionKeys.AddUnique(Key);
+			bAppliedAsyncCooking = 1;
+		}
+		Record.Triangles = Result.Mesh->NumTriangles;
+		Record.LastBuildMs = static_cast<float>(Result.MeshMs);
+	}
+	else
+	{
+		Actor->ApplyMeshData(*Result.Mesh, RenderMaterialPtrs, bCollision);
+		Record.bReady = true;
+		Record.bCollisionApplied = bCollision;
+		Record.bHasCollision = bCollision && !Result.Mesh->IsEmpty();
+		Record.bCollisionCooking = bCollision && ChunkMesh != nullptr && ChunkMesh->IsAsyncCollisionPending();
+		Record.bCollisionReady = !Record.bCollisionCooking;
+		if (Record.bCollisionCooking)
+		{
+			PendingCollisionKeys.AddUnique(Key);
+			bAppliedAsyncCooking = 1;
+		}
+		Record.Triangles = Result.Mesh->NumTriangles;
+		Record.LastBuildMs = static_cast<float>(Result.MeshMs);
+	}
+	const double AfterMesh = FPlatformTime::Seconds();
 
 	// Stage 2: build visuals for the chunk's deterministic vegetation once its terrain chunk actor
 	// and collision state exist. Subsequent remesh results keep the same vegetation data.
@@ -1066,10 +1215,31 @@ void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
 			}
 		}
 	}
+	const double AfterVeg = FPlatformTime::Seconds();
 
 	// Stage 3: tell the water subsystem once per applied chunk (independent of vegetation data).
 	// Water only re-reads solids/baseline for its active cells in this chunk; no world-wide pass.
 	NotifyWaterReadyForChunk(Record);
+	const double AfterWater = FPlatformTime::Seconds();
+
+	const double ApplyMs = (AfterWater - ApplyStart) * 1000.0;
+	if (ExoStreamLogEnabled() && ApplyMs >= 1.5)
+	{
+		const UWorld* World = GetWorld();
+		const FVector ChunkCenter = ChunkOriginCm(Result.Coord) + FVector(ChunkExtentCm * 0.5);
+		const double DistM = FVector::Dist2D(ChunkCenter, StreamFocusCm) / 100.0;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamApply: t=%.3f coord=(%d,%d,%d) LOD=%d gen=%d dist=%.0fm col=%d colOnly=%d asyncCook=%d tris=%d | job gen=%.1f mesh=%.1f veg=%.1f ms | apply=%.2fms (mesh=%.2f veg=%.2f water=%.2f) | jobs=%d pendingApply=%d pendingRemove=%d loaded=%d"),
+			World ? World->GetTimeSeconds() : 0.0, Result.Coord.X, Result.Coord.Y, Result.Coord.Z, Result.LOD, Result.bGeneration ? 1 : 0, DistM,
+			bCollision ? 1 : 0, bWasCollisionOnly ? 1 : 0, bAppliedAsyncCooking, Result.Mesh->NumTriangles, Result.GenMs, Result.MeshMs, Result.VegMs,
+			(AfterWater - ApplyStart) * 1000.0, (AfterMesh - ApplyStart) * 1000.0, (AfterVeg - AfterMesh) * 1000.0, (AfterWater - AfterVeg) * 1000.0,
+			Jobs.Num(), PendingApplies.Num(), PendingRemoveKeys.Num(), Records.Num());
+	}
+	if (ExoStreamLogEnabled() && bWasCollisionOnly)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamColOnly: t=%.3f coord=(%d,%d,%d) apply=%.2fms async=%d pendingCooks=%d"),
+			GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Result.Coord.X, Result.Coord.Y, Result.Coord.Z, (AfterMesh - ApplyStart) * 1000.0,
+			Record.bCollisionCooking ? 1 : 0, PendingCollisionKeys.Num());
+	}
 
 	LastMeshMs = Result.MeshMs;
 	LastWetnessMs = Result.WetnessMs;
@@ -1081,6 +1251,48 @@ void UExoChunkSubsystem::ApplyJobResult(const FExoChunkJobResult& Result)
 		LastGenMs = Result.GenMs;
 		TotalGenMs += Result.GenMs;
 		++GenSamples;
+	}
+}
+
+void UExoChunkSubsystem::PollPendingCollisionCooks()
+{
+	for (int32 i = PendingCollisionKeys.Num() - 1; i >= 0; --i)
+	{
+		const int64 Key = PendingCollisionKeys[i];
+		const TSharedPtr<FChunkRecord>* Found = Records.Find(Key);
+		if (!Found || !Found->IsValid())
+		{
+			PendingCollisionKeys.RemoveAtSwap(i, 1, EAllowShrinking::No);
+			continue;
+		}
+		FChunkRecord& Record = **Found;
+		TObjectPtr<AExoChunkActor>* ActorPtr = ChunkActors.Find(Key);
+		AExoChunkActor* Actor = ActorPtr ? ActorPtr->Get() : nullptr;
+		UExoChunkMeshComponent* ChunkMesh = Actor ? Actor->GetChunkMesh() : nullptr;
+		if (!ChunkMesh)
+		{
+			Record.bCollisionCooking = false;
+			Record.bCollisionReady = true;
+			PendingCollisionKeys.RemoveAtSwap(i, 1, EAllowShrinking::No);
+			continue;
+		}
+		bool bTimedOut = false;
+		if (ChunkMesh->PollAsyncCollision(bTimedOut))
+		{
+			Record.bCollisionCooking = false;
+			Record.bCollisionReady = true;
+			PendingCollisionKeys.RemoveAtSwap(i, 1, EAllowShrinking::No);
+			if (ExoStreamLogEnabled())
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("ExoStreamCook: t=%.3f coord=(%d,%d,%d) done ms=%.1f timedOut=%d"),
+					GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Record.Coord.X, Record.Coord.Y, Record.Coord.Z,
+					(FPlatformTime::Seconds() - Record.CollisionCookStartReal) * 1000.0, bTimedOut ? 1 : 0);
+			}
+			if (bTimedOut)
+			{
+				UE_LOG(LogExoWorld, Warning, TEXT("ExoChunkSubsystem: async collision cook for chunk (%d,%d,%d) timed out; synchronous fallback used."), Record.Coord.X, Record.Coord.Y, Record.Coord.Z);
+			}
+		}
 	}
 }
 
@@ -1267,6 +1479,10 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
+	const double TickStart = FPlatformTime::Seconds();
+	const double FrameGapMs = LastTickRealSeconds > 0.0 ? (TickStart - LastTickRealSeconds) * 1000.0 : 0.0;
+	LastTickRealSeconds = TickStart;
+
 	StreamRefreshTimer -= DeltaTime;
 	if (bDesiredDirty || StreamRefreshTimer <= 0.0f)
 	{
@@ -1277,8 +1493,10 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 		}
 		StreamRefreshTimer = 0.15f;
 	}
+	const double AfterRefresh = FPlatformTime::Seconds();
 
 	PollJobs();
+	const double AfterPoll = FPlatformTime::Seconds();
 
 	// Stage 4 (Agent LF) hitch fix: heavy chunk work is budgeted per frame.
 	//  - while the player is moving: at most ONE heavy operation (apply or unload) per frame;
@@ -1287,11 +1505,24 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 	// bursting them in the frame the pawn crosses a chunk boundary.
 	const UExoWorldSettings* StreamSettings = UExoWorldSettings::Get();
 	const int32 IdleBudget = FMath::Clamp(StreamSettings ? StreamSettings->MaxChunkApplyPerTick : 2, 1, 4);
-	const int32 HeavyBudget = IsStreamMoving() ? 1 : IdleBudget;
+	// Stage 5.5: while moving apply/remove up to 2 chunks per frame, time-sliced to ~2.5 ms (always at least one).
+	// With asynchronous collision cooking the apply cost is the render-section upload only, so far-chunk bursts
+	// drain quickly without adding up to a frame spike.
+	const bool bMoving = IsStreamMoving();
+	const int32 HeavyBudget = bMoving ? 2 : IdleBudget;
+	const double ApplyTimeBudget = bMoving ? 0.0025 : 0.006;
 	const int32 RemovedNow = PumpPendingRemovals(HeavyBudget);
-	PumpPendingApplies(FMath::Max(0, HeavyBudget - RemovedNow));
+	const double AfterRemove = FPlatformTime::Seconds();
+	const double ApplySecondsBudget = FMath::Max(0.0, ApplyTimeBudget - (AfterRemove - AfterPoll));
+	const int32 AppliedNow = PumpPendingApplies(FMath::Max(0, HeavyBudget - RemovedNow), ApplySecondsBudget);
+	PollPendingCollisionCooks();
+	const double AfterApply = FPlatformTime::Seconds();
 
 	ScheduleJobs();
+	const double AfterSchedule = FPlatformTime::Seconds();
+
+	TickStreamDiagnostics(TickStart, FrameGapMs, (AfterRefresh - TickStart) * 1000.0, (AfterPoll - AfterRefresh) * 1000.0,
+		(AfterRemove - AfterPoll) * 1000.0, (AfterApply - AfterRemove) * 1000.0, (AfterSchedule - AfterApply) * 1000.0, AppliedNow, RemovedNow);
 
 	// Stage 3: deliver OnChunkReady to the water subsystem for chunks applied before its world was
 	// initialised (e.g. PrimeArea runs before Agent A7's water init, or clients initialising late).
@@ -1312,6 +1543,179 @@ void UExoChunkSubsystem::Tick(float DeltaTime)
 				}
 			}
 		}
+	}
+}
+
+void UExoChunkSubsystem::TickStreamDiagnostics(double TickStartSeconds, double FrameGapMs, double RefreshMs, double PollMs, double RemoveMs, double ApplyMs, double ScheduleMs, int32 Applied, int32 Removed)
+{
+	const double EndReal = FPlatformTime::Seconds();
+	const double TotalMs = (EndReal - TickStartSeconds) * 1000.0;
+	LastStreamTickMs = TotalMs;
+	PeakStreamTickMs = FMath::Max(PeakStreamTickMs, TotalMs);
+	LastFrameApplied = Applied;
+	LastFrameRemoved = Removed;
+	const UWorld* World = GetWorld();
+	const double Now = World ? World->GetTimeSeconds() : 0.0;
+	if (!ExoStreamLogEnabled())
+	{
+		return;
+	}
+
+	float PawnSpeed = -1.0f;
+	if (const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr)
+	{
+		if (const APawn* Pawn = PC->GetPawn())
+		{
+			PawnSpeed = Pawn->GetVelocity().Size2D();
+		}
+	}
+	int32 GrowingVeg = 0;
+	int32 GrowingTrees = 0;
+	int32 GrowingRocks = 0;
+	if (World)
+	{
+		if (const UVegetationSubsystem* Veg = World->GetSubsystem<UVegetationSubsystem>())
+		{
+			GrowingVeg = Veg->GetGrowingInstanceCount();
+		}
+		if (const UExoTreeSubsystem* Trees = World->GetSubsystem<UExoTreeSubsystem>())
+		{
+			GrowingTrees = Trees->GetGrowingInstanceCount();
+		}
+		if (const UExoLooseRockSubsystem* Rocks = World->GetSubsystem<UExoLooseRockSubsystem>())
+		{
+			GrowingRocks = Rocks->GetGrowingInstanceCount();
+		}
+	}
+
+	// Open a fresh per-session CSV (Saved/Profiling/ExoStreamLog.csv): one row per game frame.
+	if (StreamCsvOpenReal < 0.0)
+	{
+		StreamCsvOpenReal = EndReal;
+		StreamCsvWindowStartReal = EndReal;
+		const FString Dir = FPaths::ProjectSavedDir() / TEXT("Profiling");
+		IFileManager::Get().MakeDirectory(*Dir, true);
+		StreamCsvPath = Dir / TEXT("ExoStreamLog.csv");
+		IFileManager::Get().Delete(*StreamCsvPath, false, true, true);
+		StreamCsvBuffer.Reset();
+		StreamCsvBuffer += TEXT("worldTime,frameMs,streamTickMs,refreshMs,pollMs,removeMs,applyMs,schedMs,applied,removed,pendingApply,pendingRemove,jobs,moving,gateReady,loaded,desired,pawnSpeed,focusX,focusY,focusZ,chunkX,chunkY,chunkZ,leadX,leadY,growingVeg,growingTrees,growingRocks,streamSlowTicks\n");
+		StreamCsvFrames = 0;
+	}
+	StreamCsvBuffer += FString::Printf(TEXT("%.3f,%.2f,%.3f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,%d,%d,%d,%.0f,%.0f,%d,%d,%d,%d\n"),
+		Now, FrameGapMs, TotalMs, RefreshMs, PollMs, RemoveMs, ApplyMs, ScheduleMs, Applied, Removed, PendingApplies.Num(), PendingRemoveKeys.Num(), Jobs.Num(),
+		IsStreamMoving() ? 1 : 0, bGateWasReady ? 1 : 0, Records.Num(), DesiredChunks.Num(), PawnSpeed, StreamFocusCm.X, StreamFocusCm.Y, StreamFocusCm.Z,
+		StreamFocusChunk.X, StreamFocusChunk.Y, StreamFocusChunk.Z, LeadOffsetCm.X, LeadOffsetCm.Y, GrowingVeg, GrowingTrees, GrowingRocks, StreamSlowTickCount);
+	++StreamCsvFrames;
+	StreamCsvWindowMaxFrame = FMath::Max(StreamCsvWindowMaxFrame, FrameGapMs);
+	if (FrameGapMs > 25.0) { ++StreamCsvWindowHitch25; }
+	if (FrameGapMs > 33.0) { ++StreamCsvWindowHitch33; }
+	if (FrameGapMs > 50.0) { ++StreamCsvWindowHitch50; }
+	StreamCsvWindowApplied += Applied;
+	StreamCsvWindowRemoved += Removed;
+
+	// Event logs (kept rare: UE_LOG writes to disk on this machine cost ~1 ms each).
+	if (FrameGapMs >= 45.0 && (EndReal - LastHitchLogReal) >= 0.2)
+	{
+		LastHitchLogReal = EndReal;
+		++HitchCount33;
+		if (FrameGapMs >= 50.0) { ++HitchCount50; }
+		HitchMaxMs = FMath::Max(HitchMaxMs, FrameGapMs);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamHitch: t=%.3f frame=%.1fms streamTick=%.2fms (refresh=%.2f poll=%.2f remove=%.2f apply=%.2f sched=%.2f) applied=%d removed=%d pendingApply=%d pendingRemove=%d jobs=%d moving=%d gateReady=%d pawnSpeed=%.0f focus=(%.0f,%.0f,%.0f) chunk=(%d,%d,%d) growing=(veg %d, trees %d, rocks %d) loaded=%d"),
+			Now, FrameGapMs, TotalMs, RefreshMs, PollMs, RemoveMs, ApplyMs, ScheduleMs, Applied, Removed, PendingApplies.Num(), PendingRemoveKeys.Num(), Jobs.Num(),
+			IsStreamMoving() ? 1 : 0, bGateWasReady ? 1 : 0, PawnSpeed, StreamFocusCm.X, StreamFocusCm.Y, StreamFocusCm.Z, StreamFocusChunk.X, StreamFocusChunk.Y, StreamFocusChunk.Z,
+			GrowingVeg, GrowingTrees, GrowingRocks, Records.Num());
+	}
+
+	// Flush the CSV at most every 0.5 s; log a 5 s summary (frame-time distribution + gate state).
+	if ((EndReal - StreamCsvLastFlushReal) >= 0.5)
+	{
+		FlushStreamCsv(false);
+	}
+	if ((EndReal - StreamCsvWindowStartReal) >= 5.0)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamStats: t=%.2f frames=%d maxFrame=%.1fms hitch>25=%d >33=%d >50=%d | applied=%d removed=%d pendingApply=%d pendingRemove=%d jobs=%d loaded=%d desired=%d | gateReady=%d gateFlickers=%d gateFalseFrames=%d | peakStreamTick=%.2fms slowTicks=%d growing=(veg %d, trees %d, rocks %d)"),
+			Now, StreamCsvFrames, StreamCsvWindowMaxFrame, StreamCsvWindowHitch25, StreamCsvWindowHitch33, StreamCsvWindowHitch50,
+			StreamCsvWindowApplied, StreamCsvWindowRemoved, PendingApplies.Num(), PendingRemoveKeys.Num(), Jobs.Num(), Records.Num(), DesiredChunks.Num(),
+			bGateWasReady ? 1 : 0, GateFlickerCount, GateFalseFrames, PeakStreamTickMs, StreamSlowTickCount, GrowingVeg, GrowingTrees, GrowingRocks);
+		StreamCsvWindowStartReal = EndReal;
+		StreamCsvFrames = 0;
+		StreamCsvWindowMaxFrame = 0.0;
+		StreamCsvWindowHitch25 = 0;
+		StreamCsvWindowHitch33 = 0;
+		StreamCsvWindowHitch50 = 0;
+		StreamCsvWindowApplied = 0;
+		StreamCsvWindowRemoved = 0;
+		PeakStreamTickMs = 0.0;
+		StreamSlowTickCount = 0;
+	}
+}
+
+void UExoChunkSubsystem::FlushStreamCsv(bool bForce)
+{
+	if (StreamCsvBuffer.IsEmpty() || StreamCsvPath.IsEmpty())
+	{
+		return;
+	}
+	FFileHelper::SaveStringToFile(StreamCsvBuffer, *StreamCsvPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM, &IFileManager::Get(), FILEWRITE_Append);
+	StreamCsvBuffer.Reset();
+	StreamCsvLastFlushReal = FPlatformTime::Seconds();
+}
+
+void UExoChunkSubsystem::LogGateTransition(bool bReady, const FVector& LocationCm) const
+{
+	const UWorld* World = GetWorld();
+	const double Now = World ? World->GetTimeSeconds() : 0.0;
+	const double NowReal = FPlatformTime::Seconds();
+	++GateFlickerCount;
+	if (ExoStreamLogEnabled())
+	{
+		const FIntVector C = FloorDivChunk(LocationCm, ChunkExtentCm);
+		FString Missing;
+		int32 MissingCount = 0;
+		for (int32 DZ = 0; DZ >= -1; --DZ)
+		{
+			for (int32 DY = -1; DY <= 1; ++DY)
+			{
+				for (int32 DX = -1; DX <= 1; ++DX)
+				{
+					const FIntVector CC(C.X + DX, C.Y + DY, C.Z + DZ);
+					const TSharedPtr<FChunkRecord>* Found = Records.Find(FExoChunkKey::Pack(CC));
+					if (!Found || !Found->IsValid() || !(*Found)->bReady)
+					{
+						++MissingCount;
+						if (MissingCount <= 9)
+						{
+							const bool bDesired = DesiredChunks.Contains(FExoChunkKey::Pack(CC));
+							const bool bActiveJob = ActiveJobKeys.Contains(FExoChunkKey::Pack(CC));
+							const bool bQueued = PendingApplies.ContainsByPredicate([&CC](const FPendingApply& P) { return P.Result.Coord == CC; });
+							Missing += FString::Printf(TEXT("(%d,%d,%d)%s%s%s "), CC.X, CC.Y, CC.Z, Found && Found->IsValid() ? TEXT("[rec]") : TEXT("[none]"),
+								bQueued ? TEXT("Q") : (bActiveJob ? TEXT("J") : (bDesired ? TEXT("D") : TEXT("!"))), bDesired ? TEXT("") : TEXT("UNDESIRED"));
+						}
+					}
+				}
+			}
+		}
+		float PawnSpeed = -1.0f;
+		if (const APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (const APawn* Pawn = PC->GetPawn())
+			{
+				PawnSpeed = Pawn->GetVelocity().Size2D();
+			}
+		}
+		const double FalseMs = bReady && GateFalseStartReal >= 0.0 ? (NowReal - GateFalseStartReal) * 1000.0 : 0.0;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamGate: ready=%d t=%.3f falseForMs=%.0f focus=(%.0f,%.0f,%.0f) chunk=(%d,%d,%d) pawnSpeed=%.0f missing=%d %s(flickers=%d)"),
+			bReady ? 1 : 0, Now, FalseMs, LocationCm.X, LocationCm.Y, LocationCm.Z, C.X, C.Y, C.Z, PawnSpeed, MissingCount, *Missing, GateFlickerCount);
+	}
+	if (!bReady)
+	{
+		GateFalseStartWorld = Now;
+		GateFalseStartReal = NowReal;
+	}
+	else
+	{
+		GateFalseStartWorld = -1.0;
+		GateFalseStartReal = -1.0;
 	}
 }
 
@@ -1447,9 +1851,10 @@ bool UExoChunkSubsystem::IsAreaReadyForPawn(const FVector& LocationCm) const
 		return false;
 	}
 	const FIntVector C = FloorDivChunk(LocationCm, ChunkExtentCm);
-	for (int32 DZ = 0; DZ >= -1; --DZ)
+	bool bReady = true;
+	for (int32 DZ = 0; DZ >= -1 && bReady; --DZ)
 	{
-		for (int32 DY = -1; DY <= 1; ++DY)
+		for (int32 DY = -1; DY <= 1 && bReady; ++DY)
 		{
 			for (int32 DX = -1; DX <= 1; ++DX)
 			{
@@ -1457,12 +1862,56 @@ bool UExoChunkSubsystem::IsAreaReadyForPawn(const FVector& LocationCm) const
 				const TSharedPtr<FChunkRecord>* Found = Records.Find(Key);
 				if (!Found || !Found->IsValid() || !(*Found)->bReady)
 				{
-					return false;
+					bReady = false;
+					break;
+				}
+				// Stage 5.5: the layer the pawn moves in (DZ == 0) must also have its collision resolved: a gate chunk
+				// whose async collision cook is still running or whose collision has not been applied yet is not ready.
+				// Layers below the pawn (DZ == -1) only keep the original terrain-ready requirement (the pawn cannot
+				// stand on them), which keeps a Z-layer transition from freezing on an unrelated cooking layer.
+				const FChunkRecord& GateRecord = **Found;
+				if (DZ == 0)
+				{
+					if (!GateRecord.bCollisionReady)
+					{
+						bReady = false;
+						break;
+					}
+					if (IsCollisionWantedForCoord(GateRecord.Coord) && !GateRecord.bCollisionApplied)
+					{
+						bReady = false;
+						break;
+					}
 				}
 			}
 		}
 	}
-	return true;
+
+	// Stage 5.5 diagnostics: record the exact gate state the Character sees (this call is made every frame by
+	// AExoPlayerCharacter::UpdateWorldReadiness while the game runs). A true -> false transition is a pawn freeze.
+	++GateCheckCount;
+	if (!bReady)
+	{
+		++GateFalseCount;
+		++GateFalseFrames;
+	}
+	if (!bGateEverChecked)
+	{
+		bGateEverChecked = true;
+		bGateWasReady = bReady;
+		if (!bReady)
+		{
+			GateFalseStartWorld = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+			GateFalseStartReal = FPlatformTime::Seconds();
+			LogGateTransition(false, LocationCm);
+		}
+	}
+	else if (bReady != bGateWasReady)
+	{
+		bGateWasReady = bReady;
+		LogGateTransition(bReady, LocationCm);
+	}
+	return bReady;
 }
 
 int32 UExoChunkSubsystem::GetCurrentLODAtWorldCm(const FVector& LocationCm) const

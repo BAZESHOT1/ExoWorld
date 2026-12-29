@@ -25,22 +25,101 @@ namespace ExoWaterAudio
 	const TCHAR* const EarPressureLoopName = TEXT("S_Water_EarPressure_Loop");
 	const TCHAR* const DiveSplashName = TEXT("S_Water_Dive_Splash");
 	const TCHAR* const FrogCroakNames[3] = { TEXT("S_Frog_Croak_1"), TEXT("S_Frog_Croak_2"), TEXT("S_Frog_Croak_3") };
+
+	void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+	{
+		auto Check = [&OutPass, &OutFail](bool bCond, const FString& Label)
+		{
+			(bCond ? OutPass : OutFail).Add(Label);
+		};
+
+		// ---- smooth distance gain curve ----
+		const float G0 = ComputeDistanceGain(0.0f, 150.0f, 1500.0f);
+		const float GFull = ComputeDistanceGain(150.0f, 150.0f, 1500.0f);
+		const float GHalf = ComputeDistanceGain(825.0f, 150.0f, 1500.0f);
+		const float GEdge = ComputeDistanceGain(1500.0f, 150.0f, 1500.0f);
+		const float GBeyond = ComputeDistanceGain(2600.0f, 150.0f, 1500.0f);
+		// monotonic non-increasing + C1: tiny steps near both ends (no abrupt on/off)
+		const float G825a = ComputeDistanceGain(824.0f, 150.0f, 1500.0f);
+		const float G825b = ComputeDistanceGain(826.0f, 150.0f, 1500.0f);
+		const float G1490 = ComputeDistanceGain(1490.0f, 150.0f, 1500.0f);
+		const float G260 = ComputeDistanceGain(260.0f, 150.0f, 1500.0f);
+		// Steepest slope of smootherstep is 1.875 / span: 2 cm at the midpoint changes the gain by ~0.0028 (0.3%).
+		const bool bCurve = FMath::IsNearlyEqual(G0, 1.0f) && FMath::IsNearlyEqual(GFull, 1.0f)
+			&& FMath::IsNearlyEqual(GHalf, 0.5f, 1e-4f)
+			&& FMath::IsNearlyEqual(GEdge, 0.0f, 1e-6f) && GBeyond == 0.0f
+			&& G825a > G825b && FMath::Abs(G825a - G825b) < 0.004f
+			&& G1490 > 0.0f && G1490 < 0.001f
+			&& (GFull - G260) < 0.025f;
+		Check(bCurve, TEXT("Stage 5.5 water audio: distance gain is smootherstep (1.0 within full radius, 0.5 at midpoint, 0 at/beyond audible radius; near-flat near and soft landing -> no abrupt on/off)"));
+
+		// ---- exponential gain envelope (attack / release) ----
+		float AttackGain = 0.0f;
+		float ReleaseGain = 1.0f;
+		int32 Attack90Frames = -1;
+		int32 Release10Frames = -1;
+		const float Dt = 1.0f / 60.0f;
+		for (int32 f = 0; f < 300; ++f)
+		{
+			AttackGain = StepGainEnvelope(AttackGain, 1.0f, Dt, 0.45f, 0.60f);
+			ReleaseGain = StepGainEnvelope(ReleaseGain, 0.0f, Dt, 0.45f, 0.60f);
+			if (Attack90Frames < 0 && AttackGain >= 0.90f) Attack90Frames = f + 1;
+			if (Release10Frames < 0 && ReleaseGain <= 0.10f) Release10Frames = f + 1;
+		}
+		const float Attack90 = Attack90Frames * Dt;
+		const float Release10 = Release10Frames * Dt;
+		// single big frame step never jumps the whole way (no click)
+		const float OneFrame = StepGainEnvelope(0.0f, 1.0f, 0.016f, 0.45f, 0.60f);
+		const bool bEnv = Attack90Frames > 0 && Attack90 >= 0.6f && Attack90 <= 1.5f
+			&& Release10Frames > 0 && Release10 >= 1.0f && Release10 <= 2.0f
+			&& OneFrame > 0.0f && OneFrame < 0.06f
+			&& StepGainEnvelope(0.0f, 1.0f, 0.0f, 0.45f, 0.60f) == 0.0f
+			&& StepGainEnvelope(1.0f, 0.0f, 100.0f, 0.45f, 0.60f) == 0.0f;
+		Check(bEnv, FString::Printf(TEXT("Stage 5.5 water audio: exponential gain envelope (tau attack 0.45 s -> 90%% in %.2f s; tau release 0.60 s -> 10%% in %.2f s; no frame-rate hard jump)"), Attack90, Release10));
+
+		// ---- distance low-pass ----
+		const float LpfNear = ComputeDistanceLowPassHz(1.0f);
+		const float LpfFar = ComputeDistanceLowPassHz(0.0f);
+		const float LpfMid = ComputeDistanceLowPassHz(0.5f);
+		const float LpfHi = ComputeDistanceLowPassHz(0.8f);
+		const bool bLpf = FMath::IsNearlyEqual(LpfNear, 20000.0f, 1.0f) && FMath::IsNearlyEqual(LpfFar, 3000.0f, 1.0f)
+			&& LpfFar < LpfMid && LpfMid < LpfHi && LpfHi < LpfNear;
+		Check(bLpf, TEXT("Stage 5.5 water audio: distance low-pass darkens far water (20 kHz near -> 3 kHz at audible radius, monotonic)"));
+	}
 }
 
 namespace
 {
 	/** Seconds between water sampling / target recomputation. Volume + pitch are still interpolated every frame. */
 	constexpr float GWaterAudioUpdateInterval = 0.12f;
-	/** Full-scale volume slew rate (1 / seconds): a 0 -> 1 fade takes 0.45 s. */
-	constexpr float GWaterAudioVolumeRate = 1.0f / 0.45f;
-	/** Surface -> underwater crossfade speed (1 / seconds): 0 -> 1 in 0.35 s. */
-	constexpr float GWaterAudioUnderwaterRate = 1.0f / 0.35f;
+	/** Stage 5.5 gain envelope time constants (seconds) for ambient loops (see ExoWaterAudio::StepGainEnvelope). */
+	constexpr float GWaterLoopAttackTau = 0.45f;   // ~90% in 1.04 s, ~95% in 1.35 s
+	constexpr float GWaterLoopReleaseTau = 0.60f;  // ~10% in 1.38 s, ~5% in 1.80 s (region unload / source lost crossfade)
+	/** Time constants for the 2D surface <-> underwater / ear-pressure crossfade layers. */
+	constexpr float GWater2DAttackTau = 0.22f;
+	constexpr float GWater2DReleaseTau = 0.32f;
+	/** Pitch smoothing time constant (seconds). */
+	constexpr float GWaterPitchTau = 0.33f;
+	/** Surface forms gain below this are treated as silent -> the loop fades out and is stopped. */
+	constexpr float GWaterVoiceStopGain = 0.001f;
+	/** Target gain needed to start a stopped loop. */
+	constexpr float GWaterVoiceStartGain = 0.0015f;
 	/** How much of the surface loops is removed while fully underwater (1 -> 0.20 = x0.2, muffled). */
 	constexpr float GWaterAudioUnderwaterDuck = 0.80f;
 	/** Low-pass cutoff on surface voices underwater (Hz) at zero pressure; divided by (1 + 1.6 * pressure). */
 	constexpr float GWaterAudioUnderwaterLpfHz = 520.0f;
+	/** Stage 5.5 distance low-pass on ambient loops: 20 kHz near -> 3 kHz at the audible radius. */
+	constexpr float GWaterDistanceLpfNearHz = 20000.0f;
+	constexpr float GWaterDistanceLpfFarHz = 3000.0f;
 	/** Headroom above 0 for component volume (0 on an active sound can be treated as inaudible by some mixers). */
 	constexpr float GWaterAudioMinComponentVolume = 0.0001f;
+
+	/** Smoothstep helper for 0..1 transitions inside targets (e.g. stream/lake ducking); C1 continuous. */
+	FORCEINLINE float SmoothStep01(float Edge0, float Edge1, float X)
+	{
+		const float T = FMath::Clamp((X - Edge0) / FMath::Max(Edge1 - Edge0, 1.0e-3f), 0.0f, 1.0f);
+		return T * T * (3.0f - 2.0f * T);
+	}
 
 	const FVector& ZeroLoc() { static const FVector Z = FVector::ZeroVector; return Z; }
 
@@ -48,15 +127,19 @@ namespace
 	{
 		TArray<FExoWaterAudioVoiceDesc> D;
 		D.SetNum(static_cast<int32>(EExoWaterAudioVoice::Count));
-		D[static_cast<int32>(EExoWaterAudioVoice::Stream)] = { TEXT("stream"), ExoWaterAudio::StreamLoopName, true, 1500.0f, 0.55f };
-		D[static_cast<int32>(EExoWaterAudioVoice::LakeWaves)] = { TEXT("lake"), ExoWaterAudio::LakeWavesLoopName, true, 1900.0f, 0.42f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Waterfall)] = { TEXT("waterfall"), ExoWaterAudio::WaterfallLoopName, true, 4600.0f, 0.85f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Underwater)] = { TEXT("underwater"), ExoWaterAudio::UnderwaterLoopName, false, 0.0f, 0.58f };
-		D[static_cast<int32>(EExoWaterAudioVoice::EarPressure)] = { TEXT("earpressure"), ExoWaterAudio::EarPressureLoopName, false, 0.0f, 0.65f };
-		D[static_cast<int32>(EExoWaterAudioVoice::DiveSplash)] = { TEXT("splash"), ExoWaterAudio::DiveSplashName, false, 0.0f, 0.85f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog0)] = { TEXT("frog0"), ExoWaterAudio::FrogCroakNames[0], true, 1800.0f, 0.25f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog1)] = { TEXT("frog1"), ExoWaterAudio::FrogCroakNames[1], true, 1800.0f, 0.25f };
-		D[static_cast<int32>(EExoWaterAudioVoice::Frog2)] = { TEXT("frog2"), ExoWaterAudio::FrogCroakNames[2], true, 1800.0f, 0.25f };
+		// Stage 5.5 base volumes: Stage 3 value -> new value (dB change):
+		//   stream 0.55 -> 0.34 (-4.2 dB) | lake 0.42 -> 0.25 (-4.5 dB) | waterfall 0.85 -> 0.46 (-5.3 dB)
+		//   underwater 0.58 -> 0.34 (-4.6 dB) | ear-pressure 0.65 -> 0.40 (-4.2 dB) | splash 0.85 -> 0.60 (-3.0 dB)
+		//   frogs 0.25 -> 0.16 (-3.9 dB)
+		D[static_cast<int32>(EExoWaterAudioVoice::Stream)] = { TEXT("stream"), ExoWaterAudio::StreamLoopName, true, 1500.0f, 0.34f };
+		D[static_cast<int32>(EExoWaterAudioVoice::LakeWaves)] = { TEXT("lake"), ExoWaterAudio::LakeWavesLoopName, true, 2000.0f, 0.25f };
+		D[static_cast<int32>(EExoWaterAudioVoice::Waterfall)] = { TEXT("waterfall"), ExoWaterAudio::WaterfallLoopName, true, 4600.0f, 0.46f };
+		D[static_cast<int32>(EExoWaterAudioVoice::Underwater)] = { TEXT("underwater"), ExoWaterAudio::UnderwaterLoopName, false, 0.0f, 0.34f };
+		D[static_cast<int32>(EExoWaterAudioVoice::EarPressure)] = { TEXT("earpressure"), ExoWaterAudio::EarPressureLoopName, false, 0.0f, 0.40f };
+		D[static_cast<int32>(EExoWaterAudioVoice::DiveSplash)] = { TEXT("splash"), ExoWaterAudio::DiveSplashName, false, 0.0f, 0.60f };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog0)] = { TEXT("frog0"), ExoWaterAudio::FrogCroakNames[0], true, 1800.0f, 0.16f };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog1)] = { TEXT("frog1"), ExoWaterAudio::FrogCroakNames[1], true, 1800.0f, 0.16f };
+		D[static_cast<int32>(EExoWaterAudioVoice::Frog2)] = { TEXT("frog2"), ExoWaterAudio::FrogCroakNames[2], true, 1800.0f, 0.16f };
 		return D;
 	}
 
@@ -480,8 +563,9 @@ void UExoWaterAudioSubsystem::Tick(float DeltaSeconds)
 	}
 
 	// ---- Smoothed state (every frame) ------------------------------------------------------------
-	UnderwaterAmount = FMath::FInterpConstantTo(UnderwaterAmount, bCameraUnderwater ? 1.0f : 0.0f, Dt, GWaterAudioUnderwaterRate);
-	EarPressure = FMath::FInterpTo(EarPressure, RawEarPressure, Dt, 3.0f);
+	// Exponential followers (Stage 5.5): no abrupt 0<->1 steps on surface/underwater transitions.
+	UnderwaterAmount = FMath::Clamp(ExoWaterAudio::StepGainEnvelope(UnderwaterAmount, bCameraUnderwater ? 1.0f : 0.0f, Dt, GWater2DAttackTau, GWater2DReleaseTau), 0.0f, 1.0f);
+	EarPressure = FMath::Clamp(ExoWaterAudio::StepGainEnvelope(EarPressure, RawEarPressure, Dt, 0.30f, 0.50f), 0.0f, 1.0f);
 
 	UpdateVoiceVolumes(Dt);
 	UpdateOneShotVoices(Now);
@@ -541,10 +625,11 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 		if (FMath::Abs(RawPressure - LastLoggedUnderwaterPressure) >= 0.08f)
 		{
 			LastLoggedUnderwaterPressure = RawPressure;
+			const float EarPressureBaseVol = 0.40f; // Stage 5.5: ear-pressure layer base (was 0.65)
 			UE_LOG(LogExoWaterAudio, Log,
 				TEXT("DEPTH: camera submersion %.0f cm (column %.0f cm) -> ear pressure %.2f | ear layer target vol %.2f pitch %.2f, underwater loop pitch %.2f"),
 				Submersion, ColumnDepth, RawPressure,
-				0.15f + 0.50f * RawPressure, FMath::Lerp(1.0f, 0.70f, RawPressure), FMath::Lerp(1.0f, 0.88f, RawPressure));
+				EarPressureBaseVol * (0.15f + 0.50f * RawPressure), FMath::Lerp(1.0f, 0.70f, RawPressure), FMath::Lerp(1.0f, 0.88f, RawPressure));
 		}
 	}
 
@@ -581,7 +666,8 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 			|| (Speed >= 15.0f && BodyE != EExoWaterBody::Waterfall));
 		if (bFlowing)
 		{
-			const float Gain = FMath::Clamp(1.0f - (Dist - 100.0f) / 1300.0f, 0.0f, 1.0f);
+			// Stage 5.5: smootherstep distance gain - full within 150 cm, gentle fall, zero at 1500 cm.
+			const float Gain = ExoWaterAudio::ComputeDistanceGain(Dist, 150.0f, 1500.0f);
 			if (Gain > StreamGain)
 			{
 				StreamGain = Gain;
@@ -605,7 +691,8 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 				NearestCalmDistanceCm = Dist;
 				NearestCalmSurfaceZcm = SurfZ;
 			}
-			float Gain = FMath::Clamp(1.0f - (Dist - 200.0f) / 1700.0f, 0.0f, 1.0f);
+			// Stage 5.5: smootherstep distance gain - full within 200 cm, gentle fall, zero at 2000 cm.
+			float Gain = ExoWaterAudio::ComputeDistanceGain(Dist, 200.0f, 2000.0f);
 			if (BodyE == EExoWaterBody::Underground)
 			{
 				Gain *= 0.6f;
@@ -621,10 +708,13 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 		}
 	};
 
-	const float RingRadii[3] = { 400.0f, 800.0f, 1200.0f };
+	// Stage 5.5: 4th ring at 1600 cm so the lake's smooth 2 m audible radius is actually sampled before the
+	// source drops out (the voice then releases over ~1.8 s instead of stepping at the 12 m ring edge).
+	const float RingRadii[4] = { 400.0f, 800.0f, 1200.0f, 1600.0f };
+	constexpr int32 NumRings = UE_ARRAY_COUNT(RingRadii);
 	const int32 NumAngles = 16;
 	ConsiderColumn(CamPos.X, CamPos.Y);
-	for (int32 Ring = 0; Ring < 3; ++Ring)
+	for (int32 Ring = 0; Ring < NumRings; ++Ring)
 	{
 		const float Radius = RingRadii[Ring];
 		const float AngleOffset = 0.5f * static_cast<float>(Ring) * (2.0f * PI / NumAngles);
@@ -635,22 +725,29 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 		}
 	}
 
-	bHasStream = bStreamFound && StreamGain > 0.001f;
+	bHasStream = bStreamFound && StreamGain > 0.0004f;
 	StreamLocation = StreamBestLoc;
 	StreamDistanceCm = StreamBestDist;
 	StreamSpeedCmS = StreamBestSpeed;
 
-	bHasLake = bLakeFound && LakeGain > 0.001f;
+	bHasLake = bLakeFound && LakeGain > 0.0004f;
 	LakeLocation = LakeBestLoc;
 	LakeDistanceCm = LakeBestDist;
 	LakeSurfaceZcm = LakeBestSurfaceZ;
 
-	float StreamTarget = bHasStream ? 0.55f * StreamGain : 0.0f;
-	float LakeTarget = bHasLake ? 0.42f * LakeGain : 0.0f;
-	if (bHasStream && StreamBestDist < 700.0f)
+	// Stage 5.5: targets = lowered base volumes (see MakeVoiceDescs) x smooth distance gain.
+	float StreamTarget = bHasStream ? ExoWaterAudio::ComputeDistanceGain(StreamBestDist, 150.0f, 1500.0f) * GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::Stream)).BaseVolume : 0.0f;
+	float LakeTarget = 0.0f;
+	if (bHasLake)
 	{
-		// River mouth / stream beside a lake: do not stack both surface beds at full level.
-		LakeTarget *= 0.5f;
+		float LakeGainT = ExoWaterAudio::ComputeDistanceGain(LakeBestDist, 200.0f, 2000.0f);
+		LakeTarget = LakeGainT * GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::LakeWaves)).BaseVolume;
+	}
+	if (bHasStream)
+	{
+		// River mouth / stream beside a lake: do not stack both surface beds at full level. Stage 5.5: the duck
+		// factor blends smoothly between 600..850 cm instead of switching at 700 cm (no target step).
+		LakeTarget *= FMath::Lerp(0.5f, 1.0f, SmoothStep01(600.0f, 850.0f, StreamBestDist));
 	}
 	const float StreamPitch = 0.92f + 0.18f * FMath::Clamp(StreamBestSpeed / 120.0f, 0.0f, 1.0f);
 	const float LakePitch = 1.0f;
@@ -658,13 +755,15 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 	// ------------------------------------------------------------------ 3) Waterfall source
 	UpdateWaterfallCandidate(Water, CamPos, Water.GetSeed());
 	float FallTarget = 0.0f;
+	float FallGain = 0.0f;
 	float FallPitch = 1.0f;
 	if (bHasWaterfall)
 	{
-		const float Gain = FMath::Clamp(1.0f - (WaterfallDistanceCm - 400.0f) / 4200.0f, 0.0f, 1.0f);
-		if (Gain > 0.001f)
+		// Stage 5.5: smootherstep distance gain - full within 450 cm, gentle fall, zero at 4600 cm.
+		FallGain = ExoWaterAudio::ComputeDistanceGain(WaterfallDistanceCm, 450.0f, 4600.0f);
+		if (FallGain > 0.0004f)
 		{
-			FallTarget = 0.85f * Gain;
+			FallTarget = GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::Waterfall)).BaseVolume * FallGain;
 			FallPitch = 0.97f + 0.06f * FMath::Clamp(WaterfallDistanceCm / 4600.0f, 0.0f, 1.0f);
 		}
 	}
@@ -674,15 +773,17 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 	const float SurfaceScale = 1.0f - GWaterAudioUnderwaterDuck * UnderAmt; // 1 -> 0.20 while submerged
 	SurfaceFactor = SurfaceScale;
 
-	const float UnderwaterTarget = UnderAmt * 0.58f;
+	const float UnderwaterTarget = UnderAmt * GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::Underwater)).BaseVolume;
 	const float UnderwaterPitch = FMath::Lerp(1.0f, 0.88f, EarPressure);
-	const float EarTarget = UnderAmt * (0.15f + 0.50f * EarPressure);
+	const float EarTarget = UnderAmt * GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::EarPressure)).BaseVolume * (0.15f + 0.50f * EarPressure);
 	const float EarPitch = FMath::Lerp(1.0f, 0.70f, EarPressure);
 
-	auto SetLoopTarget = [&](EExoWaterAudioVoice Voice, float Volume, float Pitch, const FVector* Location, bool bHasLocation)
+	auto SetLoopTarget = [&](EExoWaterAudioVoice Voice, float Volume, float Gain01, float Closeness01, float Pitch, const FVector* Location, bool bHasLocation)
 	{
 		const int32 i = static_cast<int32>(Voice);
 		VoiceStates[i].TargetVolume = FMath::Clamp(Volume, 0.0f, 2.0f);
+		VoiceStates[i].TargetGain = FMath::Clamp(Gain01, 0.0f, 1.0f);
+		VoiceStates[i].TargetCloseness = FMath::Clamp(Closeness01, 0.0f, 1.0f);
 		VoiceStates[i].TargetPitch = FMath::Clamp(Pitch, 0.25f, 3.0f);
 		bVoiceHasLocation[i] = bHasLocation;
 		if (Location)
@@ -691,11 +792,11 @@ void UExoWaterAudioSubsystem::SampleAndSetTargets(UExoWaterSubsystem& Water, con
 		}
 	};
 
-	SetLoopTarget(EExoWaterAudioVoice::Stream, StreamTarget * SurfaceScale, StreamPitch, &StreamLocation, bHasStream);
-	SetLoopTarget(EExoWaterAudioVoice::LakeWaves, LakeTarget * SurfaceScale, LakePitch, &LakeLocation, bHasLake);
-	SetLoopTarget(EExoWaterAudioVoice::Waterfall, FallTarget * SurfaceScale, FallPitch, &WaterfallLocation, bHasWaterfall);
-	SetLoopTarget(EExoWaterAudioVoice::Underwater, UnderwaterTarget, UnderwaterPitch, nullptr, false);
-	SetLoopTarget(EExoWaterAudioVoice::EarPressure, EarTarget, EarPitch, nullptr, false);
+	SetLoopTarget(EExoWaterAudioVoice::Stream, StreamTarget * SurfaceScale, bHasStream ? StreamGain : 0.0f, bHasStream ? StreamGain : 0.0f, StreamPitch, &StreamLocation, bHasStream);
+	SetLoopTarget(EExoWaterAudioVoice::LakeWaves, LakeTarget * SurfaceScale, bHasLake ? LakeGain : 0.0f, bHasLake ? LakeGain : 0.0f, LakePitch, &LakeLocation, bHasLake);
+	SetLoopTarget(EExoWaterAudioVoice::Waterfall, FallTarget * SurfaceScale, bHasWaterfall ? FallGain : 0.0f, bHasWaterfall ? FallGain : 0.0f, FallPitch, &WaterfallLocation, bHasWaterfall);
+	SetLoopTarget(EExoWaterAudioVoice::Underwater, UnderwaterTarget, UnderAmt, 1.0f, UnderwaterPitch, nullptr, false);
+	SetLoopTarget(EExoWaterAudioVoice::EarPressure, EarTarget, UnderAmt, 1.0f, EarPitch, nullptr, false);
 
 	// ------------------------------------------------------------------ 5) Frogs (quiet, random, near calm water)
 	const bool bFrogHabitat = !bNowUnderwater && UnderAmt < 0.4f && NearestCalmDistanceCm < 2400.0f;
@@ -902,7 +1003,9 @@ void UExoWaterAudioSubsystem::TriggerFrog(UExoWaterSubsystem& Water, const FVect
 	}
 	const FVector Loc(X, Y, Z);
 	const float DistToCam = static_cast<float>(FVector::Dist(CamPos, Loc));
-	const float Volume = Rng.FRandRange(0.12f, 0.30f);
+	// Stage 5.5: quieter frogs (0.12-0.30 -> 0.08-0.19, ~-3.6 dB; the 0.16 base desc is the reference level).
+	const float FrogBase = GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::Frog0)).BaseVolume; // 0.16
+	const float Volume = FrogBase * Rng.FRandRange(0.50f, 1.19f);
 	const float Pitch = Rng.FRandRange(0.90f, 1.10f);
 	const float Duration = FMath::Max(0.3f, Croak->Duration);
 	const int32 Voice = static_cast<int32>(EExoWaterAudioVoice::Frog0) + Slot;
@@ -927,7 +1030,7 @@ void UExoWaterAudioSubsystem::TriggerDiveSplash(const FVector& CamPos, double Wo
 		return;
 	}
 	const float Pitch = Rng.FRandRange(0.96f, 1.04f);
-	const float Volume = 0.85f;
+	const float Volume = GetVoiceDesc(static_cast<int32>(EExoWaterAudioVoice::DiveSplash)).BaseVolume; // Stage 5.5: 0.60 (was 0.85)
 	if (StartOneShot(static_cast<int32>(EExoWaterAudioVoice::DiveSplash), DiveSplashSound, Volume, Pitch, nullptr, WorldTime, DiveSplashSound->Duration))
 	{
 		UE_LOG(LogExoWaterAudio, Log, TEXT("splash: one-shot '%s' started (2D at the listener, vol %.2f, pitch %.2f)"), ExoWaterAudio::DiveSplashName, Volume, Pitch);
@@ -966,6 +1069,10 @@ bool UExoWaterAudioSubsystem::StartOneShot(int32 VoiceIndex, USoundWave* Sound, 
 	S.bStarted = true;
 	S.CurrentVolume = V;
 	S.TargetVolume = V;
+	S.CurrentGain = 1.0f;
+	S.TargetGain = 1.0f;
+	S.CurrentCloseness = 1.0f;
+	S.TargetCloseness = 1.0f;
 	S.AppliedVolume = V;
 	S.CurrentPitch = P;
 	S.TargetPitch = P;
@@ -989,13 +1096,21 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 		FExoWaterAudioVoiceState& S = VoiceStates[i];
 		UAudioComponent* Comp = VoiceComponents.IsValidIndex(i) ? VoiceComponents[i].Get() : nullptr;
 		const FExoWaterAudioVoiceDesc& Desc = GetVoiceDesc(i);
+		const bool bIsAmbientSource = (i <= static_cast<int32>(EExoWaterAudioVoice::Waterfall));
 
-		S.CurrentVolume = FMath::FInterpConstantTo(S.CurrentVolume, S.TargetVolume, Dt, GWaterAudioVolumeRate);
-		S.CurrentPitch = FMath::FInterpTo(S.CurrentPitch, S.TargetPitch, Dt, 3.0f);
+		// Stage 5.5 smoothing: exponential gain followers (no linear slew, no steps).
+		//   ambient source loops : attack tau 0.45 s (~90% in 1.04 s, ~95% in 1.35 s), release tau 0.60 s (~10% in 1.38 s, ~5% in 1.80 s)
+		//   2D underwater / ear  : attack tau 0.22 s, release tau 0.32 s
+		const float AttackTau = bIsAmbientSource ? GWaterLoopAttackTau : GWater2DAttackTau;
+		const float ReleaseTau = bIsAmbientSource ? GWaterLoopReleaseTau : GWater2DReleaseTau;
+		S.CurrentVolume = FMath::Clamp(ExoWaterAudio::StepGainEnvelope(S.CurrentVolume, S.TargetVolume, Dt, AttackTau, ReleaseTau), 0.0f, 2.0f);
+		S.CurrentGain = FMath::Clamp(ExoWaterAudio::StepGainEnvelope(S.CurrentGain, S.TargetGain, Dt, AttackTau, ReleaseTau), 0.0f, 1.0f);
+		S.CurrentCloseness = FMath::Clamp(ExoWaterAudio::StepGainEnvelope(S.CurrentCloseness, S.TargetCloseness, Dt, AttackTau, ReleaseTau), 0.0f, 1.0f);
+		S.CurrentPitch = ExoWaterAudio::StepGainEnvelope(S.CurrentPitch, S.TargetPitch, Dt, GWaterPitchTau, GWaterPitchTau);
 
 		if (!S.bStarted)
 		{
-			if (S.TargetVolume > 0.004f && Comp)
+			if (S.TargetVolume > GWaterVoiceStartGain && Comp)
 			{
 				USoundWave* Sound = LoadSoundAsset(Desc.SoundName);
 				if (!Sound)
@@ -1003,6 +1118,8 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 					// Missing asset: load helper already logged once; keep the voice silent.
 					S.TargetVolume = 0.0f;
 					S.CurrentVolume = 0.0f;
+					S.TargetGain = 0.0f;
+					S.CurrentGain = 0.0f;
 					continue;
 				}
 				Comp->SetSound(Sound);
@@ -1011,7 +1128,13 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 					Comp->SetWorldLocation(VoiceTargetLocations[i]);
 					S.LastLocation = VoiceTargetLocations[i];
 				}
-				S.CurrentVolume = 0.0f; // ramp in from silence
+				// Always start from silence: the envelope fades the loop in over ~1.3 s (no audible switch-on).
+				S.CurrentVolume = 0.0f;
+				if (bIsAmbientSource)
+				{
+					S.CurrentGain = 0.0f;
+					S.CurrentCloseness = 0.0f;
+				}
 				S.CurrentPitch = FMath::Clamp(S.CurrentPitch, 0.25f, 3.0f);
 				Comp->SetVolumeMultiplier(GWaterAudioMinComponentVolume);
 				Comp->SetPitchMultiplier(S.CurrentPitch);
@@ -1023,9 +1146,9 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 				S.bLowPassEnabled = false;
 				S.AppliedLowPassHz = -1.0f;
 				UE_LOG(LogExoWaterAudio, Log,
-					TEXT("voice START '%s' (%s, %s): target vol %.2f, pitch %.2f, source (%.0f, %.0f, %.0f)"),
+					TEXT("voice START '%s' (%s, %s): target vol %.3f (gain %.2f -> follower tau attack %.2f s / release %.2f s), pitch %.2f, source (%.0f, %.0f, %.0f)"),
 					Desc.Label, Desc.SoundName, Desc.bSpatial ? TEXT("spatial") : TEXT("2D"),
-					S.TargetVolume, S.TargetPitch,
+					S.TargetVolume, S.TargetGain, AttackTau, ReleaseTau, S.TargetPitch,
 					VoiceTargetLocations[i].X, VoiceTargetLocations[i].Y, VoiceTargetLocations[i].Z);
 			}
 			continue;
@@ -1033,7 +1156,8 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 
 		if (Comp)
 		{
-			if (FMath::Abs(S.CurrentVolume - S.AppliedVolume) > 0.0012f)
+			// Fine-grained volume application (threshold 0.0004 so quiet fades stay smooth in the mixer).
+			if (FMath::Abs(S.CurrentVolume - S.AppliedVolume) > 0.0004f)
 			{
 				Comp->SetVolumeMultiplier(FMath::Max(S.CurrentVolume, GWaterAudioMinComponentVolume));
 				S.AppliedVolume = S.CurrentVolume;
@@ -1049,34 +1173,44 @@ void UExoWaterAudioSubsystem::UpdateVoiceVolumes(float Dt)
 				S.LastLocation = VoiceTargetLocations[i];
 			}
 
-			// Muffled ears: surface voices get a low-pass while the camera is underwater / under pressure
-			// (20 kHz above water -> 520 Hz at full submersion -> lower with depth pressure).
-			if (i <= static_cast<int32>(EExoWaterAudioVoice::Waterfall))
+			// Low-pass for surface voices (Stage 5.5): smooth distance low-pass (20 kHz near -> 3 kHz at the
+			// audible radius: far water is both quieter and duller) combined with the underwater / ear-pressure
+			// low-pass (520 Hz at full submersion, lower with depth pressure).
+			if (bIsAmbientSource)
 			{
-				const bool bWantLpf = UnderwaterAmount > 0.02f || EarPressure > 0.02f;
-				float Cutoff = 20000.0f;
-				if (bWantLpf)
+				float Cutoff = ExoWaterAudio::ComputeDistanceLowPassHz(S.CurrentCloseness, GWaterDistanceLpfNearHz, GWaterDistanceLpfFarHz);
+				if (UnderwaterAmount > 0.02f || EarPressure > 0.02f)
 				{
-					Cutoff = FMath::Lerp(20000.0f, GWaterAudioUnderwaterLpfHz, FMath::Clamp(UnderwaterAmount, 0.0f, 1.0f));
-					Cutoff /= (1.0f + 1.6f * FMath::Clamp(EarPressure, 0.0f, 1.0f));
-					Cutoff = FMath::Clamp(Cutoff, 180.0f, 20000.0f);
+					float UnderCutoff = FMath::Lerp(20000.0f, GWaterAudioUnderwaterLpfHz, FMath::Clamp(UnderwaterAmount, 0.0f, 1.0f));
+					UnderCutoff /= (1.0f + 1.6f * FMath::Clamp(EarPressure, 0.0f, 1.0f));
+					Cutoff = FMath::Min(Cutoff, UnderCutoff);
 				}
+				Cutoff = FMath::Clamp(Cutoff, 180.0f, 20000.0f);
+				const bool bWantLpf = Cutoff < 19000.0f;
 				ApplyVoiceLowPass(i, bWantLpf, Cutoff);
 			}
 		}
 
-		if (S.TargetVolume <= 0.001f && S.CurrentVolume <= 0.002f)
+		// Fade-out completion: the exponential release brings the loop to inaudible first (target 0 -> ~1.8 s to
+		// 5%), only then the component is stopped. A source that vanishes (region unload / out of range / waterfall
+		// lost) therefore crossfades out smoothly instead of cutting.
+		if (S.TargetVolume <= GWaterVoiceStartGain && S.CurrentVolume <= 0.0012f)
 		{
+			S.CurrentVolume = 0.0f;
+			S.CurrentGain = 0.0f;
 			S.StopDelay += Dt;
-			if (S.StopDelay >= 0.25f)
+			if (S.StopDelay >= 0.30f)
 			{
 				if (Comp)
 				{
 					Comp->Stop();
 				}
-				UE_LOG(LogExoWaterAudio, Log, TEXT("voice STOP  '%s' (%s): target silent"), Desc.Label, Desc.SoundName);
+				UE_LOG(LogExoWaterAudio, Log, TEXT("voice STOP  '%s' (%s): target silent, released to 0"), Desc.Label, Desc.SoundName);
 				S.bStarted = false;
 				S.CurrentVolume = 0.0f;
+				S.TargetVolume = 0.0f;
+				S.CurrentGain = 0.0f;
+				S.TargetGain = 0.0f;
 				S.AppliedVolume = 0.0f;
 				S.StopDelay = 0.0f;
 				S.bLowPassEnabled = false;
@@ -1163,16 +1297,20 @@ int32 UExoWaterAudioSubsystem::GetStartedVoiceCount() const
 FString UExoWaterAudioSubsystem::BuildStatusString() const
 {
 	FString S = FString::Printf(
-		TEXT("pool=%s underwater=%d submersion=%.0fcm column=%.0fcm pressure=%.2f(raw %.2f) uwCrossfade=%.2f surfaceScale=%.2f started=%d"),
+		TEXT("pool=%s underwater=%d submersion=%.0fcm column=%.0fcm pressure=%.2f(raw %.2f) uwCrossfade=%.2f surfaceScale=%.2f started=%d env=exp(attackTau %.2fs/2D %.2fs, releaseTau %.2fs/2D %.2fs; 90%% %.2fs/%.2fs)"),
 		IsAudioPoolReady() ? TEXT("ready") : TEXT("none"),
 		bCameraUnderwater ? 1 : 0, CurrentSubmersionCm, CurrentColumnDepthCm, EarPressure, RawEarPressure,
-		UnderwaterAmount, SurfaceFactor, GetStartedVoiceCount());
+		UnderwaterAmount, SurfaceFactor, GetStartedVoiceCount(),
+		GWaterLoopAttackTau, GWater2DAttackTau, GWaterLoopReleaseTau, GWater2DReleaseTau,
+		GWaterLoopAttackTau * 2.3026f, GWaterLoopReleaseTau * 2.3026f);
 
+	// Stage 5.5: status shows the smoothed gain envelope (current -> target) next to vol (current / target) + LPF.
 	auto LoopText = [this](EExoWaterAudioVoice V) -> FString
 	{
 		const int32 i = static_cast<int32>(V);
-		return FString::Printf(TEXT("%s[%s vol %.2f pitch %.2f%s]"), GetVoiceDesc(i).Label,
-			VoiceStates[i].bStarted ? TEXT("on") : TEXT("off"), VoiceStates[i].CurrentVolume, VoiceStates[i].CurrentPitch,
+		return FString::Printf(TEXT("%s[%s vol %.3f/%.3f gain %.2f->%.2f pitch %.2f%s]"), GetVoiceDesc(i).Label,
+			VoiceStates[i].bStarted ? TEXT("on") : TEXT("off"), VoiceStates[i].CurrentVolume, VoiceStates[i].TargetVolume,
+			VoiceStates[i].CurrentGain, VoiceStates[i].TargetGain, VoiceStates[i].CurrentPitch,
 			VoiceStates[i].bLowPassEnabled ? *FString::Printf(TEXT(" lpf %.0fHz"), VoiceStates[i].AppliedLowPassHz) : TEXT(""));
 	};
 

@@ -113,6 +113,11 @@ public:
 		NextStructureId = FMath::Max(1, MaxId + 1);
 		// Stage 5.4: installed structures get fresh mass/CoM/buoyancy + grounding classification on the next dynamics tick.
 		DynamicsDirtyStructures.Reset();
+		// Stage 5.6: vehicle tick caches are per loaded world as well.
+		LastVehicleSyncTime.Reset();
+		VehicleWasSyncing.Reset();
+		VehicleSyncDirtyStructures.Reset();
+		QaVehicleInputUntil.Reset();
 		bDynamicsClassifyAll = true;
 		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 		{
@@ -127,6 +132,14 @@ public:
 
 	/** True on the authoritative machine (standalone / listen host / dedicated). */
 	bool IsAuthority() const;
+
+	// ------------------------------------------------------------------ Stage 5.6 QA hooks (console commands ExoVehSet / ExoVehInput / ExoVehBuildTest)
+	/** QA: directly applies one vehicle field on the authority (validates block/field, broadcasts sync). */
+	void QaVehicleSetField(int32 StructureId, int32 BlockIndex, int32 FieldInt, float Value);
+	/** QA: sets driving inputs without seat validation (keeps the input alive for a short window). */
+	void QaVehicleInput(int32 StructureId, float Throttle, float Steer, float Brake);
+	/** QA: spawns a demo vehicle ("rover" | "hauler" | "tracked") near the local player; returns the new structure id or 0. */
+	int32 QaVehicleBuildTest(const FString& Kind);
 
 private:
 	// ---- internal helpers (Agent GRID; additive private section)
@@ -170,6 +183,9 @@ private:
 	bool HandleRequestPlayerList(AExoPlayerController* PC, const FExoConRequest& Req);
 	// Stage 5.4
 	bool HandleSitSeat(AExoPlayerController* PC, const FExoConRequest& Req);
+	// Stage 5.6 vehicle requests
+	bool HandleSetVehicleSettings(AExoPlayerController* PC, const FExoConRequest& Req);
+	bool HandleVehicleInput(AExoPlayerController* PC, const FExoConRequest& Req);
 	/** Stands a seated player up beside the seat (falls back to the current pawn location when the seat is gone). */
 	void StandUpFromSeat(AExoPlayerController* PC);
 	/** Stage 5.4 dynamics: mass refresh, grounded/dynamic classification, buoyancy physics (10 Hz) + motion sync events. */
@@ -206,4 +222,13 @@ private:
 	TMap<int32, FQuat> LastMotionSyncRotation;
 	/** Last origin at which a moving dynamic structure notified the water construction masks (throttle: every 25 cm). */
 	TMap<int32, FVector> LastDynamicWaterNotifyOrigin;
+	// ---- Stage 5.6 vehicle tick caches
+	/** World time of the last VehicleSync event emitted per structure. */
+	TMap<int32, double> LastVehicleSyncTime;
+	/** True while the vehicle was moving/syncing (drives the final sync when it stops). */
+	TMap<int32, bool> VehicleWasSyncing;
+	/** Structures whose vehicle settings changed -> force a VehicleSync on the next vehicle tick. */
+	TSet<int32> VehicleSyncDirtyStructures;
+	/** QA ExoVehInput override expiry (world seconds) per structure: bypasses the "no driver seated" input decay. */
+	TMap<int32, double> QaVehicleInputUntil;
 };

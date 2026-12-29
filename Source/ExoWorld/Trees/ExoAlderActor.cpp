@@ -1,6 +1,7 @@
 #include "Trees/ExoAlderActor.h"
 #include "Trees/ExoTreeMaterials.h"
 #include "Trees/ExoTreeRegistry.h"
+#include "Audio/ExoGameAudioSubsystem.h"
 #include "Core/ExoLog.h"
 
 #include "Components/CapsuleComponent.h"
@@ -465,17 +466,18 @@ void AExoAlderActor::SpawnHitFx(float InHitZ, float InHitYawWorld, uint8 Seed, b
 		Effects->SpawnChips(WorldPoint, Out, bFellingBlow ? 16 : FMath::RandRange(10, 14), EExoVegChipStyle::Wood, Seed, 1.0f);
 	}
 	const FVector SfxLoc = WorldPoint - Out * 10.0f;
-	ExoVegAudio::PlayRandomVegSound(this, TEXT("S_Chop_Wood"), 1, 3, SfxLoc, 0.95f);
+	// Stage 5.5 (AUDIO): layered tree SFX from /Game/Audio/Trees (5 chop variants, round-robin, pitch jitter, 3D).
+	ExoAudio::PlayTreeEvent(this, FName(TEXT("Chop")), SfxLoc, bFellingBlow ? 1.08f : 1.0f);
 	if (bFellingBlow)
 	{
-		ExoVegAudio::PlayRandomVegSound(this, TEXT("S_Chop_Break"), 1, 2, WorldPoint, 1.0f);
+		ExoAudio::PlayTreeEvent(this, FName(TEXT("ChopBreak")), WorldPoint, 1.0f);
 	}
 }
 
 void AExoAlderActor::SpawnFallStartFx()
 {
-	ExoVegAudio::PlayRandomVegSound(this, TEXT("S_TreeCreak"), 1, 2, BasePos + FVector(0.0, 0.0, 60.0), 1.0f);
-	ExoVegAudio::PlayRandomVegSound(this, TEXT("S_TreeFall"), 1, 2, BasePos + FVector(0.0, 0.0, 120.0), 1.0f);
+	ExoAudio::PlayTreeEvent(this, FName(TEXT("Creak")), BasePos + FVector(0.0, 0.0, 60.0), 1.0f);
+	ExoAudio::PlayTreeEvent(this, FName(TEXT("Fall")), BasePos + FVector(0.0, 0.0, 120.0), 1.0f);
 }
 
 void AExoAlderActor::SpawnImpactFx()
@@ -489,7 +491,7 @@ void AExoAlderActor::SpawnImpactFx()
 		Effects->SpawnFallImpactBurst(BasePos, Dir, TreeHeightCm, R, 26, Seed);
 	}
 	const FVector SfxLoc = BasePos + Dir * FMath::Min(TreeHeightCm * 0.30f, 600.0f) + FVector(0.0, 0.0, 30.0);
-	ExoVegAudio::PlayRandomVegSound(this, TEXT("S_TreeImpact"), 1, 2, SfxLoc, 1.0f, 0.05f);
+	ExoAudio::PlayTreeEvent(this, FName(TEXT("Impact")), SfxLoc, 1.0f);
 }
 
 // ============================================================================ API
@@ -606,7 +608,7 @@ void AExoAlderActor::PlayHarvestFx(const FVector& NearPointCm, uint8 Seed)
 	{
 		Effects->SpawnChips(NearPointCm, (Up + Spread).GetSafeNormal(), 8, EExoVegChipStyle::Wood, Seed, 0.9f);
 	}
-	ExoVegAudio::PlayRandomVegSound(this, TEXT("S_Chop_Wood"), 1, 3, NearPointCm, 0.8f);
+	ExoAudio::PlayTreeEvent(this, FName(TEXT("Chop")), NearPointCm, 0.85f);
 }
 
 void AExoAlderActor::SnapFelled(const FVector& InRestLoc, const FRotator& InRestRot)

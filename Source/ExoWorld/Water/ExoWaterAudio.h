@@ -33,6 +33,53 @@ namespace ExoWaterAudio
 		return FMath::Clamp((SubmersionCm - 70.0f) / 1200.0f, 0.0f, 1.0f);
 	}
 
+	/**
+	 * Stage 5.5 smooth distance gain 0..1 (C1 continuous, no hard on/off edge):
+	 *   1.0 for DistanceCm <= FullRadiusCm (full near)  ->  smoothstep falloff  ->  0.0 at ZeroRadiusCm and beyond.
+	 * Used for stream / lake / waterfall target gains; the per-frame exponential follower in
+	 * StepGainEnvelope then turns approach/retreat into a gradual fade-in / fade-out.
+	 */
+	FORCEINLINE float ComputeDistanceGain(float DistanceCm, float FullRadiusCm, float ZeroRadiusCm)
+	{
+		const float Span = FMath::Max(ZeroRadiusCm - FullRadiusCm, 1.0f);
+		const float T = FMath::Clamp((DistanceCm - FullRadiusCm) / Span, 0.0f, 1.0f);
+		// Smootherstep on (1 - T): zero slope at both ends -> flat full volume near, gentle fall, soft landing at 0.
+		const float S = 1.0f - T;
+		return S * S * S * (S * (S * 6.0f - 15.0f) + 10.0f);
+	}
+
+	/**
+	 * Stage 5.5 asymmetric exponential gain follower (frame-rate independent):
+	 *   Current += (Target - Current) * (1 - exp(-Dt / Tau))
+	 * with a separate time constant for rising (attack) and falling (release) gain. With AttackTau = 0.45 s the
+	 * gain reaches ~90% in 1.04 s and ~95% in 1.35 s; with ReleaseTau = 0.60 s it falls to ~10% in 1.38 s and
+	 * ~5% in 1.80 s. No steps, no clicks, no hard cut.
+	 */
+	FORCEINLINE float StepGainEnvelope(float Current, float Target, float Dt, float AttackTau, float ReleaseTau)
+	{
+		if (Dt <= 0.0f)
+		{
+			return Current;
+		}
+		const float Tau = FMath::Max((Target > Current ? AttackTau : ReleaseTau), 0.001f);
+		const float Alpha = 1.0f - FMath::Exp(-Dt / Tau);
+		const float Next = Current + (Target - Current) * Alpha;
+		return FMath::Abs(Target - Next) < 1e-5f ? Target : Next;
+	}
+
+	/**
+	 * Stage 5.5 distance low-pass: closer = brighter, far = duller/softer (air absorption feel).
+	 * Log-interpolated (octave-linear) between FarCutoffHz at closeness 0 and NearCutoffHz at closeness 1.
+	 */
+	FORCEINLINE float ComputeDistanceLowPassHz(float Closeness, float NearCutoffHz = 20000.0f, float FarCutoffHz = 3000.0f)
+	{
+		const float C = FMath::Clamp(Closeness, 0.0f, 1.0f);
+		return FarCutoffHz * FMath::Pow(NearCutoffHz / FarCutoffHz, C);
+	}
+
+	/** Selftests for the pure water-audio math (integrator wires into ExoSelfTestCommandlet). */
+	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+
 	/** Asset names (also documented in WATER_AUDIO.md). */
 	extern EXOWORLD_API const TCHAR* const StreamLoopName;
 	extern EXOWORLD_API const TCHAR* const LakeWavesLoopName;
@@ -67,7 +114,7 @@ struct FExoWaterAudioVoiceDesc
 	bool bSpatial = false;
 	/** Design (near-field) audible range in cm; distance gain reaches zero there. */
 	float RangeCm = 0.0f;
-	/** Base volume at distance 0 (before distance gain). */
+	/** Base volume at distance 0 (before distance gain). Stage 5.5: lowered ~4-5 dB vs Stage 3. */
 	float BaseVolume = 0.0f;
 };
 
@@ -75,6 +122,12 @@ struct FExoWaterAudioVoiceState
 {
 	float CurrentVolume = 0.0f;
 	float TargetVolume = 0.0f;
+	/** Stage 5.5: smoothed distance gain 0..1 (ambient voices) for status logs. */
+	float CurrentGain = 0.0f;
+	float TargetGain = 0.0f;
+	/** Stage 5.5: smoothed closeness 0..1 (distance low-pass source: 1 near -> 0 at audible radius). */
+	float CurrentCloseness = 0.0f;
+	float TargetCloseness = 0.0f;
 	float CurrentPitch = 1.0f;
 	float TargetPitch = 1.0f;
 	float AppliedVolume = -1.0f;
@@ -103,12 +156,23 @@ struct FExoWaterAudioVoiceState
  * ExoHydrology::SampleColumn for the waterfall scan; volumes/pitches are interpolated every frame so surface
  * <-> underwater crossfades are smooth. Missing SoundWave assets are logged once and simply stay silent.
  *
+ * Stage 5.5 (Agent AUDIO): all ambient loops are quieter (base volumes lowered ~4-5 dB and re-synthesised with
+ * darker spectra / lower RMS) and are driven by a smoothed gain envelope instead of a hard switch:
+ *   - target gain = DistanceGain (smootherstep: full near, gentle fall, 0 at the audible radius; river/lake sources
+ *     come from the nearest water column ring, waterfalls from the hydrology/live-cell scan);
+ *   - per-frame exponential follower: attack tau 0.45 s (~95% in 1.35 s), release tau 0.60 s (~95% in 1.80 s) for
+ *     ambient loops; 0.22 s / 0.32 s for the 2D underwater / ear-pressure layers;
+ *   - when a source disappears (out of range, region unloaded, waterfall scan loses it) the target goes to 0 and the
+ *     voice fades out over ~1.8 s while still playing at its last position - never a hard cut;
+ *   - smooth distance low-pass for ambient voices (20 kHz near -> 3 kHz at the audible radius; combined with the
+ *     underwater / ear-pressure low-pass when submerged).
+ *
  * Console:
  *   Exo.Water.Audio 0|1     master switch (default 1)
  *   Exo.Water.AudioDebug 0|1  periodic 2 s state summary in the log (default 0)
- *   ExoWaterAudioStatus     one-shot state dump
+ *   ExoWaterAudioStatus     one-shot state dump (distances, gains current->target, volumes current/target, LPF)
  *
- * See WATER_AUDIO.md for synthesis, placement logic, volumes and QA evidence.
+ * See WATER_AUDIO.md and STAGE_5_5_AUDIO.md for synthesis, placement logic, volumes and QA evidence.
  */
 UCLASS()
 class EXOWORLD_API UExoWaterAudioSubsystem : public UTickableWorldSubsystem

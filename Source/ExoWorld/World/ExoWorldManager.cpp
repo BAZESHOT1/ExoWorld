@@ -10,6 +10,7 @@
 #include "Networking/ExoVegBatcher.h"
 #include "Networking/ExoWaterBatcher.h"
 #include "Stage4/ExoInventoryComponent.h"
+#include "Stage4/ExoItemPickupActor.h"
 #include "Voxel/ExoVoxelData.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Vegetation/ExoVegetationSubsystem.h"
@@ -83,14 +84,26 @@ namespace
 		}
 	}
 
-	void GrantDigResources(AExoWorldManager* Manager, AExoPlayerController* Requester, const int32 RemovedByMaterial[16])
+	/**
+	 * Stage 5.5 (Agent PICKUPS): dig yields are no longer granted straight to the inventory. Every removed material
+	 * (soil / sand / stone / ores, same amounts formula + per-op budget) is spilled as ONE real pickup chunk actor
+	 * (AExoItemPickupActor with the SM_Chunk_<id> mesh) scattered 20..70 cm around the excavation point on the
+	 * terrain surface. The chunks fall, bounce, rest on the ground and are then taken with [F] or by the 1 s
+	 * walk-over auto-pickup, which is what fills the inventory and the pickup feed.
+	 */
+	void GrantDigResources(AExoWorldManager* Manager, AExoPlayerController* Requester, const int32 RemovedByMaterial[16], const FVector& DigCenterCm)
 	{
-		AExoPlayerController* Recipient = ResolveResourceRecipient(Manager ? Manager->GetWorld() : nullptr, Requester);
-		UExoInventoryComponent* Inventory = Recipient ? Recipient->GetInventory() : nullptr;
-		if (!Inventory)
+		UWorld* World = Manager ? Manager->GetWorld() : nullptr;
+		if (!World)
 		{
 			return;
 		}
+		UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+		const bool bTerrainReady = Chunks && Chunks->IsWorldInitialized();
+
+		// 1) One pickup per removed material: merge the samples into a single stack (budget shared across materials).
+		TArray<FName> YieldIds;
+		TArray<int32> YieldAmounts;
 		int32 Budget = GDigMaxItemsPerOp;
 		for (int32 MatIndex = 1; MatIndex < static_cast<int32>(EExoMaterial::Count) && Budget > 0; ++MatIndex)
 		{
@@ -107,9 +120,49 @@ namespace
 			const int32 Amount = FMath::Clamp(Removed / GDigRemovedSamplesPerItem, 1, Budget);
 			if (Amount > 0)
 			{
-				Inventory->GrantItem(ItemId, Amount);
+				YieldIds.Add(ItemId);
+				YieldAmounts.Add(Amount);
 				Budget -= Amount;
 			}
+		}
+		const int32 NumYields = YieldIds.Num();
+		if (NumYields == 0)
+		{
+			return;
+		}
+
+		// 2) Spill the chunks around the excavation point.
+		const float BaseAngle = FMath::FRandRange(0.0f, 2.0f * PI);
+		for (int32 Yi = 0; Yi < NumYields; ++Yi)
+		{
+			const FName ItemId = YieldIds[Yi];
+			const int32 Amount = YieldAmounts[Yi];
+			const float Angle = BaseAngle + (static_cast<float>(Yi) / static_cast<float>(NumYields)) * 2.0f * PI + FMath::FRandRange(-0.40f, 0.40f);
+			const float Radius = FMath::FRandRange(24.0f, 58.0f) + 12.0f * Yi;
+			const FVector Offset(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.0);
+			FVector SpawnLoc = DigCenterCm + Offset;
+			if (bTerrainReady)
+			{
+				// Rest height is resolved by the pickup actor itself (terrain + mesh bottom offset); spawn slightly above it.
+				const float GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(SpawnLoc.X), static_cast<float>(SpawnLoc.Y));
+				SpawnLoc.Z = FMath::Max(static_cast<double>(GroundZ) + 6.0, DigCenterCm.Z - 10.0);
+				if (SpawnLoc.Z > static_cast<double>(GroundZ) + 70.0)
+				{
+					SpawnLoc.Z = static_cast<double>(GroundZ) + 18.0;
+				}
+			}
+			else
+			{
+				SpawnLoc.Z = DigCenterCm.Z - 6.0;
+			}
+			const FVector OutDir = Offset.GetSafeNormal2D();
+			const FVector Velocity = OutDir * FMath::FRandRange(40.0f, 90.0f) + FVector(0.0, 0.0, FMath::FRandRange(70.0f, 140.0f));
+			if (AExoItemPickupActor* Pickup = World->SpawnActor<AExoItemPickupActor>(AExoItemPickupActor::StaticClass(), FTransform(FRotator::ZeroRotator, SpawnLoc)))
+			{
+				Pickup->InitPickupServer(ItemId, Amount, Velocity);
+			}
+			UE_LOG(LogExoMining, Log, TEXT("Dig drop: %s x%d spawned at (%.0f, %.0f, %.0f) around dig centre (%.0f, %.0f, %.0f)."),
+				*ItemId.ToString(), Amount, SpawnLoc.X, SpawnLoc.Y, SpawnLoc.Z, DigCenterCm.X, DigCenterCm.Y, DigCenterCm.Z);
 		}
 	}
 
@@ -777,7 +830,7 @@ void AExoWorldManager::AuthoritativeApplyDig(const FExoDigOp& ClientOp, AExoPlay
 	{
 		LastDigRequestTime[Requester] = Now;
 	}
-	GrantDigResources(this, Requester, RemovedByMaterial);
+	GrantDigResources(this, Requester, RemovedByMaterial, Op.Center);
 
 	int32 CollapseCount = 0;
 	FString CollapseReason;

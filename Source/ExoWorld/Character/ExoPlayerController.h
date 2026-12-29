@@ -44,6 +44,9 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Stage 5.5 (Agent COMMANDS): local input handling for creative double-tap flight and gravity-free flying. */
+	virtual void PlayerTick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void SetupInputComponent() override;
 
 	/** Stage 4 components (created in the constructor; replicated to the owning client). */
@@ -140,6 +143,14 @@ public:
 	/** Client -> Server: pick up the stick pile left by a fully harvested Black Alder. */
 	UFUNCTION(Server, Reliable, WithValidation)
 	void Server_RequestStickPilePickup(uint64 TreeId);
+
+	// ==================================================================== Pickup feed RPC contract (Stage 5.5, Agent PICKUPS)
+	/**
+	 * Server -> owner client: item stacks that were just picked up (manual / auto-pickup / take-all tree logs / loose
+	 * rocks / dismantle refund) for the top-of-screen feed. Locally executed on the host through the UI subsystem.
+	 */
+	UFUNCTION(Client, Reliable)
+	void Client_ReceivePickupFeed(const TArray<FExoItemStack>& Items);
 
 	/** True on the authority, or on a client once the tree sync snapshot arrived. */
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Net")
@@ -635,6 +646,22 @@ public:
 	UFUNCTION(Exec)
 	void ExoTeleport(float X, float Y);
 
+	/** Stage 5.5 QA: host/standalone spawns a pickup of ItemId x Count ahead (ForwardCm) / right (SideCm) of the pawn, tossed up. */
+	UFUNCTION(Exec)
+	void ExoPickupSpawn(const FString& ItemId, int32 Count = 1, float ForwardCm = 160.0f, float SideCm = 0.0f);
+
+	/** Stage 5.5 QA: pushes a pickup-feed line for the local player (no inventory change). */
+	UFUNCTION(Exec)
+	void ExoPickupFeedTest(const FString& ItemId, int32 Count = 1);
+
+	/** Stage 5.5 QA: host — teleport to the nearest felled trunk with at least MinLogs logs, check the "Take all" prompt, take ALL logs in ONE F press, then check the stick pile prompt + pickup. */
+	UFUNCTION(Exec)
+	void ExoTreeTakeAllTest(int32 MinLogs = 1);
+
+	/** Stage 5.5 QA: set the view pitch (degrees, negative = down) and optional yaw offset; the pawn yaw follows. */
+	UFUNCTION(Exec)
+	void ExoLookAt(float PitchDeg, float YawOffsetDeg = 0.0f);
+
 	/** Cosmetic time of day (0..24 hours): rotates the sun/atmosphere. */
 	UFUNCTION(Exec)
 	void ExoSetTime(float Hour);
@@ -645,6 +672,69 @@ public:
 
 	/** Called after the authoritative world was regenerated (ExoSeed / ExoResetWorld). */
 	void HandleWorldRegenerated();
+
+	// ==================================================================== Gamemode system + slash commands (Stage 5.5, Agent COMMANDS)
+	/** Replicated gameplay mode of this player: 0 Survival (default), 1 Creative, 2 Adventure, 3 Spectator. */
+	UPROPERTY(ReplicatedUsing = OnRep_Gamemode)
+	uint8 Gamemode = 0;
+
+	UFUNCTION()
+	void OnRep_Gamemode();
+
+	/** Server: sets the gamemode (clamped 0..3), applies its side effects and replicates it to the owner. */
+	void SetGamemodeServer(uint8 NewMode);
+	int32 GetGamemode() const { return static_cast<int32>(Gamemode); }
+	bool IsCreative() const { return Gamemode == 1; }
+	bool IsAdventure() const { return Gamemode == 2; }
+	bool IsSpectator() const { return Gamemode == 3; }
+	/** True when flight is available in the current gamemode (Creative double-tap flight / Spectator flight). */
+	bool CanFly() const { return IsCreative() || IsSpectator(); }
+	/** True while this player is actually flying (creative double-tap flight or spectator flight). */
+	bool IsFlyingCheat() const { return bFlyEngaged; }
+	/** Localised display name of a gamemode ("Творческий (Creative)") for chat and toasts. */
+	static FString GetGamemodeDisplayName(uint8 InMode);
+	/** Parses 0..3 or survival/creative/adventure/spectator (RU aliases too). Returns false on unknown input. */
+	static bool ParseGamemode(const FString& In, uint8& OutMode);
+
+	/**
+	 * Server: true when the player's gamemode forbids building / digging (Adventure, Spectator); sends a throttled
+	 * toast + chat notice to the owner and logs "GamemodeDenied: Adventure: building disabled: <Action> ...".
+	 */
+	bool IsBlockedFromBuildingByGamemode(const TCHAR* ActionName);
+
+	/** Server: throttled toast + chat notice to the owner that the action is not allowed in the current gamemode. */
+	void NotifyGamemodeDenied(const FString& Reason, double ThrottleSeconds = 1.0);
+
+	/** Server -> owner: "action denied by gamemode" notice (toast + chat line). */
+	UFUNCTION(Client, Reliable)
+	void Client_NotifyGamemodeDenied(const FString& Reason);
+
+	/** Server: teleports the owning pawn to LocationCm (used by /tp); returns false when there is no pawn. */
+	bool TeleportPawnServer(const FVector& LocationCm);
+
+	/** Client -> Server: creative flight toggle (double-tap Space) so the server-side pawn follows a remote client. */
+	UFUNCTION(Server, Reliable)
+	void Server_SetCreativeFlying(bool bFly);
+
+	/** Host QA: set the local player's gamemode (0 survival, 1 creative, 2 adventure, 3 spectator). */
+	UFUNCTION(Exec)
+	void ExoGamemode(int32 Mode);
+
+	/** QA: log the current gamemode, flight state and pawn location. */
+	UFUNCTION(Exec)
+	void ExoGamemodeStatus();
+
+	/** QA: spherical dig at the camera hit (radius 50..300) through the real gameplay RequestDig path (gamemode + base protection checks apply; unlike ExoDig, which is a debug blast). */
+	UFUNCTION(Exec)
+	void ExoDigRequest(float Radius = 150.0f);
+
+	/** QA: host gives ItemId x Count to the local player's inventory (debug/QA only, server authority). */
+	UFUNCTION(Exec)
+	void ExoGive(const FString& ItemId, int32 Count = 1);
+
+	/** QA: log how many of ItemId the local player's inventory holds (for before/after cost checks). */
+	UFUNCTION(Exec)
+	void ExoCount(const FString& ItemId);
 
 protected:
 	// Input handlers (bound in SetupInputComponent)
@@ -686,6 +776,22 @@ protected:
 	bool IsDigOpBlockedByBaseProtection(const FExoDigOp& Op);
 	/** Stage 5.2 QA: deferred second half of ExoBaseUsePanel (runs a few frames after the teleport so the camera view is up to date). */
 	void TickBaseUsePanel();
+	/** Stage 5.5 QA: deferred steps of ExoTreeTakeAllTest (prompt capture, take-all, stick pile). */
+	void TickTreeTakeAllTest();
+	// Stage 5.5 gamemode helpers (Agent COMMANDS)
+	/** Local: double-tap Space (Creative), flight velocity from WASD/Space/Ctrl, mode transitions of the pawn. */
+	void UpdateGamemodeFlight(float DeltaSeconds);
+	/** Stage 5.6: local driving input (WASD / arrows / Space brake) sent as VehicleInput while seated in a wheel/track structure. */
+	void UpdateVehicleDrivingInput(float DeltaSeconds);
+	/** Local: applies collision / flight side effects after the gamemode changed (OnRep or server set). */
+	void ApplyLocalGamemodeEffects();
+	/** Server: keeps a remote client's proxy pawn in the same movement mode / collision as its gamemode. */
+	void ApplyServerPawnGamemodeMode();
+	/** Local: enables/disables noclip (collision off) on the local pawn for Spectator. */
+	void SetSpectatorNoClipLocal(bool bDisable);
+	/** Local (Creative): toggles double-tap flight and notifies the server when this is a remote client. */
+	void ToggleCreativeFlight();
+	void DeliverGamemodeNotice(const FString& Reason);
 	void UpdatePing(float DeltaSeconds);
 	void ResetSyncState(uint32 NewSeed, bool bPinTracker);
 	void ResetVegSyncState(uint32 NewSeed);
@@ -841,4 +947,52 @@ protected:
 	TArray<FExoPlayerInfo> CachedPlayerList;
 	TArray<FExoSpawnOption> CachedSpawnOptions;
 	double LastProtectDenyLogTime = -100.0;
+
+	// Stage 5.5 ExoTreeTakeAllTest (QA) state machine: 0 idle, 1 wait for look-at, 2 prompt logged -> execute take-all, 3 stick pile prompt -> pickup
+	int32 TreeTakeAllPhase = 0;
+	uint64 TreeTakeAllId = 0;
+	double TreeTakeAllTime = 0.0;
+	int32 TreeTakeAllWoodBefore = 0;
+	int32 TreeTakeAllSticksBefore = 0;
+	uint8 TreeTakeAllLogsBefore = 0;
+	bool TreeTakeAllPromptOk = false;
+
+	// Stage 5.5 gamemode / flight state (Agent COMMANDS)
+	/** Creative double-tap flight request (owner local state; on the server proxy it mirrors the client RPC). */
+	bool bCreativeFlying = false;
+	/** True while this controller actively drives its pawn in MOVE_Flying (creative flight or spectator flight). */
+	bool bFlyEngaged = false;
+	/** Walking-mode movement values cached before the first flight so leaving flight restores them exactly. */
+	bool bFlyDefaultsCached = false;
+	float FlyBaseGravityScale = 1.0f;
+	float FlyBaseMaxFlySpeed = 600.0f;
+	float FlyBaseBrakingDecelFlying = 0.0f;
+	/** Local: collision disabled on the pawn for Spectator noclip. */
+	bool bSpectatorNoClip = false;
+	/** Server (remote proxy): the proxy pawn is currently driven in fly mode by the gamemode code. */
+	bool bServerPawnFlightApplied = false;
+	bool bServerPawnNoClipApplied = false;
+	/** Local: last gamemode whose local side effects were applied (0xFF = not applied yet). */
+	uint8 LastLocalGamemode = 0xFF;
+	double LastSpaceTapTime = -100.0;
+	double LastGamemodeDenyNotifyTime = -100.0;
+	/** Flight QA log: last vertical input sign (0 none, +1 Space/up, -1 Ctrl/down) and last ascend/descend log time. */
+	int32 LastFlyVerticalSign = 0;
+	double LastFlyLogRealTime = -100.0;
+
+	// Stage 5.6 vehicle driving state (owner local; VehicleInput requests are neutralized on seat exit / UI block)
+	/** Structure that currently holds a non-neutral input from us (0 = none / already neutralized). */
+	int32 VehDriveLastStructureId = 0;
+	/** Last (throttle, steer, brake) tuple sent for the current press (used for change detection + keepalive). */
+	float VehDriveLastThrottle = 0.0f;
+	float VehDriveLastSteer = 0.0f;
+	float VehDriveLastBrake = 0.0f;
+	/** World real time (FPlatformTime::Seconds) of the last VehicleInput request. */
+	double VehDriveLastSendTime = -100.0;
+	/** Countdown to the next vehicle-part cache refresh of the seated structure. */
+	float VehDriveCheckTimer = 0.0f;
+	/** Structure id the cached bVehDriveHasVehicleParts flag belongs to (-1 = none). */
+	int32 VehDriveCheckedStructureId = -1;
+	/** Cached: seated structure has at least one complete wheel / track block. */
+	bool bVehDriveHasVehicleParts = false;
 };

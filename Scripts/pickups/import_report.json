@@ -1,0 +1,583 @@
+{
+ "instances": {
+  "/Game/Pickups/Materials/MI_Pickups_Sand": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.3,
+    1.1,
+    0.72
+   ],
+   "roughness_scale": 1.04,
+   "emissive": [
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Iron": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.2,
+    0.6,
+    0.36
+   ],
+   "roughness_scale": 0.8,
+   "emissive": [
+    0.03,
+    0.01,
+    0.0
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_CopperGreen": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.3,
+    1.1,
+    0.8
+   ],
+   "roughness_scale": 0.72,
+   "emissive": [
+    0.0,
+    0.025,
+    0.018
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_CopperOrange": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.35,
+    0.66,
+    0.24
+   ],
+   "roughness_scale": 0.68,
+   "emissive": [
+    0.035,
+    0.014,
+    0.0
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Gold": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    1.55,
+    1.18,
+    0.28
+   ],
+   "roughness_scale": 0.46,
+   "emissive": [
+    0.07,
+    0.045,
+    0.0
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Silver": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.9,
+    0.95,
+    1.06
+   ],
+   "roughness_scale": 0.46,
+   "emissive": [
+    0.025,
+    0.027,
+    0.035
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Uranium": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.4,
+    1.1,
+    0.28
+   ],
+   "roughness_scale": 0.62,
+   "emissive": [
+    0.1,
+    0.95,
+    0.18
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Cobalt": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.18,
+    0.42,
+    1.0
+   ],
+   "roughness_scale": 0.56,
+   "emissive": [
+    0.02,
+    0.06,
+    0.24
+   ]
+  },
+  "/Game/Pickups/Materials/MI_Ore_Philonite": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR",
+   "tex_set": "RockStone",
+   "tint": [
+    0.8,
+    0.3,
+    1.0
+   ],
+   "roughness_scale": 0.5,
+   "emissive": [
+    0.55,
+    0.14,
+    1.05
+   ]
+  }
+ },
+ "meshes": {
+  "SM_Chunk_soil": {
+   "asset": "SM_Chunk_soil",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_soil.SM_Chunk_soil",
+   "item_id": "soil",
+   "desc": "Dark soil clod with grass tufts",
+   "source_tris": 332,
+   "tris_by_slot": {
+    "Soil": 224,
+    "Moss": 108
+   },
+   "bounds_cm": {
+    "min": [
+     -7.76,
+     -8.75,
+     0.0
+    ],
+    "max": [
+     7.76,
+     8.75,
+     14.4
+    ],
+    "size": [
+     15.53,
+     17.5,
+     14.4
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Soil",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Soil"
+    },
+    {
+     "slot": "Moss",
+     "mi": "/Game/Rocks/Materials/MI_Rock_Moss"
+    }
+   ],
+   "triangles_ue": 330,
+   "vertices_ue": 209,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_sand": {
+   "asset": "SM_Chunk_sand",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_sand.SM_Chunk_sand",
+   "item_id": "sand",
+   "desc": "Soft sand mound with a few pebbles",
+   "source_tris": 380,
+   "tris_by_slot": {
+    "Sand": 320,
+    "StoneB": 60
+   },
+   "bounds_cm": {
+    "min": [
+     -9.72,
+     -10.02,
+     0.0
+    ],
+    "max": [
+     9.72,
+     10.02,
+     9.57
+    ],
+    "size": [
+     19.45,
+     20.03,
+     9.57
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Sand",
+     "mi": "/Game/Pickups/Materials/MI_Pickups_Sand"
+    },
+    {
+     "slot": "StoneB",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneB"
+    }
+   ],
+   "triangles_ue": 348,
+   "vertices_ue": 338,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_stone": {
+   "asset": "SM_Chunk_stone",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_stone.SM_Chunk_stone",
+   "item_id": "stone",
+   "desc": "Grey rock chunk",
+   "source_tris": 320,
+   "tris_by_slot": {
+    "StoneA": 191,
+    "StoneC": 129
+   },
+   "bounds_cm": {
+    "min": [
+     -9.25,
+     -8.22,
+     0.0
+    ],
+    "max": [
+     9.25,
+     8.22,
+     13.0
+    ],
+    "size": [
+     18.5,
+     16.44,
+     13.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneA",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneA"
+    },
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    }
+   ],
+   "triangles_ue": 308,
+   "vertices_ue": 169,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_iron_ore": {
+   "asset": "SM_Chunk_iron_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_iron_ore.SM_Chunk_iron_ore",
+   "item_id": "iron_ore",
+   "desc": "Dark rock with rusty iron veins and nuggets",
+   "source_tris": 344,
+   "tris_by_slot": {
+    "StoneC": 234,
+    "Ore_Iron": 110
+   },
+   "bounds_cm": {
+    "min": [
+     -9.75,
+     -7.91,
+     0.0
+    ],
+    "max": [
+     9.75,
+     7.91,
+     13.69
+    ],
+    "size": [
+     19.5,
+     15.82,
+     13.69
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Iron",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Iron"
+    }
+   ],
+   "triangles_ue": 342,
+   "vertices_ue": 247,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_copper_ore": {
+   "asset": "SM_Chunk_copper_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_copper_ore.SM_Chunk_copper_ore",
+   "item_id": "copper_ore",
+   "desc": "Rock with green and orange copper veins",
+   "source_tris": 352,
+   "tris_by_slot": {
+    "StoneB": 231,
+    "Ore_CopperGreen": 70,
+    "Ore_CopperOrange": 51
+   },
+   "bounds_cm": {
+    "min": [
+     -7.52,
+     -9.25,
+     0.0
+    ],
+    "max": [
+     7.52,
+     9.25,
+     14.0
+    ],
+    "size": [
+     15.03,
+     18.5,
+     14.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneB",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneB"
+    },
+    {
+     "slot": "Ore_CopperGreen",
+     "mi": "/Game/Pickups/Materials/MI_Ore_CopperGreen"
+    },
+    {
+     "slot": "Ore_CopperOrange",
+     "mi": "/Game/Pickups/Materials/MI_Ore_CopperOrange"
+    }
+   ],
+   "triangles_ue": 350,
+   "vertices_ue": 270,
+   "lods": 1,
+   "sections": 3
+  },
+  "SM_Chunk_gold_ore": {
+   "asset": "SM_Chunk_gold_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_gold_ore.SM_Chunk_gold_ore",
+   "item_id": "gold_ore",
+   "desc": "Pale rock with gold veins and nuggets",
+   "source_tris": 352,
+   "tris_by_slot": {
+    "StoneA": 272,
+    "Ore_Gold": 80
+   },
+   "bounds_cm": {
+    "min": [
+     -8.5,
+     -7.3,
+     0.0
+    ],
+    "max": [
+     8.5,
+     7.3,
+     12.5
+    ],
+    "size": [
+     17.0,
+     14.59,
+     12.5
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneA",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneA"
+    },
+    {
+     "slot": "Ore_Gold",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Gold"
+    }
+   ],
+   "triangles_ue": 350,
+   "vertices_ue": 270,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_silver_ore": {
+   "asset": "SM_Chunk_silver_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_silver_ore.SM_Chunk_silver_ore",
+   "item_id": "silver_ore",
+   "desc": "Dark rock with silvery veins and nuggets",
+   "source_tris": 336,
+   "tris_by_slot": {
+    "StoneC": 246,
+    "Ore_Silver": 90
+   },
+   "bounds_cm": {
+    "min": [
+     -7.31,
+     -9.0,
+     0.0
+    ],
+    "max": [
+     7.31,
+     9.0,
+     13.0
+    ],
+    "size": [
+     14.63,
+     18.0,
+     13.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Silver",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Silver"
+    }
+   ],
+   "triangles_ue": 334,
+   "vertices_ue": 222,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_uranium_ore": {
+   "asset": "SM_Chunk_uranium_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_uranium_ore.SM_Chunk_uranium_ore",
+   "item_id": "uranium_ore",
+   "desc": "Dark rock with glowing green uranium crystals",
+   "source_tris": 410,
+   "tris_by_slot": {
+    "StoneC": 256,
+    "Ore_Uranium": 154
+   },
+   "bounds_cm": {
+    "min": [
+     -9.5,
+     -11.18,
+     0.0
+    ],
+    "max": [
+     9.5,
+     11.18,
+     15.63
+    ],
+    "size": [
+     19.0,
+     22.35,
+     15.63
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Uranium",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Uranium"
+    }
+   ],
+   "triangles_ue": 404,
+   "vertices_ue": 411,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_cobalt_ore": {
+   "asset": "SM_Chunk_cobalt_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_cobalt_ore.SM_Chunk_cobalt_ore",
+   "item_id": "cobalt_ore",
+   "desc": "Dark rock with blue cobalt crystals",
+   "source_tris": 428,
+   "tris_by_slot": {
+    "StoneC": 259,
+    "Ore_Cobalt": 169
+   },
+   "bounds_cm": {
+    "min": [
+     -10.25,
+     -9.98,
+     0.0
+    ],
+    "max": [
+     10.25,
+     9.98,
+     16.03
+    ],
+    "size": [
+     20.51,
+     19.96,
+     16.03
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Cobalt",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Cobalt"
+    }
+   ],
+   "triangles_ue": 414,
+   "vertices_ue": 458,
+   "lods": 1,
+   "sections": 2
+  },
+  "SM_Chunk_philonite_ore": {
+   "asset": "SM_Chunk_philonite_ore",
+   "path": "/Game/Pickups/Meshes/SM_Chunk_philonite_ore.SM_Chunk_philonite_ore",
+   "item_id": "philonite_ore",
+   "desc": "Dark rock with violet philonite crystals",
+   "source_tris": 410,
+   "tris_by_slot": {
+    "StoneC": 262,
+    "Ore_Philonite": 148
+   },
+   "bounds_cm": {
+    "min": [
+     -10.24,
+     -10.32,
+     0.0
+    ],
+    "max": [
+     10.24,
+     10.32,
+     16.21
+    ],
+    "size": [
+     20.48,
+     20.63,
+     16.21
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneC",
+     "mi": "/Game/Rocks/Materials/MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Philonite",
+     "mi": "/Game/Pickups/Materials/MI_Ore_Philonite"
+    }
+   ],
+   "triangles_ue": 406,
+   "vertices_ue": 414,
+   "lods": 1,
+   "sections": 2
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "verify": {
+  "ok": 10,
+  "checked": 10,
+  "failures": []
+ },
+ "ok": true,
+ "seconds": 15.6,
+ "summary": {
+  "instances": 9,
+  "meshes": 10,
+  "verify_ok": 10,
+  "verify_checked": 10,
+  "errors": 0,
+  "warnings": 0
+ }
+}

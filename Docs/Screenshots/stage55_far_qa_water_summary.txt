@@ -1,0 +1,40 @@
+﻿[2026.12.29-15.31.27:677][  0]LogExoRender: ExoFarQA: armed mode=water dir=C:/Users/vital/OneDrive/Desktop/ExoWorld/Saved/QA/stage55 heroYaw=90 heroPitch=-10 steps=19
+[2026.12.29-15.31.28:180][  0]LogExoRender: ExoFarQA: armed mode=water dir=C:/Users/vital/OneDrive/Desktop/ExoWorld/Saved/QA/stage55 heroYaw=90 heroPitch=-10 steps=19
+[2026.12.29-15.31.28:640][  0]LogExoRender: ExoPerf: frame-time logging ON (interval 3.0 s, csv '').
+[2026.12.29-15.31.42:098][  0]LogExoRender: ExoFarTerrain: world seed 12346 (epoch 1, chunkExtent 3200 cm).
+[2026.12.29-15.31.42:108][  0]LogExoRender: ExoFarTerrain: active (seed 12346, radius 2800 m, lod0 450 m, lod1 1400 m, quality x1.00, workers 2).
+[2026.12.29-15.31.42:109][  0]LogExoRender: ExoFarQA: wait steady (timeout 60s) inflight=2 pending=425 tiles=0/425 ringDirty=0 tilesDirty=0
+[2026.12.29-15.31.45:501][ 89]LogExoRender: ExoPerf: t=3.0s [Medium] frames=89 avg=33.76 ms (29.6 fps) 1%low=2.3 fps (p99 427.25 ms) p95=74.53 p99.9=427.25 max=1166.79 ms | spikes>16.7=12 >25=7 >33=6 | GT=27.25 RT=4834.68 RHIT=5.04 ms | 1920x1080 viewScale=1
+[2026.12.29-15.31.47:058][222]LogExoRender: ExoFarTerrain: tiles=425/425 visible=425 cached=425 tris=43840 verts=28365 water=0 bakeMs(last=0.08 avg=0.14 max=0.85) buildMs(last=2.57 avg=0.97 max=2.87) tickMs(last=0.035 avg=0.291 max=11.590) pending=0 active=0 bakes=425 failures=0 dist=2800m seed=12346 (steady)
+[2026.12.29-15.31.47:058][222]LogExoRender: ExoFarQA: steady reached=1 (timeout=0) tiles=425/425
+[2026.12.29-15.31.48:502][347]LogExoRender: ExoPerf: t=6.0s [Medium] frames=258 avg=11.65 ms (85.8 fps) 1%low=61.0 fps (p99 16.40 ms) p95=12.89 p99.9=20.25 max=20.36 ms | spikes>16.7=2 >25=0 >33=0 | GT=3.93 RT=11.62 RHIT=2.22 ms | 1920x1080 viewScale=1
+[2026.12.29-15.31.49:068][396]LogExoRender: ExoFarTerrain: tiles=425/425 visible=425 cached=425 tris=43840 verts=28365 water=0 bakeMs(last=0.08 avg=0.14 max=0.85) buildMs(last=2.57 avg=0.97 max=2.87) tickMs(last=0.022 avg=0.028 max=11.590) pending=0 active=0 bakes=425 failures=0 dist=2800m seed=12346 (spawn)
+[2026.12.29-15.31.49:443][425]LogExoRender: ExoFarQA: waterpoint water=(-137878,72633,-817) type=2 vantage=(-145878,72633,644)
+[2026.12.29-15.31.49:828][451]LogExoRender: ExoFarQA: wait steady (timeout 60s) inflight=2 pending=166 tiles=232/420 ringDirty=0 tilesDirty=1
+[2026.12.29-15.31.50:886][534]LogExoRender: ExoFarTerrain: tiles=420/420 visible=420 cached=529 tris=43072 verts=27900 water=0 bakeMs(last=0.08 avg=0.21 max=7.05) buildMs(last=2.66 avg=1.23 max=2.87) tickMs(last=0.037 avg=0.291 max=24.592) pending=0 active=0 bakes=641 failures=0 dist=2800m seed=12346 (steady)
+[2026.12.29-15.31.50:886][534]LogExoRender: ExoFarQA: steady reached=1 (timeout=0) tiles=420/420
+[2026.12.29-15.31.50:897][535]LogExoRender: ExoFarQA: exec 'Exo.FarTerrain.WaterRadius 80000'
+[2026.12.29-15.31.51:203][558]LogExoRender: ExoFarTerrain: full rebuild requested (cache cleared on next tick).
+[2026.12.29-15.31.51:203][558]LogExoRender: ExoFarQA: exec 'ExoFarRebuild'
+[2026.12.29-15.31.51:211][559]LogExoRender: ExoFarQA: wait steady (timeout 240s) inflight=2 pending=420 tiles=0/420 ringDirty=0 tilesDirty=0
+[2026.12.29-15.31.51:511][581]LogExoRender: ExoPerf: t=9.0s [Medium] frames=234 avg=12.85 ms (77.8 fps) 1%low=37.3 fps (p99 26.78 ms) p95=16.92 p99.9=58.76 max=69.87 ms | spikes>16.7=13 >25=4 >33=2 | GT=7.37 RT=11.34 RHIT=2.31 ms | 1920x1080 viewScale=1
+[2026.12.29-15.31.54:263][780]LogExoRender: ExoFarTerrain: tiles=420/420 visible=420 cached=420 tris=43086 verts=27928 water=7 bakeMs(last=0.08 avg=0.45 max=21.97) buildMs(last=2.40 avg=1.22 max=2.87) tickMs(last=0.013 avg=0.163 max=24.592) pending=0 active=0 bakes=1061 failures=0 dist=2800m seed=12346 (steady)
+[2026.12.29-15.31.54:263][780]LogExoRender: ExoFarQA: steady reached=1 (timeout=0) tiles=420/420
+[2026.12.29-15.31.54:521][799]LogExoRender: ExoPerf: t=12.0s [Medium] frames=218 avg=13.81 ms (72.4 fps) 1%low=62.9 fps (p99 15.90 ms) p95=14.77 p99.9=16.30 max=16.38 ms | spikes>16.7=0 >25=0 >33=0 | GT=5.16 RT=13.78 RHIT=1.93 ms | 1920x1080 viewScale=1
+[2026.12.29-15.31.54:783][818]LogExoRender: ExoFarTerrain: tiles=420/420 visible=420 cached=420 tris=43086 verts=27928 water=7 bakeMs(last=0.08 avg=0.45 max=21.97) buildMs(last=2.40 avg=1.22 max=2.87) tickMs(last=0.013 avg=0.107 max=24.592) pending=0 active=0 bakes=1061 failures=0 dist=2800m seed=12346 (water_view)
+[2026.12.29-15.31.55:952][903]LogExoRender: ExoFarQA: shot 'C:/Users/vital/OneDrive/Desktop/ExoWorld/Saved/QA/stage55/stage55_far_water_on.png' yaw=90.0 pitch=-10.0
+[2026.12.29-15.31.57:528][975]LogExoRender: ExoPerf: t=15.0s [Medium] frames=176 avg=17.09 ms (58.5 fps) 1%low=66.1 fps (p99 15.12 ms) p95=14.67 p99.9=15.16 max=623.68 ms | spikes>16.7=1 >25=1 >33=1 | GT=4.93 RT=13.74 RHIT=1.81 ms | 1920x1080 viewScale=1
+[2026.12.29-15.31.57:558][977]LogExoRender: ExoFarQA: exec 'Exo.FarTerrain 0'
+[2026.12.29-15.31.57:570][978]LogExoRender: ExoFarTerrain: inactive (tiles=420 cached, 0 in flight kept).
+[2026.12.29-15.31.59:268][102]LogExoRender: ExoFarQA: shot 'C:/Users/vital/OneDrive/Desktop/ExoWorld/Saved/QA/stage55/stage55_far_water_off.png' yaw=90.0 pitch=-10.0
+[2026.12.29-15.32.00:535][174]LogExoRender: ExoPerf: t=18.0s [Medium] frames=199 avg=15.10 ms (66.2 fps) 1%low=62.4 fps (p99 16.01 ms) p95=15.02 p99.9=16.26 max=313.79 ms | spikes>16.7=1 >25=1 >33=1 | GT=4.98 RT=13.75 RHIT=1.84 ms | 1920x1080 viewScale=1
+[2026.12.29-15.32.00:876][199]LogExoRender: ExoFarQA: exec 'Exo.FarTerrain 1'
+[2026.12.29-15.32.00:895][200]LogExoRender: ExoFarTerrain: active (seed 12346, radius 2800 m, lod0 450 m, lod1 1400 m, quality x1.00, workers 2).
+[2026.12.29-15.32.00:899][200]LogExoRender: ExoFarTerrain: tiles=420/420 visible=420 cached=420 tris=43086 verts=27928 water=7 bakeMs(last=0.08 avg=0.45 max=21.97) buildMs(last=2.97 avg=1.24 max=2.97) tickMs(last=0.145 avg=0.004 max=24.592) pending=0 active=0 bakes=1061 failures=0 dist=2800m seed=12346 (steady)
+[2026.12.29-15.32.02:581][322]LogExoRender: ExoFarQA: shot 'C:/Users/vital/OneDrive/Desktop/ExoWorld/Saved/QA/stage55/stage55_far_water_on2.png' yaw=90.0 pitch=-6.0
+[2026.12.29-15.32.03:537][370]LogExoRender: ExoPerf: t=21.0s [Medium] frames=196 avg=15.32 ms (65.3 fps) 1%low=52.7 fps (p99 18.98 ms) p95=15.53 p99.9=20.02 max=322.19 ms | spikes>16.7=6 >25=1 >33=1 | GT=5.53 RT=13.84 RHIT=2.07 ms | 1920x1080 viewScale=1
+[2026.12.29-15.32.04:192][417]LogExoRender: ExoFarQA: exec 'Exo.FarTerrain.WaterRadius 0'
+[2026.12.29-15.32.04:212][418]LogExoRender: ExoFarTerrain: tiles=420/420 visible=420 cached=420 tris=43086 verts=27928 water=7 bakeMs(last=0.08 avg=0.45 max=21.97) buildMs(last=2.80 avg=1.26 max=2.97) tickMs(last=0.180 avg=0.020 max=24.592) pending=0 active=0 bakes=1061 failures=0 dist=2800m seed=12346 (steady)
+[2026.12.29-15.32.04:496][439]LogExoRender: ExoFarTerrain: full rebuild requested (cache cleared on next tick).
+[2026.12.29-15.32.04:496][439]LogExoRender: ExoFarQA: exec 'ExoFarRebuild'
+[2026.12.29-15.32.04:808][461]LogExoRender: ExoFarTerrain: tiles=24/420 visible=24 cached=42 tris=8640 verts=4968 water=0 bakeMs(last=0.23 avg=0.45 max=21.97) buildMs(last=0.29 avg=1.24 max=2.97) tickMs(last=0.026 avg=0.057 max=24.592) pending=378 active=2 bakes=1103 failures=0 dist=2800m seed=12346 (done)

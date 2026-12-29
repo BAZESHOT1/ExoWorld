@@ -55,6 +55,26 @@ public:
 	/** Triggers pending async HISM tree builds (optional; AddTrees already requests them). */
 	void RebuildOutdated();
 
+	// ------------------------------------------------------------------ Stage 5.5 spawn-in growth
+	/**
+	 * Spawn-in growth for streamed trees (cvar Exo.Tree.SpawnAnim, default 1): trees added inside
+	 * (effective far cull + GrowthLeadCm) of the view focus are inserted at ~0.82-0.88 scale at their base
+	 * transform and ease out to 1.0 over ~0.65-0.9 s with a per-tree delay (0..0.25 s); trees added farther
+	 * away (beyond the cull distance, invisible) are inserted at full size directly. Scale-only HISM updates run
+	 * per contiguous run with a per-frame budget and stop once every tree has finished growing.
+	 */
+	void SetSpawnAnimationEnabled(bool bEnable) { bSpawnAnimEnabled = bEnable; }
+	bool IsSpawnAnimationEnabled() const { return bSpawnAnimEnabled; }
+	void SetGrowthFocus(const FVector& InFocusCm) { GrowthFocusCm = InFocusCm; }
+	void AdvanceSpawnAnimation(float DeltaSeconds);
+	/** Jumps every growing tree (or only TreeId when != 0) to full scale (actor handoff / teardown). */
+	void FinishAllSpawnAnimation(uint64 OnlyTreeId = 0);
+	int32 GetGrowingInstanceCount() const;
+	int32 GetSpawnAnimatedTotal() const { return SpawnAnimatedTotal; }
+	int32 GetSpawnCompletedTotal() const { return SpawnCompletedTotal; }
+	double GetLastAnimMs() const { return LastAnimMs; }
+	static constexpr float GrowthLeadCm = 3000.0f;
+
 	/**
 	 * Blocking trunk collision: keeps a pooled UCapsuleComponent on every tree in Desired (the
 	 * standing trees near the local player). Capsules are only created on demand, reused through
@@ -81,6 +101,38 @@ private:
 	/** TreeId -> (Variant, instance index). */
 	TMap<uint64, TPair<uint8, int32>> TreeToInstance;
 	float FarCullCm = 18500.0f;
+
+	/** Stage 5.5 spawn-in growth entry of one HISM tree instance (local/component space == world, root at origin). */
+	struct FGrowthInstance
+	{
+		int32 InstanceIndex = INDEX_NONE;
+		uint64 TreeId = 0;
+		FTransform FullTransform = FTransform::Identity;
+		float StartClock = 0.0f;
+		float Delay = 0.0f;
+		float Duration = 0.8f;
+		float StartScale = 0.84f;
+		bool bFinished = false;
+	};
+	/** Per variant component: instances still growing (sorted by InstanceIndex when GrowthDirty is set). */
+	TArray<TArray<FGrowthInstance>> Growing;
+	TArray<bool> GrowthDirty;
+	float GrowthClock = 0.0f;
+	FVector GrowthFocusCm = FVector::ZeroVector;
+	bool bSpawnAnimEnabled = true;
+	int32 SpawnAnimatedTotal = 0;
+	int32 SpawnCompletedTotal = 0;
+	double LastAnimMs = 0.0;
+	TArray<FTransform> GrowthScratch;
+	/** Throttled QA growth log accumulators (Exo.Stream.Log). */
+	int32 GrowLogAdded = 0;
+	int32 GrowLogGrow = 0;
+	int32 GrowLogFull = 0;
+	float GrowLogMinStart = 1.0f;
+	float GrowLogMaxStart = 0.0f;
+	double GrowLogLastReal = 0.0;
+	void PatchGrowthOnRemove(int32 Variant, int32 RemovedIndex, int32 LastIndex);
+	float ComputeSpawnStartScale(float DistanceCm) const;
 
 	// Blocking trunk colliders (pooled capsules on standing trees near the local player).
 	UPROPERTY(Transient)

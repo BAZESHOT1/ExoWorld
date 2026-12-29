@@ -614,6 +614,131 @@ namespace ExoUI
 		}
 	}
 
+	/**
+	 * Stage 5.6 wheel glyph: tire + rim + hub + spokes. Tier 0 = 1x1 (thin tire, 4 spokes, small suspension strut),
+	 * tier 1 = 3x3 (medium tire, 6 spokes, tread ticks), tier 2 = 5x5 (fat tire with bead-lock dots, 8 spokes, heavy lugs).
+	 */
+	void DrawWheelIconGlyph(const FIconPen& P, int32 Tier)
+	{
+		const float CY = (Tier == 2) ? 0.04f : 0.10f;
+		const float Outer = (Tier == 0) ? 0.72f : ((Tier == 1) ? 0.82f : 0.86f);
+		const float Rim = (Tier == 0) ? 0.48f : ((Tier == 1) ? 0.46f : 0.44f);
+		const float Hub = (Tier == 0) ? 0.15f : ((Tier == 1) ? 0.17f : 0.19f);
+		const int32 Spokes = (Tier == 0) ? 4 : ((Tier == 1) ? 6 : 8);
+		// tire
+		P.Arc(0.0f, CY, Outer, Outer, 0.0f, 360.0f, 32, Tier == 2 ? 1.45f : 1.15f);
+		// rim
+		P.Circ(0.0f, CY, Rim, false);
+		// hub
+		P.Circ(0.0f, CY, Hub, true);
+		// spokes (offset half-step so they never overlap the hub centre line)
+		for (int32 i = 0; i < Spokes; ++i)
+		{
+			const float A = 2.0f * PI * (static_cast<float>(i) + 0.5f) / static_cast<float>(Spokes);
+			const float Cs = FMath::Cos(A);
+			const float Sn = FMath::Sin(A);
+			P.L(Cs * (Hub + 0.02f), CY + Sn * (Hub + 0.02f), Cs * (Rim - 0.02f), CY + Sn * (Rim - 0.02f), Tier == 2 ? 1.1f : 0.85f);
+		}
+		if (Tier == 1)
+		{
+			// chunky tread ticks on the sidewall
+			for (int32 i = 0; i < 8; ++i)
+			{
+				const float A = PI * 0.25f * static_cast<float>(i);
+				const float Cs = FMath::Cos(A);
+				const float Sn = FMath::Sin(A);
+				P.L(Cs * (Outer - 0.12f), CY + Sn * (Outer - 0.12f), Cs * (Outer + 0.04f), CY + Sn * (Outer + 0.04f), 0.8f);
+			}
+		}
+		else if (Tier == 2)
+		{
+			// heavy lugs + bead-lock dots between rim and tire
+			for (int32 i = 0; i < 8; ++i)
+			{
+				const float A = PI * 0.25f * static_cast<float>(i);
+				const float Cs = FMath::Cos(A);
+				const float Sn = FMath::Sin(A);
+				P.L(Cs * (Outer - 0.14f), CY + Sn * (Outer - 0.14f), Cs * (Outer + 0.05f), CY + Sn * (Outer + 0.05f), 1.1f);
+				P.Circ(Cs * (Rim + 0.11f), CY + Sn * (Rim + 0.11f), 0.035f, true);
+			}
+		}
+		else
+		{
+			// 1x1: tiny suspension strut above the tire
+			P.L(0.0f, -0.92f, 0.0f, CY - Outer, 1.0f);
+			P.L(-0.22f, -0.90f, 0.22f, -0.90f, 1.1f);
+		}
+	}
+
+	/**
+	 * Stage 5.6 track glyph: caterpillar belt loop with road wheels inside. Tier 0 = 1x5 (slim loop, 3 rollers),
+	 * tier 1 = 2x9 (medium loop, 5 rollers + end idlers), tier 2 = 3x16 (tall loop, 7 road wheels + drive sprocket).
+	 */
+	void DrawTrackIconGlyph(const FIconPen& P, int32 Tier)
+	{
+		const float X0 = -0.90f;
+		const float X1 = 0.90f;
+		const float HalfH = (Tier == 0) ? 0.30f : ((Tier == 1) ? 0.44f : 0.58f);
+		const float Belt = 0.12f;
+		// outer belt + inner belt (thickness)
+		P.StrokeRect(X0, -HalfH, X1, HalfH, HalfH);
+		P.StrokeRect(X0 + Belt, -HalfH + Belt, X1 - Belt, HalfH - Belt, FMath::Max(0.04f, HalfH - Belt));
+		if (Tier == 0)
+		{
+			// 3 road rollers
+			for (int32 i = 0; i < 3; ++i)
+			{
+				const float RX = -0.48f + 0.48f * static_cast<float>(i);
+				P.Circ(RX, 0.0f, 0.11f, false);
+				P.Circ(RX, 0.0f, 0.04f, true);
+			}
+			// top tread notches
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float TX = -0.54f + 0.36f * static_cast<float>(i);
+				P.L(TX, -HalfH, TX, -HalfH + 0.10f, 0.85f);
+			}
+		}
+		else if (Tier == 1)
+		{
+			// 5 road rollers + end idlers
+			for (int32 i = 0; i < 5; ++i)
+			{
+				const float RX = -0.56f + 0.28f * static_cast<float>(i);
+				P.Circ(RX, 0.04f, 0.12f, false);
+				P.Circ(RX, 0.04f, 0.045f, true);
+			}
+			// tread bars on top and bottom
+			for (int32 i = 0; i < 6; ++i)
+			{
+				const float TX = -0.60f + 0.24f * static_cast<float>(i);
+				P.L(TX, -HalfH, TX, -HalfH + 0.11f, 0.9f);
+				P.L(TX, HalfH, TX, HalfH - 0.11f, 0.9f);
+			}
+		}
+		else
+		{
+			// tall track: 7 small road wheels along the bottom + raised drive sprocket
+			for (int32 i = 0; i < 7; ++i)
+			{
+				const float RX = -0.60f + 0.20f * static_cast<float>(i);
+				P.Circ(RX, 0.24f, 0.095f, false);
+				P.Circ(RX, 0.24f, 0.035f, true);
+			}
+			P.Circ(-0.52f, -0.22f, 0.14f, false);
+			P.Circ(-0.52f, -0.22f, 0.055f, true);
+			P.Circ(0.52f, -0.22f, 0.14f, false);
+			P.Circ(0.52f, -0.22f, 0.055f, true);
+			// tread bars
+			for (int32 i = 0; i < 6; ++i)
+			{
+				const float TX = -0.58f + 0.232f * static_cast<float>(i);
+				P.L(TX, -HalfH, TX, -HalfH + 0.11f, 0.9f);
+				P.L(TX, HalfH, TX, HalfH - 0.11f, 0.9f);
+			}
+		}
+	}
+
 	void DrawIcon(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo, const FVector2D& Center, float Size, FName IconId, const FLinearColor& Color, float Thickness)
 	{
 		if (Size <= 1.0f || Color.A <= 0.001f)
@@ -1192,6 +1317,47 @@ namespace ExoUI
 			P.L(-0.48f, 0.84f, 0.44f, 0.84f, 1.9f);              // base
 			P.L(0.38f, -0.06f, 0.52f, -0.42f, 1.1f);             // joystick shaft
 			P.Circ(0.54f, -0.50f, 0.12f, true);                  // joystick knob
+		}
+		// ---- Stage 5.6 vehicle part icons (wheels & tracks; block palette tints them orange/steel on the slot tile)
+		else if (Id == TEXT("block_wheel_1x1"))
+		{
+			DrawWheelIconGlyph(P, 0);
+		}
+		else if (Id == TEXT("block_wheel_3x3"))
+		{
+			DrawWheelIconGlyph(P, 1);
+		}
+		else if (Id == TEXT("block_wheel_5x5"))
+		{
+			DrawWheelIconGlyph(P, 2);
+		}
+		else if (Id == TEXT("block_track_1x5"))
+		{
+			DrawTrackIconGlyph(P, 0);
+		}
+		else if (Id == TEXT("block_track_2x9"))
+		{
+			DrawTrackIconGlyph(P, 1);
+		}
+		else if (Id == TEXT("block_track_3x16"))
+		{
+			DrawTrackIconGlyph(P, 2);
+		}
+		else if (Id == TEXT("vehicle"))
+		{
+			// Base panel «Движение» tab glyph: wheel with motion lines (works at 16..20 px).
+			P.Circ(0.12f, 0.12f, 0.64f, false);
+			P.Circ(0.12f, 0.12f, 0.22f, true);
+			for (int32 i = 0; i < 4; ++i)
+			{
+				const float A = PI * 0.5f * static_cast<float>(i);
+				const float Cs = FMath::Cos(A);
+				const float Sn = FMath::Sin(A);
+				P.L(0.12f + Cs * 0.24f, 0.12f + Sn * 0.24f, 0.12f + Cs * 0.62f, 0.12f + Sn * 0.62f, 0.85f);
+			}
+			P.L(-0.92f, -0.44f, -0.50f, -0.44f, 0.9f);
+			P.L(-0.92f, 0.12f, -0.54f, 0.12f, 0.9f);
+			P.L(-0.80f, 0.64f, -0.42f, 0.64f, 0.9f);
 		}
 		// ---- Stage 5.2 component icons (monochrome vector fallback for "comp_*"; the atlas carries the colour versions)
 		else if (Id == TEXT("comp_metal_pipe"))

@@ -275,6 +275,11 @@ void UExoProfileComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		return;
 	}
+	// Stage 5.5 (Agent COMMANDS): Creative / Spectator are invulnerable — no health, water or energy drain.
+	if (IsDrainImmune())
+	{
+		return;
+	}
 	if (Health <= 0.0f)
 	{
 		// Health already at 0 (dehydration drain, damage or loading a dead save): die once and open the spawn select.
@@ -501,10 +506,22 @@ void UExoProfileComponent::RequestEat(FName ItemId)
 	}
 }
 
+bool UExoProfileComponent::IsDrainImmune() const
+{
+	const AExoPlayerController* PC = GetOwnerController();
+	return PC && (PC->IsCreative() || PC->IsSpectator());
+}
+
 void UExoProfileComponent::Server_TakeDamage(float Amount, const TCHAR* Cause)
 {
 	if (!IsAuthority() || !FMath::IsFinite(Amount) || Amount <= 0.0f)
 	{
+		return;
+	}
+	// Stage 5.5 (Agent COMMANDS): Creative / Spectator take no damage (Server_Kill / /kill still works).
+	if (IsDrainImmune())
+	{
+		UE_LOG(LogExoWorld, Verbose, TEXT("Profile: %s ignores %.1f damage (%s) in gamemode %d."), *GetEffectiveName(), Amount, Cause ? Cause : TEXT("unknown"), GetOwnerController()->GetGamemode());
 		return;
 	}
 	const float Before = Health;
@@ -566,6 +583,26 @@ void UExoProfileComponent::ReviveAfterRespawn()
 	bDirty = true;
 	LastStatBroadcastRealTime = -1000.0;
 	BroadcastChanged();
+}
+
+bool UExoProfileComponent::Server_Heal()
+{
+	if (!IsAuthority() || bDead || Health <= 0.0f)
+	{
+		return false;
+	}
+	const float OldHealth = Health;
+	const float OldWater = Water;
+	const float OldEnergy = Energy;
+	Health = StatMax;
+	Water = StatMax;
+	Energy = StatMax;
+	bDirty = true;
+	LastStatBroadcastRealTime = -1000.0;
+	BroadcastChanged();
+	UE_LOG(LogExoWorld, Log, TEXT("Profile: %s healed (health %.0f->100, water %.0f->100, energy %.0f->100)."),
+		*GetEffectiveName(), OldHealth, OldWater, OldEnergy);
+	return true;
 }
 
 // ============================================================================ persistence

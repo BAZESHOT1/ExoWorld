@@ -36,6 +36,7 @@
 #include "Character/ExoPlayerController.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConstructionTypes.h"
+#include "Construction/ExoConstructionSubsystem.h"
 #include "Geology/ExoMaterialRegistry.h"
 #include "Stage4/ExoBuildComponent.h"
 #include "Stage4/ExoChatComponent.h"
@@ -409,6 +410,8 @@ private:
 	void PaintCompass(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, AExoPlayerController* PC) const;
 	void PaintNetworkPill(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, AExoPlayerController* PC, UExoUISubsystem* U) const;
 	void PaintStats(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, AExoPlayerController* PC) const;
+	/** Stage 5.5 (Agent PICKUPS): top-centre stack of "+N  Item" pills for everything picked up (manual / auto / take-all). */
+	void PaintPickupFeed(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, UExoUISubsystem* U) const;
 	void PaintInteractionPrompt(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const;
 	void PaintProgressBar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H) const;
 	void PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const;
@@ -751,7 +754,8 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 		Key = Info.KeyLabel;
 		switch (Info.Kind)
 		{
-		case EExoInteractKind::Pickup:       Action = EXOLOC("Подобрать", "Pick up"); break;
+		// Stage 5.5: item pickups carry "Подобрать" / "Pick up"; the stick pile carries "Забрать все" / "Take all".
+		case EExoInteractKind::Pickup:       Action = Info.Action.IsEmpty() ? EXOLOC("Подобрать", "Pick up") : Info.Action; break;
 		case EExoInteractKind::Drink:        Action = EXOLOC("Выпить", "Drink"); break;
 		// Stage 5: Info.Action is already localized by ExoInteraction (mallet hint / control panel prompt).
 		case EExoInteractKind::UpgradeBlock: Action = Info.Action.IsEmpty() ? EXOLOC("Построить", "Build") : Info.Action; break;
@@ -761,7 +765,7 @@ void SExoHud::UpdatePromptState(AExoPlayerController* PC, float DeltaTime)
 		// Stage 5.1: loose rock [F] "Подобрать" / "Pick up" (Info.Action / Info.Target / Info.SubTarget filled by
 		// ExoInteraction → UExoLooseRockSubsystem::FindRockTarget; key badge comes from Info.KeyLabel "F").
 		case EExoInteractKind::PickRock:     Action = Info.Action.IsEmpty() ? EXOLOC("Подобрать", "Pick up") : Info.Action; break;
-		case EExoInteractKind::HarvestLog:   Action = EXOLOC("Добыть брёвна", "Get logs"); break;
+		case EExoInteractKind::HarvestLog:   Action = Info.Action.IsEmpty() ? EXOLOC("Забрать всё", "Take all") : Info.Action; break;
 		case EExoInteractKind::ChopTree:     Action = EXOLOC("Срубить", "Chop"); break;
 		case EExoInteractKind::MineTerrain:  Action = EXOLOC("Добыть", "Mine"); break;
 		default:                             Action = Info.Action; break;
@@ -1092,6 +1096,7 @@ int32 SExoHud::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry
 
 	PaintCompass(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC);
 	PaintNetworkPill(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC, U);
+	PaintPickupFeed(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, U);
 	PaintStats(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, PC);
 	PaintHotbar(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC);
 	PaintSeatedHint(OutDrawElements, LayerId, LB, LT, AllottedGeometry, S, W, H, PC, U);
@@ -1266,6 +1271,79 @@ void SExoHud::PaintNetworkPill(FSlateWindowElementList& Out, int32 LayerId, int3
 	ExoUI::DrawIcon(Out, LT, Geo, FVector2D(IconCX, CY), IconSize, IconId, FLinearColor(0.96f, 0.96f, 0.97f, 0.92f), 1.6f * S);
 	const float TextX = Pos.X + PadL + DotD + Gap1 + IconSize + Gap2;
 	DrawTextCenteredY(Out, LT, Geo, TextX, CY, Text, FontPx, ExoUI::ColText, false, 0.0f, false);
+}
+
+// ---------------------------------------------------------------------------- Stage 5.5 pickup feed (top centre)
+void SExoHud::PaintPickupFeed(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, UExoUISubsystem* U) const
+{
+	if (!U || !U->HasActivePickupFeed())
+	{
+		return;
+	}
+	const TArray<FExoPickupFeedEntry>& Feed = U->GetPickupFeed();
+	if (Feed.Num() == 0)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	const float RowH = 36.0f * S;
+	const float Gap = 6.0f * S;
+	const float TopY = 24.0f * S; // top-centre: clear of the compass (top-left) and the network pill
+	const float IconSize = 23.0f * S;
+	const float CountFont = 13.5f * S;
+	const float NameFont = 12.5f * S;
+	const float PadL = 10.0f * S;
+	const float PadR = 15.0f * S;
+	const float AccentW = 3.5f * S;
+	const float FadeInSeconds = 0.15f;
+	const float HoldSeconds = 2.6f;
+	const float FadeOutSeconds = 0.35f;
+
+	int32 Row = 0;
+	for (const FExoPickupFeedEntry& E : Feed)
+	{
+		const float SinceAdd = static_cast<float>(Now - E.LastAddedTime);
+		if (SinceAdd > HoldSeconds + FadeOutSeconds)
+		{
+			continue;
+		}
+		const float SinceFirst = static_cast<float>(Now - E.FirstAddedTime);
+		const float AlphaIn = Clamp01(SinceFirst / FadeInSeconds);
+		const float AlphaOut = (SinceAdd <= HoldSeconds) ? 1.0f : Clamp01(1.0f - (SinceAdd - HoldSeconds) / FadeOutSeconds);
+		const float A = FMath::Min(AlphaIn, AlphaOut);
+		if (A <= 0.01f)
+		{
+			continue;
+		}
+
+		const FExoItemDef* Def = ExoItems::Find(E.ItemId);
+		const FString Name = ExoItems::DisplayName(E.ItemId);
+		const FName IconId = Def ? Def->IconId : FName(TEXT("misc"));
+		const FLinearColor Tint = Def ? Def->Tint : FLinearColor::White;
+		const FString CountStr = FString::Printf(TEXT("+%d"), E.Count);
+		const FVector2D CountTS = ExoUI::MeasureText(CountStr, CountFont, true);
+		const FVector2D NameTS = ExoUI::MeasureText(Name, NameFont, false);
+		const float ContentW = IconSize + 7.0f * S + CountTS.X + 8.0f * S + NameTS.X;
+		const float PillW = AccentW + PadL + ContentW + PadR;
+		const float Slide = (1.0f - AlphaIn) * -10.0f * S; // slides down into place while fading in
+		const float X = (W - PillW) * 0.5f;
+		const float Y = TopY + Row * (RowH + Gap) + Slide;
+		++Row;
+
+		ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, RowH), RowH * 0.5f, 8.0f * S, 0.28f * A);
+		ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, RowH), RowH * 0.5f,
+			FLinearColor(0.040f, 0.046f, 0.058f, 0.84f * A), FLinearColor(1.0f, 0.62f, 0.25f, 0.30f * A), 1.0f * S);
+		ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(X + 3.0f * S, Y + RowH * 0.27f), FVector2D(AccentW, RowH * 0.46f), AccentW * 0.5f,
+			FLinearColor(1.0f, 0.43f, 0.06f, 0.95f * A));
+
+		const float CY = Y + RowH * 0.5f;
+		float CurX = X + AccentW + PadL;
+		ExoUI::DrawItemIcon(Out, LT, Geo, FVector2D(CurX + IconSize * 0.5f, CY), IconSize, IconId, Tint, A);
+		CurX += IconSize + 7.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, CurX, CY, CountStr, CountFont, FLinearColor(1.0f, 0.58f, 0.20f, A), true, 0.0f, true);
+		CurX += CountTS.X + 8.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, CurX, CY, Name, NameFont, FLinearColor(0.97f, 0.97f, 0.98f, A), false, 0.0f, true);
+	}
 }
 
 // ---------------------------------------------------------------------------- stats (health / water / energy)
@@ -1586,6 +1664,67 @@ void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32
 	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
 	CX += DashW;
 	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, Text, FontPx, ExoUI::ColText, true, 0.0f, false);
+
+	// ---- Stage 5.6 driving strip: shown while seated in a structure that has wheels / tracks (the pilot panel hides it) ----
+	if constexpr (THudHasSeated<AExoPlayerController>::value)
+	{
+		const int32 SeatSid = PC->GetSeatedStructureId();
+		const UWorld* World = PC->GetWorld();
+		const UExoConstructionSubsystem* Con = (SeatSid != 0 && World) ? UExoConstructionSubsystem::Get(World) : nullptr;
+		const TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(SeatSid) : nullptr;
+		if (Struct.IsValid() && Struct->Vehicle.bHasVehicleParts)
+		{
+			const FExoVehicleState& Veh = Struct->Vehicle;
+			const FString HintTxt = EXOLOC("W/S — газ · A/D — руль · Пробел — тормоз · F — встать", "W/S — throttle · A/D — steer · Space — brake · F — stand up");
+			const float HintFont = 10.5f * S;
+			const float HintW = static_cast<float>(ExoUI::MeasureText(HintTxt, HintFont, false).X);
+			const float StripW = FMath::Max(392.f * S, HintW + 40.f * S);
+			const float StripH = 70.f * S;
+			const float SX = FMath::Clamp((W - StripW) * 0.5f, 8.f * S, FMath::Max(8.f * S, W - StripW - 8.f * S));
+			const float SY = FMath::Max(8.f * S, Y - 10.f * S - StripH);
+			const bool bActive = Veh.bVehicleActive;
+			ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(SX, SY), FVector2D(StripW, StripH), 14.f * S, 9.f * S, 0.34f);
+			ExoUI::DrawRounded(Out, LB, Geo, FVector2D(SX, SY), FVector2D(StripW, StripH), 14.f * S, FLinearColor(0.045f, 0.050f, 0.062f, 0.88f), ExoUI::ColBorderHi, 1.1f * S);
+
+			const float TopCY = SY + 24.f * S;
+			// speed: big number + unit
+			const FString SpdTxt = FString::Printf(TEXT("%d"), FMath::RoundToInt(Veh.SpeedKmh));
+			float TX = SX + 18.f * S;
+			DrawTextCenteredY(Out, LT, Geo, TX, TopCY, SpdTxt, 25.f * S, FMath::Abs(Veh.SpeedKmh) > 0.5f ? ExoUI::ColText : ExoUI::ColTextDim, true, 0.0f, false);
+			TX += static_cast<float>(ExoUI::MeasureText(SpdTxt, 25.f * S, true).X) + 6.f * S;
+			const FString SpdUnitTxt = EXOLOC("км/ч", "km/h");
+			DrawTextCenteredY(Out, LT, Geo, TX, TopCY + 5.f * S, SpdUnitTxt, 11.f * S, ExoUI::ColTextDim, true, 0.0f, false);
+			TX += static_cast<float>(ExoUI::MeasureText(SpdUnitTxt, 11.f * S, true).X) + 16.f * S;
+			// separator
+			ExoUI::DrawRect(Out, LB + 1, Geo, FVector2D(TX, SY + 12.f * S), FVector2D(1.f * S, 24.f * S), ExoUI::ColBorder);
+			TX += 14.f * S;
+			// power: caption + value (kW when >= 1000 W, else W)
+			ExoUI::DrawText(Out, LT, Geo, FVector2D(TX, SY + 9.f * S), EXOLOC("МОЩНОСТЬ", "POWER"), 8.5f * S, ExoUI::ColTextFaint, true);
+			const FString PowTxt = FMath::Abs(Veh.PowerW) >= 1000.f
+				? FString::Printf(TEXT("%.2f %s"), Veh.PowerW / 1000.f, *EXOLOC("кВт", "kW"))
+				: FString::Printf(TEXT("%.0f %s"), Veh.PowerW, *EXOLOC("Вт", "W"));
+			DrawTextCenteredY(Out, LT, Geo, TX, SY + 28.f * S, PowTxt, 14.f * S, Veh.PowerW > 0.5f ? ExoUI::ColAccentHi : ExoUI::ColTextDim, true, 0.0f, false);
+			TX += static_cast<float>(ExoUI::MeasureText(PowTxt, 14.f * S, true).X) + 12.f * S;
+			// active status pill on the right of the top row
+			{
+				const FString StTxt = bActive ? EXOLOC("Активен", "Active") : EXOLOC("Не активен", "Inactive");
+				const float StW = static_cast<float>(ExoUI::MeasureText(StTxt, 9.5f * S, true).X) + 26.f * S;
+				const float StX = SX + StripW - 16.f * S - StW;
+				const float StH = 20.f * S;
+				if (StX > TX - 4.f * S)
+				{
+					const FLinearColor StCol = bActive ? ExoUI::ColGreen : ExoUI::ColTextFaint;
+					ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(StX, TopCY - StH * 0.5f), FVector2D(StW, StH), StH * 0.5f,
+						Fade(StCol, 0.14f), Fade(StCol, 0.55f), 1.f * S);
+					ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(StX + 12.f * S, TopCY), 3.4f * S, StCol);
+					DrawTextCenteredY(Out, LT, Geo, StX + 20.f * S, TopCY + 0.5f * S, StTxt, 9.5f * S, StCol, true, 0.0f, false);
+				}
+			}
+			// separator line + driving hints
+			ExoUI::DrawRect(Out, LB + 1, Geo, FVector2D(SX + 14.f * S, SY + 46.f * S), FVector2D(StripW - 28.f * S, 1.f * S), Fade(ExoUI::ColBorder, 0.8f));
+			DrawTextCenteredY(Out, LT, Geo, SX + StripW * 0.5f, SY + 58.f * S, HintTxt, HintFont, ExoUI::ColTextDim, false, 0.5f, false);
+		}
+	}
 }
 
 void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const

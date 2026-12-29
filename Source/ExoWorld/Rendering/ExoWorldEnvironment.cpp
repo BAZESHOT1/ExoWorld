@@ -14,7 +14,14 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
+#include "ProceduralMeshComponent.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
+#include "World/ExoFarTerrainActor.h"
+#include "Rendering/ExoMountainFog.h"
+#include "Rendering/ExoSkyVisuals.h"
+#include "Rendering/ExoTimeSubsystem.h"
 #include "TimerManager.h"
 #include "UnrealClient.h"
 #include "Core/ExoLog.h"
@@ -55,6 +62,82 @@ namespace
 		0,
 		TEXT("Debug: with Exo.Water.DebugUnderwaterCm > 0, release the force after 60 s of world time."),
 		ECVF_Default);
+
+	// Stage 5.5: throttling of the real-time sky light capture re-arm while the celestial bodies move.
+	TAutoConsoleVariable<float> CVarExoSkyCaptureInterval(
+		TEXT("Exo.Sky.CaptureIntervalSeconds"),
+		1.25f,
+		TEXT("Minimum real seconds between real-time sky-light capture re-arms while the sun/moon move (default 1.25)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoSkyCaptureAngle(
+		TEXT("Exo.Sky.CaptureAngleDegrees"),
+		0.9f,
+		TEXT("Sun/moon angular movement (degrees) that triggers a sky-light capture re-arm (default 0.9)."),
+		ECVF_Default);
+
+	// Stage 5.6 tuning overrides (QA / live tuning, -1 = use the UPROPERTY defaults).
+	TAutoConsoleVariable<float> CVarExoSkyNightMinEV(
+		TEXT("Exo.Sky.NightMinEV"),
+		-1.0f,
+		TEXT("Override night auto-exposure min EV100 (-1 = NightAutoExposureMinEV100 default 15.2). Also QA probe."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoSkyNightMaxEV(
+		TEXT("Exo.Sky.NightMaxEV"),
+		-1.0f,
+		TEXT("Override night auto-exposure max EV100 (-1 = NightAutoExposureMaxEV100 default 15.9). Also QA probe."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarExoSkyMoonKeyMul(
+		TEXT("Exo.Sky.MoonKeyMul"),
+		-1.0f,
+		TEXT("Override the moon key light ratio (moonKeyLux = 60000 * value; -1 = MoonKeyIntensityRatio default 0.022)."),
+		ECVF_Default);
+
+	struct FColorRampStop
+	{
+		float X;
+		float R;
+		float G;
+		float B;
+	};
+
+	// Sun light colour (sRGB values handed to ULightComponent::SetLightColor(color, /*bSRGB*/ true)):
+	// warm amber right at the horizon -> golden at a few degrees -> neutral white at high sun. Below -9 deg (deep night)
+	// the ramp ends in a cool blue-grey so NO red/orange light colour exists at night (the sun light is 0 lux there).
+	const FColorRampStop GSunColorRamp[] =
+	{
+		{ -9.0f, 0.40f, 0.50f, 0.80f },
+		{ -4.0f, 1.00f, 0.36f, 0.13f },
+		{  0.0f, 1.00f, 0.48f, 0.20f },
+		{  3.0f, 1.00f, 0.60f, 0.32f },
+		{  6.0f, 1.00f, 0.72f, 0.46f },
+		{ 11.0f, 1.00f, 0.83f, 0.64f },
+		{ 17.0f, 1.00f, 0.90f, 0.76f },
+		{ 26.0f, 1.00f, 0.95f, 0.86f },
+		{ 40.0f, 1.00f, 0.975f, 0.93f },
+		{ 55.0f, 1.00f, 0.985f, 0.96f },
+	};
+
+	FLinearColor EvalColorRamp(const FColorRampStop* Stops, int32 Count, float X)
+	{
+		if (X <= Stops[0].X)
+		{
+			return FLinearColor(Stops[0].R, Stops[0].G, Stops[0].B, 1.0f);
+		}
+		for (int32 i = 1; i < Count; ++i)
+		{
+			if (X <= Stops[i].X)
+			{
+				const float T = (X - Stops[i - 1].X) / FMath::Max(Stops[i].X - Stops[i - 1].X, 1.0e-4f);
+				return FLinearColor(
+					FMath::Lerp(Stops[i - 1].R, Stops[i].R, T),
+					FMath::Lerp(Stops[i - 1].G, Stops[i].G, T),
+					FMath::Lerp(Stops[i - 1].B, Stops[i].B, T),
+					1.0f);
+			}
+		}
+		const FColorRampStop& Last = Stops[Count - 1];
+		return FLinearColor(Last.R, Last.G, Last.B, 1.0f);
+	}
 }
 
 AExoWorldEnvironment::AExoWorldEnvironment()
@@ -117,6 +200,9 @@ void AExoWorldEnvironment::BeginPlay()
 		// lake/waterfall mist actor. Both are local-only, visual-only (null on dedicated servers / null RHI).
 		AExoWaterWorldActor::EnsureForWorld(World);
 		AExoWaterAtmosphere::EnsureForWorld(World);
+
+		// Stage 5.5 sky visuals (Agent SKY): star dome, volumetric clouds, mountain fog. Local-only, visual-only.
+		BuildSkyVisuals();
 	}
 }
 
@@ -124,6 +210,377 @@ void AExoWorldEnvironment::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateUnderwater(DeltaSeconds);
+	UpdateSkyLightMotion(DeltaSeconds);
+}
+
+// ===========================================================================
+// Stage 5.5 - time of day (Agent SKY, STAGE_5_5_SKY.md)
+// ===========================================================================
+void AExoWorldEnvironment::ComputeTimeLook(float Hour, FTimeLook& Out) const
+{
+	const float H = ExoTime::WrapHours(Hour);
+	Out.SunDir = ExoTime::GetSunDirection(H);
+	Out.MoonDir = ExoTime::GetMoonDirection(H);
+	Out.SunElevationDeg = ExoTime::GetSunElevationDegrees(H);
+	Out.MoonElevationDeg = ExoTime::GetMoonElevationDegrees(H);
+	Out.Daylight01 = ExoTime::ComputeDaylight01(H);
+	Out.MoonStrength01 = ExoTime::ComputeMoonStrength01(H);
+
+	const float El = Out.SunElevationDeg;
+	// DayAmt: 1 once the sun is 2 deg above the horizon, 0 once it is 10 deg below (end of astronomical-ish twilight).
+	const float DayAmt = FMath::SmoothStep(-10.0f, 2.0f, El);
+	const float NightAmt = 1.0f - DayAmt;
+	Out.NightAmt = NightAmt;
+	// Golden hour: peaks with the sun ~2 deg above the horizon, zero beyond ~13 deg / below ~-9 deg.
+	Out.GoldenAmt = 1.0f - FMath::SmoothStep(0.0f, 11.0f, FMath::Abs(El - 2.0f));
+
+	// --- Sun: 0 lux below -8 deg (light hidden under the horizon), smooth rise to 60000 lux at >= 36 deg. The brighter
+	//     low-sun shoulder (8k lux at 2 deg instead of 4k) gives sunrise/sunset a proper golden key light + sky glow.
+	//     Between -8 and 0 deg the sun still feeds SkyAtmosphere twilight glow.
+	const float SunCurve = FMath::SmoothStep(-8.0f, 36.0f, El);
+	Out.SunIntensity = SunIntensity * SunCurve;
+	Out.SunColor = EvalColorRamp(GSunColorRamp, UE_ARRAY_COUNT(GSunColorRamp), El);
+
+	// --- Moon: rises with the sun's absence, fades in with the moon's own elevation.
+	//     Stage 5.6: atmosphere moon (dim navy sky + ambient tint) and the shadow-casting moon key light (the only
+	//     meaningful light at night) share the same moon direction and the same night/moon-up ramps.
+	const float MoonNight = 1.0f - FMath::SmoothStep(-9.0f, -2.0f, El);
+	const float MoonUp = FMath::SmoothStep(-2.0f, 6.0f, Out.MoonElevationDeg);
+	Out.MoonIntensity = SunIntensity * MoonIntensityRatio * MoonNight * MoonUp;
+	float KeyRatio = MoonKeyIntensityRatio;
+	const float KeyMulOverride = CVarExoSkyMoonKeyMul.GetValueOnGameThread();
+	if (KeyMulOverride >= 0.0f)
+	{
+		KeyRatio = KeyMulOverride;
+	}
+	Out.MoonKeyIntensity = SunIntensity * KeyRatio * MoonNight * MoonUp;
+	Out.SunLightFraction = SunCurve;
+
+	// --- Far-terrain material (M_FarTerrain is DefaultLit): its haze albedo and albedo multiplier follow the clock so
+	//     the distant ridge blends into the warm dusk / dark navy night instead of keeping a constant teal haze.
+	{
+		const FLinearColor DayHaze(0.07f, 0.23f, 0.32f, 1.0f);
+		const FLinearColor GoldHaze(0.36f, 0.23f, 0.12f, 1.0f);
+		const FLinearColor NightHaze(0.018f, 0.032f, 0.070f, 1.0f);
+		FLinearColor Haze = FMath::Lerp(DayHaze, GoldHaze, Out.GoldenAmt);
+		Haze = FMath::Lerp(Haze, NightHaze, NightAmt * (1.0f - 0.5f * Out.GoldenAmt));
+		Out.FarHazeColor = Haze;
+		Out.FarBrightness = FMath::Lerp(FMath::Lerp(1.0f, 0.90f, Out.GoldenAmt), 0.80f, NightAmt * (1.0f - 0.5f * Out.GoldenAmt));
+	}
+
+	// --- Sky light: captured atmosphere (day / twilight / moonlit night). At night the ambient fill must DROP
+	//     (0.30 vs 1.30 by day) - otherwise the skylight alone keeps the whole world day-bright under a dim moon.
+	Out.SkyLightIntensity = FMath::Lerp(SkyLightIntensity, NightSkyLightIntensity, NightAmt);
+
+	// --- Fog: thin day haze, thicker warm haze around sunrise/sunset, slightly denser at night.
+	float Density = FogDensity;
+	Density = FMath::Lerp(Density, Density * GoldenHourFogDensityScale, Out.GoldenAmt);
+	Density = FMath::Lerp(Density, Density * NightFogDensityScale, NightAmt * (1.0f - Out.GoldenAmt));
+	Out.FogDensity = Density;
+	Out.FogInscattering = BaseFogInscatteringLuminance;
+	Out.VolumetricAlbedo = FogVolumetricAlbedo;
+
+	// --- Exposure: the auto-exposure clamps blend from the day range to the night range, so the histogram meter
+	//     cannot brighten a moonlit night into daylight. When the night luminance needs more EV than the clamp, the
+	//     image simply stays N stops darker than "normalised" - that is what makes the night dark blue yet readable.
+	float NightMinEV = NightAutoExposureMinEV100;
+	float NightMaxEV = NightAutoExposureMaxEV100;
+	const float NightMinOverride = CVarExoSkyNightMinEV.GetValueOnGameThread();
+	const float NightMaxOverride = CVarExoSkyNightMaxEV.GetValueOnGameThread();
+	if (NightMinOverride >= 0.0f)
+	{
+		NightMinEV = NightMinOverride;
+	}
+	if (NightMaxOverride >= 0.0f)
+	{
+		NightMaxEV = NightMaxOverride;
+	}
+	Out.ExposureMinEV = FMath::Lerp(AutoExposureMinEV100, NightMinEV, NightAmt);
+	Out.ExposureMaxEV = FMath::Lerp(AutoExposureMaxEV100, NightMaxEV, NightAmt);
+	Out.ExposureBias = FMath::Lerp(ExposureCompensation, NightExposureCompensation, NightAmt);
+
+	// --- Grade.
+	Out.Saturation = FMath::Lerp(ColorSaturation, NightColorSaturation, NightAmt);
+	Out.Contrast = FMath::Lerp(ColorContrast, NightColorContrast, NightAmt);
+	Out.Vignette = FMath::Lerp(VignetteIntensity, NightVignetteIntensity, NightAmt);
+	Out.Bloom = FMath::Lerp(BloomIntensity, NightBloomIntensity, NightAmt);
+	Out.AO = AmbientOcclusionIntensity;
+	Out.Sharpness = Sharpness;
+	Out.WhiteTemp = FMath::Lerp(WhiteTemperature, NightWhiteTemperature, NightAmt);
+	Out.GainShadows = FMath::Lerp(ColorGainShadows, NightColorGainShadows, NightAmt);
+	Out.GainHighlights = FMath::Lerp(ColorGainHighlights, NightColorGainHighlights, NightAmt);
+}
+
+void AExoWorldEnvironment::ApplyBaselineLook(const FTimeLook& Look)
+{
+	// --- Sun directional light: always on the celestial arc (below the horizon at night, 0 lux there).
+	if (SunLight)
+	{
+		if (UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(SunLight->GetLightComponent()))
+		{
+			SunLight->SetActorRotation((-Look.SunDir).Rotation());
+			Sun->SetIntensity(Look.SunIntensity);
+			Sun->SetLightColor(Look.SunColor, true);
+		}
+	}
+
+	// --- Moon directional light: opposite arc, cool blue-white, atmosphere sun light index 1 (feeds a dim moonlit
+	//     sky into SkyAtmosphere / the sky light capture; its atmosphere disc is disabled - the visible moon is the
+	//     explicit lunar disc mesh managed by AExoStarDome).
+	if (MoonLight)
+	{
+		if (UDirectionalLightComponent* Moon = Cast<UDirectionalLightComponent>(MoonLight->GetLightComponent()))
+		{
+			MoonLight->SetActorRotation((-Look.MoonDir).Rotation());
+			Moon->SetIntensity(Look.MoonIntensity);
+			Moon->SetLightColor(MoonColor, true);
+		}
+	}
+
+	// --- Moon key light (Stage 5.6): plain directional light on the same moon direction, the ONLY meaningful light at
+	//     night (cool blue, shadow-casting, volumetric scattering so moon shafts appear in fog/mist).
+	if (MoonKeyLight)
+	{
+		if (UDirectionalLightComponent* MoonKey = Cast<UDirectionalLightComponent>(MoonKeyLight->GetLightComponent()))
+		{
+			MoonKeyLight->SetActorRotation((-Look.MoonDir).Rotation());
+			MoonKey->SetIntensity(Look.MoonKeyIntensity);
+			MoonKey->SetLightColor(MoonColor, true);
+		}
+	}
+
+	UpdateFarTerrainTint(Look);
+
+	// --- SkyAtmosphere Mie boost around sunrise / sunset: a bright warm (orange / yellow) horizon glow instead of a
+	//     dark maroon sky. Quantised so the sky LUTs are not rebuilt every single frame.
+	if (SkyAtmosphere)
+	{
+		if (USkyAtmosphereComponent* Atmo = SkyAtmosphere->GetComponent())
+		{
+			const float MieScale = AtmosphereMieScatteringScale * FMath::Lerp(1.0f, FMath::Max(GoldenHourMieBoost, 1.0f), Look.GoldenAmt);
+			if (LastAppliedMieScale < 0.0f || FMath::Abs(MieScale - LastAppliedMieScale) > FMath::Max(LastAppliedMieScale * 0.04f, 0.0008f))
+			{
+				LastAppliedMieScale = MieScale;
+				Atmo->SetMieScatteringScale(MieScale);
+			}
+		}
+	}
+
+	// --- Height fog: time-dependent density; the colour comes from SkyAtmosphere (warm at dusk, dark blue at night).
+	if (HeightFog)
+	{
+		if (UExponentialHeightFogComponent* Fog = HeightFog->GetComponent())
+		{
+			Fog->SetFogDensity(Look.FogDensity);
+			Fog->SetFogHeightFalloff(FogHeightFalloff);
+			Fog->SetFogMaxOpacity(FogMaxOpacity);
+			Fog->SetStartDistance(FogStartDistanceCm);
+			Fog->SetFogInscatteringColor(Look.FogInscattering);
+			Fog->SetVolumetricFogAlbedo(Look.VolumetricAlbedo);
+		}
+	}
+
+	// --- Sky light: captured atmosphere times the time-of-day intensity.
+	if (SkyLight)
+	{
+		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
+		{
+			Sky->SetIntensity(Look.SkyLightIntensity);
+		}
+	}
+
+	// --- Post process: exposure clamps, bias, grade.
+	if (PostProcess)
+	{
+		FPostProcessSettings& S = PostProcess->Settings;
+		S.bOverride_SceneColorTint = false;
+		S.SceneColorTint = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
+
+		S.bOverride_AutoExposureMinBrightness = true;
+		S.AutoExposureMinBrightness = Look.ExposureMinEV;
+		S.bOverride_AutoExposureMaxBrightness = true;
+		S.AutoExposureMaxBrightness = FMath::Max(Look.ExposureMaxEV, Look.ExposureMinEV + 0.5f);
+		S.bOverride_AutoExposureBias = true;
+		S.AutoExposureBias = Look.ExposureBias;
+
+		S.bOverride_ColorSaturation = true;
+		S.ColorSaturation = FVector4(Look.Saturation, Look.Saturation, Look.Saturation, 1.0);
+		S.bOverride_ColorContrast = true;
+		S.ColorContrast = FVector4(Look.Contrast, Look.Contrast, Look.Contrast, 1.0);
+		S.bOverride_ColorGainShadows = true;
+		S.ColorGainShadows = FVector4(Look.GainShadows.R, Look.GainShadows.G, Look.GainShadows.B, 1.0);
+		S.bOverride_ColorGainHighlights = true;
+		S.ColorGainHighlights = FVector4(Look.GainHighlights.R, Look.GainHighlights.G, Look.GainHighlights.B, 1.0);
+		S.bOverride_WhiteTemp = true;
+		S.WhiteTemp = Look.WhiteTemp;
+
+		S.bOverride_VignetteIntensity = true;
+		S.VignetteIntensity = Look.Vignette;
+		S.bOverride_BloomIntensity = true;
+		S.BloomIntensity = Look.Bloom;
+		S.bOverride_AmbientOcclusionIntensity = true;
+		S.AmbientOcclusionIntensity = Look.AO;
+		S.bOverride_Sharpen = true;
+		S.Sharpen = FMath::Clamp(Look.Sharpness, 0.0f, 10.0f);
+	}
+
+	// Dynamic above-water baseline (what RestoreUnderwaterBaseline() and the underwater blend start from).
+	BaseFogDensityValue = Look.FogDensity;
+	BaseFogInscatteringLuminance = Look.FogInscattering;
+	BaseVolumetricAlbedo = Look.VolumetricAlbedo;
+	BaseFogHeightFalloff = FogHeightFalloff;
+	BaseFogMaxOpacity = FogMaxOpacity;
+	BaseFogStartDistance = FogStartDistanceCm;
+}
+
+void AExoWorldEnvironment::ApplyWorldTime(float Hour)
+{
+	if (!FMath::IsFinite(Hour))
+	{
+		return;
+	}
+	const float Wrapped = ExoTime::WrapHours(Hour);
+	// A large jump of the clock (ExoSetTime / /time / load) ends a manual SetSunRotation override.
+	float Delta = FMath::Fmod(Wrapped - CurrentHour + 12.0f, 24.0f);
+	if (Delta < 0.0f)
+	{
+		Delta += 24.0f;
+	}
+	Delta -= 12.0f;
+	const bool bJump = FMath::Abs(Delta) > 0.2f;
+
+	CurrentHour = Wrapped;
+	ComputeTimeLook(CurrentHour, TimeLook);
+
+	if (bManualSunOverride && !bJump)
+	{
+		// Manual SetSunRotation override: keep the hand-placed sun, only keep TimeLook fresh for the sky visuals.
+		return;
+	}
+	bManualSunOverride = false;
+	bTimeInitialized = true;
+
+	if (bUnderwaterApplied)
+	{
+		// Keep the underwater blend layered over the NEW time-of-day baseline.
+		ApplyUnderwaterVisuals(UnderwaterBlend, UnderwaterDepthVis, UnderwaterPressure);
+	}
+	else
+	{
+		ApplyBaselineLook(TimeLook);
+	}
+}
+
+void AExoWorldEnvironment::SetTimeOfDay(float Hour)
+{
+	if (!FMath::IsFinite(Hour))
+	{
+		return;
+	}
+	// A time command always ends a manual sun override.
+	bManualSunOverride = false;
+
+	UWorld* World = GetWorld();
+	if (UExoTimeSubsystem* Time = World ? World->GetSubsystem<UExoTimeSubsystem>() : nullptr)
+	{
+		if (Time->IsAuthority())
+		{
+			// Authority: canonical path - wraps, persists, replicates and calls back into ApplyWorldTime().
+			Time->SetTimeOfDayHours(Hour);
+			return;
+		}
+		// Network client: apply locally as a cosmetic override; the replicated server clock re-syncs on the next update.
+		ApplyWorldTime(Hour);
+		UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: client-local SetTimeOfDay(%.2f) applied (cosmetic; server clock re-syncs)."), Hour);
+		return;
+	}
+
+	// No time subsystem (editor preview / tests): apply the clock directly.
+	ApplyWorldTime(Hour);
+}
+
+void AExoWorldEnvironment::UpdateSkyLightMotion(float DeltaSeconds)
+{
+	if (!bBuilt || !SkyLight || bManualSunOverride || !bTimeInitialized)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	const double Interval = FMath::Clamp(CVarExoSkyCaptureInterval.GetValueOnGameThread(), 0.2f, 30.0f);
+	if (Now - LastSkyLightRearmRealTime < static_cast<double>(Interval) * 0.5)
+	{
+		return; // cheap early-out: the capture was re-armed very recently
+	}
+	const float AngleLimit = FMath::Clamp(CVarExoSkyCaptureAngle.GetValueOnGameThread(), 0.1f, 30.0f);
+
+	const float SunAngle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(TimeLook.SunDir, LastCaptureSunDir)), -1.0f, 1.0f)));
+	const float MoonAngle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(static_cast<float>(FVector::DotProduct(TimeLook.MoonDir, LastCaptureMoonDir)), -1.0f, 1.0f)));
+	const bool bMoonRelevant = TimeLook.MoonIntensity > SunIntensity * 0.001f || TimeLook.MoonKeyIntensity > SunIntensity * 0.004f;
+	const float IntensityDelta = FMath::Abs(TimeLook.SkyLightIntensity - LastCaptureSkyIntensity);
+	const float SunDelta = FMath::Abs(TimeLook.SunIntensity - LastCaptureSunIntensity) / FMath::Max(SunIntensity, 1.0f);
+	const bool bNeeds = SunAngle >= AngleLimit || (bMoonRelevant && MoonAngle >= AngleLimit) || IntensityDelta > 0.03f || SunDelta > 0.04f;
+	if (bNeeds && Now - LastSkyLightRearmRealTime >= static_cast<double>(Interval))
+	{
+		// Re-arm the real-time capture: toggling recreates the proxy and resets the FreezeAfterCycles counter so the
+		// sky light converges to the new sky and freezes again.
+		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
+		{
+			LastSkyLightRearmRealTime = Now;
+			LastCaptureSunDir = TimeLook.SunDir;
+			LastCaptureMoonDir = TimeLook.MoonDir;
+			LastCaptureSunIntensity = TimeLook.SunIntensity;
+			LastCaptureSkyIntensity = TimeLook.SkyLightIntensity;
+			if (Sky->IsRealTimeCaptureEnabled())
+			{
+				Sky->SetRealTimeCapture(false);
+				Sky->SetRealTimeCapture(true);
+				Sky->RecaptureSky();
+			}
+		}
+	}
+}
+
+float AExoWorldEnvironment::GetSunElevationDegrees() const
+{
+	return TimeLook.SunElevationDeg;
+}
+
+float AExoWorldEnvironment::GetDaylight01() const
+{
+	return TimeLook.Daylight01;
+}
+
+float AExoWorldEnvironment::GetMoonStrength01() const
+{
+	return TimeLook.MoonStrength01;
+}
+
+float AExoWorldEnvironment::GetNightAmount01() const
+{
+	return TimeLook.NightAmt;
+}
+
+FVector AExoWorldEnvironment::GetSunDirectionWorld() const
+{
+	return TimeLook.SunDir;
+}
+
+FVector AExoWorldEnvironment::GetMoonDirectionWorld() const
+{
+	return TimeLook.MoonDir;
+}
+
+void AExoWorldEnvironment::LogSkyState(const TCHAR* Reason) const
+{
+	const TCHAR* Clouds = (CloudField && CloudField->GetActiveBackendName()) ? CloudField->GetActiveBackendName() : TEXT("none");
+	UE_LOG(LogExoRender, Log,
+		TEXT("ExoSkyInfo: hour=%.3f sunEl=%.1f moonEl=%.1f daylight=%.2f night=%.2f golden=%.2f moon=%.2f | sunLux=%.0f sunColor=(%.2f,%.2f,%.2f) moonLux=%.0f moonKeyLux=%.0f skyLight=%.2f fogDensity=%.4f mieScale=%.4f farBright=%.2f | EV=[%.2f..%.2f] bias=%.2f | manual=%d timeDriven=%d | clouds=%s stars=%d moonDisc=%d mountainFog=%d (%s)"),
+		CurrentHour, TimeLook.SunElevationDeg, TimeLook.MoonElevationDeg, TimeLook.Daylight01, TimeLook.NightAmt, TimeLook.GoldenAmt, TimeLook.MoonStrength01,
+		TimeLook.SunIntensity, TimeLook.SunColor.R, TimeLook.SunColor.G, TimeLook.SunColor.B, TimeLook.MoonIntensity, TimeLook.MoonKeyIntensity, TimeLook.SkyLightIntensity, TimeLook.FogDensity, LastAppliedMieScale, TimeLook.FarBrightness,
+		TimeLook.ExposureMinEV, TimeLook.ExposureMaxEV, TimeLook.ExposureBias,
+		bManualSunOverride ? 1 : 0, bTimeInitialized ? 1 : 0, Clouds,
+		(StarDome && StarDome->IsActive()) ? 1 : 0, (StarDome && StarDome->IsMoonActive()) ? 1 : 0, (MountainFog && MountainFog->IsActive()) ? 1 : 0,
+		Reason ? Reason : TEXT("log"));
 }
 
 // ===========================================================================
@@ -194,7 +651,7 @@ void AExoWorldEnvironment::UpdateUnderwater(float DeltaSeconds)
 		}
 		else
 		{
-			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera ABOVE water - pressure target 0.00, blending back to the static grade/fog over %.2f s."), UnderwaterBlendSeconds);
+			UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: camera ABOVE water - pressure target 0.00, blending back to the current time-of-day grade/fog over %.2f s."), UnderwaterBlendSeconds);
 		}
 	}
 	else if (bCameraUnderwater && FMath::Abs(TargetPressure - LastLoggedPressure) >= 0.08f)
@@ -203,11 +660,11 @@ void AExoWorldEnvironment::UpdateUnderwater(float DeltaSeconds)
 		LastLoggedPressure = TargetPressure;
 		UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: underwater pressure %.2f at depth %.0f cm (vignette %.2f + throb, saturation x%.2f, exposure %.2f EV, AO %.2f, bloom %.2f)."),
 			TargetPressure, TargetDepthCm,
-			FMath::Lerp(VignetteIntensity, UnderwaterVignetteIntensity, 1.0f) + UnderwaterPressureVignetteGain * TargetPressure,
-			UnderwaterSaturationScale * FMath::Lerp(1.0f, 1.0f - UnderwaterPressureSaturationDrop, TargetPressure),
-			ExposureCompensation + UnderwaterExposureBias - UnderwaterPressureExposureBias * TargetPressure,
-			AmbientOcclusionIntensity + UnderwaterPressureAOBoost * TargetPressure,
-			FMath::Max(0.0f, BloomIntensity + 0.12f - UnderwaterPressureBloomDrop * TargetPressure));
+			TimeLook.Vignette + UnderwaterPressureVignetteGain * TargetPressure,
+			TimeLook.Saturation * FMath::Lerp(1.0f, 1.0f - UnderwaterPressureSaturationDrop, TargetPressure),
+			TimeLook.ExposureBias + UnderwaterExposureBias - UnderwaterPressureExposureBias * TargetPressure,
+			TimeLook.AO + UnderwaterPressureAOBoost * TargetPressure,
+			FMath::Max(0.0f, TimeLook.Bloom + 0.12f - UnderwaterPressureBloomDrop * TargetPressure));
 	}
 
 	const float Rate = 1.0f / FMath::Max(UnderwaterBlendSeconds, 0.02f);
@@ -252,7 +709,6 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 			Fog->SetFogHeightFalloff(FMath::Lerp(BaseFogHeightFalloff, UnderwaterFogHeightFalloff, B));
 			Fog->SetFogMaxOpacity(FMath::Lerp(BaseFogMaxOpacity, 1.0f, B));
 			Fog->SetStartDistance(FMath::Lerp(BaseFogStartDistance, UnderwaterFogStartDistanceCm, B));
-			Fog->SetFogInscatteringColor(FMath::Lerp(BaseFogInscatteringLuminance, UnderwaterFogInscattering, B));
 			const FLinearColor UnderAlbedo(UnderwaterVolumetricAlbedo);
 			// Depth pressure deepens the fog colour slightly (darker, cooler) on top of the A4 blend.
 			const FLinearColor PressureFog = UnderwaterFogInscattering * FMath::Lerp(FLinearColor(1.0f, 1.0f, 1.0f, 1.0f), FLinearColor(0.72f, 0.80f, 0.94f, 1.0f), P);
@@ -266,7 +722,7 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 	{
 		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
 		{
-			Sky->SetIntensity(FMath::Lerp(SkyLightIntensity, SkyLightIntensity * FMath::Clamp(UnderwaterSkyLightScale, 0.0f, 1.0f), B));
+			Sky->SetIntensity(FMath::Lerp(TimeLook.SkyLightIntensity, TimeLook.SkyLightIntensity * FMath::Clamp(UnderwaterSkyLightScale, 0.0f, 1.0f), B));
 		}
 	}
 
@@ -284,12 +740,12 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 			FMath::Lerp(1.0f, UnderwaterTint.B, B) * PressureMul.B,
 			1.0f);
 
-		const float SatBase = ColorSaturation * FMath::Lerp(1.0f, UnderwaterSaturationScale, B);
+		const float SatBase = TimeLook.Saturation * FMath::Lerp(1.0f, UnderwaterSaturationScale, B);
 		const float Sat = SatBase * FMath::Lerp(1.0f, 1.0f - UnderwaterPressureSaturationDrop, P);
 		S.bOverride_ColorSaturation = true;
 		S.ColorSaturation = FVector4(Sat, Sat, Sat, 1.0);
 
-		const float Con = ColorContrast * FMath::Lerp(1.0f, UnderwaterContrastScale, B);
+		const float Con = TimeLook.Contrast * FMath::Lerp(1.0f, UnderwaterContrastScale, B);
 		S.bOverride_ColorContrast = true;
 		S.ColorContrast = FVector4(Con, Con, Con, 1.0);
 
@@ -299,68 +755,30 @@ void AExoWorldEnvironment::ApplyUnderwaterVisuals(float Blend, float DepthVis, f
 		const float Throb = FMath::Sin(Now * 2.0f * PI * UnderwaterPressurePulseHz) * UnderwaterPressurePulseAmplitude * PB;
 		S.bOverride_VignetteIntensity = true;
 		S.VignetteIntensity = FMath::Max(0.0f,
-			FMath::Lerp(VignetteIntensity, UnderwaterVignetteIntensity, B) + UnderwaterPressureVignetteGain * PB + Throb);
+			FMath::Lerp(TimeLook.Vignette, UnderwaterVignetteIntensity, B) + UnderwaterPressureVignetteGain * PB + Throb);
 
 		S.bOverride_AutoExposureBias = true;
-		S.AutoExposureBias = ExposureCompensation + UnderwaterExposureBias * B - UnderwaterPressureExposureBias * PB;
+		S.AutoExposureBias = TimeLook.ExposureBias + UnderwaterExposureBias * B - UnderwaterPressureExposureBias * PB;
 
 		S.bOverride_BloomIntensity = true;
-		S.BloomIntensity = FMath::Max(0.0f, BloomIntensity + 0.12f * B - UnderwaterPressureBloomDrop * PB);
+		S.BloomIntensity = FMath::Max(0.0f, TimeLook.Bloom + 0.12f * B - UnderwaterPressureBloomDrop * PB);
 
 		// SSAO strengthens in the deep (contact shadows tighten -> heavier, more enclosed feeling).
 		S.bOverride_AmbientOcclusionIntensity = true;
-		S.AmbientOcclusionIntensity = AmbientOcclusionIntensity + UnderwaterPressureAOBoost * PB;
+		S.AmbientOcclusionIntensity = TimeLook.AO + UnderwaterPressureAOBoost * PB;
 
 		S.bOverride_Sharpen = true;
-		S.Sharpen = FMath::Clamp(FMath::Lerp(Sharpness, Sharpness * 0.65f, B), 0.0f, 10.0f);
+		S.Sharpen = FMath::Clamp(FMath::Lerp(TimeLook.Sharpness, TimeLook.Sharpness * 0.65f, B), 0.0f, 10.0f);
 	}
 }
 
 void AExoWorldEnvironment::RestoreUnderwaterBaseline()
 {
-	// Exact restoration of the static (above-water) look: same values BuildHeightFog/BuildPostProcess applied.
-	if (HeightFog)
-	{
-		if (UExponentialHeightFogComponent* Fog = HeightFog->GetComponent())
-		{
-			Fog->SetFogDensity(BaseFogDensityValue);
-			Fog->SetFogHeightFalloff(BaseFogHeightFalloff);
-			Fog->SetFogMaxOpacity(BaseFogMaxOpacity);
-			Fog->SetStartDistance(BaseFogStartDistance);
-			Fog->SetFogInscatteringColor(BaseFogInscatteringLuminance);
-			Fog->SetVolumetricFogAlbedo(BaseVolumetricAlbedo);
-		}
-	}
-	if (SkyLight)
-	{
-		if (USkyLightComponent* Sky = SkyLight->GetLightComponent())
-		{
-			Sky->SetIntensity(SkyLightIntensity);
-		}
-	}
-	if (PostProcess)
-	{
-		FPostProcessSettings& S = PostProcess->Settings;
-		S.bOverride_SceneColorTint = false;
-		S.SceneColorTint = FLinearColor(1.0f, 1.0f, 1.0f, 1.0f);
-
-		S.bOverride_ColorSaturation = true;
-		S.ColorSaturation = FVector4(ColorSaturation, ColorSaturation, ColorSaturation, 1.0);
-		S.bOverride_ColorContrast = true;
-		S.ColorContrast = FVector4(ColorContrast, ColorContrast, ColorContrast, 1.0);
-		S.bOverride_VignetteIntensity = true;
-		S.VignetteIntensity = VignetteIntensity;
-		S.bOverride_AutoExposureBias = true;
-		S.AutoExposureBias = ExposureCompensation;
-		S.bOverride_BloomIntensity = true;
-		S.BloomIntensity = BloomIntensity;
-		S.bOverride_AmbientOcclusionIntensity = true;
-		S.AmbientOcclusionIntensity = AmbientOcclusionIntensity;
-		S.bOverride_Sharpen = true;
-		S.Sharpen = FMath::Clamp(Sharpness, 0.0f, 10.0f);
-	}
-	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: underwater overrides restored to the static baseline (fog density %.4f, falloff %.3f, maxOpacity %.2f, start %.0f cm, skylight %.2f, saturation %.2f, contrast %.2f, vignette %.2f, bias %.2f)."),
-		BaseFogDensityValue, BaseFogHeightFalloff, BaseFogMaxOpacity, BaseFogStartDistance, SkyLightIntensity, ColorSaturation, ColorContrast, VignetteIntensity, ExposureCompensation);
+	// Restore the CURRENT time-of-day look (not the old static Stage-1 constants): ApplyBaselineLook pushes TimeLook
+	// to fog, sky light and post process and refreshes the dynamic Base* fields.
+	ApplyBaselineLook(TimeLook);
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: underwater overrides restored to the current time-of-day baseline at %.2f h (fog density %.4f, falloff %.3f, maxOpacity %.2f, start %.0f cm, skylight %.2f, saturation %.2f, contrast %.2f, vignette %.2f, bias %.2f, EV [%.2f..%.2f])."),
+		CurrentHour, TimeLook.FogDensity, FogHeightFalloff, FogMaxOpacity, FogStartDistanceCm, TimeLook.SkyLightIntensity, TimeLook.Saturation, TimeLook.Contrast, TimeLook.Vignette, TimeLook.ExposureBias, TimeLook.ExposureMinEV, TimeLook.ExposureMaxEV);
 }
 
 void AExoWorldEnvironment::BuildEnvironment()
@@ -371,15 +789,50 @@ void AExoWorldEnvironment::BuildEnvironment()
 	}
 	bBuilt = true;
 
-	// Sky atmosphere first: the sky light captures it and the sun is flagged as its light source.
+	// Sky atmosphere first: the sky light captures it and the sun + dim atmosphere moon are flagged as atmosphere lights.
 	BuildSun();
+	BuildMoon();
+	BuildMoonKey();
 	BuildSkyAtmosphere();
 	BuildSkyLight();
 	BuildHeightFog();
 	BuildPostProcess();
 
-	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: built (sun %.1f lux pitch %.0f yaw %.0f, skylight %.2f, fog %.4f, sharpen %.2f, grain %.2f, bloom %.2f, contrast %.2f, AO %.2f, exposureBias %.2f EV)."),
-		SunIntensity, SunPitchDegrees, SunYawDegrees, SkyLightIntensity, FogDensity, Sharpness, FilmGrainIntensity, BloomIntensity, ColorContrast, AmbientOcclusionIntensity, ExposureCompensation);
+	// Baseline look for the initial clock (08:30) until the time subsystem pushes its own state.
+	CurrentHour = ExoTime::DefaultStartHour;
+	ComputeTimeLook(CurrentHour, TimeLook);
+	ApplyBaselineLook(TimeLook);
+	LastCaptureSunDir = TimeLook.SunDir;
+	LastCaptureMoonDir = TimeLook.MoonDir;
+	LastCaptureSunIntensity = TimeLook.SunIntensity;
+	LastCaptureSkyIntensity = TimeLook.SkyLightIntensity;
+	LastSkyLightRearmRealTime = FPlatformTime::Seconds();
+
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: built (Stage 5.5 dynamic sky: initial clock %.2f h, sun %.0f lux pitch %.0f yaw %.0f, moonLux %.0f, skylight %.2f, fog %.4f, sharpen %.2f, grain %.2f, bloom %.2f, contrast %.2f, AO %.2f, exposureBias %.2f EV, EV clamp [%.1f..%.1f])."),
+		CurrentHour, TimeLook.SunIntensity, SunLight ? SunLight->GetActorRotation().Pitch : SunPitchDegrees, SunLight ? SunLight->GetActorRotation().Yaw : SunYawDegrees,
+		TimeLook.MoonIntensity, TimeLook.SkyLightIntensity, TimeLook.FogDensity, Sharpness, FilmGrainIntensity, TimeLook.Bloom, TimeLook.Contrast, TimeLook.AO, TimeLook.ExposureBias, TimeLook.ExposureMinEV, TimeLook.ExposureMaxEV);
+}
+
+void AExoWorldEnvironment::BuildSkyVisuals()
+{
+	UWorld* World = GetWorld();
+	if (!World || World->IsNetMode(NM_DedicatedServer))
+	{
+		return;
+	}
+	StarDome = AExoStarDome::EnsureForWorld(World, this);
+	CloudField = AExoCloudField::EnsureForWorld(World, this);
+	MountainFog = AExoMountainFog::EnsureForWorld(World, this);
+
+	// Push the current time to the visuals right away.
+	if (StarDome)
+	{
+		StarDome->ApplySkyTime(CurrentHour, TimeLook.NightAmt, 1.0f);
+	}
+	if (MountainFog)
+	{
+		MountainFog->ApplySkyTime(CurrentHour, TimeLook.NightAmt, TimeLook.GoldenAmt, TimeLook.SunIntensity / FMath::Max(SunIntensity, 1.0f));
+	}
 }
 
 void AExoWorldEnvironment::LogRenderState()
@@ -444,6 +897,14 @@ void AExoWorldEnvironment::LogRenderState()
 		*GetCVarText(TEXT("r.VolumetricFog.HistoryMissSupersampleCount")),
 		FogVolumetricDistanceCm,
 		*GetCVarText(TEXT("r.Streaming.PoolSize")));
+	UE_LOG(LogExoRender, Log, TEXT("ExoWorldEnvironment: render state: sky clouds=%s r.VolumetricCloud=%s r.VolumetricCloud.ViewRaySampleCountMax=%s r.VolumetricCloud.Shadow.ViewRaySampleCountMax=%s r.VolumetricRenderTarget=%s Exo.Sky.Clouds=%s Exo.Sky.CloudQuality=%s"),
+		CloudField ? *CloudField->DescribeActiveBackend() : TEXT("<none>"),
+		*GetCVarText(TEXT("r.VolumetricCloud")),
+		*GetCVarText(TEXT("r.VolumetricCloud.ViewRaySampleCountMax")),
+		*GetCVarText(TEXT("r.VolumetricCloud.Shadow.ViewRaySampleCountMax")),
+		*GetCVarText(TEXT("r.VolumetricRenderTarget")),
+		*GetCVarText(TEXT("Exo.Sky.Clouds")),
+		*GetCVarText(TEXT("Exo.Sky.CloudQuality")));
 }
 
 void AExoWorldEnvironment::BuildSun()
@@ -474,7 +935,7 @@ void AExoWorldEnvironment::BuildSun()
 	{
 		Sun->SetMobility(EComponentMobility::Movable);
 		Sun->SetIntensity(SunIntensity);
-		Sun->SetLightColor(SunColor);
+		Sun->SetLightColor(SunColor, true);
 		Sun->SetCastShadows(true);
 		Sun->SetCastVolumetricShadow(true);
 		Sun->SetAtmosphereSunLight(true);
@@ -488,6 +949,142 @@ void AExoWorldEnvironment::BuildSun()
 		Sun->SetSpecularScale(1.0f);
 		// Keep the sun's shadow from popping when the sun dips under the horizon.
 		Sun->bCastVolumetricShadow = true;
+	}
+}
+
+void AExoWorldEnvironment::BuildMoon()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// Stage 5.5: second movable directional light = moon (UE's "second atmosphere light" setup).
+	// AtmosphereSunLightIndex 1 makes SkyAtmosphere render a moon disc on the opposite arc and scatter a cool
+	// moonlit sky; the light itself lights the landscape with dynamic shadows at night.
+	FActorSpawnParameters Params = MakeEnvSpawnParams();
+	MoonLight = World->SpawnActor<ADirectionalLight>(
+		ADirectionalLight::StaticClass(),
+		FVector(0.0, 0.0, 4200.0),
+		FRotator(50.0f, 0.0f, 0.0f),
+		Params);
+	if (!MoonLight)
+	{
+		return;
+	}
+	if (USceneComponent* Root = MoonLight->GetRootComponent())
+	{
+		Root->SetMobility(EComponentMobility::Movable);
+	}
+	if (UDirectionalLightComponent* Moon = Cast<UDirectionalLightComponent>(MoonLight->GetLightComponent()))
+	{
+		Moon->SetMobility(EComponentMobility::Movable);
+		Moon->SetIntensity(0.0f);
+		Moon->SetLightColor(MoonColor, true);
+		// Stage 5.6: the ATMOSPHERE moon only feeds a dim navy sky / ambient tint (220 lux). It casts no shadows and no
+		// volumetric shafts - the shadow-casting light at night is the separate MoonKeyLight (BuildMoonKey).
+		Moon->SetCastShadows(false);
+		Moon->SetCastVolumetricShadow(false);
+		Moon->SetAtmosphereSunLight(true);
+		Moon->SetAtmosphereSunLightIndex(1);
+		// No giant atmosphere "sun" disc for the moon light: only its scattering contribution stays; the visible moon is
+		// the explicit lunar disc mesh (AExoStarDome::MoonComponent).
+		Moon->SetAtmosphereSunDiskColorScale(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+		Moon->SetIndirectLightingIntensity(0.0f);
+		Moon->SetVolumetricScatteringIntensity(0.0f);
+		Moon->SetSpecularScale(0.0f);
+		Moon->SetEnableLightShaftOcclusion(true);
+	}
+}
+
+void AExoWorldEnvironment::BuildMoonKey()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// Stage 5.6: the moon as the actual night light source - a plain movable directional light (NOT an atmosphere
+	// light) on the moon direction: cool blue, 1320 lux at deep night, dynamic shadows + volumetric shafts, so the
+	// whole world (terrain, vegetation, blocks, characters, water, fog, clouds) is illuminated by the moon alone.
+	FActorSpawnParameters Params = MakeEnvSpawnParams();
+	MoonKeyLight = World->SpawnActor<ADirectionalLight>(
+		ADirectionalLight::StaticClass(),
+		FVector(0.0, 0.0, 4400.0),
+		FRotator(50.0f, 0.0f, 0.0f),
+		Params);
+	if (!MoonKeyLight)
+	{
+		return;
+	}
+	if (USceneComponent* Root = MoonKeyLight->GetRootComponent())
+	{
+		Root->SetMobility(EComponentMobility::Movable);
+	}
+	if (UDirectionalLightComponent* MoonKey = Cast<UDirectionalLightComponent>(MoonKeyLight->GetLightComponent()))
+	{
+		MoonKey->SetMobility(EComponentMobility::Movable);
+		MoonKey->SetIntensity(0.0f);
+		MoonKey->SetLightColor(MoonColor, true);
+		MoonKey->SetCastShadows(true);
+		MoonKey->SetCastVolumetricShadow(true);
+		MoonKey->SetAtmosphereSunLight(false);
+		MoonKey->SetDynamicShadowDistanceMovableLight(MoonDynamicShadowDistanceCm);
+		MoonKey->SetDynamicShadowCascades(3);
+		MoonKey->SetIndirectLightingIntensity(1.0f);
+		MoonKey->SetVolumetricScatteringIntensity(0.7f);
+		MoonKey->SetLightSourceAngle(0.8f);
+		MoonKey->SetEnableLightShaftOcclusion(false);
+		MoonKey->SetSpecularScale(0.9f);
+		MoonKey->bCastVolumetricShadow = true;
+	}
+}
+
+void AExoWorldEnvironment::UpdateFarTerrainTint(const FTimeLook& Look)
+{
+	if (LastFarBrightness >= 0.0f
+		&& FMath::IsNearlyEqual(LastFarBrightness, Look.FarBrightness, 0.004f)
+		&& LastFarHazeColor.Equals(Look.FarHazeColor, 0.004f))
+	{
+		return;
+	}
+	if (!FarTerrainMID.IsValid())
+	{
+		UWorld* World = GetWorld();
+		if (!World)
+		{
+			return;
+		}
+		AActor* FarActor = FarTerrainActor.Get();
+		if (!FarActor)
+		{
+			for (TActorIterator<AExoFarTerrainActor> It(World); It; ++It)
+			{
+				FarActor = *It;
+				FarTerrainActor = FarActor;
+				break;
+			}
+		}
+		if (!FarActor)
+		{
+			return;
+		}
+		UProceduralMeshComponent* Mesh = FarActor->FindComponentByClass<UProceduralMeshComponent>();
+		UMaterialInterface* Mat = Mesh ? Mesh->GetMaterial(0) : nullptr;
+		FarTerrainMID = Cast<UMaterialInstanceDynamic>(Mat);
+		if (!FarTerrainMID.IsValid())
+		{
+			return;
+		}
+	}
+	if (UMaterialInstanceDynamic* MID = FarTerrainMID.Get())
+	{
+		MID->SetVectorParameterValue(TEXT("HazeColor"), Look.FarHazeColor);
+		MID->SetScalarParameterValue(TEXT("Brightness"), Look.FarBrightness);
+		LastFarHazeColor = Look.FarHazeColor;
+		LastFarBrightness = Look.FarBrightness;
 	}
 }
 
@@ -510,7 +1107,7 @@ void AExoWorldEnvironment::BuildSkyAtmosphere()
 
 	if (USkyAtmosphereComponent* Atmo = SkyAtmosphere->GetComponent())
 	{
-		// Physical sky driven by the directional light flagged with bAtmosphereSunLight.
+		// Physical sky driven by the two directional lights flagged with bAtmosphereSunLight (sun index 0, moon index 1).
 		Atmo->SetMieScatteringScale(AtmosphereMieScatteringScale);
 		Atmo->SetRayleighScatteringScale(AtmosphereRayleighScatteringScale);
 		Atmo->SetMultiScatteringFactor(AtmosphereMultiScatteringFactor);
@@ -585,7 +1182,8 @@ void AExoWorldEnvironment::BuildHeightFog()
 		Fog->SetVolumetricFogAlbedo(FogVolumetricAlbedo);
 		Fog->SetVolumetricFogStartDistance(FogVolumetricStartDistanceCm);
 
-		// Capture the exact above-water baseline so the underwater blend (UpdateUnderwater) restores these values.
+		// Capture the exact above-water baseline so the underwater blend (UpdateUnderwater) restores these values;
+		// ApplyWorldTime() refreshes them for the current time of day.
 		BaseFogInscatteringLuminance = Fog->FogInscatteringLuminance;
 		BaseVolumetricAlbedo = Fog->VolumetricFogAlbedo;
 		BaseFogHeightFalloff = Fog->FogHeightFalloff;
@@ -617,7 +1215,7 @@ void AExoWorldEnvironment::BuildPostProcess()
 
 	FPostProcessSettings& S = PostProcess->Settings;
 
-	// --- Exposure: histogram auto exposure clamped to the dim-lux range of the Stage 1 sun.
+	// --- Exposure: histogram auto exposure clamped to the dim-lux range of the sun (day values here, blended in ApplyBaselineLook).
 	S.bOverride_AutoExposureMethod = true;
 	S.AutoExposureMethod = AEM_Histogram;
 	S.bOverride_AutoExposureMinBrightness = true;
@@ -675,6 +1273,9 @@ void AExoWorldEnvironment::BuildPostProcess()
 
 void AExoWorldEnvironment::SetSunRotation(float Pitch, float Yaw)
 {
+	// Stage 5.5: external SetSunRotation is a MANUAL override of the time-driven sun. The clock keeps running (and the
+	// sky visuals keep following it) but the lights stay hand-placed until the next SetTimeOfDay / big clock jump.
+	bManualSunOverride = true;
 	SunPitchDegrees = FMath::Clamp(Pitch, -89.0f, 89.0f);
 	SunYawDegrees = Yaw;
 	if (SunLight)
@@ -694,33 +1295,10 @@ void AExoWorldEnvironment::SetSunRotation(float Pitch, float Yaw)
 				Sky->SetRealTimeCapture(false);
 				Sky->SetRealTimeCapture(true);
 				Sky->RecaptureSky();
+				LastSkyLightRearmRealTime = FPlatformTime::Seconds();
 			}
 		}
 	}
-}
-
-void AExoWorldEnvironment::SetTimeOfDay(float Hour)
-{
-	// 06:00 sunrise (+X horizon) -> 12:00 high noon -> 18:00 sunset (-X horizon) -> below horizon at night.
-	float Wrapped = FMath::Fmod(Hour, 24.0f);
-	if (Wrapped < 0.0f)
-	{
-		Wrapped += 24.0f;
-	}
-
-	const float DayPhase = (Wrapped - 6.0f) / 12.0f; // 0 at sunrise, 0.5 at noon, 1 at sunset.
-	const float ElevationRad = FMath::Sin(DayPhase * PI) * FMath::DegreesToRadians(72.0f);
-	float ElevationDeg = FMath::RadiansToDegrees(ElevationRad);
-
-	// Between 18:00 and 06:00 the sine is negative: the sun is below the horizon.
-	if (DayPhase < 0.0f || DayPhase > 1.0f)
-	{
-		ElevationDeg = FMath::Min(ElevationDeg, -8.0f);
-	}
-
-	// Yaw sweeps from east (+X) at sunrise through south (+Y) at noon to west (-X) at sunset.
-	const float Yaw = 180.0f - DayPhase * 180.0f;
-	SetSunRotation(-ElevationDeg, Yaw);
 }
 
 float AExoWorldEnvironment::GetSunPitch() const

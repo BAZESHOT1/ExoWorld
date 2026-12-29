@@ -89,6 +89,37 @@ public:
 
 	/** Removes one visual instance previously returned by Add*Visuals. */
 	void RemoveVisual(uint64 VisualHandle);
+
+	// ------------------------------------------------------------------ Stage 5.5 spawn-in growth
+	/**
+	 * Spawn-in growth animation (cvar Exo.Veg.SpawnAnim, default 1):
+	 *  - instances added within (far cull distance + GrowthLeadCm) of the view focus start tiny (4..42 % of their
+	 *    full size, scaled about their own origin so the base stays planted) and ease out to full size over
+	 *    ~0.65-0.95 s after a per-plant random delay of 0..0.35 s;
+	 *  - instances added farther away are already invisible (beyond the cull distance) and are added at full
+	 *    size directly, so they are mature long before the player can see them (zero per-frame cost);
+	 *  - only components with growing instances are touched; UpdateInstanceTransform batching runs per contiguous
+	 *    run with a per-frame time/instance budget and stops completely once growth finishes.
+	 */
+	void SetSpawnAnimationEnabled(bool bEnable) { bSpawnAnimEnabled = bEnable; }
+	bool IsSpawnAnimationEnabled() const { return bSpawnAnimEnabled; }
+	void SetGrowthFocus(const FVector& InFocusCm) { GrowthFocusCm = InFocusCm; }
+	const FVector& GetGrowthFocus() const { return GrowthFocusCm; }
+	/** Advances growth by DeltaSeconds (call once per frame on the game thread). */
+	void AdvanceSpawnAnimation(float DeltaSeconds);
+	/** Jumps every growing instance to full scale immediately (world teardown / QA). */
+	void FinishAllSpawnAnimation();
+	/** Number of instances currently in the growth phase (QA/debug). */
+	int32 GetGrowingInstanceCount() const;
+	int32 GetSpawnAnimatedTotal() const { return SpawnAnimatedTotal; }
+	int32 GetSpawnCompletedTotal() const { return SpawnCompletedTotal; }
+	double GetLastAnimMs() const { return LastAnimMs; }
+	/** Start scale for an instance at DistanceCm from the growth focus for a category with raw far cull FarCullCm (1 = add at full size). */
+	float ComputeSpawnStartScale(EVegetationKind Kind, float DistanceCm) const;
+	/** Growth is active inside effective far cull + this lead distance (cm). */
+	static constexpr float GrowthLeadCm = 3000.0f;
+	static constexpr float GrowthNearStartScale = 0.04f;
+	static constexpr float GrowthFarStartScale = 0.42f;
 	/** Removes several handles (handles unknown or already removed are ignored). */
 	void RemoveVisuals(const TArray<uint64>& VisualHandles);
 	void RemoveAllVisuals();
@@ -124,6 +155,23 @@ private:
 		TArray<uint64> IndexToHandle;
 		/** Near-only wind MIDs created for this component (owned by ActiveMIDs as well). */
 		TArray<TObjectPtr<UMaterialInstanceDynamic>> WindMIDs;
+
+		/** Stage 5.5 spawn-in growth entry of one HISM instance (instance index is patched on swap-remove). */
+		struct FGrowthInstance
+		{
+			int32 InstanceIndex = INDEX_NONE;
+			/** Full-size target transform (world space). */
+			FTransform FullTransform = FTransform::Identity;
+			/** Actor growth clock value when the instance was added. */
+			float StartClock = 0.0f;
+			float Delay = 0.0f;
+			float Duration = 0.8f;
+			float StartScale = 0.04f;
+			bool bFinished = false;
+		};
+		/** Instances of this component still growing; kept sorted by InstanceIndex (bGrowthDirty after a swap-remove). */
+		TArray<FGrowthInstance> Growing;
+		bool bGrowthDirty = false;
 	};
 
 	/** Live visual handle. ComponentIndex/InstanceIndex are patched whenever HISM swap-removes. */
@@ -154,6 +202,26 @@ private:
 	void ApplyCullDistances(FVisualComponent& Record) const;
 	/** Destroys every HISM component (full reset for InitializeVisuals). */
 	void DestroyAllComponents();
+	/** Patches the growth list of a component after HISM swap-removed LastIndex into RemovedIndex (-1: drop only). */
+	void PatchGrowthOnRemove(FVisualComponent& Record, int32 RemovedIndex, int32 LastIndex);
+
+	/** Actor-wide growth clock (seconds, advances only in AdvanceSpawnAnimation). */
+	float GrowthClock = 0.0f;
+	/** View / stream focus used to decide near (grow in) vs far (add at full size) when instances are added. */
+	FVector GrowthFocusCm = FVector::ZeroVector;
+	bool bSpawnAnimEnabled = true;
+	int32 SpawnAnimatedTotal = 0;
+	int32 SpawnCompletedTotal = 0;
+	double LastAnimMs = 0.0;
+	/** Reusable scratch buffer of one contiguous run of updated transforms. */
+	TArray<FTransform> GrowthScratch;
+	/** Throttled QA growth log accumulators (Exo.Stream.Log). */
+	int32 GrowLogAdded = 0;
+	int32 GrowLogGrow = 0;
+	int32 GrowLogFull = 0;
+	float GrowLogMinStart = 1.0f;
+	float GrowLogMaxStart = 0.0f;
+	double GrowLogLastReal = 0.0;
 
 	/** Components in creation order; FHandleRecord::ComponentIndex indexes this array. */
 	TArray<FVisualComponent> VisualComponents;

@@ -1,4 +1,4 @@
-﻿// ExoWorld Stage 4 — dropped item pickup actor (Agent CORE).
+﻿// ExoWorld Stage 4 — dropped item pickup actor (Agent CORE; Stage 5.5 visuals + 1 s arming delay by Agent PICKUPS).
 #include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoInventoryComponent.h"
 #include "Stage4/ExoItemRegistry.h"
@@ -19,18 +19,140 @@
 namespace
 {
 	constexpr float GPickupGravityCmS2 = 980.0f;
-	constexpr float GPickupHalfHeightCm = 9.0f;        // 18 cm cube resting on the ground
-	constexpr float GPickupBaseScale = 0.17f;          // Cube mesh is 100 cm -> 17..22 cm
+	constexpr float GPickupCubeHalfHeightCm = 8.5f;    // 17 cm cube resting on the ground
+	constexpr float GPickupCubeBaseScale = 0.17f;      // Cube mesh is 100 cm -> 17..22 cm
 	constexpr float GPickupRestitution = 0.28f;
 	constexpr float GPickupAirDrag = 1.1f;
 	constexpr float GPickupStopBounceExtentCmS = 70.0f;
 	constexpr float GPickupMaxFallSpeedCmS = 2400.0f;
-	constexpr float GPickupAutoPickupRadiusCm = 140.0f;
-	constexpr float GPickupArmingDelaySeconds = 0.30f;
+	/** Stage 5.5: walk-over auto-pickup only after the chunk has settled for at least 1 second (user requirement). */
+	constexpr float GPickupAutoPickupRadiusCm = 160.0f;
+	constexpr float GPickupArmingDelaySeconds = 1.0f;
+	constexpr float GPickupMagnetDurationSeconds = 0.20f;
 	constexpr float GPickupClaimDestroyDelaySeconds = 0.15f;
 	constexpr float GPickupStuckFallbackSeconds = 4.0f;
+	constexpr float GPickupRetryAfterFullInventorySeconds = 0.8f;
 
 	const TCHAR* GBasicShapeMaterialPath = TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
+	const TCHAR* GCubeMeshPath = TEXT("/Engine/BasicShapes/Cube.Cube");
+	const TCHAR* GItemDir = TEXT("/Game/Characters/Items/");
+	const TCHAR* GConMeshDir = TEXT("/Game/Construction/Meshes/");
+	const TCHAR* GChunkDir = TEXT("/Game/Pickups/Meshes/");
+
+	/** Mining materials dropped as realistic rock chunks: item id == SM_Chunk_<id> suffix. */
+	const TCHAR* const GChunkIds[] = {
+		TEXT("soil"), TEXT("sand"), TEXT("stone"),
+		TEXT("iron_ore"), TEXT("copper_ore"), TEXT("gold_ore"), TEXT("silver_ore"),
+		TEXT("uranium_ore"), TEXT("cobalt_ore"), TEXT("philonite_ore"),
+	};
+
+	struct FItemVisualRow
+	{
+		const TCHAR* Id;
+		const TCHAR* MeshPath;   // full object path
+		float TargetSizeCm;      // 0 = keep native authored size (chunk meshes)
+	};
+
+	/** Mirrors ExoCharacterVisuals.cpp GItemRows (SM_Item_* table) — smallest mesh an item is authored with. */
+	const FItemVisualRow GItemVisualRows[] = {
+		{ TEXT("berries"), TEXT("/Game/Characters/Items/SM_Item_Berries.SM_Item_Berries"), 11.0f },
+		{ TEXT("mushroom"), TEXT("/Game/Characters/Items/SM_Item_Mushroom.SM_Item_Mushroom"), 11.0f },
+		{ TEXT("wood_log"), TEXT("/Game/Characters/Items/SM_Item_WoodLog.SM_Item_WoodLog"), 17.0f },
+		{ TEXT("plank"), TEXT("/Game/Characters/Items/SM_Item_Plank.SM_Item_Plank"), 18.0f },
+		{ TEXT("stick"), TEXT("/Game/Characters/Items/SM_Item_Stick.SM_Item_Stick"), 19.0f },
+		{ TEXT("frame"), TEXT("/Game/Characters/Items/SM_Item_Frame.SM_Item_Frame"), 14.0f },
+		{ TEXT("plant_fiber"), TEXT("/Game/Characters/Items/SM_Item_Fiber.SM_Item_Fiber"), 14.0f },
+		{ TEXT("nail"), TEXT("/Game/Characters/Items/SM_Item_Nail.SM_Item_Nail"), 9.0f },
+		// Stage 5.5: the 5 legacy component items (wire, circuit, motor, gear, steel_plate) now resolve through their
+		// registry WorldMeshPath (SM_Comp_*) below — dropped components use the detailed Stage 5.2 models.
+		{ TEXT("water_skin"), TEXT("/Game/Characters/Items/SM_Item_WaterSkin.SM_Item_WaterSkin"), 14.0f },
+		{ TEXT("iron_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("copper_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("gold_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("silver_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("uranium_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("cobalt_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+		{ TEXT("philonite_ingot"), TEXT("/Game/Characters/Items/SM_Item_Ingot.SM_Item_Ingot"), 12.0f },
+	};
+
+	/** Tools dropped from the hotbar (grip-pivot meshes, normalised to a ~26 cm world item). */
+	const FItemVisualRow GToolVisualRows[] = {
+		{ TEXT("tool_axe"), TEXT("/Game/Meshes/Vegetation/SM_Axe.SM_Axe"), 26.0f },
+		{ TEXT("tool_mallet"), TEXT("/Game/Construction/Meshes/SM_Tool_Mallet.SM_Tool_Mallet"), 26.0f },
+		{ TEXT("tool_pickaxe"), TEXT("/Game/Construction/Meshes/SM_Tool_Pickaxe.SM_Tool_Pickaxe"), 26.0f },
+		{ TEXT("tool_borer"), TEXT("/Game/Construction/Meshes/SM_Tool_Drill_1.SM_Tool_Drill_1"), 26.0f },
+		{ TEXT("tool_widebore"), TEXT("/Game/Construction/Meshes/SM_Tool_Drill_2.SM_Tool_Drill_2"), 26.0f },
+		{ TEXT("tool_tunnel"), TEXT("/Game/Construction/Meshes/SM_Tool_Drill_3.SM_Tool_Drill_3"), 26.0f },
+		{ TEXT("tool_directional"), TEXT("/Game/Construction/Meshes/SM_Tool_Drill_4.SM_Tool_Drill_4"), 26.0f },
+	};
+
+	/** Resolves the visual for an item id. Returns false when the tinted cube fallback should be used. */
+	bool ResolveVisualSpec(FName InItemId, FString& OutPath, float& OutTargetSizeCm)
+	{
+		OutPath.Reset();
+		OutTargetSizeCm = 0.0f;
+		if (InItemId.IsNone())
+		{
+			return false;
+		}
+		const FString Id = InItemId.ToString();
+		for (const TCHAR* ChunkId : GChunkIds)
+		{
+			if (Id == ChunkId)
+			{
+				OutPath = FString::Printf(TEXT("%sSM_Chunk_%s.SM_Chunk_%s"), GChunkDir, *Id, *Id);
+				OutTargetSizeCm = 0.0f; // chunk meshes are authored at real size (15..22 cm)
+				return true;
+			}
+		}
+		for (const FItemVisualRow& Row : GItemVisualRows)
+		{
+			if (Id == Row.Id)
+			{
+				OutPath = Row.MeshPath;
+				OutTargetSizeCm = Row.TargetSizeCm;
+				return true;
+			}
+		}
+		for (const FItemVisualRow& Row : GToolVisualRows)
+		{
+			if (Id == Row.Id)
+			{
+				OutPath = Row.MeshPath;
+				OutTargetSizeCm = Row.TargetSizeCm;
+				return true;
+			}
+		}
+		if (Id == TEXT("wood_block_item") || Id == TEXT("stone_block_item"))
+		{
+			const TCHAR* Mesh = (Id == TEXT("wood_block_item")) ? TEXT("SM_Con_wood_block") : TEXT("SM_Con_stone_block");
+			OutPath = FString::Printf(TEXT("%s%s.%s"), GConMeshDir, Mesh, Mesh);
+			OutTargetSizeCm = 26.0f;
+			return true;
+		}
+		// Stage 5.2 components / new items: registry WorldMeshPath (/Game/Components/Meshes/SM_Comp_<id>).
+		if (const FExoItemDef* Def = ExoItems::Find(InItemId))
+		{
+			if (!Def->WorldMeshPath.IsEmpty())
+			{
+				FString WorldPath = Def->WorldMeshPath;
+				if (!WorldPath.Contains(TEXT(".")))
+				{
+					FString Pkg = WorldPath;
+					int32 Slash = INDEX_NONE;
+					if (WorldPath.FindLastChar(TEXT('/'), Slash))
+					{
+						Pkg = WorldPath.Mid(Slash + 1);
+					}
+					WorldPath = FString::Printf(TEXT("%s.%s"), *Def->WorldMeshPath, *Pkg);
+				}
+				OutPath = WorldPath;
+				OutTargetSizeCm = 14.0f;
+				return true;
+			}
+		}
+		return false;
+	}
 }
 
 AExoItemPickupActor::AExoItemPickupActor()
@@ -58,7 +180,7 @@ AExoItemPickupActor::AExoItemPickupActor()
 	{
 		Mesh->SetStaticMesh(CubeFinder.Object);
 	}
-	Mesh->SetRelativeScale3D(FVector(GPickupBaseScale));
+	Mesh->SetRelativeScale3D(FVector(GPickupCubeBaseScale));
 }
 
 void AExoItemPickupActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -67,6 +189,28 @@ void AExoItemPickupActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 	DOREPLIFETIME(AExoItemPickupActor, ItemId);
 	DOREPLIFETIME(AExoItemPickupActor, Count);
 	DOREPLIFETIME(AExoItemPickupActor, bClaimed);
+}
+
+bool AExoItemPickupActor::HasChunkMesh(FName InItemId)
+{
+	const FString Id = InItemId.ToString();
+	for (const TCHAR* ChunkId : GChunkIds)
+	{
+		if (Id == ChunkId)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+FString AExoItemPickupActor::ResolveVisualPath(FName InItemId, bool& bOutCubeFallback)
+{
+	FString Path;
+	float TargetSize = 0.0f;
+	const bool bHasSpec = ResolveVisualSpec(InItemId, Path, TargetSize);
+	bOutCubeFallback = !bHasSpec;
+	return Path;
 }
 
 void AExoItemPickupActor::BeginPlay()
@@ -89,8 +233,33 @@ void AExoItemPickupActor::InitPickupServer(FName InItemId, int32 InCount, const 
 	RestTimeSeconds = 0.0f;
 	ClaimedAgeSeconds = 0.0f;
 	bResting = false;
+	bMagnetActive = false;
+	MagnetTime = 0.0f;
+	AutoPickupRetryTime = 0.0f;
 	RefreshVisual();
+
+	// Random resting orientation (replicated through root-component movement): every dropped chunk lies differently.
+	const uint32 Seed = HashCombine(GetTypeHash(ItemId), static_cast<uint32>(GetUniqueID()) * 2654435761u);
+	FRandomStream Rng(static_cast<int32>(Seed & 0x7FFFFFFFu));
+	if (bCubeFallback)
+	{
+		SetActorRotation(FRotator(0.0f, Rng.FRandRange(0.0f, 360.0f), 0.0f));
+	}
+	else
+	{
+		// Pitch/roll are kept small so the bottom-pivot rest offset stays accurate.
+		const float Pitch = Rng.FRandRange(-8.0f, 8.0f);
+		const float Roll = Rng.FRandRange(-9.0f, 9.0f);
+		const float Yaw = Rng.FRandRange(0.0f, 360.0f);
+		SetActorRotation(FRotator(Pitch, Yaw, Roll));
+	}
 	ForceNetUpdate();
+
+	bool bCube = false;
+	const FString VisPath = ResolveVisualPath(ItemId, bCube);
+	UE_LOG(LogExoWorld, Log, TEXT("Pickup spawned: id=%s count=%d loc=(%.0f, %.0f, %.0f) vel=(%.0f, %.0f, %.0f) mesh=%s groundOffset=%.1f"),
+		*ItemId.ToString(), Count, GetActorLocation().X, GetActorLocation().Y, GetActorLocation().Z,
+		Velocity.X, Velocity.Y, Velocity.Z, bCube ? TEXT("CubeFallback") : *VisPath, GroundOffsetCm);
 }
 
 void AExoItemPickupActor::ClaimServer()
@@ -102,6 +271,7 @@ void AExoItemPickupActor::ClaimServer()
 	bClaimed = true;
 	Velocity = FVector::ZeroVector;
 	bResting = true;
+	bMagnetActive = false;
 	ForceNetUpdate();
 }
 
@@ -139,21 +309,79 @@ void AExoItemPickupActor::RefreshVisual()
 	}
 	const FExoItemDef* Def = ExoItems::Find(ItemId);
 	const FLinearColor Tint = Def ? Def->Tint : FLinearColor(0.7f, 0.7f, 0.72f, 1.0f);
-	const float DisplayScale = GPickupBaseScale + FMath::Min(Count, 25) * 0.002f;
+	const float CountScale = 1.0f + FMath::Clamp(Count - 1, 0, 16) * 0.012f;
 
-	if (!MID)
+	FString Path;
+	float TargetSizeCm = 0.0f;
+	const bool bHasSpec = ResolveVisualSpec(ItemId, Path, TargetSizeCm);
+	UStaticMesh* LoadedMesh = bHasSpec ? LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet) : nullptr;
+	if (!LoadedMesh)
 	{
-		if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, GBasicShapeMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet))
-		{
-			MID = UMaterialInstanceDynamic::Create(Base, this);
-		}
+		// Fallback: tinted cube (unknown item id or a missing asset).
+		static UStaticMesh* CubeFallback = LoadObject<UStaticMesh>(nullptr, GCubeMeshPath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		LoadedMesh = CubeFallback;
 	}
+	if (LoadedMesh && Mesh->GetStaticMesh() != LoadedMesh)
+	{
+		Mesh->SetStaticMesh(LoadedMesh);
+	}
+
+	const bool bCube = !bHasSpec || !LoadedMesh || LoadedMesh->GetPathName().StartsWith(GCubeMeshPath);
+	bCubeFallback = bCube;
+	if (bCube)
+	{
+		VisualScale = GPickupCubeBaseScale + FMath::Clamp(Count - 1, 0, 25) * 0.002f;
+		GroundOffsetCm = GPickupCubeHalfHeightCm * (VisualScale / GPickupCubeBaseScale);
+		if (!MID)
+		{
+			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, GBasicShapeMaterialPath, nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				MID = UMaterialInstanceDynamic::Create(Base, this);
+			}
+		}
+		if (MID)
+		{
+			MID->SetVectorParameterValue(FName(TEXT("Color")), FLinearColor(Tint.R, Tint.G, Tint.B, 1.0f));
+			Mesh->SetMaterial(0, MID);
+		}
+		Mesh->SetRelativeScale3D(FVector(VisualScale));
+		return;
+	}
+
+	// Real mesh: normalise to the target size (native size for chunk meshes) and rest its lowest point on the ground.
 	if (MID)
 	{
-		MID->SetVectorParameterValue(FName(TEXT("Color")), FLinearColor(Tint.R, Tint.G, Tint.B, 1.0f));
-		Mesh->SetMaterial(0, MID);
+		Mesh->EmptyOverrideMaterials();
+		MID = nullptr;
 	}
-	Mesh->SetRelativeScale3D(FVector(DisplayScale));
+	const FBoxSphereBounds B = LoadedMesh->GetBounds();
+	const float MaxExtent = 2.0 * FMath::Max3(static_cast<float>(B.BoxExtent.X), static_cast<float>(B.BoxExtent.Y), 1.0f);
+	const float BaseScale = TargetSizeCm > 0.0f ? (TargetSizeCm / MaxExtent) : 1.0f;
+	VisualScale = BaseScale * CountScale;
+	// Lowest mesh point relative to the actor pivot (bottom-pivot chunks: 0; centre-pivot items: +half height).
+	GroundOffsetCm = FMath::Max(0.0f, static_cast<float>(B.BoxExtent.Z - B.Origin.Z) * VisualScale);
+	GroundOffsetCm = FMath::Min(GroundOffsetCm, 30.0f);
+	Mesh->SetRelativeScale3D(FVector(VisualScale));
+}
+
+void AExoItemPickupActor::RestoreToGround()
+{
+	bMagnetActive = false;
+	Velocity = FVector::ZeroVector;
+	bResting = true;
+	if (UWorld* World = GetWorld())
+	{
+		if (UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
+		{
+			if (Chunks->IsWorldInitialized())
+			{
+				FVector Loc = GetActorLocation();
+				Loc.Z = Chunks->GetTerrainHeightCm(static_cast<float>(Loc.X), static_cast<float>(Loc.Y)) + GroundOffsetCm;
+				SetActorLocation(Loc, false, nullptr, ETeleportType::None);
+			}
+		}
+	}
+	ForceNetUpdate();
 }
 
 void AExoItemPickupActor::Tick(float DeltaSeconds)
@@ -179,8 +407,40 @@ void AExoItemPickupActor::Tick(float DeltaSeconds)
 	}
 
 	AgeSeconds += DeltaSeconds;
-
 	UWorld* World = GetWorld();
+
+	// ---- Stage 5.5: magnetic fly-to-player (short smooth lerp) before the claim.
+	if (bMagnetActive)
+	{
+		APawn* TargetPawn = Cast<APawn>(MagnetPawn.Get());
+		AExoPlayerController* TargetPC = Cast<AExoPlayerController>(MagnetPC.Get());
+		if (!TargetPawn || !TargetPC || !TargetPC->GetInventory())
+		{
+			bMagnetActive = false;
+			RestoreToGround();
+			return;
+		}
+		MagnetTime += Dt / GPickupMagnetDurationSeconds;
+		const float A = FMath::Clamp(MagnetTime, 0.0f, 1.0f);
+		const float E = A * A * (3.0f - 2.0f * A);
+		const FVector TargetLoc = TargetPawn->GetActorLocation() + FVector(0.0, 0.0, 20.0);
+		FVector Loc = FMath::Lerp(MagnetStartLoc, TargetLoc, E);
+		Loc.Z += FMath::Sin(A * 3.14159265f) * 16.0;
+		SetActorLocation(Loc, false, nullptr, ETeleportType::None);
+		if (A >= 1.0f)
+		{
+			bMagnetActive = false;
+			TargetPC->GetInventory()->Pickup_Server(this);
+			if (!bClaimed)
+			{
+				// Inventory full: settle back on the ground and retry a bit later.
+				RestoreToGround();
+				AutoPickupRetryTime = AgeSeconds + GPickupRetryAfterFullInventorySeconds;
+			}
+		}
+		return;
+	}
+
 	UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr;
 	const bool bTerrainReady = Chunks && Chunks->IsWorldInitialized();
 
@@ -198,7 +458,7 @@ void AExoItemPickupActor::Tick(float DeltaSeconds)
 		if (bTerrainReady)
 		{
 			const float GroundZ = Chunks->GetTerrainHeightCm(static_cast<float>(Loc.X), static_cast<float>(Loc.Y));
-			const float RestZ = GroundZ + GPickupHalfHeightCm;
+			const float RestZ = GroundZ + GroundOffsetCm;
 			if (Loc.Z <= RestZ)
 			{
 				Loc.Z = RestZ;
@@ -233,8 +493,8 @@ void AExoItemPickupActor::Tick(float DeltaSeconds)
 		}
 	}
 
-	// ---- auto-pickup: walk-over within 140 cm claims the item for the nearest player with an inventory
-	if (!bClaimed && AgeSeconds >= GPickupArmingDelaySeconds && World)
+	// ---- auto-pickup (Stage 5.5): only after 1.0 s since spawn and only when a player is within 160 cm.
+	if (!bClaimed && !bMagnetActive && AgeSeconds >= GPickupArmingDelaySeconds && AgeSeconds >= AutoPickupRetryTime && World)
 	{
 		AExoPlayerController* BestPC = nullptr;
 		float BestDistSq = FMath::Square(GPickupAutoPickupRadiusCm);
@@ -253,9 +513,15 @@ void AExoItemPickupActor::Tick(float DeltaSeconds)
 				BestPC = PC;
 			}
 		}
-		if (BestPC && BestPC->GetInventory())
+		if (BestPC && BestPC->GetPawn())
 		{
-			BestPC->GetInventory()->Pickup_Server(this);
+			bMagnetActive = true;
+			MagnetTime = 0.0f;
+			MagnetStartLoc = PickupLoc;
+			MagnetPawn = BestPC->GetPawn();
+			MagnetPC = BestPC;
+			Velocity = FVector::ZeroVector;
+			bResting = true;
 		}
 	}
 }

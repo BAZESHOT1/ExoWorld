@@ -1,0 +1,321 @@
+{
+ "checked": 10,
+ "ok": 10,
+ "failures": [],
+ "meshes": {
+  "SM_Chunk_soil": {
+   "asset": "SM_Chunk_soil",
+   "triangles_ue": 330,
+   "triangles_source": 332,
+   "size_cm": [
+    15.53,
+    17.5,
+    14.4
+   ],
+   "size_source_cm": [
+    15.53,
+    17.5,
+    14.4
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "Soil",
+     "material": "/Game/Rocks/Materials/MI_Rock_Soil.MI_Rock_Soil"
+    },
+    {
+     "slot": "Moss",
+     "material": "/Game/Rocks/Materials/MI_Rock_Moss.MI_Rock_Moss"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_sand": {
+   "asset": "SM_Chunk_sand",
+   "triangles_ue": 348,
+   "triangles_source": 380,
+   "size_cm": [
+    19.45,
+    20.03,
+    9.57
+   ],
+   "size_source_cm": [
+    19.45,
+    20.03,
+    9.57
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "Sand",
+     "material": "/Game/Pickups/Materials/MI_Pickups_Sand.MI_Pickups_Sand"
+    },
+    {
+     "slot": "StoneB",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneB.MI_Rock_StoneB"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_stone": {
+   "asset": "SM_Chunk_stone",
+   "triangles_ue": 308,
+   "triangles_source": 320,
+   "size_cm": [
+    18.5,
+    16.44,
+    13.0
+   ],
+   "size_source_cm": [
+    18.5,
+    16.44,
+    13.0
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneA",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneA.MI_Rock_StoneA"
+    },
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_iron_ore": {
+   "asset": "SM_Chunk_iron_ore",
+   "triangles_ue": 342,
+   "triangles_source": 344,
+   "size_cm": [
+    19.5,
+    15.82,
+    13.69
+   ],
+   "size_source_cm": [
+    19.5,
+    15.82,
+    13.69
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Iron",
+     "material": "/Game/Pickups/Materials/MI_Ore_Iron.MI_Ore_Iron"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_copper_ore": {
+   "asset": "SM_Chunk_copper_ore",
+   "triangles_ue": 350,
+   "triangles_source": 352,
+   "size_cm": [
+    15.03,
+    18.5,
+    14.0
+   ],
+   "size_source_cm": [
+    15.03,
+    18.5,
+    14.0
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneB",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneB.MI_Rock_StoneB"
+    },
+    {
+     "slot": "Ore_CopperGreen",
+     "material": "/Game/Pickups/Materials/MI_Ore_CopperGreen.MI_Ore_CopperGreen"
+    },
+    {
+     "slot": "Ore_CopperOrange",
+     "material": "/Game/Pickups/Materials/MI_Ore_CopperOrange.MI_Ore_CopperOrange"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_gold_ore": {
+   "asset": "SM_Chunk_gold_ore",
+   "triangles_ue": 350,
+   "triangles_source": 352,
+   "size_cm": [
+    17.0,
+    14.59,
+    12.5
+   ],
+   "size_source_cm": [
+    17.0,
+    14.59,
+    12.5
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneA",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneA.MI_Rock_StoneA"
+    },
+    {
+     "slot": "Ore_Gold",
+     "material": "/Game/Pickups/Materials/MI_Ore_Gold.MI_Ore_Gold"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_silver_ore": {
+   "asset": "SM_Chunk_silver_ore",
+   "triangles_ue": 334,
+   "triangles_source": 336,
+   "size_cm": [
+    14.63,
+    18.0,
+    13.0
+   ],
+   "size_source_cm": [
+    14.63,
+    18.0,
+    13.0
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Silver",
+     "material": "/Game/Pickups/Materials/MI_Ore_Silver.MI_Ore_Silver"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_uranium_ore": {
+   "asset": "SM_Chunk_uranium_ore",
+   "triangles_ue": 404,
+   "triangles_source": 410,
+   "size_cm": [
+    19.0,
+    22.35,
+    15.63
+   ],
+   "size_source_cm": [
+    19.0,
+    22.35,
+    15.63
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Uranium",
+     "material": "/Game/Pickups/Materials/MI_Ore_Uranium.MI_Ore_Uranium"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_cobalt_ore": {
+   "asset": "SM_Chunk_cobalt_ore",
+   "triangles_ue": 414,
+   "triangles_source": 428,
+   "size_cm": [
+    20.51,
+    19.96,
+    16.03
+   ],
+   "size_source_cm": [
+    20.51,
+    19.96,
+    16.03
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Cobalt",
+     "material": "/Game/Pickups/Materials/MI_Ore_Cobalt.MI_Ore_Cobalt"
+    }
+   ],
+   "failures": []
+  },
+  "SM_Chunk_philonite_ore": {
+   "asset": "SM_Chunk_philonite_ore",
+   "triangles_ue": 406,
+   "triangles_source": 410,
+   "size_cm": [
+    20.48,
+    20.63,
+    16.21
+   ],
+   "size_source_cm": [
+    20.48,
+    20.63,
+    16.21
+   ],
+   "min_z": 0.0,
+   "slots": [
+    {
+     "slot": "StoneC",
+     "material": "/Game/Rocks/Materials/MI_Rock_StoneC.MI_Rock_StoneC"
+    },
+    {
+     "slot": "Ore_Philonite",
+     "material": "/Game/Pickups/Materials/MI_Ore_Philonite.MI_Ore_Philonite"
+    }
+   ],
+   "failures": []
+  }
+ },
+ "instances": {
+  "MI_Pickups_Sand": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Iron": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_CopperGreen": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_CopperOrange": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Gold": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Silver": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Uranium": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Cobalt": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  },
+  "MI_Ore_Philonite": {
+   "parent": "/Game/Rocks/Materials/M_Rock_PBR.M_Rock_PBR",
+   "base_color_tex": "/Game/Rocks/Textures/T_RockStone_D.T_RockStone_D"
+  }
+ },
+ "errors": [],
+ "ok_all": true
+}

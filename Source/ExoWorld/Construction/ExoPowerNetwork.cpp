@@ -361,10 +361,21 @@ namespace ExoPower
 					}
 				}
 
-				if (Def->bConsumesPower && Inst.bRequestPower)
+				// Stage 5.6 vehicle parts: dynamic demand = the block's RequestedPowerW (set by StepVehiclePhysics: idle +
+				// drive need + steering, 0 for DriveMode off), clamped to a sane maximum. Machines keep Def.PowerUseW.
+				const bool bVehicleConsumer = Def->VehiclePart != EExoVehiclePart::None;
+				if ((Def->bConsumesPower || bVehicleConsumer) && Inst.bRequestPower)
 				{
-					// Stage 5.2: demand is always the nominal Def.PowerUseW (RequestedPowerW is informational only).
-					const float D = FMath::Max(0.0f, Def->PowerUseW);
+					float D = 0.0f;
+					if (bVehicleConsumer)
+					{
+						D = FMath::IsFinite(Inst.RequestedPowerW) ? FMath::Clamp(Inst.RequestedPowerW, 0.0f, 400000.0f) : 0.0f;
+					}
+					else
+					{
+						// Stage 5.2: demand is always the nominal Def.PowerUseW (RequestedPowerW is informational only).
+						D = FMath::Max(0.0f, Def->PowerUseW);
+					}
 					if (FMath::IsFinite(D) && D > 0.0f)
 					{
 						Demand[k] = D;
@@ -422,6 +433,63 @@ namespace ExoPower
 					Inst.InPowerW = D;
 					ActualUse += D;
 					Remaining = FMath::Max(0.0f, Remaining - D);
+				}
+			}
+
+			// ---- 3c-bis. Stage 5.6: vehicle drives accept partial power when the supply is below their demand (the drive
+			// force scales with the supplied power). Leftover supply that no all-or-nothing consumer could take is split
+			// proportionally to demand between the unpowered vehicle units, so a rover with a modest battery bank still
+			// creeps instead of being completely dead. Machine consumers keep the all-or-nothing rule above.
+			if (Remaining > PowerEps)
+			{
+				float VehDemandLeft = 0.0f;
+				for (int32 k = 0; k < Count; ++k)
+				{
+					if (Demand[k] <= 0.0f)
+					{
+						continue;
+					}
+					const FExoBlockInstance& Inst = S.Blocks[Indices[k]];
+					if (Inst.InPowerW > 0.0f)
+					{
+						continue;
+					}
+					const FExoBlockDef* Def = Defs[Indices[k]];
+					if (Def && Def->VehiclePart != EExoVehiclePart::None)
+					{
+						VehDemandLeft += Demand[k];
+					}
+				}
+				if (VehDemandLeft > PowerEps)
+				{
+					const float Share = FMath::Min(Remaining, VehDemandLeft);
+					float Given = 0.0f;
+					for (int32 k = 0; k < Count; ++k)
+					{
+						if (Demand[k] <= 0.0f)
+						{
+							continue;
+						}
+						FExoBlockInstance& Inst = S.Blocks[Indices[k]];
+						if (Inst.InPowerW > 0.0f)
+						{
+							continue;
+						}
+						const FExoBlockDef* Def = Defs[Indices[k]];
+						if (!Def || Def->VehiclePart == EExoVehiclePart::None)
+						{
+							continue;
+						}
+						const float P = Share * (Demand[k] / VehDemandLeft);
+						if (P > 0.0f)
+						{
+							Inst.InPowerW = P;
+							Inst.bPowered = P + PowerEps >= Demand[k];
+							ActualUse += P;
+							Given += P;
+						}
+					}
+					Remaining = FMath::Max(0.0f, Remaining - Given);
 				}
 			}
 

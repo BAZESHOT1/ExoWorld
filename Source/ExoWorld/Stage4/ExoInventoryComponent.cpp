@@ -5,6 +5,7 @@
 #include "Construction/ExoBlockRegistry.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
+#include "UI/ExoUISubsystem.h"
 #include "World/ExoWorldManager.h"
 
 #include "Dom/JsonObject.h"
@@ -1041,15 +1042,70 @@ bool UExoInventoryComponent::Pickup_Server(AExoItemPickupActor* Pickup)
 	{
 		return false; // inventory full: leave the pickup untouched
 	}
+	const int32 Granted = Count - FMath::Max(0, Remainder);
 	if (Remainder <= 0)
 	{
 		Pickup->ClaimServer();
 	}
 	else
 	{
-		Pickup->SetCountServer(Pickup->Count - (Count - Remainder));
+		Pickup->SetCountServer(Pickup->Count - Granted);
 	}
+	// Stage 5.5: top-of-screen pickup feed for the actually granted amount (partial grant included).
+	NotifyOwnerPickup(Pickup->ItemId, Granted);
+	UE_LOG(LogExoWorld, Log, TEXT("Granted pickup: %s x%d to %s (pickup remainder %d, claimed=%d)."),
+		*Pickup->ItemId.ToString(), Granted, *PC->GetName(), FMath::Max(0, Remainder), Remainder <= 0 ? 1 : 0);
 	return true;
+}
+
+void UExoInventoryComponent::NotifyOwnerPickup(FName ItemId, int32 Count)
+{
+	if (!IsAuthority() || ItemId.IsNone() || Count <= 0)
+	{
+		return;
+	}
+	TArray<FExoItemStack> Batch;
+	FExoItemStack Stack;
+	Stack.ItemId = ItemId;
+	Stack.Count = Count;
+	Batch.Add(Stack);
+	NotifyOwnerPickupBatch(Batch);
+}
+
+void UExoInventoryComponent::NotifyOwnerPickupBatch(const TArray<FExoItemStack>& Items)
+{
+	if (!IsAuthority() || Items.Num() == 0)
+	{
+		return;
+	}
+	TArray<FExoItemStack> Clean;
+	for (const FExoItemStack& Entry : Items)
+	{
+		if (!Entry.IsEmpty())
+		{
+			Clean.Add(Entry);
+		}
+	}
+	if (Clean.Num() == 0)
+	{
+		return;
+	}
+	AExoPlayerController* PC = GetOwnerController();
+	if (!PC)
+	{
+		return;
+	}
+	if (PC->IsLocalController())
+	{
+		if (UExoUISubsystem* UI = UExoUISubsystem::Get(PC))
+		{
+			UI->PushPickupFeedBatch(Clean);
+		}
+	}
+	else
+	{
+		PC->Client_ReceivePickupFeed(Clean);
+	}
 }
 
 // ============================================================================ RPCs + request wrappers

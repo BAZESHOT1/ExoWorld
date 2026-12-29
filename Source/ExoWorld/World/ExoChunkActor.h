@@ -25,6 +25,8 @@ public:
 
 	void SetupChunk(const FIntVector& InCoord, const FVector& WorldMinCm, float InExtentCm, int32 InLOD);
 	void ApplyMeshData(const FExoMeshBuffers& InMesh, const TArray<UMaterialInterface*>& SectionMaterials, bool bCreateCollision);
+	/** Stage 5.5 collision-only path: enables collision on an already-built mesh without re-uploading geometry. */
+	void NotifyCollisionEnabled(bool bEnabled);
 	void ClearChunkMesh();
 
 	FIntVector GetChunkCoord() const { return ChunkCoord; }

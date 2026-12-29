@@ -16,11 +16,19 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
 namespace
 {
+	// Stage 5.5 loose-rock scale-in A/B switch: 1 = rocks streamed in near the player scale in smoothly.
+	TAutoConsoleVariable<int32> CVarExoRockSpawnAnim(
+		TEXT("Exo.Rock.SpawnAnim"),
+		1,
+		TEXT("Stage 5.5: 1 = loose rocks streamed in near the player scale in (0.22 -> 1.0 over 0.35-0.6 s, default); 0 = legacy instant insertion (A/B QA)."),
+		ECVF_Default);
+
 	/** Authoritative per-requester minimum interval between accepted pick requests (anti-spam, real seconds). */
 	constexpr double RockPickRateLimitSeconds = 0.05;
 	/** Throttled persistence write interval after a pick (real seconds). */
@@ -598,6 +606,13 @@ void UExoLooseRockSubsystem::Tick(float DeltaTime)
 	{
 		EnsureWorldActor();
 	}
+	if (WorldActor)
+	{
+		// Stage 5.5: small scale-in for rocks streamed in close to the player (cvar Exo.Rock.SpawnAnim, A/B).
+		WorldActor->SetSpawnAnimationEnabled(CVarExoRockSpawnAnim.GetValueOnGameThread() != 0);
+		WorldActor->SetGrowthFocus(ComputeFocus());
+		WorldActor->AdvanceSpawnAnimation(DeltaTime);
+	}
 
 	TickStreaming(DeltaTime);
 
@@ -628,6 +643,7 @@ void UExoLooseRockSubsystem::Tick(float DeltaTime)
 
 void UExoLooseRockSubsystem::TickStreaming(float DeltaSeconds)
 {
+	const double StreamStart = FPlatformTime::Seconds();
 	const FVector Focus = ComputeFocus();
 	const FIntPoint NewFocus = ExoLooseRocks::WorldToChunk(Focus);
 	StreamRefreshTimer += DeltaSeconds;
@@ -641,8 +657,19 @@ void UExoLooseRockSubsystem::TickStreaming(float DeltaSeconds)
 	{
 		const FIntPoint Coord = PendingChunks[0];
 		PendingChunks.RemoveAt(0, 1, EAllowShrinking::No);
+		const double BuildStart = FPlatformTime::Seconds();
 		BuildChunk(Coord);
+		const double BuildMs = (FPlatformTime::Seconds() - BuildStart) * 1000.0;
+		if (ExoStreamLogEnabled() && BuildMs >= 1.0)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("ExoStreamRocks: chunk (%d,%d) built in %.2fms t=%.3f"), Coord.X, Coord.Y, BuildMs, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+		}
 		++Built;
+	}
+	const double StreamMs = (FPlatformTime::Seconds() - StreamStart) * 1000.0;
+	if (ExoStreamLogEnabled() && StreamMs >= 2.0)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamRocks: t=%.3f tick=%.2fms built=%d pending=%d loadedRocks=%d"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, StreamMs, Built, PendingChunks.Num(), LoadedRocks.Num());
 	}
 	if (bLogStreamingDone && PendingChunks.Num() == 0)
 	{
@@ -860,6 +887,52 @@ int32 UExoLooseRockSubsystem::GetHighlightRockId() const
 {
 	return WorldActor ? WorldActor->GetHighlightRockId() : 0;
 }
+
+int32 UExoLooseRockSubsystem::GetGrowingInstanceCount() const
+{
+	return WorldActor ? WorldActor->GetGrowingInstanceCount() : 0;
+}
+
+void UExoLooseRockSubsystem::DebugRegrowNearFocus(int32 RadiusChunks)
+{
+	if (!bWorldInitialized || !WorldActor)
+	{
+		return;
+	}
+	const FVector Focus = ComputeFocus();
+	const FIntPoint FC = ExoLooseRocks::WorldToChunk(Focus);
+	TArray<int64> ToUnload;
+	for (const TPair<int64, FChunkRuntime>& Pair : Chunks)
+	{
+		if (ChebyshevDistance(Pair.Value.Coord, FC) <= RadiusChunks)
+		{
+			ToUnload.Add(Pair.Key);
+		}
+	}
+	for (const int64 Key : ToUnload)
+	{
+		UnloadChunk(Key);
+	}
+	RefreshDesiredChunks(Focus);
+	UE_LOG(LogExoWorld, Log, TEXT("Exo.Rock.Regrow: unloaded %d chunk(s) around focus (%.0f,%.0f) radius=%d: pending=%d growing=%d (Exo.Rock.SpawnAnim=%d)"),
+		ToUnload.Num(), Focus.X, Focus.Y, RadiusChunks, PendingChunks.Num(), WorldActor->GetGrowingInstanceCount(), CVarExoRockSpawnAnim.GetValueOnGameThread());
+}
+
+static void ExoRockRegrowCommand(const TArray<FString>& Args, UWorld* World)
+{
+	UExoLooseRockSubsystem* Rocks = World ? World->GetSubsystem<UExoLooseRockSubsystem>() : nullptr;
+	if (!Rocks || !Rocks->IsWorldInitialized())
+	{
+		return;
+	}
+	const int32 Radius = Args.Num() > 0 ? FMath::Clamp(FCString::Atoi(*Args[0]), 0, 6) : 1;
+	Rocks->DebugRegrowNearFocus(Radius);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GExoRockRegrowCmd(
+	TEXT("Exo.Rock.Regrow"),
+	TEXT("Stage 5.5 QA: Exo.Rock.Regrow [radiusChunks=1] - unloads and reloads loose-rock chunks around the local player so the scale-in animation can be observed."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoRockRegrowCommand));
 
 FExoLooseRockStats UExoLooseRockSubsystem::GetStats() const
 {
@@ -1084,6 +1157,10 @@ bool UExoLooseRockSubsystem::ServerPickRock(AExoPlayerController* Requester, int
 	{
 		Leftover = Inventory->GrantItem(FName(TEXT("stone")), Amount);
 		StoneNow = Inventory->CountItem(FName(TEXT("stone")));
+		if (Amount - FMath::Max(0, Leftover) > 0)
+		{
+			Inventory->NotifyOwnerPickup(FName(TEXT("stone")), Amount - FMath::Max(0, Leftover)); // Stage 5.5: pickup feed line
+		}
 	}
 	StoneGrantedTotal += FMath::Max(0, Amount - FMath::Max(0, Leftover));
 

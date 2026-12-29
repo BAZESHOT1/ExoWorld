@@ -1,0 +1,3077 @@
+{
+ "stage": "5.6",
+ "assets": {
+  "SM_Con_wheel_1": {
+   "asset": "SM_Con_wheel_1",
+   "path": "/Game/Construction/Meshes/SM_Con_wheel_1.SM_Con_wheel_1",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 1x1 (diameter 100 cm, width 55 cm): rubber tire with 24 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 6 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "source_tris": 4248,
+   "tris_by_slot": {
+    "Rubber": 1952,
+    "MetalOrange": 1064,
+    "MetalPanel": 632,
+    "DeviceMetal": 224,
+    "MetalDark": 64,
+    "MetalLight": 312
+   },
+   "bounds_cm": {
+    "min": [
+     -50.0,
+     -27.5,
+     -50.0
+    ],
+    "max": [
+     50.0,
+     27.5,
+     50.0
+    ],
+    "size": [
+     100.0,
+     55.0,
+     100.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -50.0,
+     -27.5,
+     -50.0
+    ],
+    "max": [
+     50.0,
+     27.5,
+     50.0
+    ],
+    "size": [
+     100.0,
+     55.0,
+     100.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 100.0,
+    "radius_cm": 50.0,
+    "width_cm": 55.00000000000001,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     55.0,
+     100.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "3074d51b9270d04ca63193eba61bf25b079e04cf",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 4248,
+   "triangles_ue_effective": 4248,
+   "verified_ok": true
+  },
+  "SM_Con_wheel_3": {
+   "asset": "SM_Con_wheel_3",
+   "path": "/Game/Construction/Meshes/SM_Con_wheel_3.SM_Con_wheel_3",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 3x3 (diameter 300 cm, width 165 cm): rubber tire with 40 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 8 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "source_tris": 5416,
+   "tris_by_slot": {
+    "Rubber": 2768,
+    "MetalOrange": 1112,
+    "MetalPanel": 872,
+    "DeviceMetal": 240,
+    "MetalDark": 64,
+    "MetalLight": 360
+   },
+   "bounds_cm": {
+    "min": [
+     -150.0,
+     -82.5,
+     -150.0
+    ],
+    "max": [
+     150.0,
+     82.5,
+     150.0
+    ],
+    "size": [
+     300.0,
+     165.0,
+     300.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -150.0,
+     -82.5,
+     -150.0
+    ],
+    "max": [
+     150.0,
+     82.5,
+     150.0
+    ],
+    "size": [
+     300.0,
+     165.0,
+     300.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 300.0,
+    "radius_cm": 150.0,
+    "width_cm": 165.0,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     300.0,
+     165.0,
+     300.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "7abec8d5e781caa1cef28ee5404405b6bde14ed8",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 5416,
+   "triangles_ue_effective": 5416,
+   "verified_ok": true
+  },
+  "SM_Con_wheel_5": {
+   "asset": "SM_Con_wheel_5",
+   "path": "/Game/Construction/Meshes/SM_Con_wheel_5.SM_Con_wheel_5",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 5x5 (diameter 500 cm, width 275 cm): rubber tire with 48 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 8 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "source_tris": 5592,
+   "tris_by_slot": {
+    "Rubber": 3120,
+    "MetalOrange": 968,
+    "MetalPanel": 840,
+    "DeviceMetal": 240,
+    "MetalDark": 64,
+    "MetalLight": 360
+   },
+   "bounds_cm": {
+    "min": [
+     -250.0,
+     -137.5,
+     -250.0
+    ],
+    "max": [
+     250.0,
+     137.5,
+     250.0
+    ],
+    "size": [
+     500.0,
+     275.0,
+     500.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -250.0,
+     -137.5,
+     -250.0
+    ],
+    "max": [
+     250.0,
+     137.5,
+     250.0
+    ],
+    "size": [
+     500.0,
+     275.0,
+     500.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 500.0,
+    "radius_cm": 250.0,
+    "width_cm": 275.0,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     500.0,
+     275.0,
+     500.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "e9eb9780237ebdf94c4f74abdc71cb0d97a63684",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 5592,
+   "triangles_ue_effective": 5592,
+   "verified_ok": true
+  },
+  "SM_Con_wheelsusp_1": {
+   "asset": "SM_Con_wheelsusp_1",
+   "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_1.SM_Con_wheelsusp_1",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 1x1 in cell space (0..100 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (9 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "source_tris": 3314,
+   "tris_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1064,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "bounds_cm": {
+    "min": [
+     4.3,
+     0.5,
+     15.3
+    ],
+    "max": [
+     95.7,
+     97.0,
+     100.0
+    ],
+    "size": [
+     91.4,
+     96.5,
+     84.7
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     4.3,
+     0.5,
+     15.3
+    ],
+    "max": [
+     95.7,
+     97.0,
+     100.0
+    ],
+    "size": [
+     91.4,
+     96.5,
+     84.7
+    ],
+    "centre": [
+     50.0,
+     48.75,
+     57.65
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 100.0,
+    "wheel_centre_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     91.4,
+     96.5,
+     84.7
+    ],
+    "box_center_cm": [
+     50.0,
+     48.75,
+     57.65
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "8c1eb1085f9999f0b3d460237441d99c291747c1",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 3314,
+   "triangles_ue_effective": 3314,
+   "verified_ok": true
+  },
+  "SM_Con_wheelsusp_3": {
+   "asset": "SM_Con_wheelsusp_3",
+   "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_3.SM_Con_wheelsusp_3",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 3x3 in cell space (0..300 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (10 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    300.0,
+    300.0,
+    300.0
+   ],
+   "source_tris": 3734,
+   "tris_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1484,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "bounds_cm": {
+    "min": [
+     12.9,
+     1.5,
+     45.9
+    ],
+    "max": [
+     287.1,
+     291.0,
+     300.0
+    ],
+    "size": [
+     274.2,
+     289.5,
+     254.1
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     12.9,
+     1.5,
+     45.9
+    ],
+    "max": [
+     287.1,
+     291.0,
+     300.0
+    ],
+    "size": [
+     274.2,
+     289.5,
+     254.1
+    ],
+    "centre": [
+     150.0,
+     146.25,
+     172.95
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 300.0,
+    "wheel_centre_cm": [
+     150.0,
+     150.0,
+     150.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     274.2,
+     289.5,
+     254.1
+    ],
+    "box_center_cm": [
+     150.0,
+     146.25,
+     172.95
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "d8baca066b5bcbad1a1ef5cb6702ee2cc692a762",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 3734,
+   "triangles_ue_effective": 3734,
+   "verified_ok": true
+  },
+  "SM_Con_wheelsusp_5": {
+   "asset": "SM_Con_wheelsusp_5",
+   "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_5.SM_Con_wheelsusp_5",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 5x5 in cell space (0..500 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (11 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    500.0,
+    500.0,
+    500.0
+   ],
+   "source_tris": 4214,
+   "tris_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1964,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "bounds_cm": {
+    "min": [
+     21.5,
+     2.5,
+     76.5
+    ],
+    "max": [
+     478.5,
+     485.0,
+     500.0
+    ],
+    "size": [
+     457.0,
+     482.5,
+     423.5
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     21.5,
+     2.5,
+     76.5
+    ],
+    "max": [
+     478.5,
+     485.0,
+     500.0
+    ],
+    "size": [
+     457.0,
+     482.5,
+     423.5
+    ],
+    "centre": [
+     250.0,
+     243.75,
+     288.25
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 500.0,
+    "wheel_centre_cm": [
+     250.0,
+     250.0,
+     250.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     457.0,
+     482.5,
+     423.5
+    ],
+    "box_center_cm": [
+     250.0,
+     243.75,
+     288.25
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "6df7134abb042475f1e0a08d45a42d91db92990d",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 4214,
+   "triangles_ue_effective": 4214,
+   "verified_ok": true
+  },
+  "SM_Con_track_1x5": {
+   "asset": "SM_Con_track_1x5",
+   "path": "/Game/Construction/Meshes/SM_Con_track_1x5.SM_Con_track_1x5",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 1x5 (500x100x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 3 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_1x5 + dynamic parts).",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "source_tris": 9476,
+   "tris_by_slot": {
+    "MetalPanel": 204,
+    "MetalOrange": 1128,
+    "MetalLight": 744,
+    "MetalDark": 4112,
+    "DeviceMetal": 656,
+    "Rubber": 2632
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     99.98
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     99.98
+    ],
+    "centre": [
+     250.0,
+     50.0,
+     50.01
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 500.0,
+    "W_cm": 100.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 38,
+    "loop_lift_cm": 0.105,
+    "belt_bounds_x_cm": [
+     37.98,
+     462.02
+    ],
+    "belt_max_z_cm": 84.06
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     500.0,
+     100.0,
+     99.98
+    ],
+    "box_center_cm": [
+     250.0,
+     50.0,
+     50.01
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "d34cf197cac0ce69c9089c6768deaec40aab7fbe",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": true,
+   "reused_import": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 9476,
+   "triangles_ue_fallback": 4358,
+   "triangles_ue_effective": 9476,
+   "verified_ok": true
+  },
+  "SM_Con_track_2x9": {
+   "asset": "SM_Con_track_2x9",
+   "path": "/Game/Construction/Meshes/SM_Con_track_2x9.SM_Con_track_2x9",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 2x9 (900x200x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 5 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_2x9 + dynamic parts).",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "source_tris": 19104,
+   "tris_by_slot": {
+    "MetalPanel": 364,
+    "MetalOrange": 1700,
+    "MetalLight": 1592,
+    "MetalDark": 7496,
+    "DeviceMetal": 1628,
+    "Rubber": 6324
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     -0.0,
+     0.11
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     99.89
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     -0.0,
+     0.11
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     99.89
+    ],
+    "centre": [
+     450.0,
+     100.0,
+     50.06
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 900.0,
+    "W_cm": 200.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 71,
+    "loop_lift_cm": 0.11,
+    "belt_bounds_x_cm": [
+     37.96,
+     862.24
+    ],
+    "belt_max_z_cm": 84.06
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     900.0,
+     200.0,
+     99.89
+    ],
+    "box_center_cm": [
+     450.0,
+     100.0,
+     50.06
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "0d8c68cde47720dfb77b667a5a0bb164ce9811f5",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": true,
+   "reused_import": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 19104,
+   "triangles_ue_fallback": 7772,
+   "triangles_ue_effective": 19104,
+   "verified_ok": true
+  },
+  "SM_Con_track_3x16": {
+   "asset": "SM_Con_track_3x16",
+   "path": "/Game/Construction/Meshes/SM_Con_track_3x16.SM_Con_track_3x16",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 3x16 (1600x300x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 8 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_3x16 + dynamic parts).",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "source_tris": 36372,
+   "tris_by_slot": {
+    "MetalPanel": 524,
+    "MetalOrange": 2696,
+    "MetalLight": 3112,
+    "MetalDark": 13168,
+    "DeviceMetal": 3472,
+    "Rubber": 13400
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     99.98
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     99.98
+    ],
+    "centre": [
+     800.0,
+     150.0,
+     50.01
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 1600.0,
+    "W_cm": 300.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 130,
+    "loop_lift_cm": 0.108,
+    "belt_bounds_x_cm": [
+     37.99,
+     1562.01
+    ],
+    "belt_max_z_cm": 84.05
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_requested": true,
+   "nanite_was_enabled": true,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     1600.0,
+     300.0,
+     99.98
+    ],
+    "box_center_cm": [
+     800.0,
+     150.0,
+     50.01
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "f4adbb1f9afd7a9f3a90f085827ca45c30d87e21",
+   "lods": 1,
+   "sections": 6,
+   "nanite_enabled": true,
+   "reused_import": true,
+   "nanite_valid_data": true,
+   "nanite_triangles": 36372,
+   "triangles_ue_fallback": 12884,
+   "triangles_ue_effective": 36372,
+   "verified_ok": true
+  },
+  "SM_Con_trackframe_1x5": {
+   "asset": "SM_Con_trackframe_1x5",
+   "path": "/Game/Construction/Meshes/SM_Con_trackframe_1x5.SM_Con_trackframe_1x5",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 1x5 (500x100x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..465, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "source_tris": 1580,
+   "tris_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 792,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 176
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     92.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     92.0
+    ],
+    "centre": [
+     250.0,
+     50.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 500.0,
+    "W_cm": 100.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     465.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     500.0,
+     100.0,
+     92.0
+    ],
+    "box_center_cm": [
+     250.0,
+     50.0,
+     54.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "55d6c4627d99b1cab35170908beda52a63f2e753",
+   "lods": 1,
+   "sections": 5,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 1580,
+   "triangles_ue_effective": 1580,
+   "verified_ok": true
+  },
+  "SM_Con_trackframe_2x9": {
+   "asset": "SM_Con_trackframe_2x9",
+   "path": "/Game/Construction/Meshes/SM_Con_trackframe_2x9.SM_Con_trackframe_2x9",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 2x9 (900x200x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..865, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "source_tris": 1668,
+   "tris_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 836,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 220
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     92.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     92.0
+    ],
+    "centre": [
+     450.0,
+     100.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 900.0,
+    "W_cm": 200.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     865.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     900.0,
+     200.0,
+     92.0
+    ],
+    "box_center_cm": [
+     450.0,
+     100.0,
+     54.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "a1b8f09c79ea88241b034474b178f0e6c7ce15d9",
+   "lods": 1,
+   "sections": 5,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 1668,
+   "triangles_ue_effective": 1668,
+   "verified_ok": true
+  },
+  "SM_Con_trackframe_3x16": {
+   "asset": "SM_Con_trackframe_3x16",
+   "path": "/Game/Construction/Meshes/SM_Con_trackframe_3x16.SM_Con_trackframe_3x16",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 3x16 (1600x300x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..1565, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "source_tris": 1932,
+   "tris_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 968,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 352
+   },
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     92.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     92.0
+    ],
+    "centre": [
+     800.0,
+     150.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 1600.0,
+    "W_cm": 300.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     1565.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     1600.0,
+     300.0,
+     92.0
+    ],
+    "box_center_cm": [
+     800.0,
+     150.0,
+     54.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "1deffa0aa85c117f60d0a2f1b3da5e0b657e061d",
+   "lods": 1,
+   "sections": 5,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 1932,
+   "triangles_ue_effective": 1932,
+   "verified_ok": true
+  },
+  "SM_Con_trackpad": {
+   "asset": "SM_Con_trackpad",
+   "path": "/Game/Construction/Meshes/SM_Con_trackpad.SM_Con_trackpad",
+   "family": "track_pad",
+   "kind": "track_pad",
+   "desc": "Belt link centred at origin: 24 cm pitch (X) x 100 cm (Y, scaled by the actor to the track width) x 8 cm (Z); rubber pad body, steel grouser bar on +Z (outer ground face), guide horn on -Z (inner face).",
+   "cell_cm": null,
+   "source_tris": 132,
+   "tris_by_slot": {
+    "Rubber": 44,
+    "MetalDark": 88
+   },
+   "bounds_cm": {
+    "min": [
+     -12.0,
+     -50.0,
+     -4.0
+    ],
+    "max": [
+     12.0,
+     50.0,
+     4.0
+    ],
+    "size": [
+     24.0,
+     100.0,
+     8.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -12.0,
+     -50.0,
+     -4.0
+    ],
+    "max": [
+     12.0,
+     50.0,
+     4.0
+    ],
+    "size": [
+     24.0,
+     100.0,
+     8.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_pad",
+    "size_cm": [
+     24.0,
+     100.0,
+     8.0
+    ],
+    "origin": "centre",
+    "outer_face": "+Z"
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     24.0,
+     100.0,
+     8.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "ce3014f58f7d52759c8659f233c522ecdcebaa39",
+   "lods": 1,
+   "sections": 2,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 132,
+   "triangles_ue_effective": 132,
+   "verified_ok": true
+  },
+  "SM_Con_trackroller": {
+   "asset": "SM_Con_trackroller",
+   "path": "/Game/Construction/Meshes/SM_Con_trackroller.SM_Con_trackroller",
+   "family": "track_roller",
+   "kind": "track_roller",
+   "desc": "Road wheel radius 24 cm, axis Y, width 100 cm centred origin: two rubber tire halves with a centre groove for the belt guide horn, steel webs, hub caps and orange centre drum.",
+   "cell_cm": null,
+   "source_tris": 576,
+   "tris_by_slot": {
+    "Rubber": 320,
+    "DeviceMetal": 112,
+    "MetalLight": 96,
+    "MetalOrange": 48
+   },
+   "bounds_cm": {
+    "min": [
+     -24.0,
+     -50.0,
+     -24.0
+    ],
+    "max": [
+     24.0,
+     50.0,
+     24.0
+    ],
+    "size": [
+     48.0,
+     100.0,
+     48.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -24.0,
+     -50.0,
+     -24.0
+    ],
+    "max": [
+     24.0,
+     50.0,
+     24.0
+    ],
+    "size": [
+     48.0,
+     100.0,
+     48.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_roller",
+    "radius_cm": 24.0,
+    "width_cm": 100.0,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "Rubber",
+     "mi": "/Game/Construction/Materials/MI_Con_Rubber",
+     "mi_name": "MI_Con_Rubber"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     48.0,
+     100.0,
+     48.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "e9d5c05553f70f89927f855cd4053e96122d7da7",
+   "lods": 1,
+   "sections": 4,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 576,
+   "triangles_ue_effective": 576,
+   "verified_ok": true
+  },
+  "SM_Con_tracksprocket": {
+   "asset": "SM_Con_tracksprocket",
+   "path": "/Game/Construction/Meshes/SM_Con_tracksprocket.SM_Con_tracksprocket",
+   "family": "track_sprocket",
+   "kind": "track_sprocket",
+   "desc": "Drive sprocket radius 34 cm, axis Y, width 100 cm centred origin: steel drum, two toothed rings with 12 teeth each, hub with orange caps.",
+   "cell_cm": null,
+   "source_tris": 672,
+   "tris_by_slot": {
+    "DeviceMetal": 80,
+    "MetalPanel": 160,
+    "MetalDark": 288,
+    "MetalOrange": 96,
+    "MetalLight": 48
+   },
+   "bounds_cm": {
+    "min": [
+     -34.0,
+     -50.0,
+     -34.0
+    ],
+    "max": [
+     34.0,
+     50.0,
+     34.0
+    ],
+    "size": [
+     68.0,
+     100.0,
+     68.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -34.0,
+     -50.0,
+     -34.0
+    ],
+    "max": [
+     34.0,
+     50.0,
+     34.0
+    ],
+    "size": [
+     68.0,
+     100.0,
+     68.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_sprocket",
+    "radius_cm": 34.0,
+    "width_cm": 100.0,
+    "teeth": 12,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalPanel",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
+     "mi_name": "MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     68.0,
+     100.0,
+     68.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "104b6c31989ed5d224fbe2cf4059e21e7085bc54",
+   "lods": 1,
+   "sections": 5,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 672,
+   "triangles_ue_effective": 672,
+   "verified_ok": true
+  },
+  "SM_Con_trackidler": {
+   "asset": "SM_Con_trackidler",
+   "path": "/Game/Construction/Meshes/SM_Con_trackidler.SM_Con_trackidler",
+   "family": "track_idler",
+   "kind": "track_idler",
+   "desc": "Idler wheel radius 28 cm, axis Y, width 100 cm centred origin: twin steel discs, central drum, hub bosses with orange caps.",
+   "cell_cm": null,
+   "source_tris": 480,
+   "tris_by_slot": {
+    "MetalDark": 192,
+    "MetalLight": 128,
+    "MetalOrange": 96,
+    "DeviceMetal": 64
+   },
+   "bounds_cm": {
+    "min": [
+     -28.0,
+     -50.0,
+     -28.0
+    ],
+    "max": [
+     28.0,
+     50.0,
+     28.0
+    ],
+    "size": [
+     56.0,
+     100.0,
+     56.0
+    ]
+   },
+   "manifest_bounds_cm": {
+    "min": [
+     -28.0,
+     -50.0,
+     -28.0
+    ],
+    "max": [
+     28.0,
+     50.0,
+     28.0
+    ],
+    "size": [
+     56.0,
+     100.0,
+     56.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_idler",
+    "radius_cm": 28.0,
+    "width_cm": 100.0,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
+     "mi_name": "MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
+    },
+    {
+     "slot": "DeviceMetal",
+     "mi": "/Game/Construction/Materials/MI_Con_DeviceMetal",
+     "mi_name": "MI_Con_DeviceMetal"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_requested": false,
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     56.0,
+     100.0,
+     56.0
+    ],
+    "box_center_cm": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_sha1": "3f96ab25436e9b278c92030a25fcde76b8c219c0",
+   "lods": 1,
+   "sections": 4,
+   "nanite_enabled": false,
+   "reused_import": true,
+   "nanite_valid_data": null,
+   "nanite_triangles": null,
+   "triangles_ue_fallback": 480,
+   "triangles_ue_effective": 480,
+   "verified_ok": true
+  }
+ },
+ "materials": {
+  "/Game/Construction/Materials/MI_Con_DeviceMetal": {
+   "exists": true,
+   "slot": "DeviceMetal",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Device",
+   "reused_existing": true
+  },
+  "/Game/Construction/Materials/MI_Con_MetalDark": {
+   "exists": true,
+   "slot": "MetalDark",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Metal",
+   "reused_existing": true
+  },
+  "/Game/Construction/Materials/MI_Con_MetalLight": {
+   "exists": true,
+   "slot": "MetalLight",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Metal",
+   "reused_existing": true
+  },
+  "/Game/Construction/Materials/MI_Con_MetalOrange": {
+   "exists": true,
+   "slot": "MetalOrange",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Metal",
+   "reused_existing": true
+  },
+  "/Game/Construction/Materials/MI_Con_MetalPanel": {
+   "exists": true,
+   "slot": "MetalPanel",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Metal",
+   "reused_existing": true
+  },
+  "/Game/Construction/Materials/MI_Con_Rubber": {
+   "exists": true,
+   "slot": "Rubber",
+   "type": "MaterialInstanceConstant",
+   "parent": "M_Con_Rubber",
+   "reused_existing": true
+  }
+ },
+ "verification": {
+  "SM_Con_wheel_1": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_dynamic",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -50.0,
+    -27.5,
+    -50.0
+   ],
+   "bounds_max_cm": [
+    50.0,
+    27.5,
+    50.0
+   ],
+   "size_cm": [
+    100.0,
+    55.0,
+    100.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 4248,
+   "tris": 4248,
+   "source_tris": 4248,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight"
+   ],
+   "slot_names": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    100.0,
+    55.0,
+    100.0
+   ],
+   "ok": true
+  },
+  "SM_Con_wheel_3": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_dynamic",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -150.0,
+    -82.5,
+    -150.0
+   ],
+   "bounds_max_cm": [
+    150.0,
+    82.5,
+    150.0
+   ],
+   "size_cm": [
+    300.0,
+    165.0,
+    300.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 5416,
+   "tris": 5416,
+   "source_tris": 5416,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight"
+   ],
+   "slot_names": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    300.0,
+    165.0,
+    300.0
+   ],
+   "ok": true
+  },
+  "SM_Con_wheel_5": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_dynamic",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -250.0,
+    -137.5,
+    -250.0
+   ],
+   "bounds_max_cm": [
+    250.0,
+    137.5,
+    250.0
+   ],
+   "size_cm": [
+    500.0,
+    275.0,
+    500.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 5592,
+   "tris": 5592,
+   "source_tris": 5592,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight"
+   ],
+   "slot_names": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    500.0,
+    275.0,
+    500.0
+   ],
+   "ok": true
+  },
+  "SM_Con_wheelsusp_1": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_suspension",
+   "cell_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    4.3,
+    0.5,
+    15.3
+   ],
+   "bounds_max_cm": [
+    95.7,
+    97.0,
+    100.0
+   ],
+   "size_cm": [
+    91.4,
+    96.5,
+    84.7
+   ],
+   "centre_cm": [
+    50.0,
+    48.75,
+    57.65
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 3314,
+   "tris": 3314,
+   "source_tris": 3314,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    91.4,
+    96.5,
+    84.7
+   ],
+   "ok": true
+  },
+  "SM_Con_wheelsusp_3": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_suspension",
+   "cell_cm": [
+    300.0,
+    300.0,
+    300.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    12.9,
+    1.5,
+    45.9
+   ],
+   "bounds_max_cm": [
+    287.1,
+    291.0,
+    300.0
+   ],
+   "size_cm": [
+    274.2,
+    289.5,
+    254.1
+   ],
+   "centre_cm": [
+    150.0,
+    146.25,
+    172.95
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 3734,
+   "tris": 3734,
+   "source_tris": 3734,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    274.2,
+    289.5,
+    254.1
+   ],
+   "ok": true
+  },
+  "SM_Con_wheelsusp_5": {
+   "exists": true,
+   "problems": [],
+   "kind": "wheel_suspension",
+   "cell_cm": [
+    500.0,
+    500.0,
+    500.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    21.5,
+    2.5,
+    76.5
+   ],
+   "bounds_max_cm": [
+    478.5,
+    485.0,
+    500.0
+   ],
+   "size_cm": [
+    457.0,
+    482.5,
+    423.5
+   ],
+   "centre_cm": [
+    250.0,
+    243.75,
+    288.25
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 4214,
+   "tris": 4214,
+   "source_tris": 4214,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    457.0,
+    482.5,
+    423.5
+   ],
+   "ok": true
+  },
+  "SM_Con_track_1x5": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_preview",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    0.02
+   ],
+   "bounds_max_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "size_cm": [
+    500.0,
+    100.0,
+    99.98
+   ],
+   "centre_cm": [
+    250.0,
+    50.0,
+    50.01
+   ],
+   "bounds_dev_cm": 0.002,
+   "nanite_enabled": true,
+   "tris_fallback": 4358,
+   "nanite_tris": 9476,
+   "nanite_valid_data": true,
+   "tris": 9476,
+   "source_tris": 9476,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    500.0,
+    100.0,
+    99.98
+   ],
+   "ok": true
+  },
+  "SM_Con_track_2x9": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_preview",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    -0.0,
+    0.11
+   ],
+   "bounds_max_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "size_cm": [
+    900.0,
+    200.0,
+    99.89
+   ],
+   "centre_cm": [
+    450.0,
+    100.0,
+    50.06
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": true,
+   "tris_fallback": 7772,
+   "nanite_tris": 19104,
+   "nanite_valid_data": true,
+   "tris": 19104,
+   "source_tris": 19104,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    900.0,
+    200.0,
+    99.89
+   ],
+   "ok": true
+  },
+  "SM_Con_track_3x16": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_preview",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    0.02
+   ],
+   "bounds_max_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "size_cm": [
+    1600.0,
+    300.0,
+    99.98
+   ],
+   "centre_cm": [
+    800.0,
+    150.0,
+    50.01
+   ],
+   "bounds_dev_cm": 0.005,
+   "nanite_enabled": true,
+   "tris_fallback": 12884,
+   "nanite_tris": 36372,
+   "nanite_valid_data": true,
+   "tris": 36372,
+   "source_tris": 36372,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_Rubber"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    1600.0,
+    300.0,
+    99.98
+   ],
+   "ok": true
+  },
+  "SM_Con_trackframe_1x5": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_frame",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    8.0
+   ],
+   "bounds_max_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "size_cm": [
+    500.0,
+    100.0,
+    92.0
+   ],
+   "centre_cm": [
+    250.0,
+    50.0,
+    54.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 1580,
+   "tris": 1580,
+   "source_tris": 1580,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    500.0,
+    100.0,
+    92.0
+   ],
+   "ok": true
+  },
+  "SM_Con_trackframe_2x9": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_frame",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    8.0
+   ],
+   "bounds_max_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "size_cm": [
+    900.0,
+    200.0,
+    92.0
+   ],
+   "centre_cm": [
+    450.0,
+    100.0,
+    54.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 1668,
+   "tris": 1668,
+   "source_tris": 1668,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    900.0,
+    200.0,
+    92.0
+   ],
+   "ok": true
+  },
+  "SM_Con_trackframe_3x16": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_frame",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "reloaded": true,
+   "bounds_min_cm": [
+    0.0,
+    0.0,
+    8.0
+   ],
+   "bounds_max_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "size_cm": [
+    1600.0,
+    300.0,
+    92.0
+   ],
+   "centre_cm": [
+    800.0,
+    150.0,
+    54.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 1932,
+   "tris": 1932,
+   "source_tris": 1932,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal"
+   ],
+   "slot_names": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    1600.0,
+    300.0,
+    92.0
+   ],
+   "ok": true
+  },
+  "SM_Con_trackpad": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_pad",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -12.0,
+    -50.0,
+    -4.0
+   ],
+   "bounds_max_cm": [
+    12.0,
+    50.0,
+    4.0
+   ],
+   "size_cm": [
+    24.0,
+    100.0,
+    8.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 132,
+   "tris": 132,
+   "source_tris": 132,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
+    "/Game/Construction/Materials/MI_Con_MetalDark"
+   ],
+   "slot_names": [
+    "Rubber",
+    "MetalDark"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    24.0,
+    100.0,
+    8.0
+   ],
+   "ok": true
+  },
+  "SM_Con_trackroller": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_roller",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -24.0,
+    -50.0,
+    -24.0
+   ],
+   "bounds_max_cm": [
+    24.0,
+    50.0,
+    24.0
+   ],
+   "size_cm": [
+    48.0,
+    100.0,
+    48.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 576,
+   "tris": 576,
+   "source_tris": 576,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalOrange"
+   ],
+   "slot_names": [
+    "Rubber",
+    "DeviceMetal",
+    "MetalLight",
+    "MetalOrange"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    48.0,
+    100.0,
+    48.0
+   ],
+   "ok": true
+  },
+  "SM_Con_tracksprocket": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_sprocket",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -34.0,
+    -50.0,
+    -34.0
+   ],
+   "bounds_max_cm": [
+    34.0,
+    50.0,
+    34.0
+   ],
+   "size_cm": [
+    68.0,
+    100.0,
+    68.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 672,
+   "tris": 672,
+   "source_tris": 672,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_MetalLight"
+   ],
+   "slot_names": [
+    "DeviceMetal",
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    68.0,
+    100.0,
+    68.0
+   ],
+   "ok": true
+  },
+  "SM_Con_trackidler": {
+   "exists": true,
+   "problems": [],
+   "kind": "track_idler",
+   "cell_cm": null,
+   "reloaded": true,
+   "bounds_min_cm": [
+    -28.0,
+    -50.0,
+    -28.0
+   ],
+   "bounds_max_cm": [
+    28.0,
+    50.0,
+    28.0
+   ],
+   "size_cm": [
+    56.0,
+    100.0,
+    56.0
+   ],
+   "centre_cm": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "bounds_dev_cm": 0.0,
+   "nanite_enabled": false,
+   "tris_fallback": 480,
+   "tris": 480,
+   "source_tris": 480,
+   "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalOrange",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal"
+   ],
+   "slot_names": [
+    "MetalDark",
+    "MetalLight",
+    "MetalOrange",
+    "DeviceMetal"
+   ],
+   "collision_boxes": 1,
+   "collision_convex": 0,
+   "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+   "collision_box_cm": [
+    56.0,
+    100.0,
+    56.0
+   ],
+   "ok": true
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 38.7,
+ "summary": {
+  "meshes_in_manifest": 16,
+  "meshes_imported_or_reused": 16,
+  "meshes_imported_fresh": 0,
+  "meshes_reused": 16,
+  "new_assets_created": [],
+  "material_instances_reused": 6,
+  "new_materials_created": 0,
+  "nanite_on": [
+   "SM_Con_track_1x5",
+   "SM_Con_track_2x9",
+   "SM_Con_track_3x16"
+  ],
+  "source_tris_total": 98510,
+  "verified_ok": 16,
+  "verified_failed": [],
+  "errors": 0,
+  "warnings": 0
+ }
+}

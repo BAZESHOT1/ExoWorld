@@ -40,6 +40,12 @@ void AExoChunkActor::ApplyMeshData(const FExoMeshBuffers& InMesh, const TArray<U
 	SetActorEnableCollision(bHasCollision);
 }
 
+void AExoChunkActor::NotifyCollisionEnabled(bool bEnabled)
+{
+	bHasCollision = bEnabled;
+	SetActorEnableCollision(bEnabled);
+}
+
 void AExoChunkActor::ClearChunkMesh()
 {
 	if (Mesh)

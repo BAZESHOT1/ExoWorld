@@ -169,6 +169,10 @@ public:
 	void SetDensityScales(float InTree, float InShrub, float InGrass);
 	void GetDensityScales(float& OutTree, float& OutShrub, float& OutGrass) const;
 	FExoVegetationStats GetStats() const;
+	/** Stage 5.5 QA: clears and rebuilds grass/shrub visuals of the chunks within RadiusChunks of the local view focus (observe/capture spawn-in growth). */
+	void DebugRebuildVisualsNearFocus(int32 RadiusChunks);
+	/** Stage 5.5 QA: number of grass/shrub instances still in their spawn-in growth phase. */
+	int32 GetGrowingInstanceCount() const;
 	/** Returns trees/shrubs (prints) near Position within RadiusCm for debug overlays; at most MaxCount. */
 	void CollectDebugPlants(const FVector& PositionCm, float RadiusCm, int32 MaxCount, TArray<FExoPlantDebugDraw>& OutPlants) const;
 
@@ -243,12 +247,19 @@ private:
 		int32 FloodedTreeCount = 0;
 	};
 
+	FVector ComputeViewFocusCm() const;
 	void EnsureWorldActor();
 	void BuildChunkVisuals(FChunkVegetationRuntime& Chunk);
 	/** Shrub + grass part of BuildChunkVisuals (skips FloodedIds); also used for flood visual refresh. */
 	void BuildShrubAndGrassVisuals(FChunkVegetationRuntime& Chunk);
 	/** Rebuilds only shrub/grass instances of one chunk (trees/tree actors untouched). */
 	void RefreshFloodedChunkVisuals(FChunkVegetationRuntime& Chunk);
+	/**
+	 * Stage 5.5: incremental flood visual update - hides / re-shows only the individual grass tufts and shrubs
+	 * whose flood state changed (batched HISM add for the re-shown ones) instead of rebuilding the whole chunk's
+	 * grass/shrub visuals (which removed and re-added thousands of instances and popped visibly near rivers).
+	 */
+	void ApplyFloodVisualChanges(FChunkVegetationRuntime& Chunk, const TArray<int32>& GrassHide, const TArray<int32>& GrassShow, const TArray<int32>& ShrubHide, const TArray<int32>& ShrubShow);
 	void ClearChunkVisuals(FChunkVegetationRuntime& Chunk);
 	void RefreshAllChunkVisuals();
 
@@ -333,4 +344,10 @@ private:
 	float FloodUpdateAccumulator = 0.0f;
 	/** PlantId -> root-zone flood depth (cm) for trees with depth > 0. */
 	TMap<uint64, float> TreeFloodDepthCm;
+	/** Stage 5.5: cached live-water cell count (Water->GetStats() recomputes sim counts on every sim mutation). */
+	float FloodWaterStatsAge = 0.0f;
+	int32 CachedFloodWaterCells = -1;
+	/** Stage 5.5 QA (-ExoGrowTest=<seconds>): one-shot regrow of nearby visuals after the delay, for growth capture runs. */
+	float GrowTestDelay = -1.0f;
+	double GrowTestStartTime = -1.0;
 };

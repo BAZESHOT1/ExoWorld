@@ -5,6 +5,7 @@
 #include "Core/ExoLog.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "UnrealEngine.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -337,8 +338,48 @@ void AExoVegetationWorldActor::AddVisualBatch(EVegetationKind ExpectedKind, cons
 				UE_LOG(LogExoWorld, Warning, TEXT("AExoVegetationWorldActor: handle mirror out of sync before batch add (engine %d, table %d); component skipped."), StartIndex, Record.IndexToHandle.Num());
 				continue;
 			}
+
+			// Stage 5.5 spawn-in growth: instances added inside (effective far cull + GrowthLeadCm) of the view
+			// focus are inserted tiny at their base (2-42 % scale) and grow to full size over the next ~1.3 s;
+			// instances farther away are beyond the cull distance (invisible) and are inserted at full size.
+			TArray<float> StartScales;
+			bool bAnyGrowth = false;
+			StartScales.SetNumZeroed(ItemIndices.Num());
+			if (bSpawnAnimEnabled)
+			{
+				for (int32 k = 0; k < ItemIndices.Num(); ++k)
+				{
+					const FVector Loc = Transforms[k].GetLocation();
+					const float Dist = static_cast<float>(FVector::Dist2D(Loc, GrowthFocusCm));
+					const float S = ComputeSpawnStartScale(Record.Kind, Dist);
+					StartScales[k] = S;
+					if (S < 0.999f)
+					{
+						Transforms[k].SetScale3D(Transforms[k].GetScale3D() * static_cast<double>(S));
+						bAnyGrowth = true;
+					}
+				}
+			}
+
 			// ONE engine call per (species, variant, LOD) group instead of one AddInstance per plant.
-			Comp->AddInstances(Transforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ true);
+			// The first frame never shows a growing instance at full size: the inserted transforms are the
+			// start (tiny) transforms; the full-size targets are kept in Record.Growing.
+			TArray<FTransform> FullTransforms;
+			const TArray<FTransform>* TargetTransforms = &Transforms;
+			if (bAnyGrowth)
+			{
+				// Reconstruct the full-size transforms (Transforms currently holds start transforms for growing items).
+				FullTransforms = Transforms;
+				for (int32 k = 0; k < ItemIndices.Num(); ++k)
+				{
+					const float S = StartScales[k];
+					if (S < 0.999f && S > KINDA_SMALL_NUMBER)
+					{
+						FullTransforms[k].SetScale3D(FullTransforms[k].GetScale3D() / static_cast<double>(S));
+					}
+				}
+			}
+			Comp->AddInstances(*TargetTransforms, /*bShouldReturnIndices*/ false, /*bWorldSpace*/ true);
 			const int32 NewCount = Comp->GetInstanceCount();
 			const int32 Added = FMath::Clamp(NewCount - StartIndex, 0, ItemIndices.Num());
 			if (Added != Transforms.Num())
@@ -358,6 +399,46 @@ void AExoVegetationWorldActor::AddVisualBatch(EVegetationKind ExpectedKind, cons
 				HandleRecord.bLow = Record.bLow;
 				Record.IndexToHandle.Add(Handle);
 				HandlePerItem[ItemIndex] = Handle;
+
+				if (bAnyGrowth && StartScales[k] < 0.999f)
+				{
+					const uint64 Seed = Items[ItemIndex].PlantId;
+					uint64 H = Seed ^ (Seed >> 33);
+					H *= 0xff51afd7ed558ccdULL;
+					H ^= H >> 33;
+					FVisualComponent::FGrowthInstance G;
+					G.InstanceIndex = StartIndex + k;
+					G.FullTransform = FullTransforms[k];
+					G.StartClock = GrowthClock;
+					G.Delay = 0.35f * static_cast<float>(H & 0xFFFFu) / 65535.0f;
+					G.Duration = 0.65f + 0.30f * static_cast<float>((H >> 16) & 0xFFFFu) / 65535.0f;
+					G.StartScale = StartScales[k];
+					G.bFinished = false;
+					Record.Growing.Add(G);
+					++SpawnAnimatedTotal;
+				}
+			}
+			if (bAnyGrowth)
+			{
+				Record.bGrowthDirty = true;
+			}
+			if (ExoStreamLogEnabled())
+			{
+				for (int32 k = 0; k < Added; ++k)
+				{
+					++GrowLogAdded;
+					const float S = bSpawnAnimEnabled ? StartScales[k] : 1.0f;
+					if (S < 0.999f)
+					{
+						++GrowLogGrow;
+						GrowLogMinStart = FMath::Min(GrowLogMinStart, S);
+						GrowLogMaxStart = FMath::Max(GrowLogMaxStart, S);
+					}
+					else
+					{
+						++GrowLogFull;
+					}
+				}
 			}
 		}
 		return HandlePerItem;
@@ -668,12 +749,16 @@ void AExoVegetationWorldActor::RemoveVisual(uint64 VisualHandle)
 		UE_LOG(LogExoWorld, Warning, TEXT("AExoVegetationWorldActor: HISM RemoveInstance(%d) failed for handle %llu; slot invalidated."), InstanceIndex, VisualHandle);
 		Record.IndexToHandle[InstanceIndex] = 0;
 		Handles.Remove(VisualHandle);
+		PatchGrowthOnRemove(Record, InstanceIndex, -1);
 		return;
 	}
 
 	Handles.Remove(VisualHandle);
 
 	const int32 LastIndex = CountBefore - 1;
+	// Stage 5.5: keep the spawn-in growth list consistent with the HISM swap-remove (the last instance moved
+	// into InstanceIndex; a removed growing instance is dropped).
+	PatchGrowthOnRemove(Record, InstanceIndex, InstanceIndex != LastIndex ? LastIndex : -1);
 	if (InstanceIndex != LastIndex)
 	{
 		const uint64 MovedHandle = Record.IndexToHandle[LastIndex];
@@ -708,6 +793,8 @@ void AExoVegetationWorldActor::RemoveAllVisuals()
 			Comp->ClearInstances();
 		}
 		Record.IndexToHandle.Reset();
+		Record.Growing.Reset();
+		Record.bGrowthDirty = false;
 	}
 	Handles.Reset();
 }
@@ -821,6 +908,236 @@ FExoVegetationVisualStats AExoVegetationWorldActor::GetVisualStats() const
 	return Out;
 }
 
+// ============================================================================ Stage 5.5 spawn-in growth
+
+float AExoVegetationWorldActor::ComputeSpawnStartScale(EVegetationKind Kind, float DistanceCm) const
+{
+	if (!bSpawnAnimEnabled)
+	{
+		return 1.0f;
+	}
+	// HISM instance cull distances are scaled by r.ViewDistanceScale on the render thread (1.0 in this project, 0.6
+	// for some presets): assume at least 1.0 so the start-scale band covers the widest possible visible range.
+	const float ViewScale = FMath::Clamp(FMath::Max(1.0f, GetCachedScalabilityCVars().ViewDistanceScale), 1.0f, 4.0f);
+	const float Far = (Kind == EVegetationKind::Shrub ? Lods.ShrubFarCm : Lods.GrassFarCm) * ViewScale;
+	if (DistanceCm > Far + GrowthLeadCm)
+	{
+		// Far beyond the cull distance: invisible now and for the next several seconds at any walk speed.
+		// Add at full size (already "mature") so no per-frame growth work is ever spent on it.
+		return 1.0f;
+	}
+	const float NearEnd = Far * 0.9f;
+	if (DistanceCm <= NearEnd)
+	{
+		// Inside (or at the edge of) the visible range: start tiny, embedded at the base.
+		return GrowthNearStartScale;
+	}
+	// Leading band beyond the visible range: start larger so the instance is already mostly grown when it
+	// enters the cull radius (grown while still invisible).
+	const float Alpha = FMath::Clamp((DistanceCm - NearEnd) / FMath::Max(1.0f, Far + GrowthLeadCm - NearEnd), 0.0f, 1.0f);
+	return FMath::Lerp(GrowthNearStartScale, GrowthFarStartScale, Alpha);
+}
+
+void AExoVegetationWorldActor::AdvanceSpawnAnimation(float DeltaSeconds)
+{
+	const double StartSeconds = FPlatformTime::Seconds();
+	GrowthClock += FMath::Max(0.0f, DeltaSeconds);
+
+	// Budget: growth updates are scale-only in-place HISM updates; keep the per-frame cost bounded even when a
+	// teleport/spawn loads dozens of chunks at once. Entries deferred by the budget are evaluated against the shared
+	// clock next frame, so they never lose progress.
+	int32 Budget = 8000;
+	constexpr double MaxFrameSeconds = 0.0012; // 1.2 ms
+
+	for (FVisualComponent& Record : VisualComponents)
+	{
+		if (Record.Growing.Num() == 0)
+		{
+			continue;
+		}
+		UHierarchicalInstancedStaticMeshComponent* Comp = Record.Component.Get();
+		if (Comp == nullptr)
+		{
+			Record.Growing.Reset();
+			continue;
+		}
+		if (Record.bGrowthDirty && Record.Growing.Num() > 1)
+		{
+			Record.Growing.Sort([](const FVisualComponent::FGrowthInstance& A, const FVisualComponent::FGrowthInstance& B)
+			{
+				return A.InstanceIndex < B.InstanceIndex;
+			});
+			Record.bGrowthDirty = false;
+		}
+
+		const int32 InstanceCount = Comp->GetInstanceCount();
+		const int32 NumEntries = Record.Growing.Num();
+		int32 Read = 0;
+		int32 Write = 0;
+		bool bStopAll = false;
+		while (Read < NumEntries)
+		{
+			if (Record.Growing[Read].InstanceIndex < 0 || Record.Growing[Read].InstanceIndex >= InstanceCount)
+			{
+				++Read; // stale entry (instance vanished): drop it
+				continue;
+			}
+			// Contiguous run of growing instances -> one HISM batch update.
+			int32 RunEnd = Read + 1;
+			while (RunEnd < NumEntries
+				&& Record.Growing[RunEnd].InstanceIndex == Record.Growing[RunEnd - 1].InstanceIndex + 1
+				&& Record.Growing[RunEnd].InstanceIndex < InstanceCount)
+			{
+				++RunEnd;
+			}
+			const int32 RunLen = RunEnd - Read;
+			const bool bOverBudget = Budget < RunLen || FPlatformTime::Seconds() - StartSeconds > MaxFrameSeconds;
+			if (bOverBudget)
+			{
+				// Defer this run and everything after it to the next frame.
+				for (int32 k = Read; k < NumEntries; ++k)
+				{
+					if (Record.Growing[k].InstanceIndex >= 0 && Record.Growing[k].InstanceIndex < InstanceCount)
+					{
+						if (Write != k)
+						{
+							Record.Growing[Write] = Record.Growing[k];
+						}
+						++Write;
+					}
+				}
+				Read = NumEntries;
+				bStopAll = true;
+				break;
+			}
+
+			GrowthScratch.Reset();
+			GrowthScratch.Reserve(RunLen);
+			const int32 RunStart = Record.Growing[Read].InstanceIndex;
+			bool bAnyUpdate = false;
+			for (int32 k = Read; k < RunEnd; ++k)
+			{
+				FVisualComponent::FGrowthInstance& E = Record.Growing[k];
+				const float Age = GrowthClock - E.StartClock - E.Delay;
+				float Factor;
+				bool bDone = false;
+				if (Age <= 0.0f)
+				{
+					Factor = E.StartScale; // per-plant delay: still at its start size
+				}
+				else if (Age >= E.Duration)
+				{
+					Factor = 1.0f;
+					bDone = true;
+				}
+				else
+				{
+					// Ease-out cubic: springs up quickly, then settles gently into full size.
+					const float T = Age / E.Duration;
+					const float Inv = 1.0f - T;
+					const float Ease = 1.0f - Inv * Inv * Inv;
+					Factor = FMath::Lerp(E.StartScale, 1.0f, Ease);
+				}
+				FTransform T = E.FullTransform;
+				T.SetScale3D(E.FullTransform.GetScale3D() * static_cast<double>(Factor));
+				GrowthScratch.Add(T);
+				E.bFinished = bDone;
+				bAnyUpdate = true;
+			}
+			if (bAnyUpdate)
+			{
+				// bWorldSpace = true (actor root is at the world origin), bMarkRenderStateDirty = false: HISM
+				// updates scale in place and the instance data manager forwards only the changed transforms.
+				Comp->BatchUpdateInstancesTransforms(RunStart, GrowthScratch, /*bWorldSpace*/ true, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ true);
+				Budget -= RunLen;
+			}
+			for (int32 k = Read; k < RunEnd; ++k)
+			{
+				if (!Record.Growing[k].bFinished)
+				{
+					if (Write != k)
+					{
+						Record.Growing[Write] = Record.Growing[k];
+					}
+					++Write;
+				}
+				else
+				{
+					++SpawnCompletedTotal;
+				}
+			}
+			Read = RunEnd;
+			if (bStopAll)
+			{
+				break;
+			}
+		}
+		Record.Growing.SetNum(Write, EAllowShrinking::No);
+	}
+
+	LastAnimMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+	if (ExoStreamLogEnabled() && GrowLogAdded > 0 && (StartSeconds - GrowLogLastReal) >= 0.25)
+	{
+		GrowLogLastReal = StartSeconds;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVegGrow: added=%d instances (growing=%d startScale %.2f..%.2f [<=%.2f = near, visible-range start], far/full-size=%d) growingNow=%d anim=%.2fms"),
+			GrowLogAdded, GrowLogGrow, GrowLogGrow > 0 ? GrowLogMinStart : 1.0f, GrowLogGrow > 0 ? GrowLogMaxStart : 1.0f, GrowthFarStartScale, GrowLogFull, GetGrowingInstanceCount(), LastAnimMs);
+		GrowLogAdded = 0;
+		GrowLogGrow = 0;
+		GrowLogFull = 0;
+		GrowLogMinStart = 1.0f;
+		GrowLogMaxStart = 0.0f;
+	}
+}
+
+void AExoVegetationWorldActor::FinishAllSpawnAnimation()
+{
+	for (FVisualComponent& Record : VisualComponents)
+	{
+		UHierarchicalInstancedStaticMeshComponent* Comp = Record.Component.Get();
+		if (Comp != nullptr)
+		{
+			for (const FVisualComponent::FGrowthInstance& E : Record.Growing)
+			{
+				Comp->UpdateInstanceTransform(E.InstanceIndex, E.FullTransform, /*bWorldSpace*/ true, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ true);
+			}
+		}
+		SpawnCompletedTotal += Record.Growing.Num();
+		Record.Growing.Reset();
+		Record.bGrowthDirty = false;
+	}
+}
+
+int32 AExoVegetationWorldActor::GetGrowingInstanceCount() const
+{
+	int32 Count = 0;
+	for (const FVisualComponent& Record : VisualComponents)
+	{
+		Count += Record.Growing.Num();
+	}
+	return Count;
+}
+
+void AExoVegetationWorldActor::PatchGrowthOnRemove(FVisualComponent& Record, int32 RemovedIndex, int32 LastIndex)
+{
+	if (Record.Growing.Num() == 0)
+	{
+		return;
+	}
+	for (int32 i = Record.Growing.Num() - 1; i >= 0; --i)
+	{
+		const int32 Idx = Record.Growing[i].InstanceIndex;
+		if (Idx == RemovedIndex)
+		{
+			Record.Growing.RemoveAtSwap(i, 1, EAllowShrinking::No);
+		}
+		else if (LastIndex >= 0 && Idx == LastIndex)
+		{
+			Record.Growing[i].InstanceIndex = RemovedIndex;
+			Record.bGrowthDirty = true;
+		}
+	}
+}
+
 void AExoVegetationWorldActor::DestroyAllComponents()
 {
 	for (FVisualComponent& Record : VisualComponents)
@@ -834,6 +1151,8 @@ void AExoVegetationWorldActor::DestroyAllComponents()
 		Record.Component = nullptr;
 		Record.WindMIDs.Reset();
 		Record.IndexToHandle.Reset();
+		Record.Growing.Reset();
+		Record.bGrowthDirty = false;
 	}
 	VisualComponents.Reset();
 	ComponentLookup.Reset();

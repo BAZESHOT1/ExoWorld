@@ -4,13 +4,17 @@
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoGridMath.h"
 #include "Construction/ExoStructureOps.h"
+#include "Core/ExoLog.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
+#include "Math/RotationMatrix.h"
 #include "Misc/PackageName.h"
+
+#include <cmath>
 
 // ============================================================================ ExoConVisuals
 namespace ExoConVisuals
@@ -38,6 +42,12 @@ namespace ExoConVisuals
 
 	float MeshScaleForDef(const FExoBlockDef& Def, int32 GridKind)
 	{
+		// Stage 5.6: wheel / track blocks are authored at physical size in cm (D = VehicleSizeBlocks * 100 cm on both grids,
+		// the occupied cell box is also D cm on both grids) -> scale 1 like the functional devices.
+		if (Def.Family == EExoBlockFamily::Wheel || Def.Family == EExoBlockFamily::Track)
+		{
+			return 1.0f;
+		}
 		return IsConstructionFamily(Def.Family) ? ExoGrid::CellCm(GridKind) / 100.0f : 1.0f;
 	}
 
@@ -127,6 +137,226 @@ namespace
 		}
 		return H;
 	}
+
+	// ======================================================================== Stage 5.6 vehicle parts (wheels & tracks)
+	/** Shared track sub-part meshes (built by VEH-ASSETS in /Game/Construction/Meshes, cm, scale 1 on both grids). */
+	const TCHAR* const TrackPadMeshPath = TEXT("/Game/Construction/Meshes/SM_Con_trackpad");
+	const TCHAR* const TrackRollerMeshPath = TEXT("/Game/Construction/Meshes/SM_Con_trackroller");
+	const TCHAR* const TrackSprocketMeshPath = TEXT("/Game/Construction/Meshes/SM_Con_tracksprocket");
+	const TCHAR* const TrackIdlerMeshPath = TEXT("/Game/Construction/Meshes/SM_Con_trackidler");
+
+	/**
+	 * Track belt loop constants (block-local cm relative to the block min corner; X = forward/length, Y = width, Z = up).
+	 * The belt centreline is a stadium in the XZ plane at y = W/2 (all constants live here so they are easy to tweak):
+	 *   - x_s = XMargin, x_i = L - XMargin (sprocket / idler centres),
+	 *   - sprocket centre z_s = ZBot + R_End, idler centre z_i = ZTop - R_End (both 50 cm with the defaults),
+	 *   - bottom straight  x_i -> x_s at z = ZBot (ground-contact run, pads point down),
+	 *   - rear semicircle  around (x_s, z_s), radius R_End, bottom -> rearmost -> top,
+	 *   - top straight     x_s -> x_i at z = ZTop (pads point up),
+	 *   - front semicircle around (x_i, z_i), radius R_End, top -> frontmost -> bottom.
+	 * Loop length = 2 * (x_i - x_s) + 2 * pi * R_End (1x5: 1091.3 cm, 2x9: 1891.3 cm, 3x16: 3291.3 cm).
+	 */
+	struct FExoTrackLoop
+	{
+		double ZBot = 10.0;             // bottom run belt centreline height (cm)
+		double ZTop = 90.0;             // top run belt centreline height (cm)
+		double R_End = 40.0;            // belt centreline radius around the sprocket / idler (cm)
+		double XMargin = 40.0;          // x_s = XMargin, x_i = L - XMargin (cm)
+		double PadPitch = 24.0;         // SM_Con_trackpad link length along X (cm)
+		double RollerRadius = 24.0;     // SM_Con_trackroller radius (cm)
+		double SprocketRadius = 34.0;   // SM_Con_tracksprocket radius (cm)
+		double IdlerRadius = 28.0;      // SM_Con_trackidler radius (cm)
+		double DriveRadius = 40.0;      // belt drive radius: belt travel = WheelAngleRad * DriveRadius (physics: angle = distance / 0.40 m)
+		double RollerInset = 60.0;      // first / last road roller inset from x_s / x_i (cm)
+		double RollerTravelMin = -12.0; // clamp of RollerTravelCm (cm; negative = roller pushed down)
+		double RollerTravelMax = 24.0;  // clamp of RollerTravelCm (cm; positive = roller pushed up)
+	};
+
+	const FExoTrackLoop& GetTrackLoop()
+	{
+		static const FExoTrackLoop Loop;
+		return Loop;
+	}
+
+	/** Belt loop length (cm) for a track of physical length LengthCm. */
+	double TrackLoopLength(const FExoTrackLoop& Loop, double LengthCm)
+	{
+		const double Xs = Loop.XMargin;
+		const double Xi = FMath::Max(Xs + 1.0, LengthCm - Loop.XMargin);
+		return 2.0 * (Xi - Xs) + 2.0 * PI * Loop.R_End;
+	}
+
+	/** Road roller count per track: length 5 -> 4, 9 -> 6, 16 -> 8 (clamped to the telemetry array). */
+	int32 TrackRollerCount(int32 VehicleSizeBlocks)
+	{
+		int32 K = 8;
+		if (VehicleSizeBlocks <= 5)
+		{
+			K = 4;
+		}
+		else if (VehicleSizeBlocks <= 9)
+		{
+			K = 6;
+		}
+		return FMath::Clamp(K, 1, ExoVeh::MaxTrackRollers);
+	}
+
+	/**
+	 * Vehicle spin convention (used by wheels, road rollers, sprocket and idler):
+	 *   UE coordinates are X forward, Y right, Z up (left-handed). A quaternion rotation about +Y by a positive angle a
+	 *   maps +Z -> (+sin a, 0, cos a): the TOP of the wheel moves toward +X and the BOTTOM (-Z) toward -X. Positive
+	 *   telemetry WheelAngleRad means "rolling forward" (chassis moving +X), so the spin quaternion about the axle (+Y)
+	 *   takes WheelAngleRad as-is:
+	 *     SpinQuat.RotateVector(FVector(0,0, 1)).X > 0  and  SpinQuat.RotateVector(FVector(0,0,-1)).X < 0  for small +a.
+	 * Steering is the OUTER rotation about local +Z: negative yaw for positive SteerDeg (+ = turn LEFT: rolling
+	 * direction turns from +X toward -Y; in UE a positive yaw about +Z turns +X toward +Y = right, so left = negative).
+	 */
+	FQuat VehicleSpinQuat(double AngleRad)
+	{
+		return FQuat(FVector(0.0, 1.0, 0.0), AngleRad);
+	}
+
+	/** One-time sanity check of the spin sign convention (logs an error if the assumption ever breaks). */
+	void VerifyVehicleSpinConventionOnce()
+	{
+		static bool bChecked = false;
+		if (bChecked)
+		{
+			return;
+		}
+		bChecked = true;
+		const FQuat Q = VehicleSpinQuat(0.01);
+		const bool bOk = Q.RotateVector(FVector(0.0, 0.0, 1.0)).X > 0.0 && Q.RotateVector(FVector(0.0, 0.0, -1.0)).X < 0.0;
+		if (!bOk)
+		{
+			UE_LOG(LogExoWorld, Error, TEXT("ExoVehActor: vehicle spin sign check failed (top of wheel must move +X for positive WheelAngleRad)"));
+		}
+	}
+
+	/**
+	 * Dynamic wheel instance transform in structure-local cm (mesh SM_Con_wheel_*: origin = wheel centre, axle = Y, +X forward):
+	 *   - neutral centre: (cell.X + R, cell.Y + R, cell.Z + R - RideHeightBlocks * 100)   (+ ride height = wheel hangs lower)
+	 *   - vertical travel: z += clamp(TravelCm, -0.3R, +0.4R)                              (+ = wheel pushed up / compressed)
+	 *   - rotation: SteerQ(-SteerDeg about +Z) * SpinQ(WheelAngleRad about the wheel-local +Y axle) — steer outer, spin inner.
+	 * Scale is 1: meshes are authored in cm (D = VehicleSizeBlocks * 100, R = D / 2).
+	 */
+	FTransform ComputeWheelTransform(const FVector& CellLocalCm, double DiameterCm, double RideHeightBlocks, const FExoVehicleBlockState& State)
+	{
+		const double R = DiameterCm * 0.5;
+		const double Travel = FMath::Clamp(static_cast<double>(State.TravelCm), -0.3 * R, 0.4 * R);
+		const FVector Pos(CellLocalCm.X + R, CellLocalCm.Y + R, CellLocalCm.Z + R - RideHeightBlocks * 100.0 + Travel);
+		const FQuat SteerQ(FVector(0.0, 0.0, 1.0), -FMath::DegreesToRadians(static_cast<double>(State.SteerDeg)));
+		const FQuat SpinQ = VehicleSpinQuat(static_cast<double>(State.WheelAngleRad));
+		return FTransform(SteerQ * SpinQ, Pos, FVector::OneVector);
+	}
+
+	struct FExoTrackLoopPoint
+	{
+		FVector Pos = FVector::ZeroVector;     // XZ position relative to the block min corner (Y unused)
+		FVector Tangent = FVector(1.0, 0.0, 0.0); // unit tangent in loop direction (increasing arc length s)
+		FVector Normal = FVector(0.0, 0.0, 1.0);  // unit outward normal of the belt loop (+Z of a pad)
+	};
+
+	/**
+	 * Evaluates the belt loop at arc length S (cm). The loop is traversed so that the bottom run moves toward -X when S
+	 * increases: with phase = +WheelAngleRad * DriveRadius the ground-contact pads travel BACKWARD (-X) relative to the
+	 * chassis for positive (forward rolling) WheelAngleRad, while the top run travels forward (+X) — the correct belt motion.
+	 */
+	FExoTrackLoopPoint EvaluateTrackLoop(const FExoTrackLoop& Loop, double Xs, double Xi, double S)
+	{
+		const double R = FMath::Max(1.0, Loop.R_End);
+		const double Straight = FMath::Max(0.0, Xi - Xs);
+		const double Arc = PI * R;
+		const double LoopLen = 2.0 * Straight + 2.0 * Arc;
+		double T = std::fmod(S, LoopLen);
+		if (T < 0.0)
+		{
+			T += LoopLen;
+		}
+		FExoTrackLoopPoint Out;
+		if (T < Straight)
+		{
+			// Bottom run: front (idler side) -> rear (sprocket side), moving -X; pads point down (-Z, ground side).
+			Out.Pos = FVector(Xi - T, 0.0, Loop.ZBot);
+			Out.Tangent = FVector(-1.0, 0.0, 0.0);
+			Out.Normal = FVector(0.0, 0.0, -1.0);
+		}
+		else if (T < Straight + Arc)
+		{
+			// Rear semicircle around the sprocket: bottom -> rearmost (-X) -> top.
+			const double Phi = (T - Straight) / R;
+			const double ZS = Loop.ZBot + R;
+			Out.Pos = FVector(Xs - R * FMath::Sin(Phi), 0.0, ZS - R * FMath::Cos(Phi));
+			Out.Tangent = FVector(-FMath::Cos(Phi), 0.0, FMath::Sin(Phi));
+			Out.Normal = FVector(-FMath::Sin(Phi), 0.0, -FMath::Cos(Phi));
+		}
+		else if (T < 2.0 * Straight + Arc)
+		{
+			// Top run: rear -> front, moving +X; pads point up (+Z).
+			const double D = T - (Straight + Arc);
+			Out.Pos = FVector(Xs + D, 0.0, Loop.ZTop);
+			Out.Tangent = FVector(1.0, 0.0, 0.0);
+			Out.Normal = FVector(0.0, 0.0, 1.0);
+		}
+		else
+		{
+			// Front semicircle around the idler: top -> frontmost (+X) -> bottom.
+			const double Phi = (T - (2.0 * Straight + Arc)) / R;
+			const double ZI = Loop.ZTop - R;
+			Out.Pos = FVector(Xi + R * FMath::Sin(Phi), 0.0, ZI + R * FMath::Cos(Phi));
+			Out.Tangent = FVector(FMath::Cos(Phi), 0.0, -FMath::Sin(Phi));
+			Out.Normal = FVector(FMath::Sin(Phi), 0.0, FMath::Cos(Phi));
+		}
+		return Out;
+	}
+
+	/** Track pad instance: +X along the loop tangent, +Z outward, X scaled by actualPitch/24, Y by W/100, Z = 1. */
+	FTransform ComputeTrackPadTransform(const FExoTrackLoop& Loop, double Xs, double Xi, double LoopLen, const FVector& CellLocalCm, double WidthCm, int32 PadIndex, int32 NumPads, double PhaseCm)
+	{
+		const double Pitch = LoopLen / static_cast<double>(FMath::Max(1, NumPads));
+		double S = std::fmod(PhaseCm + static_cast<double>(PadIndex) * Pitch, LoopLen);
+		if (S < 0.0)
+		{
+			S += LoopLen;
+		}
+		const FExoTrackLoopPoint P = EvaluateTrackLoop(Loop, Xs, Xi, S);
+		const FQuat Rot = FRotationMatrix::MakeFromXZ(P.Tangent, P.Normal).ToQuat();
+		const FVector Pos(CellLocalCm.X + P.Pos.X, CellLocalCm.Y + WidthCm * 0.5, CellLocalCm.Z + P.Pos.Z);
+		const FVector Scale(Pitch / Loop.PadPitch, WidthCm / 100.0, 1.0);
+		return FTransform(Rot, Pos, Scale);
+	}
+
+	/**
+	 * Road roller instance: K rollers evenly spaced between x_s + 60 and x_i - 60, centre z = ZBot + 24 (sits on the inner
+	 * belt) + clamp(RollerTravelCm, -12, +24), spin about Y by WheelAngleRad * (40 / 24), scale (1, W/100, 1).
+	 */
+	FTransform ComputeTrackRollerTransform(const FExoTrackLoop& Loop, double Xs, double Xi, const FVector& CellLocalCm, double WidthCm, int32 RollerIdx, int32 NumRollers, float TravelCm, float WheelAngleRad)
+	{
+		const double A = Xs + Loop.RollerInset;
+		const double B = FMath::Max(A, Xi - Loop.RollerInset);
+		const double Alpha = NumRollers > 1 ? static_cast<double>(RollerIdx) / static_cast<double>(NumRollers - 1) : 0.5;
+		const double X = A + (B - A) * Alpha;
+		const double Travel = FMath::Clamp(static_cast<double>(TravelCm), Loop.RollerTravelMin, Loop.RollerTravelMax);
+		const FVector Pos(CellLocalCm.X + X, CellLocalCm.Y + WidthCm * 0.5, CellLocalCm.Z + Loop.ZBot + Loop.RollerRadius + Travel);
+		const FQuat Rot = VehicleSpinQuat(static_cast<double>(WheelAngleRad) * (Loop.DriveRadius / Loop.RollerRadius));
+		return FTransform(Rot, Pos, FVector(1.0, WidthCm / 100.0, 1.0));
+	}
+
+	/** Drive sprocket instance: at (x_s, W/2, z_s = ZBot + R_End), spin about Y by WheelAngleRad, scale (1, W/100, 1). */
+	FTransform ComputeTrackSprocketTransform(const FExoTrackLoop& Loop, double Xs, const FVector& CellLocalCm, double WidthCm, float WheelAngleRad)
+	{
+		const FVector Pos(CellLocalCm.X + Xs, CellLocalCm.Y + WidthCm * 0.5, CellLocalCm.Z + Loop.ZBot + Loop.R_End);
+		const FQuat Rot = VehicleSpinQuat(static_cast<double>(WheelAngleRad));
+		return FTransform(Rot, Pos, FVector(1.0, WidthCm / 100.0, 1.0));
+	}
+
+	/** Idler instance: at (x_i, W/2, z_i = ZTop - R_End), spin about Y by WheelAngleRad * (40 / 28), scale (1, W/100, 1). */
+	FTransform ComputeTrackIdlerTransform(const FExoTrackLoop& Loop, double Xi, const FVector& CellLocalCm, double WidthCm, float WheelAngleRad)
+	{
+		const FVector Pos(CellLocalCm.X + Xi, CellLocalCm.Y + WidthCm * 0.5, CellLocalCm.Z + Loop.ZTop - Loop.R_End);
+		const FQuat Rot = VehicleSpinQuat(static_cast<double>(WheelAngleRad) * (Loop.DriveRadius / Loop.IdlerRadius));
+		return FTransform(Rot, Pos, FVector(1.0, WidthCm / 100.0, 1.0));
+	}
 }
 
 AExoStructureActor::AExoStructureActor()
@@ -161,6 +391,8 @@ void AExoStructureActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	RotorTargetSpeedByBlock.Reset();
 	RotorCurrentSpeedByBlock.Reset();
 	RotorAngleByBlock.Reset();
+	ResetVehicleDynamicParts();
+	MissingVehicleMeshLogged.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -231,7 +463,49 @@ void AExoStructureActor::SnapActorToTransform(const FVector& InOrigin, const FQu
 		CachedWorldBounds += (MotionTargetOrigin - GetActorLocation());
 	}
 	SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
-	SetActorTickEnabled(Rotors.Num() > 0);
+	SetActorTickEnabled(HasAnimatedParts());
+}
+
+void AExoStructureActor::ApplyVehicleRuntime(const FExoStructure& S)
+{
+	// Normal bases (no animated wheel / track instances): nothing to copy or update and no tick is enabled — zero overhead.
+	if (!HasVehicleParts())
+	{
+		return;
+	}
+	// Cache the telemetry + settings of every vehicle block this actor animates (keyed by block index, validated by def id).
+	VehicleRuntimeByBlock.Reset();
+	auto CacheBlock = [this, &S](int32 BlockIndex, FName DefId)
+	{
+		if (!S.Blocks.IsValidIndex(BlockIndex))
+		{
+			return;
+		}
+		const FExoBlockInstance& Block = S.Blocks[BlockIndex];
+		if (Block.DefId != DefId || !Block.IsComplete())
+		{
+			return;
+		}
+		FExoVehicleRuntime& RT = VehicleRuntimeByBlock.Add(BlockIndex);
+		RT.Settings = Block.Vehicle;
+		RT.Settings.RideHeightBlocks = ExoVeh::ClampFieldValue(EExoVehicleField::RideHeight, Block.Vehicle.RideHeightBlocks);
+		RT.State = Block.VehicleState;
+	};
+	for (const FExoWheelInstance& W : Wheels)
+	{
+		CacheBlock(W.BlockIndex, W.DefId);
+	}
+	for (const FExoTrackInstance& T : Tracks)
+	{
+		CacheBlock(T.BlockIndex, T.DefId);
+	}
+	// Apply immediately (no ISM rebuild): freshly built instances show the correct pose even before the next Tick,
+	// and during normal play this is where new telemetry reaches the wheel / track instances.
+	UpdateVehicleDynamicTransforms();
+	if (!IsActorTickEnabled())
+	{
+		SetActorTickEnabled(true);
+	}
 }
 
 void AExoStructureActor::Tick(float DeltaSeconds)
@@ -270,10 +544,15 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 				bMotionActive = false;
 			}
 		}
-		if (!bMotionActive && Rotors.Num() == 0)
+		if (!bMotionActive && !HasAnimatedParts())
 		{
 			SetActorTickEnabled(false);
 		}
+	}
+	// Stage 5.6: animate wheels / tracks from the cached telemetry (cache-skipped when nothing changed; no-op without vehicle parts).
+	if (HasVehicleParts())
+	{
+		UpdateVehicleDynamicTransforms();
 	}
 	if (Rotors.Num() == 0)
 	{
@@ -412,6 +691,283 @@ UInstancedStaticMeshComponent* AExoStructureActor::GetOrCreateIsm(const FString&
 	return Ism;
 }
 
+// ============================================================================ Stage 5.6 vehicle parts
+bool AExoStructureActor::HasVehicleMesh(const FString& MeshPath)
+{
+	if (MeshPath.IsEmpty())
+	{
+		return false;
+	}
+	if (GetMesh(MeshPath))
+	{
+		return true;
+	}
+	if (!MissingVehicleMeshLogged.Contains(MeshPath))
+	{
+		MissingVehicleMeshLogged.Add(MeshPath);
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoVehActor: missing mesh %s (structure %d)"), *MeshPath, StructureId);
+	}
+	return false;
+}
+
+void AExoStructureActor::ResetVehicleDynamicParts()
+{
+	Wheels.Reset();
+	Tracks.Reset();
+	VehicleDynPads = 0;
+	VehicleDynRollers = 0;
+	VehicleDynSprockets = 0;
+	VehicleDynIdlers = 0;
+	VehicleRuntimeByBlock.Reset();
+}
+
+void AExoStructureActor::BuildWheelInstance(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, int32& OutMissingMeshes)
+{
+	// Dynamic wheel = the complete wheel mesh (tire + rim + hub, origin at wheel centre, axle Y), never the fallback cube.
+	const FString MeshPath = Def.MeshCompletePath;
+	if (!HasVehicleMesh(MeshPath))
+	{
+		++OutMissingMeshes;
+		return;
+	}
+	UInstancedStaticMeshComponent* Ism = GetOrCreateIsm(MeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false);
+	if (!Ism)
+	{
+		return;
+	}
+	FExoWheelInstance W;
+	W.BlockIndex = BlockIdx;
+	W.DefId = Block.DefId;
+	W.Ism = Ism;
+	W.CellLocalCm = CellLocalCm;
+	W.DiameterCm = static_cast<float>(FMath::Max(1, Def.VehicleSizeBlocks) * 100);
+	// Neutral pose here; ApplyVehicleRuntime at the end of SyncFromStructure applies the real telemetry / ride height.
+	const FExoVehicleBlockState Neutral;
+	W.InstanceIndex = Ism->AddInstance(ComputeWheelTransform(CellLocalCm, static_cast<double>(W.DiameterCm), 0.0, Neutral), /*bWorldSpace*/ false);
+	Ism->SetVisibility(true);
+	Wheels.Add(W);
+}
+
+void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, int32& OutMissingMeshes)
+{
+	const FExoTrackLoop& Loop = GetTrackLoop();
+	FExoTrackInstance T;
+	T.BlockIndex = BlockIdx;
+	T.DefId = Block.DefId;
+	T.CellLocalCm = CellLocalCm;
+	T.LengthCm = static_cast<float>(FMath::Max(1, Def.VehicleSizeBlocks) * 100);
+	T.WidthCm = static_cast<float>(FMath::Max(1, Def.VehicleWidthBlocks) * 100);
+	const double L = static_cast<double>(T.LengthCm);
+	const double W = static_cast<double>(T.WidthCm);
+	const double Xs = Loop.XMargin;
+	const double Xi = FMath::Max(Xs + 1.0, L - Loop.XMargin);
+	const double LoopLen = TrackLoopLength(Loop, L);
+
+	// ---- belt pads: N = round(LoopLen / pitch), spread evenly around the loop (actual pitch = LoopLen / N).
+	const int32 NumPads = FMath::Max(1, FMath::RoundToInt(static_cast<float>(LoopLen / Loop.PadPitch)));
+	if (HasVehicleMesh(TrackPadMeshPath))
+	{
+		if (UInstancedStaticMeshComponent* PadIsm = GetOrCreateIsm(TrackPadMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
+		{
+			T.NumPads = NumPads;
+			T.PadStart = PadIsm->GetInstanceCount();
+			T.PadIsm = PadIsm;
+			TArray<FTransform> PadXfs;
+			PadXfs.Reserve(NumPads);
+			for (int32 i = 0; i < NumPads; ++i)
+			{
+				PadXfs.Add(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, CellLocalCm, W, i, NumPads, 0.0));
+			}
+			PadIsm->AddInstances(PadXfs, false, false);
+			PadIsm->SetVisibility(true);
+			VehicleDynPads += NumPads;
+		}
+	}
+	else
+	{
+		++OutMissingMeshes;
+	}
+
+	// ---- road rollers: 4 / 6 / 8 for track lengths 5 / 9 / 16, neutral travel at build time.
+	const int32 NumRollers = TrackRollerCount(Def.VehicleSizeBlocks);
+	if (HasVehicleMesh(TrackRollerMeshPath))
+	{
+		if (UInstancedStaticMeshComponent* RollerIsm = GetOrCreateIsm(TrackRollerMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
+		{
+			T.NumRollers = NumRollers;
+			T.RollerStart = RollerIsm->GetInstanceCount();
+			T.RollerIsm = RollerIsm;
+			TArray<FTransform> RollerXfs;
+			RollerXfs.Reserve(NumRollers);
+			for (int32 i = 0; i < NumRollers; ++i)
+			{
+				RollerXfs.Add(ComputeTrackRollerTransform(Loop, Xs, Xi, CellLocalCm, W, i, NumRollers, 0.0f, 0.0f));
+			}
+			RollerIsm->AddInstances(RollerXfs, false, false);
+			RollerIsm->SetVisibility(true);
+			VehicleDynRollers += NumRollers;
+		}
+	}
+	else
+	{
+		++OutMissingMeshes;
+	}
+
+	// ---- drive sprocket at the rear (x_s, W/2, ZBot + R_End).
+	if (HasVehicleMesh(TrackSprocketMeshPath))
+	{
+		if (UInstancedStaticMeshComponent* SprocketIsm = GetOrCreateIsm(TrackSprocketMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
+		{
+			T.SprocketIsm = SprocketIsm;
+			T.SprocketIndex = SprocketIsm->AddInstance(ComputeTrackSprocketTransform(Loop, Xs, CellLocalCm, W, 0.0f), /*bWorldSpace*/ false);
+			SprocketIsm->SetVisibility(true);
+			++VehicleDynSprockets;
+		}
+	}
+	else
+	{
+		++OutMissingMeshes;
+	}
+
+	// ---- idler at the front (x_i, W/2, ZTop - R_End).
+	if (HasVehicleMesh(TrackIdlerMeshPath))
+	{
+		if (UInstancedStaticMeshComponent* IdlerIsm = GetOrCreateIsm(TrackIdlerMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
+		{
+			T.IdlerIsm = IdlerIsm;
+			T.IdlerIndex = IdlerIsm->AddInstance(ComputeTrackIdlerTransform(Loop, Xi, CellLocalCm, W, 0.0f), /*bWorldSpace*/ false);
+			IdlerIsm->SetVisibility(true);
+			++VehicleDynIdlers;
+		}
+	}
+	else
+	{
+		++OutMissingMeshes;
+	}
+
+	Tracks.Add(T);
+}
+
+void AExoStructureActor::UpdateVehicleDynamicTransforms()
+{
+	const FExoVehicleBlockState Neutral; // used until the first telemetry arrives (wheel centre / track phase at zero)
+
+	// ---- wheels: pose = steer * spin at (cell + R, cell + R, cell + R - rideHeight*100 + clamped travel)
+	for (FExoWheelInstance& W : Wheels)
+	{
+		const FExoVehicleRuntime* RT = VehicleRuntimeByBlock.Find(W.BlockIndex);
+		const FExoVehicleBlockState& State = RT ? RT->State : Neutral;
+		const float Ride = RT ? RT->Settings.RideHeightBlocks : 0.0f;
+		if (W.bHasApplied && W.LastAngleRad == State.WheelAngleRad && W.LastSteerDeg == State.SteerDeg && W.LastTravelCm == State.TravelCm && W.LastRideHeightBlocks == Ride)
+		{
+			continue;
+		}
+		UInstancedStaticMeshComponent* Ism = W.Ism.Get();
+		if (!Ism || W.InstanceIndex < 0 || W.InstanceIndex >= Ism->GetInstanceCount())
+		{
+			continue;
+		}
+		const FTransform Xf = ComputeWheelTransform(W.CellLocalCm, static_cast<double>(W.DiameterCm), static_cast<double>(Ride), State);
+		Ism->UpdateInstanceTransform(W.InstanceIndex, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ true, /*bTeleport*/ false);
+		W.LastAngleRad = State.WheelAngleRad;
+		W.LastSteerDeg = State.SteerDeg;
+		W.LastTravelCm = State.TravelCm;
+		W.LastRideHeightBlocks = Ride;
+		W.bHasApplied = true;
+	}
+
+	// ---- tracks: skip a whole track when neither its accumulated angle nor any roller travel changed
+	const FExoTrackLoop& Loop = GetTrackLoop();
+	for (FExoTrackInstance& T : Tracks)
+	{
+		const FExoVehicleRuntime* RT = VehicleRuntimeByBlock.Find(T.BlockIndex);
+		const FExoVehicleBlockState& State = RT ? RT->State : Neutral;
+		bool bChanged = !T.bHasApplied || T.LastAngleRad != State.WheelAngleRad;
+		for (int32 RollerIdx = 0; RollerIdx < T.NumRollers && !bChanged; ++RollerIdx)
+		{
+			bChanged = T.LastRollerTravelCm[RollerIdx] != State.RollerTravelCm[RollerIdx];
+		}
+		if (!bChanged)
+		{
+			continue;
+		}
+		const double L = static_cast<double>(T.LengthCm);
+		const double W = static_cast<double>(T.WidthCm);
+		const double Xs = Loop.XMargin;
+		const double Xi = FMath::Max(Xs + 1.0, L - Loop.XMargin);
+		const double LoopLen = TrackLoopLength(Loop, L);
+		// Belt phase along the loop: +WheelAngleRad * 40 cm -> bottom run moves -X (backward) when rolling forward.
+		const double Phase = std::fmod(static_cast<double>(State.WheelAngleRad) * Loop.DriveRadius, LoopLen);
+
+		// Belt pads (shared ISM across all tracks; PadStart = first instance of this track).
+		if (UInstancedStaticMeshComponent* PadIsm = T.PadIsm.Get())
+		{
+			const int32 Count = PadIsm->GetInstanceCount();
+			bool bAnyUpdated = false;
+			for (int32 i = 0; i < T.NumPads; ++i)
+			{
+				const int32 Idx = T.PadStart + i;
+				if (Idx < 0 || Idx >= Count)
+				{
+					continue;
+				}
+				const FTransform Xf = ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, T.CellLocalCm, W, i, T.NumPads, Phase);
+				PadIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
+				bAnyUpdated = true;
+			}
+			if (bAnyUpdated)
+			{
+				PadIsm->MarkRenderStateDirty();
+			}
+		}
+
+		// Road rollers: vertical travel per roller + spin (40 / 24 ratio).
+		if (UInstancedStaticMeshComponent* RollerIsm = T.RollerIsm.Get())
+		{
+			const int32 Count = RollerIsm->GetInstanceCount();
+			bool bAnyUpdated = false;
+			for (int32 i = 0; i < T.NumRollers; ++i)
+			{
+				const int32 Idx = T.RollerStart + i;
+				if (Idx < 0 || Idx >= Count)
+				{
+					continue;
+				}
+				const FTransform Xf = ComputeTrackRollerTransform(Loop, Xs, Xi, T.CellLocalCm, W, i, T.NumRollers, State.RollerTravelCm[i], State.WheelAngleRad);
+				RollerIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
+				bAnyUpdated = true;
+			}
+			if (bAnyUpdated)
+			{
+				RollerIsm->MarkRenderStateDirty();
+			}
+		}
+
+		// Drive sprocket (spins with WheelAngleRad) and idler (40 / 28 ratio).
+		if (UInstancedStaticMeshComponent* SprocketIsm = T.SprocketIsm.Get())
+		{
+			if (T.SprocketIndex >= 0 && T.SprocketIndex < SprocketIsm->GetInstanceCount())
+			{
+				SprocketIsm->UpdateInstanceTransform(T.SprocketIndex, ComputeTrackSprocketTransform(Loop, Xs, T.CellLocalCm, W, State.WheelAngleRad), false, true, false);
+			}
+		}
+		if (UInstancedStaticMeshComponent* IdlerIsm = T.IdlerIsm.Get())
+		{
+			if (T.IdlerIndex >= 0 && T.IdlerIndex < IdlerIsm->GetInstanceCount())
+			{
+				IdlerIsm->UpdateInstanceTransform(T.IdlerIndex, ComputeTrackIdlerTransform(Loop, Xi, T.CellLocalCm, W, State.WheelAngleRad), false, true, false);
+			}
+		}
+
+		T.LastAngleRad = State.WheelAngleRad;
+		for (int32 i = 0; i < ExoVeh::MaxTrackRollers; ++i)
+		{
+			T.LastRollerTravelCm[i] = State.RollerTravelCm[i];
+		}
+		T.bHasApplied = true;
+	}
+}
+
 void AExoStructureActor::ClearAllInstances()
 {
 	for (UInstancedStaticMeshComponent* Ism : OwnedIsms)
@@ -429,6 +985,7 @@ void AExoStructureActor::ClearAllInstances()
 	RotorTargetSpeedByBlock.Reset();
 	RotorCurrentSpeedByBlock.Reset();
 	RotorAngleByBlock.Reset();
+	ResetVehicleDynamicParts();
 	bHasMotionTarget = false;
 	bMotionActive = false;
 	SetActorTickEnabled(false);
@@ -467,6 +1024,8 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 	const uint32 VisualHash = ComputeVisualHash(S);
 	if (bHasSyncedOnce && VisualHash == LastVisualHash)
 	{
+		// Stage 5.6: telemetry / vehicle settings (ride height) may change while the block layout stays identical.
+		ApplyVehicleRuntime(S);
 		return;
 	}
 
@@ -483,10 +1042,14 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 	TotalInstances = 0;
 	CachedWorldBounds = FBox(ForceInit);
 	Rotors.Reset();
+	ResetVehicleDynamicParts();
+	VerifyVehicleSpinConventionOnce();
 
 	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Batches;
 	const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
 	FBox WorldBounds(ForceInit);
+	int32 MissingDynamicMeshes = 0;
+	bool bSawVehicleBlock = false;
 
 	for (int32 BlockIdx = 0; BlockIdx < S.Blocks.Num(); ++BlockIdx)
 	{
@@ -505,8 +1068,15 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 		const bool bFrame = Block.Progress == 0;
 		const bool bComplete = Block.Progress >= 100;
 
-		// ---- mesh (complete mesh for all stages) + fallback cube when the asset is missing
+		// ---- mesh (complete mesh for all stages; complete wheel/track blocks use their static mount/housing mesh instead:
+		// the full assembly in MeshCompletePath is only a preview mesh) + fallback cube when the asset is missing
 		FString UseMeshPath = Def->MeshCompletePath;
+		const bool bWheelFamily = Def->Family == EExoBlockFamily::Wheel;
+		const bool bTrackFamily = Def->Family == EExoBlockFamily::Track;
+		if (bComplete && (bWheelFamily || bTrackFamily) && !Def->VehicleMountMeshPath.IsEmpty())
+		{
+			UseMeshPath = Def->VehicleMountMeshPath;
+		}
 		bool bUsingFallback = false;
 		if (UseMeshPath.IsEmpty() || !GetMesh(UseMeshPath))
 		{
@@ -589,6 +1159,19 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 				}
 			}
 		}
+
+		// ---- Stage 5.6: animated vehicle parts for complete wheel / track blocks (dynamic ISMs, never fallback cubes).
+		// Frame (Progress 0) and partial (1..99) stages keep the old preview behaviour (MeshCompletePath ISM above).
+		if (bComplete && bWheelFamily)
+		{
+			bSawVehicleBlock = true;
+			BuildWheelInstance(BlockIdx, Block, *Def, CellLocalCm, MissingDynamicMeshes);
+		}
+		else if (bComplete && bTrackFamily)
+		{
+			bSawVehicleBlock = true;
+			BuildTrackInstance(BlockIdx, Block, *Def, CellLocalCm, MissingDynamicMeshes);
+		}
 	}
 
 	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& Pair : Batches)
@@ -619,10 +1202,19 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 			RotorCurrentSpeedByBlock.Remove(Key);
 		}
 	}
-	// Tick while rotors spin and/or the actor is still interpolating toward its motion target.
-	SetActorTickEnabled(Rotors.Num() > 0 || bMotionActive);
+	// Tick while rotors spin, vehicle parts animate and/or the actor is still interpolating toward its motion target.
+	SetActorTickEnabled(HasAnimatedParts() || bMotionActive);
 
 	CachedWorldBounds = WorldBounds.IsValid ? WorldBounds : FBox(S.OriginCm, S.OriginCm);
 	LastVisualHash = VisualHash;
 	bHasSyncedOnce = true;
+
+	if (bSawVehicleBlock)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVehActor: structure %d vehicle parts: wheels=%d tracks=%d pads=%d rollers=%d sprockets=%d; total instances=%d, missing meshes=%d"),
+			StructureId, Wheels.Num(), Tracks.Num(), VehicleDynPads, VehicleDynRollers, VehicleDynSprockets, GetVehicleDynamicInstanceCount(), MissingDynamicMeshes);
+	}
+
+	// Stage 5.6: pose the freshly built wheel / track instances from the telemetry carried in this snapshot (and enable ticking).
+	ApplyVehicleRuntime(S);
 }

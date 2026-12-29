@@ -7,6 +7,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Construction/ExoVehicleTypes.h"
 #include "ExoStructureActor.generated.h"
 
 class UInstancedStaticMeshComponent;
@@ -64,6 +65,21 @@ public:
 	bool IsInterpolatingMotion() const { return bMotionActive; }
 	void SnapActorToTransform(const FVector& InOrigin, const FQuat& InRotation);
 
+	/**
+	 * Stage 5.6: pushes the latest vehicle telemetry (per-block wheel spin / steer / suspension travel / track rollers) from a
+	 * structure snapshot to the dynamic wheel & track instances (no ISM rebuild, no visual-hash change). Called by
+	 * UExoConstructionSubsystem on every vehicle tick/sync. Implemented by Agent VEH-ACTOR.
+	 */
+	void ApplyVehicleRuntime(const FExoStructure& S);
+
+	/** Stage 5.6 QA: dynamic wheel + track instance counts (0 for normal bases). */
+	/** Total dynamic vehicle instances: wheels + track pads + rollers + sprockets + idlers. */
+	int32 GetVehicleDynamicInstanceCount() const { return Wheels.Num() + VehicleDynPads + VehicleDynRollers + VehicleDynSprockets + VehicleDynIdlers; }
+	/** Number of animated wheel instances (one per complete wheel block that has its wheel mesh). */
+	int32 GetVehicleWheelCount() const { return Wheels.Num(); }
+	/** Number of animated track units (wheels / pads / sprocket / idler built for one complete track block). */
+	int32 GetVehicleTrackCount() const { return Tracks.Num(); }
+
 	int32 GetStructureId() const { return StructureId; }
 	FBox GetWorldBounds() const { return CachedWorldBounds; }
 	int32 GetInstanceCount() const { return TotalInstances; }
@@ -105,6 +121,76 @@ private:
 		FVector Axis = FVector(1.0, 0.0, 0.0);
 	};
 	TArray<FExoRotorInstance> Rotors;
+
+	// ---- Stage 5.6 vehicle parts (animated wheels + caterpillar tracks; actor-local cm, mesh scale 1)
+	bool HasVehicleParts() const { return Wheels.Num() > 0 || Tracks.Num() > 0; }
+	/** True when the actor has any part that must tick continuously (rotors, wheels/tracks) or is interpolating. */
+	bool HasAnimatedParts() const { return Rotors.Num() > 0 || Wheels.Num() > 0 || Tracks.Num() > 0; }
+
+	struct FExoWheelInstance
+	{
+		int32 BlockIndex = INDEX_NONE;
+		int32 InstanceIndex = INDEX_NONE;
+		FName DefId;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> Ism;
+		/** Block min corner in structure-local cm. */
+		FVector CellLocalCm = FVector::ZeroVector;
+		/** Physical wheel diameter D = VehicleSizeBlocks * 100 cm. */
+		float DiameterCm = 100.0f;
+		/** Last applied telemetry inputs (skip redundant instance updates while nothing changed). */
+		float LastAngleRad = 0.0f;
+		float LastSteerDeg = 0.0f;
+		float LastTravelCm = 0.0f;
+		float LastRideHeightBlocks = 0.0f;
+		bool bHasApplied = false;
+	};
+	TArray<FExoWheelInstance> Wheels;
+
+	struct FExoTrackInstance
+	{
+		int32 BlockIndex = INDEX_NONE;
+		FName DefId;
+		/** Block min corner in structure-local cm. */
+		FVector CellLocalCm = FVector::ZeroVector;
+		float LengthCm = 500.0f;
+		float WidthCm = 100.0f;
+		/** Pad instances: range [PadStart, PadStart + NumPads) inside the shared pad ISM (0 pads when the pad mesh is missing). */
+		int32 NumPads = 0;
+		int32 PadStart = 0;
+		/** Roller instances: range [RollerStart, RollerStart + NumRollers) inside the shared roller ISM. */
+		int32 NumRollers = 0;
+		int32 RollerStart = 0;
+		/** Instance indices inside the shared sprocket / idler ISMs (INDEX_NONE when the mesh is missing). */
+		int32 SprocketIndex = INDEX_NONE;
+		int32 IdlerIndex = INDEX_NONE;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> PadIsm;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> RollerIsm;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> SprocketIsm;
+		TWeakObjectPtr<UInstancedStaticMeshComponent> IdlerIsm;
+		/** Last applied telemetry inputs (a track whose inputs did not change is skipped). */
+		float LastAngleRad = 0.0f;
+		float LastRollerTravelCm[ExoVeh::MaxTrackRollers] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		bool bHasApplied = false;
+	};
+	TArray<FExoTrackInstance> Tracks;
+
+	/** Telemetry + settings cache per vehicle block index (copied in ApplyVehicleRuntime; never rebuilt by it). */
+	struct FExoVehicleRuntime
+	{
+		FExoVehicleSettings Settings;
+		FExoVehicleBlockState State;
+	};
+	TMap<int32, FExoVehicleRuntime> VehicleRuntimeByBlock;
+
+	/** Counters refreshed on every ISM rebuild (for the build log + QA getters). */
+	int32 VehicleDynPads = 0;
+	int32 VehicleDynRollers = 0;
+	int32 VehicleDynSprockets = 0;
+	int32 VehicleDynIdlers = 0;
+
+	/** Paths already reported as missing (log once per actor). */
+	TSet<FString> MissingVehicleMeshLogged;
+
 	// ---- Stage 5.4 dynamic structure motion interpolation
 	FVector MotionTargetOrigin = FVector::ZeroVector;
 	FQuat MotionTargetRotation = FQuat::Identity;
@@ -117,4 +203,16 @@ private:
 	/** Smoothed current angular speed (rad/s) and accumulated spin angle (radians) per block index. */
 	TMap<int32, float> RotorCurrentSpeedByBlock;
 	TMap<int32, float> RotorAngleByBlock;
+
+	// ---- Stage 5.6 vehicle dynamic-part helpers (ExoStructureActor.cpp)
+	/** True when the mesh exists (cached); logs "ExoVehActor: missing mesh ..." once per path and returns false otherwise. */
+	bool HasVehicleMesh(const FString& MeshPath);
+	/** Drops wheel/track instance lists, counters and cached meshes (ISMs are cleared by the caller). */
+	void ResetVehicleDynamicParts();
+	/** Adds one dynamic wheel instance (mesh Def.MeshCompletePath = SM_Con_wheel_*) for a complete wheel block. */
+	void BuildWheelInstance(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, int32& OutMissingMeshes);
+	/** Adds pads, rollers, sprocket and idler instances for one complete track block. */
+	void BuildTrackInstance(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, int32& OutMissingMeshes);
+	/** Pushes the cached telemetry into the wheel / track ISM instances (skips parts whose inputs did not change). */
+	void UpdateVehicleDynamicTransforms();
 };

@@ -23,6 +23,12 @@
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoBaseSummary.h"
+#include "Audio/ExoGameAudioSubsystem.h"
+#include "Water/ExoWaterAudio.h"
+#include "Character/ExoCharacterMovement.h"
+#include "Stage4/ExoPickupsSelfTest.h"
+#include "Rendering/ExoSkyQA.h"
+#include "Construction/ExoVehiclePhysics.h"
 #include "UI/ExoLocalization.h"
 #include "Vegetation/ExoVegetationGenerator.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
@@ -3236,7 +3242,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 
 		// ---- blocks: 32 definitions (23 + 9 Stage 5.2 per plan table), new families/costs/ports/rotor
 		const TArray<FExoBlockDef>& AllBlocks52 = ExoBlocks::All();
-		Check(AllBlocks52.Num() == 33, FString::Printf(TEXT("Stage 5.2/5.4 data: block registry = 33 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4; %d actual)"), AllBlocks52.Num()));
+		Check(AllBlocks52.Num() == 39, FString::Printf(TEXT("Stage 5.2/5.4/5.6 data: block registry = 39 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle blocks Stage 5.6; %d actual)"), AllBlocks52.Num()));
 
 		auto CostIs52 = [](const TCHAR* Id, int32 Grid, std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
 		{
@@ -3310,9 +3316,13 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			{ TEXT("battery_small"), EExoBlockCategory::Energy }, { TEXT("wind_turbine_small"), EExoBlockCategory::Energy },
 			// Control (2): base panel + pilot seat (Stage 5.4)
 			{ TEXT("base_panel"), EExoBlockCategory::Control }, { TEXT("pilot_seat"), EExoBlockCategory::Control },
+			// Movement (6): wheels 1x1/3x3/5x5 + tracks 1x5/2x9/3x16 (Stage 5.6)
+			{ TEXT("wheel_1x1"), EExoBlockCategory::Movement }, { TEXT("wheel_3x3"), EExoBlockCategory::Movement },
+			{ TEXT("wheel_5x5"), EExoBlockCategory::Movement }, { TEXT("track_1x5"), EExoBlockCategory::Movement },
+			{ TEXT("track_2x9"), EExoBlockCategory::Movement }, { TEXT("track_3x16"), EExoBlockCategory::Movement },
 		};
 		int32 BadCat53 = 0;
-		int32 CatCount53[5] = { 0, 0, 0, 0, 0 };
+		int32 CatCount53[6] = { 0, 0, 0, 0, 0, 0 };
 		for (const FBlockCatSpec& S : BlockCats53)
 		{
 			const FExoBlockDef* D = ExoBlocks::Find(FName(S.Id));
@@ -3325,9 +3335,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++CatCount53[static_cast<int32>(D->Category)];
 			}
 		}
-		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 33 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 33
-			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 2,
-			FString::Printf(TEXT("Stage 5.3 categories: all 33 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 2 (base_panel, pilot_seat) (%d bad)"), BadCat53));
+		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 39 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 39
+			&& CatCount53[0] == 18 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 4 && CatCount53[4] == 2 && CatCount53[5] == 6,
+			FString::Printf(TEXT("Stage 5.3/5.6 categories: all 39 block defs map to the role table — Construction 18 (wood/stone 16 + iron_sheathing + iron_frame), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 4 (solar_panel, battery_large, battery_small, wind_turbine_small), Control 2 (base_panel, pilot_seat), Movement 6 (wheel_1x1/3x3/5x5, track_1x5/2x9/3x16) (%d bad)"), BadCat53));
 
 		// ---- Stage 5.4: pilot_seat definition + physical mass/buoyancy data for all 33 blocks
 		{
@@ -3361,14 +3371,14 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			const FExoBlockDef* Conv54 = ExoBlocks::Find(FName(TEXT("conveyor")));
 			const FExoBlockDef* Wind54 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
 			const FExoBlockDef* FrameIron54 = ExoBlocks::Find(FName(TEXT("iron_frame")));
-			const bool bPhysOk54 = BadPhys54 == 0
+			const bool bPhysOk54 = BadPhys54 == 0 && ExoBlocks::All().Num() == 39
 				&& WoodB54 && StoneB54 && WoodB54->MassKg * 1000.0f < WoodB54->BuoyancyVolumeCm3 && StoneB54->MassKg * 1000.0f > StoneB54->BuoyancyVolumeCm3
 				&& BatSmall54 && FMath::IsNearlyEqual(BatSmall54->MassKg, 22.0f, 0.01f) && FMath::IsNearlyEqual(BatSmall54->BuoyancyVolumeCm3, 31250.0f, 1.0f)
 				&& Solar54 && FMath::IsNearlyEqual(Solar54->MassKg, 45.0f, 0.01f) && FMath::IsNearlyEqual(Solar54->BuoyancyVolumeCm3, 500000.0f, 1.0f)
 				&& Conv54 && FMath::IsNearlyEqual(Conv54->MassKg, 26.0f, 0.01f) && FMath::IsNearlyEqual(Conv54->BuoyancyVolumeCm3, 38000.0f, 1.0f)
 				&& Wind54 && FMath::IsNearlyEqual(Wind54->MassKg, 170.0f, 0.01f) && FMath::IsNearlyEqual(Wind54->BuoyancyVolumeCm3, 2000000.0f, 1.0f)
 				&& FrameIron54 && FrameIron54->MassKg * 1000.0f < FrameIron54->BuoyancyVolumeCm3;
-			Check(bPhysOk54, FString::Printf(TEXT("Stage 5.4 data: all 33 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats (~18%% submerged), stone_block %.0f kg / %.0f cm3 sinks; battery_small 22 kg / 31,250 cm3, solar_panel 45 kg / 500,000 cm3, conveyor 26 kg / 38,000 cm3, wind_turbine_small 170 kg / 2,000,000 cm3, iron_frame 160 kg / 500,000 cm3 buoyant"),
+			Check(bPhysOk54, FString::Printf(TEXT("Stage 5.4/5.6 data: all 39 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats (~18%% submerged), stone_block %.0f kg / %.0f cm3 sinks; battery_small 22 kg / 31,250 cm3, solar_panel 45 kg / 500,000 cm3, conveyor 26 kg / 38,000 cm3, wind_turbine_small 170 kg / 2,000,000 cm3, iron_frame 160 kg / 500,000 cm3 buoyant"),
 				BadPhys54, WoodB54 ? WoodB54->MassKg : 0.0f, WoodB54 ? WoodB54->BuoyancyVolumeCm3 : 0.0f, StoneB54 ? StoneB54->MassKg : 0.0f, StoneB54 ? StoneB54->BuoyancyVolumeCm3 : 0.0f));
 		}
 		const bool bCatLabels53 =
@@ -3376,8 +3386,42 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Storage) == ExoLoc::Tr(TEXT("Хранение"), TEXT("Storage"))
 			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Production) == ExoLoc::Tr(TEXT("Производство"), TEXT("Production"))
 			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Energy) == ExoLoc::Tr(TEXT("Энергия"), TEXT("Energy"))
-			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"));
-		Check(bCatLabels53, TEXT("Stage 5.3 categories: CategoryLabel — Строительные блоки / Construction blocks, Хранение / Storage, Производство / Production, Энергия / Energy, Управление / Control"));
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"))
+			&& ExoBlocks::CategoryLabel(EExoBlockCategory::Movement) == ExoLoc::Tr(TEXT("Движение"), TEXT("Movement"));
+		Check(bCatLabels53, TEXT("Stage 5.3/5.6 categories: CategoryLabel — Строительные блоки / Construction blocks, Хранение / Storage, Производство / Production, Энергия / Energy, Управление / Control, Движение / Movement"));
+
+		// ---- Stage 5.6: vehicle blocks (wheels 1x1/3x3/5x5, tracks 1x5/2x9/3x16), grid-independent physical size
+		{
+			struct FVehSpec { const TCHAR* Id; EExoBlockFamily Fam; FIntVector Big; FIntVector Small; int32 Size; int32 Width; const TCHAR* WheelMesh; const TCHAR* MountMesh; };
+			const FVehSpec Specs[] = {
+				{ TEXT("wheel_1x1"), EExoBlockFamily::Wheel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), 1, 1, TEXT("SM_Con_wheel_1"), TEXT("SM_Con_wheelsusp_1") },
+				{ TEXT("wheel_3x3"), EExoBlockFamily::Wheel, FIntVector(3, 3, 3), FIntVector(12, 12, 12), 3, 1, TEXT("SM_Con_wheel_3"), TEXT("SM_Con_wheelsusp_3") },
+				{ TEXT("wheel_5x5"), EExoBlockFamily::Wheel, FIntVector(5, 5, 5), FIntVector(20, 20, 20), 5, 1, TEXT("SM_Con_wheel_5"), TEXT("SM_Con_wheelsusp_5") },
+				{ TEXT("track_1x5"), EExoBlockFamily::Track, FIntVector(5, 1, 1), FIntVector(20, 4, 4), 5, 1, TEXT("SM_Con_track_1x5"), TEXT("SM_Con_trackframe_1x5") },
+				{ TEXT("track_2x9"), EExoBlockFamily::Track, FIntVector(9, 2, 1), FIntVector(36, 8, 4), 9, 2, TEXT("SM_Con_track_2x9"), TEXT("SM_Con_trackframe_2x9") },
+				{ TEXT("track_3x16"), EExoBlockFamily::Track, FIntVector(16, 3, 1), FIntVector(64, 12, 4), 16, 3, TEXT("SM_Con_track_3x16"), TEXT("SM_Con_trackframe_3x16") },
+			};
+			int32 BadVeh56 = 0;
+			for (const FVehSpec& Spec : Specs)
+			{
+				const FExoBlockDef* D = ExoBlocks::Find(FName(Spec.Id));
+				const bool bOk = D && D->Family == Spec.Fam && D->Category == EExoBlockCategory::Movement
+					&& D->VehiclePart == (Spec.Fam == EExoBlockFamily::Wheel ? EExoVehiclePart::Wheel : EExoVehiclePart::Track)
+					&& D->SizeCellsBig == Spec.Big && D->SizeCellsSmall == Spec.Small
+					&& D->VehicleSizeBlocks == Spec.Size && D->VehicleWidthBlocks == Spec.Width
+					&& D->MeshCompletePath == FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), Spec.WheelMesh, Spec.WheelMesh)
+					&& D->VehicleMountMeshPath == FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), Spec.MountMesh, Spec.MountMesh)
+					&& D->IconId == FName(*FString::Printf(TEXT("block_%s"), Spec.Id))
+					&& D->bFunctional && D->bConductive && !D->bStoresItems && D->Ports.Num() == 0 && D->InputSlots == 0 && D->OutputSlots == 0
+					&& (Spec.Fam == EExoBlockFamily::Wheel ? (D->SizeCellsBig.X * 100 == Spec.Size * 100 && D->SizeCellsSmall.X * 25 == Spec.Size * 100) : (D->SizeCellsBig.X * 100 == Spec.Size * 100 && D->SizeCellsSmall.X * 25 == Spec.Size * 100))
+					&& D->CostBig.Num() > 0 && D->CostSmall.Num() > 0 && D->MassKg > 0.0f && D->BuoyancyVolumeCm3 > 0.0f;
+				if (!bOk)
+				{
+					++BadVeh56;
+				}
+			}
+			Check(BadVeh56 == 0, FString::Printf(TEXT("Stage 5.6 data: 6 vehicle blocks (wheel_1x1/3x3/5x5 Wheel, track_1x5/2x9/3x16 Track) in Movement category, sizes Big/Small with identical physical size (1/3/5 m), vehicle part/size/width, wheel + mount meshes, icons, functional conductive 0 storage/ports, costs, mass/buoyancy (%d bad)"), BadVeh56));
+		}
 
 		const bool bCosts52 =
 			CostIs52(TEXT("iron_sheathing"), 0, { {TEXT("steel_plate"), 2}, {TEXT("metal_grid"), 1}, {TEXT("fasteners"), 2} })
@@ -4386,6 +4430,31 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				&& UExoBuildComponent::SnapKindAir != 0 && UExoBuildComponent::SnapKindAir != 1 && UExoBuildComponent::SnapKindAir != 2
 				&& UExoBuildComponent::SnapKindAir != 3 && UExoBuildComponent::SnapKindAir != 4;
 			Check(bConsts, TEXT("Stage 5.4 build component: projection constants (600 default, 150..3000 clamp, 50 cm step) and air snap-kind exposed for HUD/QA"));
+		}
+	}
+
+	// ================================================================ Stage 5.5 suites (AUDIO, MOVEMENT, PICKUPS, SKY)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.5: audio, movement, pickups, sky/time helper suites ---"));
+		TArray<FString> P55;
+		TArray<FString> F55;
+		ExoAudio::SelfTests(P55, F55);
+		ExoWaterAudio::SelfTests(P55, F55);
+		ExoMovement::SelfTests(P55, F55);
+		ExoPickups::SelfTests(P55, F55);
+		ExoSky::SelfTests(P55, F55);
+		ExoVeh::SelfTests(P55, F55); // Stage 5.6 vehicle physics (wheels / tracks)
+		for (const FString& Label : P55)
+		{
+			Check(true, Label);
+		}
+		for (const FString& Label : F55)
+		{
+			Check(false, Label);
+		}
+		if (P55.Num() + F55.Num() == 0)
+		{
+			Check(false, TEXT("Stage 5.5: helper suites produced no checks"));
 		}
 	}
 

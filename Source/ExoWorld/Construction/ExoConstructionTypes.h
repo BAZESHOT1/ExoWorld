@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Stage4/ExoStage4Types.h"
+#include "Construction/ExoVehicleTypes.h"
 #include "ExoConstructionTypes.generated.h"
 
 // ------------------------------------------------------------------------------------------------ enums
@@ -18,7 +19,9 @@ enum class EExoBlockFamily : uint8
 	AssemblerAdvanced, // Stage 5.2: crafts normal + rare components
 	WindTurbine,       // Stage 5.2: wind generator (output from wind + height, animated rotor)
 	BasePanel,         // Stage 5.2: base control panel block (opens base overview / crafting / access / respawn)
-	PilotSeat          // Stage 5.4: pilot seat block (sit down with F, opens the base/pilot panel; mobile bases, rovers, robots)
+	PilotSeat,         // Stage 5.4: pilot seat block (sit down with F, opens the base/pilot panel; mobile bases, rovers, robots)
+	Wheel,             // Stage 5.6: suspension + wheel (1x1 / 3x3 / 5x5 blocks; drivable, animated)
+	Track              // Stage 5.6: caterpillar unit (1x5 / 2x9 / 3x16 blocks; drivable, animated)
 };
 
 /** Stage 5.3: build-menu categories by block role (replaces the old material-based Wood/Stone/Functional/Metal split). */
@@ -29,7 +32,8 @@ enum class EExoBlockCategory : uint8
 	Storage = 1,      // Хранение: контейнеры, конвейеры и соединительные трубы (порты соединения)
 	Production = 2,   // Производство: очиститель, сборщик, продвинутый сборщик
 	Energy = 3,       // Энергия: солнечная панель, аккумуляторы, ветрогенератор
-	Control = 4       // Управление: панель управления базой и будущие кресла пилота / консоли
+	Control = 4,      // Управление: панель управления базой и будущие кресла пилота / консоли
+	Movement = 5      // Движение (Stage 5.6): колёса с подвеской и гусеницы
 };
 
 UENUM()
@@ -62,7 +66,9 @@ enum class EExoConRequestType : uint8
 	AdjustQueue = 16,     // A=StructureId, B=BlockIndex (-1 = auto: any capable assembler in the structure), Key=RecipeId, C=delta (positive queue more, negative remove up to |C|)
 	MoveItemBetween = 17, // base transfer between two blocks of one structure: A=StructureId, B=FromBlock, C=FromInv, D=FromSlot, E=ToBlock, F=ToInv, G=ToSlot, FloatA=count (<=0 whole stack)
 	RequestPlayerList = 18, // server answers with Client_ReceivePlayerList (online players for the base access page)
-	SitSeat = 19          // Stage 5.4 pilot seat: A=StructureId, B=BlockIndex, C=1 sit down / 0 stand up (server validates access/reach)
+	SitSeat = 19,         // Stage 5.4 pilot seat: A=StructureId, B=BlockIndex, C=1 sit down / 0 stand up (server validates access/reach)
+	SetVehicleSettings = 20, // Stage 5.6: A=StructureId, B=BlockIndex, C=EExoVehicleField, FloatA=value (server validates block/field/access)
+	VehicleInput = 21     // Stage 5.6 driving: A=StructureId, FloatA=throttle (-1..1), FloatB=steer (-1..1), FloatC=brake (0..1); server requires seated driver
 };
 
 UENUM()
@@ -77,7 +83,8 @@ enum class EExoConEventType : uint8
 	MachineSync = 7,        // A=StructureId, B=BlockIndex: machine state + inventories
 	StructureMerged = 8,    // A=old, B=new (snapshot)
 	ItemMoved = 9,          // sync of inventories (A=StructureId, B=BlockIndex; Items)
-	StructureMotionSync = 12 // Stage 5.4 dynamic structure transform (GridId=StructureId, IntA=GridKind, VecA=OriginCm, RotA=Rotation, FloatA..D=linear velocity + angular speed for client extrapolation)
+	StructureMotionSync = 12, // Stage 5.4 dynamic structure transform (GridId=StructureId, IntA=GridKind, VecA=OriginCm, RotA=Rotation, FloatA..D=linear velocity + angular speed for client extrapolation)
+	VehicleSync = 13      // Stage 5.6 vehicle telemetry/animation: GridId=StructureId, IntA=unit count, IntB=seat block, FloatA..D=throttle/steer/brake/speed km/h, Floats=ExoVeh::FloatsPerUnit per unit
 };
 
 // ------------------------------------------------------------------------------------------------ definitions
@@ -148,6 +155,14 @@ struct FExoBlockDef
 	float MassKg = 0.0f;
 	/** Stage 5.4: displacement volume cm^3 when fully submerged (0 = auto from occupied bbox volume). Buoyancy uses per-block volume and centre of mass. */
 	float BuoyancyVolumeCm3 = 0.0f;
+	// ---- Stage 5.6 vehicle parts (wheels / tracks). None for normal building blocks.
+	EExoVehiclePart VehiclePart = EExoVehiclePart::None;
+	/** Wheel: diameter in big-grid blocks (1 / 3 / 5). Track: length in big-grid blocks (5 / 9 / 16). Physical size is the same on both grids. */
+	int32 VehicleSizeBlocks = 1;
+	/** Track: width in big-grid blocks (1 / 2 / 3). Wheel: 1. */
+	int32 VehicleWidthBlocks = 1;
+	/** Static mount/housing mesh used by AExoStructureActor ISM for vehicle parts (full assembly in MeshCompletePath is for previews). */
+	FString VehicleMountMeshPath;
 };
 
 /** Crafting machine recipe (ExoIndustry registry). */
@@ -211,6 +226,9 @@ struct FExoBlockInstance
 	EExoItemFilter Filter = EExoItemFilter::All; // container filter
 	/** Cached power-graph component id (recomputed on structure change). */
 	int32 PowerComponent = -1;
+	// ---- Stage 5.6 vehicle parts: per-block settings (persisted/replicated in snapshot) + runtime telemetry
+	FExoVehicleSettings Vehicle;
+	FExoVehicleBlockState VehicleState;
 
 	bool IsComplete() const { return Progress >= 100; }
 };
@@ -255,6 +273,8 @@ struct FExoStructure
 	float NetForceN = 0.0f;              // BuoyancyForceN - GravityForceN (+N up)
 	FVector LinearVelocity = FVector::ZeroVector; // cm/s world (dynamic structures)
 	FVector AngularVelocity = FVector::ZeroVector; // deg/s world pitch/yaw/roll rates (dynamic structures)
+	// ---- Stage 5.6 vehicle state (wheels / tracks, authority simulation; summary replicated for UI)
+	FExoVehicleState Vehicle;
 	// Stage 5.2: respawn point + per-player permissions (owner always has full access)
 	bool bHasRespawnPoint = false;
 	FVector RespawnLocationCm = FVector::ZeroVector;
@@ -291,6 +311,8 @@ struct FExoConRequest
 	UPROPERTY() int32 GridKind = 0;
 	UPROPERTY() int32 AlignMode = 0;
 	UPROPERTY() float FloatA = 0.0f;
+	UPROPERTY() float FloatB = 0.0f; // Stage 5.6 VehicleInput: steer (-1..1, + = left)
+	UPROPERTY() float FloatC = 0.0f; // Stage 5.6 VehicleInput: brake (0..1)
 };
 
 USTRUCT()
@@ -312,5 +334,6 @@ struct FExoConEvent
 	UPROPERTY() float FloatC = 0.0f;
 	UPROPERTY() float FloatD = 0.0f;
 	UPROPERTY() TArray<FExoItemStack> Items;
+	UPROPERTY() TArray<float> Floats; // Stage 5.6 VehicleSync: ExoVeh::FloatsPerUnit per vehicle unit, in CollectVehicleUnitBlocks order
 	UPROPERTY() FString Blob; // serialized snapshot for full sync (optional, JSON)
 };

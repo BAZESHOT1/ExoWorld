@@ -316,10 +316,11 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 		if (BestPile)
 		{
+			// Stage 5.5: one F press takes the whole pile ("Забрать все" / "Take all").
 			Info.bValid = true;
 			Info.Kind = EExoInteractKind::Pickup;
 			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Подобрать", "Pick up");
+			Info.Action = EXOLOC("Забрать все", "Take all");
 			Info.Target = ExoItems::DisplayName(FName(TEXT("stick")));
 			Info.SubTarget = FString::Printf(TEXT("×%d"), BestPile->GetStickCount());
 			Info.WorldLocation = BestPile->GetActorLocation();
@@ -329,7 +330,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 		}
 	}
 
-	// ---------------------------------------------------------------- 2c) felled Black Alder log: [F] harvest one log
+	// ---------------------------------------------------------------- 2c) felled Black Alder trunk: [F] take ALL remaining logs
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 	{
 		FExoTreeInfo TreeInfo;
@@ -339,7 +340,7 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 			Info.bValid = true;
 			Info.Kind = EExoInteractKind::HarvestLog;
 			Info.KeyLabel = TEXT("F");
-			Info.Action = EXOLOC("Добыть брёвна", "Get logs");
+			Info.Action = EXOLOC("Забрать всё", "Take all");
 			Info.Target = ExoLoc::Tr(TEXT("Ольха чёрная"), TEXT("Black Alder"));
 			Info.SubTarget = FString::Printf(TEXT("%s %u/%u"), *EXOLOC("брёвна", "logs"), static_cast<uint32>(TreeInfo.LogsRemaining), static_cast<uint32>(TreeInfo.LogsTotal));
 			Info.WorldLocation = TreeInfo.RestLoc;
@@ -516,9 +517,18 @@ bool ExoInteraction::Execute(AExoPlayerController* PC)
 	}
 	case EExoInteractKind::HarvestLog:
 	{
+		// Stage 5.5: one F press takes ALL remaining logs from the felled trunk (host: directly; client: via RPC
+		// Server_RequestTreeHarvest -> ServerHarvestLogsAll).
 		if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(PC))
 		{
-			Trees->RequestHarvestLog(PC, Info.TargetId);
+			if (PC->HasAuthority())
+			{
+				Trees->ServerHarvestLogsAll(PC, Info.TargetId);
+			}
+			else
+			{
+				Trees->RequestHarvestLog(PC, Info.TargetId);
+			}
 			return true;
 		}
 		return false;

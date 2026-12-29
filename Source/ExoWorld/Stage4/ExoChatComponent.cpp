@@ -23,8 +23,12 @@
 #include "Stage4/ExoChatComponent.h"
 
 #include "Character/ExoPlayerController.h"
+#include "Core/ExoLog.h"
+#include "Core/ExoWorldSettings.h"
+#include "Rendering/ExoTimeSubsystem.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "UI/ExoLocalization.h"
+#include "World/ExoWorldManager.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -376,6 +380,13 @@ void UExoChatComponent::Server_SendChat_Implementation(EExoChatChannel Channel, 
 	}
 	LastSendRealTime = NowReal;
 
+	// Stage 5.5 (Agent COMMANDS): a trimmed line starting with '/' is a server command, never broadcast as chat.
+	if (CleanText.StartsWith(TEXT("/")))
+	{
+		ExecuteSlashCommandServer(OwnerPC, CleanText);
+		return;
+	}
+
 	RouteServerMessage(OwnerPC, Channel, CleanText, TargetName);
 }
 
@@ -643,4 +654,575 @@ void UExoChatComponent::AppendMessage(const FExoChatMessage& Message)
 		History.RemoveAt(0, History.Num() - MaxHistory + 1, EAllowShrinking::No);
 	}
 	History.Add(Message);
+}
+
+// ============================================================================ Stage 5.5 slash commands (Agent COMMANDS)
+//
+// A chat line starting with '/' is intercepted on the server in Server_SendChat (after the same sender validation,
+// length cap and 0.45 s rate limit as normal chat) and is NEVER broadcast. ExecuteSlashCommandServer parses it
+// (case-insensitive, RU/EN aliases) and answers only the requester with «Сервер»/«Server» system notices
+// (bSystem = true, SenderId = 0) delivered through Client_ReceiveChat, so every line lands in the chat log and in the
+// on-screen chat history. One ChatCmd log line per command:
+//   LogExoWorld: ChatCmd: player <name> (id=<n>) /time set noon -> time set to 12:00 (Day) via UExoTimeSubsystem
+// All effects are server-authoritative: time goes through UExoTimeSubsystem, gamemode through
+// AExoPlayerController::SetGamemodeServer, teleports through TeleportPawnServer, /kill and /heal through
+// UExoProfileComponent. Singleplayer / listen host execute the same code locally; remote clients use the same
+// Server_SendChat path.
+
+namespace ExoChatCommands
+{
+	constexpr double MaxTeleportMeters = 50000.0;
+	constexpr float MaxTimeAddHours = 100000.0f;
+
+	/** Server: delivers one notice line to the requester with the «Сервер»/«Server» sender (bSystem = true). */
+	void ReplyTo(AExoPlayerController* Sender, const FString& Line)
+	{
+		UWorld* World = Sender ? Sender->GetWorld() : nullptr;
+		if (!World || !Sender || !Sender->GetChat() || !Sender->PlayerState)
+		{
+			return;
+		}
+		const FString Clean = ExoChatPrivate::SanitizeChatText(Line, UExoChatComponent::MaxMessageLength);
+		if (Clean.IsEmpty())
+		{
+			return;
+		}
+		FExoChatMessage Msg;
+		Msg.SenderName = EXOLOC("Сервер", "Server");
+		Msg.SenderId = 0;
+		Msg.Channel = EExoChatChannel::Global;
+		Msg.Text = Clean;
+		Msg.TimeSeconds = World->GetTimeSeconds();
+		Msg.DistanceCm = 0.0f;
+		Msg.bSystem = true;
+		Sender->GetChat()->Client_ReceiveChat(Msg);
+		UE_LOG(LogExoChat, Log, TEXT("[Server -> %s]: %s"), *Sender->GetName(), *Clean);
+	}
+
+	FString WrapClock(float Hours)
+	{
+		float Wrapped = FMath::Fmod(Hours, 24.0f);
+		if (Wrapped < 0.0f)
+		{
+			Wrapped += 24.0f;
+		}
+		int32 Minutes = FMath::RoundToInt(Wrapped * 60.0f) % 1440;
+		if (Minutes < 0)
+		{
+			Minutes += 1440;
+		}
+		return FString::Printf(TEXT("%02d:%02d"), Minutes / 60, Minutes % 60);
+	}
+
+	/** Phase of the day for the clock: Утро 06-12, День 12-18, Вечер 18-22, Ночь 22-06. */
+	const TCHAR* PhaseLogName(float Hours)
+	{
+		float Wrapped = FMath::Fmod(Hours, 24.0f);
+		if (Wrapped < 0.0f)
+		{
+			Wrapped += 24.0f;
+		}
+		if (Wrapped >= 6.0f && Wrapped < 12.0f)
+		{
+			return TEXT("Morning");
+		}
+		if (Wrapped >= 12.0f && Wrapped < 18.0f)
+		{
+			return TEXT("Day");
+		}
+		if (Wrapped >= 18.0f && Wrapped < 22.0f)
+		{
+			return TEXT("Evening");
+		}
+		return TEXT("Night");
+	}
+
+	FString PhaseLocalized(float Hours)
+	{
+		const FString LogName = PhaseLogName(Hours);
+		if (LogName == TEXT("Morning"))
+		{
+			return EXOLOC("Утро", "Morning");
+		}
+		if (LogName == TEXT("Day"))
+		{
+			return EXOLOC("День", "Day");
+		}
+		if (LogName == TEXT("Evening"))
+		{
+			return EXOLOC("Вечер", "Evening");
+		}
+		return EXOLOC("Ночь", "Night");
+	}
+
+	bool TryParseFloatStrict(const FString& In, float& Out)
+	{
+		const FString S = In.TrimStartAndEnd();
+		if (S.IsEmpty() || !S.IsNumeric())
+		{
+			return false;
+		}
+		const double V = FCString::Atod(*S);
+		if (!FMath::IsFinite(V))
+		{
+			return false;
+		}
+		Out = static_cast<float>(V);
+		return true;
+	}
+
+	bool IsAllDigits(const FString& S)
+	{
+		if (S.IsEmpty())
+		{
+			return false;
+		}
+		for (int32 Index = 0; Index < S.Len(); ++Index)
+		{
+			if (S[Index] < TEXT('0') || S[Index] > TEXT('9'))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Parses a /time set value into hours 0..24:
+	 *  keywords (day 09:00, noon 12:00, evening/sunset 18:00, night 22:00, midnight 00:00, sunrise/dawn 06:00 + RU),
+	 *  "HH:MM" (0..23 : 0..59) or decimal hours 0..24 (24 wraps to 0).
+	 */
+	bool TryParseTimeOfDay(const FString& In, float& OutHours)
+	{
+		const FString S = In.TrimStartAndEnd().ToLower();
+		if (S.IsEmpty())
+		{
+			return false;
+		}
+		if (S == TEXT("day") || S == TEXT("день"))
+		{
+			OutHours = 9.0f;
+			return true;
+		}
+		if (S == TEXT("noon") || S == TEXT("midday") || S == TEXT("полдень"))
+		{
+			OutHours = 12.0f;
+			return true;
+		}
+		if (S == TEXT("evening") || S == TEXT("sunset") || S == TEXT("вечер") || S == TEXT("закат"))
+		{
+			OutHours = 18.0f;
+			return true;
+		}
+		if (S == TEXT("night") || S == TEXT("ночь"))
+		{
+			OutHours = 22.0f;
+			return true;
+		}
+		if (S == TEXT("midnight") || S == TEXT("полночь"))
+		{
+			OutHours = 0.0f;
+			return true;
+		}
+		if (S == TEXT("sunrise") || S == TEXT("dawn") || S == TEXT("рассвет") || S == TEXT("утро"))
+		{
+			OutHours = 6.0f;
+			return true;
+		}
+		if (S.Contains(TEXT(":")))
+		{
+			FString Left;
+			FString Right;
+			if (!S.Split(TEXT(":"), &Left, &Right) || !IsAllDigits(Left) || !IsAllDigits(Right))
+			{
+				return false;
+			}
+			if (Left.Len() > 2 || Right.Len() > 2)
+			{
+				return false;
+			}
+			const int32 H = FCString::Atoi(*Left);
+			const int32 M = FCString::Atoi(*Right);
+			if (H < 0 || H > 23 || M < 0 || M > 59)
+			{
+				return false;
+			}
+			OutHours = static_cast<float>(H) + static_cast<float>(M) / 60.0f;
+			return true;
+		}
+		float Hours = 0.0f;
+		if (!TryParseFloatStrict(S, Hours) || Hours < 0.0f || Hours > 24.0f)
+		{
+			return false;
+		}
+		OutHours = (Hours >= 24.0f) ? 0.0f : Hours;
+		return true;
+	}
+
+	const TCHAR* GamemodeLogName(uint8 Mode)
+	{
+		switch (Mode)
+		{
+		case 1: return TEXT("creative");
+		case 2: return TEXT("adventure");
+		case 3: return TEXT("spectator");
+		default: return TEXT("survival");
+		}
+	}
+
+	void HandleHelp(AExoPlayerController* Sender, FString& OutLog)
+	{
+		const TArray<FString> Lines = {
+			EXOLOC("Команды ExoWorld (регистр не важен):", "ExoWorld commands (case-insensitive):"),
+			EXOLOC("/time set <day|noon|evening|night|midnight|sunrise|sunset|0-24|HH:MM> — установить время", "/time set <day|noon|evening|night|midnight|sunrise|sunset|0-24|HH:MM> — set the time of day"),
+			EXOLOC("/time add <часы> — сдвинуть время (можно отрицательное)", "/time add <hours> — shift time (negative allowed)"),
+			EXOLOC("/time [get] — текущее время, фаза и цикл", "/time [get] — current time, phase and cycle"),
+			EXOLOC("/time cycle <on|off> — смена дня и ночи вкл/выкл", "/time cycle <on|off> — day/night cycle on/off"),
+			EXOLOC("/gamemode <0|1|2|3|survival|creative|adventure|spectator> (или /gm) — режим игры", "/gamemode <0|1|2|3|survival|creative|adventure|spectator> (or /gm) — gamemode"),
+			EXOLOC("/gamemode — показать текущий режим", "/gamemode — show the current gamemode"),
+			EXOLOC("/seed — зерно мира", "/seed — world seed"),
+			EXOLOC("/tp <x> <y> <z> — телепорт (метры от центра мира)", "/tp <x> <y> <z> — teleport (metres from world origin)"),
+			EXOLOC("/tp <ник> — телепорт к игроку", "/tp <playerName> — teleport to a player"),
+			EXOLOC("/kill — убить себя", "/kill — kill yourself"),
+			EXOLOC("/heal — восстановить здоровье, воду и энергию", "/heal — restore health, water and energy"),
+		};
+		for (const FString& Line : Lines)
+		{
+			ReplyTo(Sender, Line);
+		}
+		OutLog = FString::Printf(TEXT("help shown (%d lines)"), Lines.Num());
+	}
+
+	void HandleTime(AExoPlayerController* Sender, const TArray<FString>& Args, FString& OutLog)
+	{
+		UWorld* World = Sender->GetWorld();
+		UExoTimeSubsystem* TimeSys = UExoTimeSubsystem::Get(World);
+		if (!TimeSys)
+		{
+			OutLog = TEXT("error: time subsystem unavailable");
+			ReplyTo(Sender, EXOLOC("Ошибка: подсистема времени недоступна", "Error: time subsystem is unavailable"));
+			return;
+		}
+		const FString Sub = Args.Num() > 0 ? Args[0].ToLower() : FString(TEXT("get"));
+		if (Sub == TEXT("get") || Sub == TEXT("show") || Sub == TEXT("показать"))
+		{
+			const float Hours = TimeSys->GetTimeOfDayHours();
+			const bool bCycle = TimeSys->IsTimeCycleEnabled();
+			OutLog = FString::Printf(TEXT("time=%s (%s) cycle=%s"), *WrapClock(Hours), PhaseLogName(Hours), bCycle ? TEXT("on") : TEXT("off"));
+			const FString CycleText = bCycle ? EXOLOC("вкл", "on") : EXOLOC("выкл", "off");
+			ReplyTo(Sender, FString::Format(*EXOLOC("Время: {0} ({1}), смена дня и ночи: {2}", "Time: {0} ({1}), day/night cycle: {2}"),
+				FStringFormatOrderedArguments({ WrapClock(Hours), PhaseLocalized(Hours), CycleText })));
+			return;
+		}
+		if (Sub == TEXT("set") || Sub == TEXT("установить"))
+		{
+			float Hours = 0.0f;
+			if (Args.Num() < 2 || !TryParseTimeOfDay(Args[1], Hours))
+			{
+				OutLog = (Args.Num() < 2) ? FString(TEXT("error: missing time value")) : FString::Printf(TEXT("error: invalid time value '%s'"), *Args[1]);
+				ReplyTo(Sender, EXOLOC("Укажите время: day, noon, evening, night, midnight, sunrise, 0-24 или HH:MM", "Specify a time: day, noon, evening, night, midnight, sunrise, 0-24 or HH:MM"));
+				return;
+			}
+			TimeSys->SetTimeOfDayHours(Hours);
+			OutLog = FString::Printf(TEXT("time set to %s (%s) via UExoTimeSubsystem"), *WrapClock(Hours), PhaseLogName(Hours));
+			ReplyTo(Sender, FString::Format(*EXOLOC("Время установлено: {0} ({1})", "Time set to {0} ({1})"),
+				FStringFormatOrderedArguments({ WrapClock(Hours), PhaseLocalized(Hours) })));
+			return;
+		}
+		if (Sub == TEXT("add") || Sub == TEXT("добавить"))
+		{
+			float Delta = 0.0f;
+			if (Args.Num() < 2 || !TryParseFloatStrict(Args[1], Delta) || FMath::Abs(Delta) > MaxTimeAddHours)
+			{
+				OutLog = (Args.Num() < 2) ? FString(TEXT("error: missing hours value")) : FString::Printf(TEXT("error: invalid hours value '%s'"), *Args[1]);
+				ReplyTo(Sender, EXOLOC("Укажите часы: /time add <часы> (можно отрицательное, например -2)", "Specify hours: /time add <hours> (negative allowed, e.g. -2)"));
+				return;
+			}
+			const float Before = TimeSys->GetTimeOfDayHours();
+			TimeSys->AddTimeHours(Delta);
+			const float After = TimeSys->GetTimeOfDayHours();
+			OutLog = FString::Printf(TEXT("time add %+.2f h: %s (%s) -> %s (%s)"), Delta, *WrapClock(Before), PhaseLogName(Before), *WrapClock(After), PhaseLogName(After));
+			ReplyTo(Sender, FString::Format(*EXOLOC("Время: {0} ({1}) — сдвиг {2} ч", "Time: {0} ({1}) — shifted {2} h"),
+				FStringFormatOrderedArguments({ WrapClock(After), PhaseLocalized(After), FString::Printf(TEXT("%+.2f"), Delta) })));
+			return;
+		}
+		if (Sub == TEXT("cycle") || Sub == TEXT("цикл"))
+		{
+			const FString Value = Args.Num() > 1 ? Args[1].ToLower() : FString();
+			bool bEnable = false;
+			if (Value == TEXT("on") || Value == TEXT("1") || Value == TEXT("true") || Value == TEXT("вкл") || Value == TEXT("включить"))
+			{
+				bEnable = true;
+			}
+			else if (Value == TEXT("off") || Value == TEXT("0") || Value == TEXT("false") || Value == TEXT("выкл") || Value == TEXT("выключить"))
+			{
+				bEnable = false;
+			}
+			else
+			{
+				OutLog = TEXT("error: invalid /time cycle value");
+				ReplyTo(Sender, EXOLOC("Использование: /time cycle <on|off>", "Usage: /time cycle <on|off>"));
+				return;
+			}
+			TimeSys->SetTimeCycleEnabled(bEnable);
+			OutLog = FString::Printf(TEXT("time cycle %s"), bEnable ? TEXT("ON") : TEXT("OFF"));
+			ReplyTo(Sender, bEnable
+				? EXOLOC("Смена дня и ночи включена", "Day/night cycle ON")
+				: EXOLOC("Смена дня и ночи выключена", "Day/night cycle OFF"));
+			return;
+		}
+		OutLog = FString::Printf(TEXT("error: unknown /time subcommand '%s'"), *Sub);
+		ReplyTo(Sender, EXOLOC("Использование: /time [get] | /time set <значение> | /time add <часы> | /time cycle <on|off>", "Usage: /time [get] | /time set <value> | /time add <hours> | /time cycle <on|off>"));
+	}
+
+	void HandleGamemode(AExoPlayerController* Sender, const TArray<FString>& Args, FString& OutLog)
+	{
+		if (Args.Num() == 0)
+		{
+			const uint8 Mode = static_cast<uint8>(FMath::Clamp(Sender->GetGamemode(), 0, 3));
+			OutLog = FString::Printf(TEXT("gamemode=%s (%d)"), GamemodeLogName(Mode), static_cast<int32>(Mode));
+			ReplyTo(Sender, FString::Format(*EXOLOC("Режим игры: {0}", "Gamemode: {0}"),
+				FStringFormatOrderedArguments({ AExoPlayerController::GetGamemodeDisplayName(Mode) })));
+			return;
+		}
+		uint8 NewMode = 0;
+		if (!AExoPlayerController::ParseGamemode(Args[0], NewMode))
+		{
+			OutLog = FString::Printf(TEXT("error: unknown gamemode '%s'"), *Args[0]);
+			ReplyTo(Sender, FString::Format(*EXOLOC("Неизвестный режим «{0}». Доступно: 0 survival, 1 creative, 2 adventure, 3 spectator", "Unknown gamemode \"{0}\". Use 0 survival, 1 creative, 2 adventure, 3 spectator"),
+				FStringFormatOrderedArguments({ Args[0] })));
+			return;
+		}
+		if (!Sender->HasAuthority())
+		{
+			OutLog = TEXT("error: not authoritative");
+			ReplyTo(Sender, EXOLOC("Ошибка: команда доступна только на сервере", "Error: server only"));
+			return;
+		}
+		Sender->SetGamemodeServer(NewMode);
+		OutLog = FString::Printf(TEXT("gamemode set to %s (%d)"), GamemodeLogName(NewMode), static_cast<int32>(NewMode));
+		ReplyTo(Sender, FString::Format(*EXOLOC("Режим игры: {0}", "Gamemode: {0}"),
+			FStringFormatOrderedArguments({ AExoPlayerController::GetGamemodeDisplayName(NewMode) })));
+	}
+
+	void HandleSeed(AExoPlayerController* Sender, FString& OutLog)
+	{
+		uint32 Seed = 0;
+		bool bFound = false;
+		if (AExoWorldManager* Manager = AExoWorldManager::Find(Sender->GetWorld()))
+		{
+			if (Manager->IsWorldReady() || Manager->GetWorldSeed() != 0)
+			{
+				Seed = Manager->GetWorldSeed();
+				bFound = true;
+			}
+		}
+		if (!bFound)
+		{
+			if (const UExoWorldSettings* Settings = UExoWorldSettings::Get())
+			{
+				Seed = static_cast<uint32>(FMath::Max(0, Settings->WorldSeed));
+			}
+		}
+		OutLog = FString::Printf(TEXT("seed=%u"), Seed);
+		ReplyTo(Sender, FString::Format(*EXOLOC("Зерно мира: {0}", "World seed: {0}"),
+			FStringFormatOrderedArguments({ FString::Printf(TEXT("%u"), Seed) })));
+	}
+
+	void HandleTp(AExoPlayerController* Sender, const TArray<FString>& Args, FString& OutLog)
+	{
+		if (Args.Num() == 3)
+		{
+			float X = 0.0f;
+			float Y = 0.0f;
+			float Z = 0.0f;
+			if (TryParseFloatStrict(Args[0], X) && TryParseFloatStrict(Args[1], Y) && TryParseFloatStrict(Args[2], Z))
+			{
+				if (FMath::Abs(X) > MaxTeleportMeters || FMath::Abs(Y) > MaxTeleportMeters || FMath::Abs(Z) > MaxTeleportMeters)
+				{
+					OutLog = TEXT("error: coordinates out of range");
+					ReplyTo(Sender, FString::Format(*EXOLOC("Слишком далеко: |координата| <= {0} м", "Too far: |coordinate| <= {0} m"),
+						FStringFormatOrderedArguments({ FString::Printf(TEXT("%.0f"), MaxTeleportMeters) })));
+					return;
+				}
+				const FVector TargetCm(static_cast<double>(X) * 100.0, static_cast<double>(Y) * 100.0, static_cast<double>(Z) * 100.0);
+				if (!Sender->TeleportPawnServer(TargetCm))
+				{
+					OutLog = TEXT("error: teleport failed (no pawn)");
+					ReplyTo(Sender, EXOLOC("Ошибка телепорта: нет персонажа", "Teleport failed: no pawn"));
+					return;
+				}
+				OutLog = FString::Printf(TEXT("teleported to (%.2f, %.2f, %.2f) m = (%.0f, %.0f, %.0f) cm"), X, Y, Z, TargetCm.X, TargetCm.Y, TargetCm.Z);
+				ReplyTo(Sender, FString::Format(*EXOLOC("Телепорт: {0}, {1}, {2} м", "Teleported to {0}, {1}, {2} m"),
+					FStringFormatOrderedArguments({ FString::Printf(TEXT("%.2f"), X), FString::Printf(TEXT("%.2f"), Y), FString::Printf(TEXT("%.2f"), Z) })));
+				return;
+			}
+			OutLog = FString::Printf(TEXT("error: invalid coordinates (%s %s %s)"), *Args[0], *Args[1], *Args[2]);
+			ReplyTo(Sender, EXOLOC("Использование: /tp <x> <y> <z> (метры) или /tp <ник>", "Usage: /tp <x> <y> <z> (metres) or /tp <playerName>"));
+			return;
+		}
+		if (Args.Num() == 0)
+		{
+			OutLog = TEXT("error: missing arguments");
+			ReplyTo(Sender, EXOLOC("Использование: /tp <x> <y> <z> (метры) или /tp <ник>", "Usage: /tp <x> <y> <z> (metres) or /tp <playerName>"));
+			return;
+		}
+		const FString Name = ExoChatPrivate::SanitizeTargetName(FString::Join(Args, TEXT(" ")));
+		AExoPlayerController* Target = ExoChatPrivate::FindPlayerByName(Sender->GetWorld(), Name, Sender);
+		if (!Target)
+		{
+			OutLog = FString::Printf(TEXT("error: player '%s' not found"), *Name);
+			ReplyTo(Sender, ExoChatPrivate::MakeNotFoundNotice(Name));
+			return;
+		}
+		APawn* TargetPawn = Target->GetPawn();
+		APawn* SenderPawn = Sender->GetPawn();
+		if (!TargetPawn || !SenderPawn)
+		{
+			OutLog = TEXT("error: teleport failed (player pawn missing)");
+			ReplyTo(Sender, EXOLOC("Ошибка телепорта: персонаж игрока недоступен", "Teleport failed: player pawn missing"));
+			return;
+		}
+		// Stand 1.2 m to the side of the target so the two capsules do not overlap.
+		const FVector Right = FRotationMatrix(FRotator(0.0f, TargetPawn->GetActorRotation().Yaw, 0.0f)).GetUnitAxis(EAxis::Y);
+		const FVector Dest = TargetPawn->GetActorLocation() + Right * 120.0;
+		if (!Sender->TeleportPawnServer(Dest))
+		{
+			OutLog = TEXT("error: teleport failed");
+			ReplyTo(Sender, EXOLOC("Ошибка телепорта", "Teleport failed"));
+			return;
+		}
+		const UExoProfileComponent* TargetProfile = Target->GetProfile();
+		const FString TargetName = TargetProfile ? TargetProfile->GetEffectiveName() : Name;
+		OutLog = FString::Printf(TEXT("teleported to player %s at (%.0f, %.0f, %.0f) cm"), *TargetName, Dest.X, Dest.Y, Dest.Z);
+		ReplyTo(Sender, FString::Format(*EXOLOC("Телепорт к игроку {0}", "Teleported to player {0}"),
+			FStringFormatOrderedArguments({ TargetName })));
+	}
+
+	void HandleKill(AExoPlayerController* Sender, FString& OutLog)
+	{
+		UExoProfileComponent* Profile = Sender->GetProfile();
+		if (!Profile)
+		{
+			OutLog = TEXT("error: profile unavailable");
+			ReplyTo(Sender, EXOLOC("Ошибка: профиль недоступен", "Error: profile unavailable"));
+			return;
+		}
+		if (Profile->IsDead() || Sender->IsDead())
+		{
+			OutLog = TEXT("already dead");
+			ReplyTo(Sender, EXOLOC("Вы уже мертвы", "You are already dead"));
+			return;
+		}
+		// Server_Kill bypasses the Creative / Spectator damage immunity on purpose: /kill always works.
+		Profile->Server_Kill(TEXT("command"));
+		OutLog = FString::Printf(TEXT("killed self (health=%.0f, dead=%d, gamemode=%s)"), Profile->Health, Profile->IsDead() ? 1 : 0, GamemodeLogName(static_cast<uint8>(FMath::Clamp(Sender->GetGamemode(), 0, 3))));
+		ReplyTo(Sender, EXOLOC("Вы убиты", "You killed yourself"));
+	}
+
+	void HandleHeal(AExoPlayerController* Sender, FString& OutLog)
+	{
+		UExoProfileComponent* Profile = Sender->GetProfile();
+		if (!Profile)
+		{
+			OutLog = TEXT("error: profile unavailable");
+			ReplyTo(Sender, EXOLOC("Ошибка: профиль недоступен", "Error: profile unavailable"));
+			return;
+		}
+		const float BeforeHealth = Profile->Health;
+		const float BeforeWater = Profile->Water;
+		const float BeforeEnergy = Profile->Energy;
+		if (!Profile->Server_Heal())
+		{
+			OutLog = FString::Printf(TEXT("error: cannot heal while dead (dead=%d, health=%.0f)"), Profile->IsDead() ? 1 : 0, Profile->Health);
+			ReplyTo(Sender, EXOLOC("Нельзя вылечиться, пока вы мертвы — сначала возродитесь", "Cannot heal while dead — respawn first"));
+			return;
+		}
+		OutLog = FString::Printf(TEXT("healed: health %.0f->100, water %.0f->100, energy %.0f->100"), BeforeHealth, BeforeWater, BeforeEnergy);
+		ReplyTo(Sender, EXOLOC("Здоровье, вода и энергия восстановлены (100)", "Health, water and energy restored (100)"));
+	}
+}
+
+void UExoChatComponent::ExecuteSlashCommandServer(AExoPlayerController* Sender, const FString& CommandLine)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Sender || !Sender->HasAuthority() || !Sender->PlayerState)
+	{
+		return;
+	}
+	const UExoProfileComponent* SenderProfile = Sender->GetProfile();
+	const FString PlayerName = SenderProfile ? SenderProfile->GetEffectiveName() : FString(TEXT("Player"));
+	const int32 PlayerId = SenderProfile ? SenderProfile->GetUniquePlayerId() : 0;
+
+	TArray<FString> Tokens;
+	CommandLine.ParseIntoArrayWS(Tokens);
+	FString Command = Tokens.Num() > 0 ? Tokens[0].ToLower() : FString();
+	while (Command.StartsWith(TEXT("/")))
+	{
+		Command.RightChopInline(1);
+	}
+	TArray<FString> Args;
+	for (int32 Index = 1; Index < Tokens.Num(); ++Index)
+	{
+		Args.Add(Tokens[Index]);
+	}
+
+	FString OutLog;
+	if (Command.IsEmpty())
+	{
+		OutLog = TEXT("error: empty command");
+		ExoChatCommands::ReplyTo(Sender, EXOLOC("Пустая команда. Введите /help", "Empty command. Type /help"));
+	}
+	else if (Command == TEXT("help") || Command == TEXT("?") || Command == TEXT("помощь") || Command == TEXT("справка"))
+	{
+		ExoChatCommands::HandleHelp(Sender, OutLog);
+	}
+	else if (Command == TEXT("time") || Command == TEXT("время"))
+	{
+		ExoChatCommands::HandleTime(Sender, Args, OutLog);
+	}
+	else if (Command == TEXT("day") || Command == TEXT("день"))
+	{
+		// Alias: /day == /time set day (09:00)
+		TArray<FString> TimeArgs;
+		TimeArgs.Add(TEXT("set"));
+		TimeArgs.Add(TEXT("day"));
+		ExoChatCommands::HandleTime(Sender, TimeArgs, OutLog);
+	}
+	else if (Command == TEXT("night") || Command == TEXT("ночь"))
+	{
+		// Alias: /night == /time set night (22:00)
+		TArray<FString> TimeArgs;
+		TimeArgs.Add(TEXT("set"));
+		TimeArgs.Add(TEXT("night"));
+		ExoChatCommands::HandleTime(Sender, TimeArgs, OutLog);
+	}
+	else if (Command == TEXT("gamemode") || Command == TEXT("gm") || Command == TEXT("режим"))
+	{
+		ExoChatCommands::HandleGamemode(Sender, Args, OutLog);
+	}
+	else if (Command == TEXT("seed") || Command == TEXT("сид") || Command == TEXT("семя") || Command == TEXT("зерно"))
+	{
+		ExoChatCommands::HandleSeed(Sender, OutLog);
+	}
+	else if (Command == TEXT("tp") || Command == TEXT("teleport") || Command == TEXT("тп") || Command == TEXT("телепорт"))
+	{
+		ExoChatCommands::HandleTp(Sender, Args, OutLog);
+	}
+	else if (Command == TEXT("kill") || Command == TEXT("убить") || Command == TEXT("суицид"))
+	{
+		ExoChatCommands::HandleKill(Sender, OutLog);
+	}
+	else if (Command == TEXT("heal") || Command == TEXT("лечить") || Command == TEXT("хил"))
+	{
+		ExoChatCommands::HandleHeal(Sender, OutLog);
+	}
+	else
+	{
+		OutLog = FString::Printf(TEXT("error: unknown command '%s'"), *Tokens[0]);
+		ExoChatCommands::ReplyTo(Sender, FString::Format(*EXOLOC("Неизвестная команда «{0}». Введите /help для списка команд.", "Unknown command \"{0}\". Type /help for the list of commands."),
+			FStringFormatOrderedArguments({ Tokens[0] })));
+	}
+
+	UE_LOG(LogExoWorld, Log, TEXT("ChatCmd: player %s (id=%d) %s -> %s"), *PlayerName, PlayerId, *CommandLine, *OutLog);
 }

@@ -378,6 +378,25 @@ namespace
 		}
 		O->SetArrayField(TEXT("queue"), QueueArr);
 		O->SetNumberField(TEXT("filter"), static_cast<int32>(B.Filter));
+
+		// Stage 5.6 additive field: per-block vehicle (wheel / track) settings. Written only when initialized so normal
+		// building blocks keep byte-identical JSON; old save files without the object load with bInit = false -> defaults.
+		if (B.Vehicle.bInit)
+		{
+			const TSharedRef<FJsonObject> VO = MakeShared<FJsonObject>();
+			VO->SetBoolField(TEXT("init"), true);
+			VO->SetNumberField(TEXT("stiffness"), B.Vehicle.Stiffness);
+			VO->SetNumberField(TEXT("nonlinearity"), B.Vehicle.Nonlinearity);
+			VO->SetNumberField(TEXT("rideHeight"), B.Vehicle.RideHeightBlocks);
+			VO->SetNumberField(TEXT("tirePressure"), B.Vehicle.TirePressure);
+			VO->SetNumberField(TEXT("grip"), B.Vehicle.Grip);
+			VO->SetNumberField(TEXT("maxSpeedKmh"), B.Vehicle.MaxSpeedKmh);
+			VO->SetNumberField(TEXT("drivePowerKW"), B.Vehicle.DrivePowerKW);
+			VO->SetNumberField(TEXT("driveMode"), static_cast<int32>(B.Vehicle.DriveMode));
+			VO->SetNumberField(TEXT("steerMode"), static_cast<int32>(B.Vehicle.SteerMode));
+			VO->SetNumberField(TEXT("maxSteerDeg"), B.Vehicle.MaxSteerDeg);
+			O->SetObjectField(TEXT("vehicle"), VO);
+		}
 		return O;
 	}
 
@@ -621,6 +640,34 @@ namespace
 			B.DischargeW = ReadFloat(BO, TEXT("dischargeW"), 0.0f);
 			B.PowerComponent = ReadInt(BO, TEXT("powerComponent"), -1);
 			B.Filter = static_cast<EExoItemFilter>(FMath::Clamp(ReadInt(BO, TEXT("filter"), 0), 0, static_cast<int32>(EExoItemFilter::Misc)));
+
+			// Stage 5.6: per-block vehicle settings (optional; absent in old saves -> bInit stays false -> defaults at runtime).
+			const TSharedPtr<FJsonObject>* VehPtr = nullptr;
+			if (BO->TryGetObjectField(TEXT("vehicle"), VehPtr) && VehPtr && VehPtr->IsValid())
+			{
+				const FExoVehicleSettings Defaults = B.Vehicle;
+				FExoVehicleSettings& VS = B.Vehicle;
+				VS.bInit = true;
+				VS.Stiffness = ReadFloat(*VehPtr, TEXT("stiffness"), Defaults.Stiffness);
+				VS.Nonlinearity = ReadFloat(*VehPtr, TEXT("nonlinearity"), Defaults.Nonlinearity);
+				VS.RideHeightBlocks = ReadFloat(*VehPtr, TEXT("rideHeight"), Defaults.RideHeightBlocks);
+				VS.TirePressure = ReadFloat(*VehPtr, TEXT("tirePressure"), Defaults.TirePressure);
+				VS.Grip = ReadFloat(*VehPtr, TEXT("grip"), Defaults.Grip);
+				VS.MaxSpeedKmh = ReadFloat(*VehPtr, TEXT("maxSpeedKmh"), Defaults.MaxSpeedKmh);
+				VS.DrivePowerKW = ReadFloat(*VehPtr, TEXT("drivePowerKW"), Defaults.DrivePowerKW);
+				VS.DriveMode = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("driveMode"), Defaults.DriveMode), 0, 3));
+				VS.SteerMode = static_cast<uint8>(FMath::Clamp(ReadInt(*VehPtr, TEXT("steerMode"), Defaults.SteerMode), 0, 3));
+				VS.MaxSteerDeg = ReadFloat(*VehPtr, TEXT("maxSteerDeg"), Defaults.MaxSteerDeg);
+				// Clamp every continuous field into its legal range (corrupt / hand-edited saves).
+				VS.Stiffness = ExoVeh::ClampFieldValue(EExoVehicleField::Stiffness, VS.Stiffness);
+				VS.Nonlinearity = ExoVeh::ClampFieldValue(EExoVehicleField::Nonlinearity, VS.Nonlinearity);
+				VS.RideHeightBlocks = ExoVeh::ClampFieldValue(EExoVehicleField::RideHeight, VS.RideHeightBlocks);
+				VS.TirePressure = ExoVeh::ClampFieldValue(EExoVehicleField::TirePressure, VS.TirePressure);
+				VS.Grip = ExoVeh::ClampFieldValue(EExoVehicleField::Grip, VS.Grip);
+				VS.MaxSpeedKmh = ExoVeh::ClampFieldValue(EExoVehicleField::MaxSpeedKmh, VS.MaxSpeedKmh);
+				VS.DrivePowerKW = ExoVeh::ClampFieldValue(EExoVehicleField::DrivePowerKW, VS.DrivePowerKW);
+				VS.MaxSteerDeg = ExoVeh::ClampFieldValue(EExoVehicleField::MaxSteerDeg, VS.MaxSteerDeg);
+			}
 
 			// Inventories: parsed entries first, then resized to the definition slot counts (empty slots included).
 			ReadStackArray(BO, TEXT("inputItems"), TEXT("input"), B.InputItems);

@@ -64,6 +64,13 @@ private:
 	AExoPlayerController* GetOwnerController() const;
 	AExoPlayerController* FindControllerByDisplayName(const FString& TargetName) const;
 
+	/**
+	 * Stage 5.5 (Agent COMMANDS): server-side slash command execution. A chat line starting with '/' is never
+	 * broadcast: it is parsed here (case-insensitive, RU/EN aliases) and the reply is sent back to the requesting
+	 * player only as «Сервер»/«Server» system notice lines (Client_ReceiveChat). Logs "ChatCmd: player ... -> ...".
+	 */
+	void ExecuteSlashCommandServer(AExoPlayerController* Sender, const FString& CommandLine);
+
 	TArray<FExoChatMessage> History;
 	double LastSendRealTime = -1000.0;
 	double LastHistorySentTime = -1000.0;

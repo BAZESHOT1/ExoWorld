@@ -9,22 +9,38 @@ class ASkyLight;
 class ASkyAtmosphere;
 class AExponentialHeightFog;
 class APostProcessVolume;
+class AExoStarDome;
+class AExoCloudField;
+class AExoMountainFog;
 
 /**
  * Self-contained outdoor lighting rig for ExoWorld.
  *
  * The map is intentionally empty: the first caller (AExoGameMode on the server/standalone, or the local
  * AExoPlayerController on a network client) calls EnsureForWorld(), which spawns this actor locally
- * (never replicated). On BeginPlay it spawns and owns the five rendering actors:
+ * (never replicated). On BeginPlay it spawns and owns the rendering actors:
  *
- *   ADirectionalLight        Movable sun, warm white, 60000 lux, atmosphere sun light, dynamic shadows.
- *   ASkyAtmosphere           Physical sky that follows the sun (Rayleigh + Mie).
- *   ASkyLight                Movable real-time capture sky light fed by the atmosphere (time-sliced, frozen after
- *                            a few cycles by r.SkyLight.RealTimeReflectionCapture.FreezeAfterCycles, re-armed
- *                            whenever SetSunRotation()/SetTimeOfDay() moves the sun).
+ *   ADirectionalLight        Movable SUN: follows the celestial arc, warm at the horizon -> neutral white at noon,
+ *                            60000 lux at high sun, 0 below the horizon; AtmosphereSunLight index 0 (sun disc).
+ *   ADirectionalLight        Movable MOON (Stage 5.5): opposite arc, cool blue-white, ~8.5 % of the sun, atmosphere
+ *                            sun light index 1 (renders the moon disc and moonlit sky), shadows + volumetric shafts.
+ *   ASkyAtmosphere           Physical sky that follows the sun and moon (Rayleigh + Mie).
+ *   ASkyLight                Movable real-time capture sky light fed by the atmosphere; the capture is re-armed
+ *                            (throttled) whenever the celestial bodies moved, so ambient follows the time of day.
  *   AExponentialHeightFog    Thin aerial perspective + short-range volumetric fog for light shafts.
- *   APostProcessVolume       Unbound grade: auto exposure clamp, subtle bloom, light vignette, no film grain,
+ *   APostProcessVolume       Unbound grade: auto exposure clamp (blended day/night), bloom, vignette, no film grain,
  *                            AO, Lumen short-range AO, tonemapper sharpening, contrast + warm/cool split grade.
+ *
+ * Stage 5.5 (Agent SKY, STAGE_5_5_SKY.md):
+ *   - DAY/NIGHT: UExoTimeSubsystem owns the clock (server-authoritative, replicated, persisted) and calls
+ *     ApplyWorldTime(Hour). ApplyWorldTime computes the celestial look (sun/moon direction, light color/intensity,
+ *     sky light, fog density, exposure range, grade) and applies it to the rig. SetTimeOfDay(Hour) forwards to the
+ *     subsystem on the authority; SetSunRotation(Pitch, Yaw) is kept as a manual override (pauses the time-driven
+ *     sun until the next SetTimeOfDay / ApplyWorldTime).
+ *   - BeginPlay also spawns the local-only sky visuals: AExoStarDome (procedural star field on a far dome that
+ *     rotates with the celestial pole and fades in at night), AExoCloudField (VolumetricCloud with
+ *     /Game/Sky/MI_ExoClouds, quality-scaled by preset + Exo.Sky.Clouds / Exo.Sky.CloudQuality) and
+ *     AExoMountainFog (pooled soft mist banks in valleys / on slopes around the player, time-of-day driven).
  *
  * Lumen GI/reflections, Virtual Shadow Maps and volumetric fog are enabled globally in Config/DefaultEngine.ini.
  * Stage 2.5 clarity/perf pass: the defaults below were tuned for a crisp native-resolution (no upscaling) image
@@ -33,18 +49,16 @@ class APostProcessVolume;
  * read in BuildEnvironment() when the rig is created.
  *
  * Stage 3 water visuals (Agent A4, WATER_RENDERING.md):
- *   - BeginPlay also spawns the local-only AExoWaterWorldActor (water surface meshes) and AExoWaterAtmosphere
- *     (lake / waterfall mist via /Game/FogArea BP_FogArea).
  *   - Tick runs UpdateUnderwater(): queries UExoWaterSubsystem::QueryWaterAt(camera) and blends a subtle teal-green
  *     post-process, denser depth-scaled height fog, dimmer sky light and higher vignette while the camera is
- *     submerged (smoothstep over 0..25 cm submersion, 0.25 s interpolation). When above water the exact static
- *     values from the tunables above are restored; M's above-water tuning is never overwritten.
+ *     submerged (smoothstep over 0..25 cm submersion, 0.25 s interpolation). When above water the current
+ *     time-of-day baseline (TimeLook) is restored; M's above-water tuning is never overwritten.
  *   - Stage 3 ear-pressure visuals (Agent A9, WATER_AUDIO.md / WATER_RENDERING.md addendum): the same query drives
  *     Pressure = saturate((SubmersionCm - 70) / 1200) (0 below 0.7 m, 1 at >= 12.7 m; see ExoWaterAudio.h). As
  *     pressure rises the underwater grade gets tunnel vision (vignette +0.30 at full pressure with a +/-0.03
  *     throb at 2.2 Hz), slightly desaturated/darker/bluer, less bloom, more SSAO and a little darker exposure.
  *     The effect is ~0 at 1 m, subtle at 2 m and clearly visible from ~3-5 m; everything is derived from the
- *     static tunables and fully restored by RestoreUnderwaterBaseline() on surfacing.
+ *     time-of-day baseline and fully restored by RestoreUnderwaterBaseline() on surfacing.
  */
 UCLASS(Blueprintable)
 class EXOWORLD_API AExoWorldEnvironment : public AActor
@@ -68,6 +82,9 @@ public:
 	ADirectionalLight* GetSunLight() const { return SunLight; }
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
+	ADirectionalLight* GetMoonLight() const { return MoonLight; }
+
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
 	ASkyLight* GetSkyLight() const { return SkyLight; }
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
@@ -79,17 +96,27 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
 	APostProcessVolume* GetPostProcess() const { return PostProcess; }
 
-	/** Sets the sun rotation in degrees. Pitch -90 = noon (straight down), 0 = on the horizon. */
+	/** Stage 5.5 sky visuals owned by this rig (local-only, null on dedicated servers). */
+	AExoStarDome* GetStarDome() const { return StarDome; }
+	AExoCloudField* GetCloudField() const { return CloudField; }
+	AExoMountainFog* GetMountainFog() const { return MountainFog; }
+
+	/** Sets the sun rotation in degrees (MANUAL override: pauses the time-driven sun until the next SetTimeOfDay/ApplyWorldTime). */
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Environment")
 	void SetSunRotation(float Pitch, float Yaw);
 
 	/**
-	 * Simple time-of-day helper (0..24 hours). The sun rises in the east at 06:00, peaks at ~72 degrees
-	 * elevation at 12:00, sets at 18:00 and dips below the horizon at night (moonless dark sky).
-	 * This is cosmetic; there is no day/night simulation.
+	 * Time-of-day entry point kept for ExoSetTime and existing callers. On the authority it forwards to
+	 * UExoTimeSubsystem::SetTimeOfDayHours (wraps, persists, replicates, clears the manual override); on a network
+	 * client it applies the hour locally as a cosmetic override (the server clock re-syncs on the next update);
+	 * without a time subsystem (editor / tests) it applies ApplyWorldTime(Hour) directly.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Environment")
 	void SetTimeOfDay(float Hour);
+
+	/** Stage 5.5: applies the canonical world clock (hours 0..24) to lights, atmosphere, sky light, fog, exposure, grade and sky visuals. Clears the manual sun override. */
+	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Environment")
+	void ApplyWorldTime(float Hour);
 
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Environment")
 	float GetSunPitch() const;
@@ -99,6 +126,40 @@ public:
 
 	/** True once the child lighting actors exist. */
 	bool IsBuilt() const { return bBuilt; }
+
+	// ------------------------------------------------------------------ Time-of-day state (Stage 5.5)
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	float GetWorldTimeHours() const { return CurrentHour; }
+
+	/** Sun elevation in degrees (negative at night). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	float GetSunElevationDegrees() const;
+
+	/** 0 at night (sun at/below horizon), 1 at high sun; smooth. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	float GetDaylight01() const;
+
+	/** 0..1 moon visibility (1 at deep night with the moon up, 0 in daytime). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	float GetMoonStrength01() const;
+
+	/** 0 in daylight .. 1 at deep night (drives exposure, grade and sky visuals). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	float GetNightAmount01() const;
+
+	/** Unit vector towards the sun in world space (below the horizon at night). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	FVector GetSunDirectionWorld() const;
+
+	/** Unit vector towards the moon in world space. */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Sky")
+	FVector GetMoonDirectionWorld() const;
+
+	/** True while a manual SetSunRotation override is active (time-driven sun paused). */
+	bool IsTimeDriven() const { return !bManualSunOverride && bTimeInitialized; }
+
+	/** Logs one line with the current sky/time state (ExoSkyInfo). */
+	void LogSkyState(const TCHAR* Reason) const;
 
 	// ------------------------------------------------------------------ Underwater (Stage 3, Agent A4)
 	/** True while the local camera is below a water surface (raw query, independent of the blend). */
@@ -119,8 +180,8 @@ public:
 
 	/**
 	 * Underwater visual tunables (see WATER_RENDERING.md "Underwater visual"). While the camera is submerged the
-	 * environment blends these over the static grade/fog/sky settings; when it surfaces the exact static values
-	 * (tunables above) are restored. Nothing here changes the above-water look.
+	 * environment blends these over the current time-of-day grade/fog/sky settings; when it surfaces the current
+	 * time-of-day values are restored. Nothing here changes the above-water look.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Underwater")
 	FLinearColor UnderwaterTint = FLinearColor(0.55f, 0.85f, 0.80f, 1.0f);
@@ -211,18 +272,39 @@ public:
 	FLinearColor UnderwaterPressureTint = FLinearColor(0.78f, 0.86f, 0.98f, 1.0f);
 
 	// ------------------------------------------------------------------ Sun & sky tunables
-	/** Sun illuminance in lux. Stage 1 uses a dim "alien morning" sun; exposure is clamped below to compensate. */
+	/** Sun illuminance in lux at high sun (noon). Dusk/dawn and night are derived in ApplyWorldTime(). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
 	float SunIntensity = 60000.0f;
 
-	/** Warm late-afternoon key light: contrasts with the cool sky fill and keeps foliage greens rich. */
+	/** Legacy static key light colour (fallback before the first ApplyWorldTime). The time-driven colour ramps from warm orange at the horizon to neutral white at noon. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
 	FLinearColor SunColor = FLinearColor(1.0f, 0.92f, 0.81f);
 
 	/**
-	 * -32 deg instead of the Stage 1 -38: the lower sun rakes across the turf, stretches the hemlock /
-	 * broadleaf shadows (~1.6x object height instead of ~1.28x) and models the terrain instead of flatly
-	 * lighting it from above.
+	 * Stage 5.6: the moon is split into two directional lights sharing the moon direction:
+	 *   - MoonLight  = atmosphere light index 1 at a TINY intensity (MoonIntensityRatio 0.0037 = 220 lux): only feeds a
+	 *                  dim navy moonlit sky into SkyAtmosphere and the real-time sky-light capture (ambient tint),
+	 *   - MoonKeyLight = plain shadow-casting directional light (MoonKeyIntensityRatio 0.022 = 1320 lux): the ONLY
+	 *                  meaningful light at night, illuminating terrain / vegetation / blocks / clouds / fog.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
+	float MoonIntensityRatio = 0.0025f;
+
+	/** Moon key light intensity as a fraction of SunIntensity at deep night (0.022 = 1320 lux). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
+	float MoonKeyIntensityRatio = 0.022f;
+
+	/** Cool blue moon colour (sRGB, passed to ULightComponent::SetLightColor). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
+	FLinearColor MoonColor = FLinearColor(0.42f, 0.60f, 1.0f, 1.0f);
+
+	/** Moon shadow distance (cm): shorter than the sun's so night VSM pages stay cheap. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
+	float MoonDynamicShadowDistanceCm = 14000.0f;
+
+	/**
+	 * Legacy static sun rotation (manual fallback before the first ApplyWorldTime / after SetSunRotation).
+	 * With the Stage 5.5 clock the sun pitch is -elevation (noon: -61.5) and the yaw follows the celestial arc.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
 	float SunPitchDegrees = -32.0f;
@@ -243,9 +325,20 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sun")
 	float SunSourceAngleDegrees = 0.5357f;
 
-	/** Sky fill: 1.3 adds cool blue-green bounce in the hemlock shade so shadowed foliage does not crush to black. */
+	/**
+	 * Stage 5.6 "only sun or moon lights the world": the day sky-light fill was cut from 1.30 to 0.38 so the sun is the
+	 * dominant light source and shadows are clearly darker than sunlit surfaces (only a faint readable fill + GI bounce).
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sky")
-	float SkyLightIntensity = 1.3f;
+	float SkyLightIntensity = 0.38f;
+
+	/** Sky light intensity at deep night (tiny: the moon key light is the only meaningful light at night). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sky")
+	float NightSkyLightIntensity = 0.06f;
+
+	/** Golden-hour Mie scattering boost (x on AtmosphereMieScatteringScale at sun ~2 deg): warm / bright horizon glow at sunrise and sunset. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sky")
+	float GoldenHourMieBoost = 40.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Sky")
 	float SkyLightVolumetricScatteringIntensity = 1.0f;
@@ -272,9 +365,17 @@ public:
 	float AtmosphereAerialPerspectiveDistanceScale = 0.65f;
 
 	// ------------------------------------------------------------------ Fog tunables
-	/** Height fog density cut from 0.0045 to 0.0026: thin morning haze that no longer flattens contrast. */
+	/** Height fog density cut from 0.0045 to 0.0026: thin morning haze that no longer flattens contrast (day value). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Fog")
 	float FogDensity = 0.0026f;
+
+	/** Golden-hour fog density multiplier (warm haze around sunrise / sunset). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Fog")
+	float GoldenHourFogDensityScale = 1.65f;
+
+	/** Night fog density multiplier. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Fog")
+	float NightFogDensityScale = 1.15f;
 
 	/** Exponential height-fog falloff per metre (density halves roughly every 3.5 m of height). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Fog")
@@ -305,10 +406,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|Fog")
 	float FogVolumetricStartDistanceCm = 800.0f;
 
-	// ------------------------------------------------------------------ Post process tunables
+	// ------------------------------------------------------------------ Post process tunables (day values)
 	/**
-	 * Auto exposure clamp in EV100. The sun is ~10 lux (roughly 13 stops below real daylight), so the
-	 * usable range sits around EV100 -2..6 instead of 10..16.
+	 * Auto exposure clamp in EV100 (day values). Stage 5.5 blends the upper clamp down towards NightAutoExposureMaxEV100
+	 * at night, so the histogram auto exposure cannot turn moonlit night into daylight.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float AutoExposureMinEV100 = 8.5f;
@@ -316,16 +417,39 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float AutoExposureMaxEV100 = 15.5f;
 
+	/**
+	 * Stage 5.6 night exposure: a narrow EV band [9.6 .. 10.2] (vs day [8.5 .. 15.5]). Measured with the evtest QA mode
+	 * (moon key 1320 lux, dim atmosphere moon): EV [15.2..15.9] -> pure black (0.0 % of noon), [12..13] -> 0.6 %,
+	 * [10..11] -> 7.3 % of noon, [8..9] -> 37 %. [9.6..10.2] lands the night at ~9-12 % of noon. RAISING the band
+	 * makes the night darker; lowering it makes the night brighter.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightAutoExposureMaxEV100 = 10.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightAutoExposureMinEV100 = 9.6f;
+
 	/** -0.5 EV (was -0.4): protects sunlit grass / turquoise highlights from clipping. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float ExposureCompensation = -0.5f;
+
+	/** Auto exposure bias at deep night (EV). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightExposureCompensation = -0.10f;
 
 	/** Subtle bloom only (0.35 -> 0.15): the old value was a large part of the "soapy" glow. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float BloomIntensity = 0.15f;
 
+	/** Night bloom (moon glow, bright stars). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightBloomIntensity = 0.40f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float VignetteIntensity = 0.12f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightVignetteIntensity = 0.18f;
 
 	/** Film grain removed (0.15 -> 0): it added per-pixel noise on top of TSR and the 4K foliage textures. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
@@ -348,12 +472,22 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float ColorSaturation = 1.04f;
 
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightColorSaturation = 0.82f;
+
 	/** 1.06 -> 1.10: restores mid-tone separation that the fog + bloom veil used to flatten. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float ColorContrast = 1.10f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightColorContrast = 1.07f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	float WhiteTemperature = 6300.0f;
+
+	/** Night white balance (cooler). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	float NightWhiteTemperature = 9500.0f;
 
 	/**
 	 * Tonemapper unsharp-mask strength applied after TSR + tonemapping (0 = off, 0.5 = half, 1 = full).
@@ -372,26 +506,84 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
 	FLinearColor ColorGainHighlights = FLinearColor(1.03f, 1.01f, 0.975f, 1.0f);
 
+	/** Night split-tone shadows (deeper blue). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	FLinearColor NightColorGainShadows = FLinearColor(0.82f, 0.92f, 1.18f, 1.0f);
+
+	/** Night split-tone highlights (cool moonlit). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ExoWorld|PostProcess")
+	FLinearColor NightColorGainHighlights = FLinearColor(0.88f, 0.96f, 1.16f, 1.0f);
+
 private:
+	/** Everything ApplyWorldTime derives from the clock; also the dynamic above-water baseline restored on surfacing. */
+	struct FTimeLook
+	{
+		float SunElevationDeg = 32.0f;
+		float MoonElevationDeg = -40.0f;
+		float Daylight01 = 1.0f;
+		float NightAmt = 0.0f;
+		float GoldenAmt = 0.0f;
+		float MoonStrength01 = 0.0f;
+		FVector SunDir = FVector(0.5, -0.3, 0.5);
+		FVector MoonDir = FVector(-0.5, 0.3, -0.5);
+		float MoonIntensity = 0.0f;
+		float MoonKeyIntensity = 0.0f;
+		float SunLightFraction = 1.0f;
+		FLinearColor FarHazeColor = FLinearColor(0.07f, 0.23f, 0.32f, 1.0f);
+		float FarBrightness = 1.0f;
+		float SunIntensity = 60000.0f;
+		FLinearColor SunColor = FLinearColor(1.0f, 0.92f, 0.81f, 1.0f);
+		float SkyLightIntensity = 1.3f;
+		float FogDensity = 0.0026f;
+		FLinearColor FogInscattering = FLinearColor::Black;
+		FColor VolumetricAlbedo = FColor(204, 213, 224, 255);
+		float ExposureMinEV = 8.5f;
+		float ExposureMaxEV = 15.5f;
+		float ExposureBias = -0.5f;
+		float Saturation = 1.04f;
+		float Contrast = 1.10f;
+		float Vignette = 0.12f;
+		float Bloom = 0.15f;
+		float AO = 0.85f;
+		float Sharpness = 0.8f;
+		float WhiteTemp = 6300.0f;
+		FLinearColor GainShadows = FLinearColor(0.97f, 0.99f, 1.03f, 1.0f);
+		FLinearColor GainHighlights = FLinearColor(1.03f, 1.01f, 0.975f, 1.0f);
+	};
+
 	/** Spawns and configures the child lighting actors. Idempotent. */
 	void BuildEnvironment();
 	void BuildSun();
+	void BuildMoon();
+	void BuildMoonKey();
 	void BuildSkyAtmosphere();
+	/** Stage 5.6: drives the far-terrain material's HazeColor / Brightness parameters from the clock (MID on AExoFarTerrainActor). */
+	void UpdateFarTerrainTint(const FTimeLook& Look);
 	void BuildSkyLight();
 	void BuildHeightFog();
 	void BuildPostProcess();
+	void BuildSkyVisuals();
+
+	/** Pure: derives the full lighting/grade look for an hour (0..24). */
+	void ComputeTimeLook(float Hour, FTimeLook& Out) const;
+
+	/** Pushes a look (time-of-day baseline) to sun, moon, fog, sky light and post process. */
+	void ApplyBaselineLook(const FTimeLook& Look);
+
+	/** Re-arms the real-time sky light capture when the sun/moon moved enough (throttled). */
+	void UpdateSkyLightMotion(float DeltaSeconds);
 
 	/** One-shot diagnostic log (3 s after BeginPlay): viewport size, screen percentage, TSR / VSM / Lumen cvars. */
 	void LogRenderState();
 
 	/** Per-frame underwater update: queries the water subsystem at the camera and blends the visuals. */
 	void UpdateUnderwater(float DeltaSeconds);
-	/** Applies the underwater overrides (Blend 0..1, DepthVis 0..1, Pressure 0..1) on top of the static settings. */
+	/** Applies the underwater overrides (Blend 0..1, DepthVis 0..1, Pressure 0..1) on top of the current time-of-day baseline. */
 	void ApplyUnderwaterVisuals(float Blend, float DepthVis, float Pressure);
-	/** Restores the exact static (above-water) post-process / fog / sky-light values. */
+	/** Restores the current (time-of-day) above-water post-process / fog / sky-light values. */
 	void RestoreUnderwaterBaseline();
 
-	/** Captured at build time so underwater restore is exact regardless of live edits to the fog component. */
+	/** Captured at build time / updated by ApplyWorldTime: the CURRENT above-water baseline (day/night aware). */
 	FLinearColor BaseFogInscatteringLuminance = FLinearColor::White;
 	FColor BaseVolumetricAlbedo = FColor(204, 213, 224, 255);
 	float BaseFogHeightFalloff = 0.2f;
@@ -407,8 +599,33 @@ private:
 	bool bCameraUnderwater = false;
 	bool bUnderwaterApplied = false;
 
+	// --- Stage 5.5 time-of-day state
+	FTimeLook TimeLook;
+	float CurrentHour = 8.5f;
+	bool bTimeInitialized = false;
+	bool bManualSunOverride = false;
+	double LastSkyLightRearmRealTime = -1.0e9;
+	FVector LastCaptureSunDir = FVector(0.0f, 0.0f, 1.0f);
+	FVector LastCaptureMoonDir = FVector(0.0f, 0.0f, 1.0f);
+	float LastCaptureSunIntensity = -1.0f;
+	float LastCaptureSkyIntensity = -1.0f;
+	float LastAppliedMieScale = -1.0f;
+
 	UPROPERTY(Transient)
 	TObjectPtr<ADirectionalLight> SunLight;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ADirectionalLight> MoonLight;
+
+	/** Stage 5.6: shadow-casting moon key light (plain directional light, NOT an atmosphere light). */
+	UPROPERTY(Transient)
+	TObjectPtr<ADirectionalLight> MoonKeyLight;
+
+	/** Stage 5.6: far-terrain material instance (HazeColor / Brightness driven by the clock). */
+	TWeakObjectPtr<class AActor> FarTerrainActor;
+	TWeakObjectPtr<class UMaterialInstanceDynamic> FarTerrainMID;
+	FLinearColor LastFarHazeColor = FLinearColor(-1.0f, -1.0f, -1.0f, 1.0f);
+	float LastFarBrightness = -1.0f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ASkyLight> SkyLight;
@@ -421,6 +638,15 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<APostProcessVolume> PostProcess;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AExoStarDome> StarDome;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AExoCloudField> CloudField;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AExoMountainFog> MountainFog;
 
 	FTimerHandle RenderStateLogTimer;
 

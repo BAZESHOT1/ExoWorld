@@ -1,0 +1,107 @@
+{
+  "textures": [
+    {
+      "path": "/Game/Sky/T_SkyStars",
+      "reused": true,
+      "size": [
+        32,
+        32
+      ]
+    },
+    {
+      "path": "/Game/Sky/T_CloudNoise",
+      "reused": true,
+      "size": [
+        32,
+        32
+      ]
+    },
+    {
+      "path": "/Game/Sky/T_MoonAlbedo",
+      "reused": true,
+      "size": [
+        32,
+        32
+      ]
+    }
+  ],
+  "materials": {
+    "M_SkyStars": {
+      "path": "/Game/Sky/M_SkyStars",
+      "shading_model": "<MaterialShadingModel.MSM_UNLIT: 0>",
+      "blend_mode": "<BlendMode.BLEND_ADDITIVE: 3>",
+      "two_sided": true,
+      "domain": "<MaterialDomain.MD_SURFACE: 0>",
+      "use_translucency_vertex_fog": false,
+      "compile_errors": [],
+      "stats": {
+        "vertex_instructions": 147,
+        "pixel_instructions": 129,
+        "samplers": 2,
+        "pixel_texture_samples": 4
+      }
+    },
+    "M_MountainFog": {
+      "path": "/Game/Sky/M_MountainFog",
+      "shading_model": "<MaterialShadingModel.MSM_UNLIT: 0>",
+      "blend_mode": "<BlendMode.BLEND_TRANSLUCENT: 2>",
+      "two_sided": true,
+      "domain": "<MaterialDomain.MD_SURFACE: 0>",
+      "use_translucency_vertex_fog": false,
+      "compile_errors": [],
+      "stats": {
+        "vertex_instructions": 147,
+        "pixel_instructions": 169,
+        "samplers": 3,
+        "pixel_texture_samples": 6
+      }
+    },
+    "M_MoonDisc": {
+      "path": "/Game/Sky/M_MoonDisc",
+      "shading_model": "<MaterialShadingModel.MSM_UNLIT: 0>",
+      "blend_mode": "<BlendMode.BLEND_TRANSLUCENT: 2>",
+      "two_sided": false,
+      "domain": "<MaterialDomain.MD_SURFACE: 0>",
+      "use_translucency_vertex_fog": false,
+      "compile_errors": [],
+      "stats": {
+        "vertex_instructions": 147,
+        "pixel_instructions": 108,
+        "samplers": 1,
+        "pixel_texture_samples": 3
+      }
+    }
+  },
+  "meshes": {
+    "SM_SkyDome": {
+      "path": "/Game/Sky/SM_SkyDome",
+      "reused": true,
+      "material0": "/Game/Sky/M_SkyStars.M_SkyStars"
+    },
+    "SM_FogPuff": {
+      "path": "/Game/Sky/SM_FogPuff",
+      "reused": true,
+      "material0": "/Game/Sky/M_MountainFog.M_MountainFog"
+    }
+  },
+  "cloud_mi": {
+    "path": "/Game/Sky/MI_ExoClouds",
+    "parent": "/Engine/EngineSky/VolumetricClouds/m_SimpleVolumetricCloud_Inst.m_SimpleVolumetricCloud_Inst",
+    "scalars": {
+      "Cloud_GlobalCoverage": -0.36,
+      "Cloud_GlobalDensity": 0.0085,
+      "Layout_CloudGlobalScale": 256.0
+    },
+    "vectors": {
+      "Cloud_AlbedoColor": [
+        0.97,
+        0.97,
+        0.985,
+        0.55
+      ]
+    }
+  },
+  "warnings": [],
+  "seconds": 2.96,
+  "errors": []
+}

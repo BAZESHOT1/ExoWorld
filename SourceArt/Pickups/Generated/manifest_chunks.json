@@ -1,0 +1,358 @@
+{
+ "generator": "Scripts/pickups/gen_chunks.py",
+ "units": "glTF metres, +Y up; authoring cm (x right, y fwd, z up); pivot bottom centre",
+ "meshes": [
+  {
+   "asset": "SM_Chunk_soil",
+   "item_id": "soil",
+   "file": "SM_Chunk_soil.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark soil clod with grass tufts",
+   "triangles": 332,
+   "triangles_by_slot": {
+    "Soil": 224,
+    "Moss": 108
+   },
+   "slots": [
+    "Soil",
+    "Moss"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.76,
+     -8.75,
+     0.0
+    ],
+    "max": [
+     7.76,
+     8.75,
+     14.4
+    ],
+    "size": [
+     15.53,
+     17.5,
+     14.4
+    ]
+   },
+   "height_cm": 14.4,
+   "width_cm": 17.5
+  },
+  {
+   "asset": "SM_Chunk_sand",
+   "item_id": "sand",
+   "file": "SM_Chunk_sand.gltf",
+   "family": "pickup_chunk",
+   "desc": "Soft sand mound with a few pebbles",
+   "triangles": 380,
+   "triangles_by_slot": {
+    "Sand": 320,
+    "StoneB": 60
+   },
+   "slots": [
+    "Sand",
+    "StoneB"
+   ],
+   "bounds_cm": {
+    "min": [
+     -9.72,
+     -10.02,
+     0.0
+    ],
+    "max": [
+     9.72,
+     10.02,
+     9.57
+    ],
+    "size": [
+     19.45,
+     20.03,
+     9.57
+    ]
+   },
+   "height_cm": 9.57,
+   "width_cm": 20.03
+  },
+  {
+   "asset": "SM_Chunk_stone",
+   "item_id": "stone",
+   "file": "SM_Chunk_stone.gltf",
+   "family": "pickup_chunk",
+   "desc": "Grey rock chunk",
+   "triangles": 320,
+   "triangles_by_slot": {
+    "StoneA": 191,
+    "StoneC": 129
+   },
+   "slots": [
+    "StoneA",
+    "StoneC"
+   ],
+   "bounds_cm": {
+    "min": [
+     -9.25,
+     -8.22,
+     0.0
+    ],
+    "max": [
+     9.25,
+     8.22,
+     13.0
+    ],
+    "size": [
+     18.5,
+     16.44,
+     13.0
+    ]
+   },
+   "height_cm": 13.0,
+   "width_cm": 18.5
+  },
+  {
+   "asset": "SM_Chunk_iron_ore",
+   "item_id": "iron_ore",
+   "file": "SM_Chunk_iron_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark rock with rusty iron veins and nuggets",
+   "triangles": 344,
+   "triangles_by_slot": {
+    "StoneC": 234,
+    "Ore_Iron": 110
+   },
+   "slots": [
+    "StoneC",
+    "Ore_Iron"
+   ],
+   "bounds_cm": {
+    "min": [
+     -9.75,
+     -7.91,
+     0.0
+    ],
+    "max": [
+     9.75,
+     7.91,
+     13.69
+    ],
+    "size": [
+     19.5,
+     15.82,
+     13.69
+    ]
+   },
+   "height_cm": 13.69,
+   "width_cm": 19.5
+  },
+  {
+   "asset": "SM_Chunk_copper_ore",
+   "item_id": "copper_ore",
+   "file": "SM_Chunk_copper_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Rock with green and orange copper veins",
+   "triangles": 352,
+   "triangles_by_slot": {
+    "StoneB": 231,
+    "Ore_CopperGreen": 70,
+    "Ore_CopperOrange": 51
+   },
+   "slots": [
+    "StoneB",
+    "Ore_CopperGreen",
+    "Ore_CopperOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.52,
+     -9.25,
+     0.0
+    ],
+    "max": [
+     7.52,
+     9.25,
+     14.0
+    ],
+    "size": [
+     15.03,
+     18.5,
+     14.0
+    ]
+   },
+   "height_cm": 14.0,
+   "width_cm": 18.5
+  },
+  {
+   "asset": "SM_Chunk_gold_ore",
+   "item_id": "gold_ore",
+   "file": "SM_Chunk_gold_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Pale rock with gold veins and nuggets",
+   "triangles": 352,
+   "triangles_by_slot": {
+    "StoneA": 272,
+    "Ore_Gold": 80
+   },
+   "slots": [
+    "StoneA",
+    "Ore_Gold"
+   ],
+   "bounds_cm": {
+    "min": [
+     -8.5,
+     -7.3,
+     0.0
+    ],
+    "max": [
+     8.5,
+     7.3,
+     12.5
+    ],
+    "size": [
+     17.0,
+     14.59,
+     12.5
+    ]
+   },
+   "height_cm": 12.5,
+   "width_cm": 17.0
+  },
+  {
+   "asset": "SM_Chunk_silver_ore",
+   "item_id": "silver_ore",
+   "file": "SM_Chunk_silver_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark rock with silvery veins and nuggets",
+   "triangles": 336,
+   "triangles_by_slot": {
+    "StoneC": 246,
+    "Ore_Silver": 90
+   },
+   "slots": [
+    "StoneC",
+    "Ore_Silver"
+   ],
+   "bounds_cm": {
+    "min": [
+     -7.31,
+     -9.0,
+     0.0
+    ],
+    "max": [
+     7.31,
+     9.0,
+     13.0
+    ],
+    "size": [
+     14.63,
+     18.0,
+     13.0
+    ]
+   },
+   "height_cm": 13.0,
+   "width_cm": 18.0
+  },
+  {
+   "asset": "SM_Chunk_uranium_ore",
+   "item_id": "uranium_ore",
+   "file": "SM_Chunk_uranium_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark rock with glowing green uranium crystals",
+   "triangles": 410,
+   "triangles_by_slot": {
+    "StoneC": 256,
+    "Ore_Uranium": 154
+   },
+   "slots": [
+    "StoneC",
+    "Ore_Uranium"
+   ],
+   "bounds_cm": {
+    "min": [
+     -9.5,
+     -11.18,
+     0.0
+    ],
+    "max": [
+     9.5,
+     11.18,
+     15.63
+    ],
+    "size": [
+     19.0,
+     22.35,
+     15.63
+    ]
+   },
+   "height_cm": 15.63,
+   "width_cm": 22.35
+  },
+  {
+   "asset": "SM_Chunk_cobalt_ore",
+   "item_id": "cobalt_ore",
+   "file": "SM_Chunk_cobalt_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark rock with blue cobalt crystals",
+   "triangles": 428,
+   "triangles_by_slot": {
+    "StoneC": 259,
+    "Ore_Cobalt": 169
+   },
+   "slots": [
+    "StoneC",
+    "Ore_Cobalt"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.25,
+     -9.98,
+     0.0
+    ],
+    "max": [
+     10.25,
+     9.98,
+     16.03
+    ],
+    "size": [
+     20.51,
+     19.96,
+     16.03
+    ]
+   },
+   "height_cm": 16.03,
+   "width_cm": 20.51
+  },
+  {
+   "asset": "SM_Chunk_philonite_ore",
+   "item_id": "philonite_ore",
+   "file": "SM_Chunk_philonite_ore.gltf",
+   "family": "pickup_chunk",
+   "desc": "Dark rock with violet philonite crystals",
+   "triangles": 410,
+   "triangles_by_slot": {
+    "StoneC": 262,
+    "Ore_Philonite": 148
+   },
+   "slots": [
+    "StoneC",
+    "Ore_Philonite"
+   ],
+   "bounds_cm": {
+    "min": [
+     -10.24,
+     -10.32,
+     0.0
+    ],
+    "max": [
+     10.24,
+     10.32,
+     16.21
+    ],
+    "size": [
+     20.48,
+     20.63,
+     16.21
+    ]
+   },
+   "height_cm": 16.21,
+   "width_cm": 20.63
+  }
+ ]
+}

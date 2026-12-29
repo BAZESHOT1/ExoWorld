@@ -200,6 +200,10 @@ public:
 	/** Up to MaxCount nearest unpicked loaded rocks to PositionCm within MaxDistanceCm, sorted nearest first (QA log). */
 	void CollectNearestRocks(const FVector& PositionCm, float MaxDistanceCm, int32 MaxCount, TArray<FExoLooseRockGen>& OutRocks, TArray<float>& OutDistsCm) const;
 	int32 NumLoadedRocks() const { return LoadedRocks.Num(); }
+	/** Stage 5.5 QA: number of loose-rock instances still in their spawn-in growth phase. */
+	int32 GetGrowingInstanceCount() const;
+	/** Stage 5.5 QA: unloads and reloads the rock chunks within RadiusChunks of the local focus (observe/capture scale-in). */
+	void DebugRegrowNearFocus(int32 RadiusChunks);
 	int32 NumChunks() const { return Chunks.Num(); }
 	int32 NumPickedRocks() const { return PickedRocks.Num(); }
 	bool IsPicked(int32 RockId) const { return PickedRocks.Contains(RockId); }

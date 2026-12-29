@@ -289,3 +289,16 @@ voice START 'stream' (S_Water_Stream_Loop, spatial): target vol 0.19, pitch 0.92
 6. **Работа с целью** `Exo.Water.Audio 0` во время игры останавливает и сбрасывает голоса; при повторном включении голоса стартуют заново (с 0). `ExoWaterAudioStatus`/`AudioDebug` — только для отладки.
 7. В `ExoWaterAudio` нет отдельных настроек громкости по категориям (музыка/эффекты) — используется мастер-шина UE по умолчанию; при необходимости можно добавить `SoundClass`/`SoundMix`.
 8. **Что не трогал**: `ExoWaterRenderer.*`, `ExoWaterAtmosphere.*`, `build_water_assets.py`, `ExoHydrology*`, `ExoPlayerController*`, `ExoWorldManager*`, `ExoChunkSubsystem*`, `ExoVoxel*` — без изменений. `STAGE_3_ASSET_SOURCES.md` не редактировал (интегратор обновляет): при желании добавить строки — `SourceArt/Water/Audio/S_Water_*` + `S_Frog_Croak_1..3` (10 WAV, 4.48 МБ, CC0 1.0, процедурный синтез `Scripts/water/synthesize_water_audio.py`) → `Content/Audio/Water/*.uasset` (2.67 МБ).
+
+---
+
+## Stage 5.5 (Agent AUDIO): quieter/softer water, smooth gain envelope
+
+Implemented in Stage 5.5, full details and QA evidence: **STAGE_5_5_AUDIO.md**.
+
+* /Game/Audio/Water WAVs re-synthesised softer/darker/lower RMS (stream -20.0 -> -23.0 dBFS RMS, energy > 1.5 kHz 24.6% -> 4.3%; lake -25.0 -> -27.5; waterfall -15.8 -> -18.4, > 1.5 kHz 16.7% -> 2.5%; underwater -22.0; ear pressure -22.7; splash peak -3 dBFS). Seamless circular loops unchanged (all loop_health.seam_ok == true). Imported via Scripts/audio/import_audio_stage55.py (92 SoundWaves total, 0 errors).
+* ExoWaterAudio base volumes lowered 4-5 dB: stream 0.34 (was 0.55), lake 0.25 (0.42), waterfall 0.46 (0.85), underwater 0.34 (0.58), ear pressure 0.40 (0.65), splash 0.60 (0.85), frogs 0.16 (0.25).
+* No abrupt on/off: target gain = smootherstep distance curve (ExoWaterAudio::ComputeDistanceGain: 1.0 within full radius -> 0.0 at the audible radius), smoothed per frame by an asymmetric exponential follower (StepGainEnvelope: attack tau 0.45 s -> 95% in 1.35 s, release tau 0.60 s -> 5% in 1.80 s; 0.22/0.32 s for the 2D underwater/ear layers). Sources that disappear fade out over ~1.8 s; loops always start from silence and ramp in.
+* Distance low-pass (ComputeDistanceLowPassHz: 20 kHz near -> 3 kHz at the audible radius), combined with the underwater / ear-pressure low-pass. 4th sampling ring at 1600 cm so the lake radius is sampled. Lake duck near a river mouth blended smoothly over 600-850 cm.
+* ExoWaterAudioStatus / Exo.Water.AudioDebug 1 now print the envelope constants and per-voice ol cur/target gain cur->target pitch lpf.
+* Selftests: ExoWaterAudio::SelfTests(OutPass, OutFail) (also runnable in-game via console ExoAudioSelfTest).

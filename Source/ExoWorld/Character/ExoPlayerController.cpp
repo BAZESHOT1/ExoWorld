@@ -1,6 +1,7 @@
 #include "Character/ExoPlayerController.h"
 
 #include "Character/ExoPlayerCharacter.h"
+#include "Trees/ExoStickPileActor.h"
 #include "Trees/ExoTreeRegistry.h"
 #include "Trees/ExoTreeSubsystem.h"
 #include "Core/ExoLog.h"
@@ -8,6 +9,7 @@
 #include "Gameplay/ExoGameMode.h"
 #include "Mining/ExoMiningTools.h"
 #include "Physics/ExoDebrisField.h"
+#include "Rendering/ExoTimeSubsystem.h"
 #include "Rendering/ExoWorldEnvironment.h"
 #include "Rocks/ExoLooseRockSubsystem.h"
 #include "Rocks/ExoLooseRockWorldActor.h"
@@ -22,6 +24,7 @@
 #include "World/ExoChunkSubsystem.h"
 #include "World/ExoWorldManager.h"
 #include "Stage4/ExoInteraction.h"
+#include "Stage4/ExoItemPickupActor.h"
 #include "Stage4/ExoItemRegistry.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoConstructionPersistence.h"
@@ -40,6 +43,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
+#include "InputCoreTypes.h"
+#include "Net/UnrealNetwork.h"
 #include "UnrealClient.h"
 
 #include <type_traits>
@@ -101,6 +106,36 @@ namespace
 	template <typename T> struct THasOpenPilotPanel<T, std::void_t<decltype(std::declval<T&>().OpenPilotPanel(0, 0))>> : std::true_type {};
 	template <typename T, typename = void> struct THasClosePilotPanel : std::false_type {};
 	template <typename T> struct THasClosePilotPanel<T, std::void_t<decltype(std::declval<T&>().ClosePilotPanel())>> : std::true_type {};
+
+	// ---- Stage 5.6: VehicleInput payload carries steer / brake in FExoConRequest::FloatB / FloatC (added by the
+	// vehicle server agent in parallel). Detection idiom keeps this file compiling before they land and sends them
+	// automatically once present.
+	template <typename T, typename = void>
+	struct THasVehRequestSteerBrake : std::false_type {};
+
+	template <typename T>
+	struct THasVehRequestSteerBrake<T, std::void_t<decltype(std::declval<T&>().FloatB = 0.0f), decltype(std::declval<T&>().FloatC = 0.0f)>> : std::true_type {};
+
+	template <typename T>
+	void SetVehRequestInputImpl(T& Req, float Throttle, float Steer, float Brake, std::true_type)
+	{
+		Req.FloatA = Throttle;
+		Req.FloatB = Steer;
+		Req.FloatC = Brake;
+	}
+
+	template <typename T>
+	void SetVehRequestInputImpl(T& Req, float Throttle, float /*Steer*/, float /*Brake*/, std::false_type)
+	{
+		Req.FloatA = Throttle;
+	}
+
+	/** Fills FloatA = throttle, FloatB = steer (+ left), FloatC = brake for a VehicleInput request. */
+	template <typename T>
+	void SetVehRequestInput(T& Req, float Throttle, float Steer, float Brake)
+	{
+		SetVehRequestInputImpl(Req, Throttle, Steer, Brake, THasVehRequestSteerBrake<T>());
+	}
 }
 
 AExoPlayerController::AExoPlayerController()
@@ -187,6 +222,13 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 
 	UpdatePing(DeltaSeconds);
 
+	// Stage 5.5 (Agent COMMANDS): remote client proxies on the server follow the owner's gamemode movement mode
+	// (Spectator flight / noclip, Creative flight) so the server-side CharacterMovement accepts the client's moves.
+	if (HasAuthority() && !IsLocalController() && Gamemode != 0)
+	{
+		ApplyServerPawnGamemodeMode();
+	}
+
 	if (ToastTimeRemaining > 0.0f)
 	{
 		ToastTimeRemaining = FMath::Max(0.0f, ToastTimeRemaining - DeltaSeconds);
@@ -211,6 +253,7 @@ void AExoPlayerController::Tick(float DeltaSeconds)
 			TickRockTest();
 		}
 		TickBaseUsePanel();
+		TickTreeTakeAllTest();
 	}
 }
 
@@ -690,6 +733,11 @@ void AExoPlayerController::RequestDig(const FExoDigOp& Op)
 {
 	if (HasAuthority())
 	{
+		// Stage 5.5 (Agent COMMANDS): Adventure / Spectator cannot dig or fill terrain.
+		if (IsBlockedFromBuildingByGamemode(TEXT("Dig")))
+		{
+			return;
+		}
 		// Stage 5.2: terrain edits inside another player's 50 m base zone are denied without build access.
 		if (IsDigOpBlockedByBaseProtection(Op))
 		{
@@ -707,6 +755,11 @@ void AExoPlayerController::RequestDig(const FExoDigOp& Op)
 
 void AExoPlayerController::Server_RequestDig_Implementation(const FExoDigOp& Op)
 {
+	// Stage 5.5 (Agent COMMANDS): Adventure / Spectator cannot dig or fill terrain (server-authoritative).
+	if (IsBlockedFromBuildingByGamemode(TEXT("Dig")))
+	{
+		return;
+	}
 	// Stage 5.2: server-authoritative 50 m base protection check before the manager applies anything.
 	if (IsDigOpBlockedByBaseProtection(Op))
 	{
@@ -1097,7 +1150,8 @@ void AExoPlayerController::Server_RequestTreeHarvest_Implementation(uint64 TreeI
 {
 	if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
 	{
-		Trees->ServerHarvestLog(this, TreeId);
+		// Stage 5.5: one F press takes ALL remaining logs + sticks from a felled trunk.
+		Trees->ServerHarvestLogsAll(this, TreeId);
 	}
 }
 
@@ -1543,6 +1597,16 @@ void AExoPlayerController::Client_ReceiveRockSyncDone_Implementation(int32 Picke
 {
 	bRockSyncComplete = true;
 	UE_LOG(LogExoNet, Log, TEXT("Client loose rock sync complete: %d picked rock id(s) replayed (%d event(s) received)."), PickedCount, RockEventsReceived);
+}
+
+// ============================================================================ Pickup feed RPC (Stage 5.5, Agent PICKUPS)
+
+void AExoPlayerController::Client_ReceivePickupFeed_Implementation(const TArray<FExoItemStack>& Items)
+{
+	if (UExoUISubsystem* UI = UExoUISubsystem::Get(this))
+	{
+		UI->PushPickupFeedBatch(Items);
+	}
 }
 
 // ============================================================================ River source RPCs (Stage 5.3, Agent RIVERS)
@@ -2310,6 +2374,239 @@ void AExoPlayerController::ExoTeleport(float X, float Y)
 	const FVector Target(X, Y, static_cast<double>(GroundZ) + 140.0);
 	TeleportLocalPawnTo(Target, nullptr);
 	PrintMessage(FString::Printf(TEXT("ExoTeleport: (%.0f, %.0f, %.0f) [terrain height %.0f + 140]."), Target.X, Target.Y, Target.Z, GroundZ), true, false);
+}
+
+// ============================================================================ Pickup QA exec commands (Stage 5.5, Agent PICKUPS)
+
+void AExoPlayerController::ExoPickupSpawn(const FString& ItemId, int32 Count, float ForwardCm, float SideCm)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoPickupSpawn: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	const FName Id(*ItemId);
+	if (!ExoItems::Find(Id))
+	{
+		PrintMessage(FString::Printf(TEXT("ExoPickupSpawn: unknown item id '%s'."), *ItemId), true, true);
+		return;
+	}
+	UWorld* World = GetWorld();
+	APawn* LocalPawn = GetPawn();
+	if (!World || !LocalPawn)
+	{
+		PrintMessage(TEXT("ExoPickupSpawn: world or pawn is not available."), true, true);
+		return;
+	}
+	const float FwdCm = FMath::Clamp(ForwardCm, 40.0f, 900.0f);
+	const float RightCm = FMath::Clamp(SideCm, -600.0f, 600.0f);
+	const FRotator YawRot(0.0f, LocalPawn->GetActorRotation().Yaw, 0.0f);
+	const FVector Fwd = YawRot.Vector().GetSafeNormal2D();
+	const FVector Right = FVector::CrossProduct(FVector::UpVector, Fwd).GetSafeNormal();
+	const FVector Loc = LocalPawn->GetActorLocation() + Fwd * FwdCm + Right * RightCm + FVector(0.0, 0.0, 30.0);
+	const FVector Vel = Right * FMath::FRandRange(-35.0f, 35.0f) + FVector(0.0, 0.0, FMath::FRandRange(60.0f, 110.0f));
+	const int32 SafeCount = FMath::Clamp(Count, 1, 99);
+	if (AExoItemPickupActor* Pickup = World->SpawnActor<AExoItemPickupActor>(AExoItemPickupActor::StaticClass(), FTransform(FRotator::ZeroRotator, Loc)))
+	{
+		Pickup->InitPickupServer(Id, SafeCount, Vel);
+		PrintMessage(FString::Printf(TEXT("ExoPickupSpawn: %s x%d at (%.0f, %.0f, %.0f) fwd=%.0f side=%.0f."), *ItemId, SafeCount, Loc.X, Loc.Y, Loc.Z, FwdCm, RightCm), true, false);
+	}
+}
+
+void AExoPlayerController::ExoPickupFeedTest(const FString& ItemId, int32 Count)
+{
+	const FName Id(*ItemId);
+	if (!ExoItems::Find(Id) || Count <= 0)
+	{
+		PrintMessage(FString::Printf(TEXT("ExoPickupFeedTest: unknown item '%s' or count <= 0."), *ItemId), true, true);
+		return;
+	}
+	if (Inventory)
+	{
+		Inventory->NotifyOwnerPickup(Id, Count);
+	}
+	PrintMessage(FString::Printf(TEXT("ExoPickupFeedTest: feed +%d %s."), Count, *ItemId), true, false);
+}
+
+void AExoPlayerController::ExoLookAt(float PitchDeg, float YawOffsetDeg)
+{
+	APawn* LocalPawn = GetPawn();
+	if (!LocalPawn)
+	{
+		PrintMessage(TEXT("ExoLookAt: no local pawn."), true, true);
+		return;
+	}
+	const FRotator Cur = GetControlRotation();
+	const FRotator NewRot(FMath::Clamp(PitchDeg, -85.0f, 45.0f), FRotator::NormalizeAxis(Cur.Yaw + FMath::Clamp(YawOffsetDeg, -180.0f, 180.0f)), 0.0f);
+	// The first-person camera follows the control rotation (bUsePawnControlRotation); keep the body yaw aligned too.
+	SetControlRotation(NewRot);
+	LocalPawn->SetActorRotation(FRotator(0.0f, NewRot.Yaw, 0.0f));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoLookAt: pitch=%.1f yaw=%.1f."), NewRot.Pitch, NewRot.Yaw);
+}
+
+// Stage 5.5 QA: take ALL logs from a felled Black Alder in one F press + stick pile prompt/pickup.
+void AExoPlayerController::ExoTreeTakeAllTest(int32 MinLogs)
+{
+	const int32 NeedLogs = FMath::Clamp(MinLogs, 1, 4);
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoTreeTakeAllTest: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this);
+	APawn* LocalPawn = GetPawn();
+	if (!Trees || !Trees->IsAuthoritative() || !LocalPawn)
+	{
+		PrintMessage(TEXT("ExoTreeTakeAllTest: tree subsystem or pawn is not available."), true, true);
+		return;
+	}
+	TArray<FExoTreeMod> Mods;
+	Trees->ExportMods(Mods);
+	const FVector PawnLoc = LocalPawn->GetActorLocation();
+	uint64 BestId = 0;
+	float BestDist = TNumericLimits<float>::Max();
+	for (const FExoTreeMod& Mod : Mods)
+	{
+		if (Mod.State != EExoTreeState::Felled || static_cast<int32>(Mod.LogsRemaining) < NeedLogs)
+		{
+			continue;
+		}
+		FExoTreeInfo Info;
+		if (!Trees->GetTreeInfo(Mod.TreeId, Info) || !Info.bFelledSettled)
+		{
+			continue;
+		}
+		const float D = static_cast<float>(FVector::Dist2D(Info.RestLoc, PawnLoc));
+		if (D < BestDist)
+		{
+			BestDist = D;
+			BestId = Mod.TreeId;
+		}
+	}
+	if (BestId == 0)
+	{
+		PrintMessage(FString::Printf(TEXT("ExoTreeTakeAllTest: no settled felled tree with >= %d logs remaining (fell a tree first, e.g. ExoFellNearest)."), NeedLogs), true, true);
+		return;
+	}
+	FVector NearPoint = FVector::ZeroVector;
+	float DistCm = 0.0f;
+	if (!Trees->ComputeTrunkNearPoint(BestId, PawnLoc, NearPoint, DistCm))
+	{
+		PrintMessage(TEXT("ExoTreeTakeAllTest: could not compute the trunk point."), true, true);
+		return;
+	}
+	FVector2D Away(PawnLoc.X - NearPoint.X, PawnLoc.Y - NearPoint.Y);
+	if (!Away.Normalize())
+	{
+		Away = FVector2D(1.0, 0.0);
+	}
+	const FVector Stand(NearPoint.X + Away.X * 175.0, NearPoint.Y + Away.Y * 175.0, NearPoint.Z + 110.0);
+	const FVector Eye = Stand + FVector(0.0, 0.0, 68.0);
+	const FVector LookAt = NearPoint + FVector(0.0, 0.0, 18.0);
+	const FRotator Face = (LookAt - Eye).Rotation();
+	TeleportLocalPawnTo(Stand, &Face);
+	TreeTakeAllId = BestId;
+	TreeTakeAllPhase = 1;
+	TreeTakeAllTime = FPlatformTime::Seconds();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: tree #%016llx (logs remaining=%u), teleported to (%.0f, %.0f, %.0f) looking at (%.0f, %.0f, %.0f)."),
+		static_cast<unsigned long long>(BestId), static_cast<uint32>(Mods.FindByPredicate([BestId](const FExoTreeMod& M) { return M.TreeId == BestId; })->LogsRemaining),
+		Stand.X, Stand.Y, Stand.Z, LookAt.X, LookAt.Y, LookAt.Z);
+}
+
+void AExoPlayerController::TickTreeTakeAllTest()
+{
+	if (TreeTakeAllPhase <= 0)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this);
+	UExoInventoryComponent* Inv = GetInventory();
+	if (!Trees || !Inv || !GetPawn())
+	{
+		TreeTakeAllPhase = 0;
+		return;
+	}
+	auto FindLogs = [this, Trees]() -> int32
+	{
+		TArray<FExoTreeMod> Mods;
+		Trees->ExportMods(Mods);
+		for (const FExoTreeMod& M : Mods)
+		{
+			if (M.TreeId == TreeTakeAllId)
+			{
+				return static_cast<int32>(M.LogsRemaining);
+			}
+		}
+		return -1;
+	};
+
+	if (TreeTakeAllPhase == 1)
+	{
+		if (Now - TreeTakeAllTime < 0.9)
+		{
+			return;
+		}
+		const FExoInteractionInfo Info = ExoInteraction::Compute(this);
+		TreeTakeAllLogsBefore = static_cast<uint8>(FMath::Max(0, FindLogs()));
+		TreeTakeAllWoodBefore = Inv->CountItem(FName(TEXT("wood_log")));
+		TreeTakeAllSticksBefore = Inv->CountItem(FName(TEXT("stick")));
+		TreeTakeAllPromptOk = Info.bValid && Info.Kind == EExoInteractKind::HarvestLog && Info.TargetId == TreeTakeAllId && !Info.Action.IsEmpty();
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: prompt valid=%d kind=%d key='%s' action='%s' target='%s' sub='%s' logs=%d/%d (expect HarvestLog + Take all)."),
+			Info.bValid ? 1 : 0, static_cast<int32>(Info.Kind), *Info.KeyLabel, *Info.Action, *Info.Target, *Info.SubTarget,
+			TreeTakeAllLogsBefore, static_cast<int32>(TreeTakeAllLogsBefore));
+		TreeTakeAllPhase = 2;
+		TreeTakeAllTime = Now;
+		return;
+	}
+	if (TreeTakeAllPhase == 2)
+	{
+		// Short pause so the HUD can be captured with the "Забрать всё" prompt before the single F press executes.
+		if (Now - TreeTakeAllTime < 1.6)
+		{
+			return;
+		}
+		const bool bExec = ExoInteraction::Execute(this);
+		const int32 LogsAfter = FindLogs();
+		const int32 DWood = Inv->CountItem(FName(TEXT("wood_log"))) - TreeTakeAllWoodBefore;
+		const int32 DSticks = Inv->CountItem(FName(TEXT("stick"))) - TreeTakeAllSticksBefore;
+		const int32 LogsTaken = FMath::Max(0, static_cast<int32>(TreeTakeAllLogsBefore) - LogsAfter);
+		const bool bOk = TreeTakeAllPromptOk && bExec && LogsAfter == 0 && DWood == LogsTaken && DWood >= 1
+			&& DSticks >= DWood && DSticks <= DWood * 2;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: %s take-all one press: logs %d -> %d, wood_log +%d, stick +%d, execute=%d (promptOk=%d)."),
+			bOk ? TEXT("PASS") : TEXT("FAIL"), static_cast<int32>(TreeTakeAllLogsBefore), LogsAfter, DWood, DSticks, bExec ? 1 : 0, TreeTakeAllPromptOk ? 1 : 0);
+
+		// Next: stick pile left behind by the fully harvested trunk.
+		TreeTakeAllPhase = 0;
+		AExoStickPileActor* Pile = Trees->FindStickPile(TreeTakeAllId);
+		if (Pile && !Pile->IsLooted())
+		{
+			const FVector PileLoc = Pile->GetActorLocation();
+			const FVector Stand(PileLoc.X + 135.0, PileLoc.Y, PileLoc.Z + 100.0);
+			const FRotator Face = ((PileLoc + FVector(0.0, 0.0, 15.0)) - (Stand + FVector(0.0, 0.0, 68.0))).Rotation();
+			TeleportLocalPawnTo(Stand, &Face);
+			TreeTakeAllPhase = 3;
+			TreeTakeAllTime = Now;
+		}
+		return;
+	}
+	if (TreeTakeAllPhase == 3)
+	{
+		if (Now - TreeTakeAllTime < 0.9)
+		{
+			return;
+		}
+		const FExoInteractionInfo Info = ExoInteraction::Compute(this);
+		const AExoStickPileActor* Pile = Cast<AExoStickPileActor>(Info.Actor.Get());
+		const bool bPromptOk = Info.bValid && Info.Kind == EExoInteractKind::Pickup && Pile != nullptr && Pile->GetTreeId() == TreeTakeAllId;
+		const int32 Before = Inv->CountItem(FName(TEXT("stick")));
+		const bool bExec = bPromptOk ? ExoInteraction::Execute(this) : false;
+		const int32 After = Inv->CountItem(FName(TEXT("stick")));
+		const bool bOk = bPromptOk && bExec && (After - Before) >= 1 && !Trees->FindStickPile(TreeTakeAllId);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoTreeTakeAllTest: stick pile %s prompt action='%s' target='%s' sub='%s' execute=%d stick +%d."),
+			bOk ? TEXT("PASS") : TEXT("FAIL"), *Info.Action, *Info.Target, *Info.SubTarget, bExec ? 1 : 0, After - Before);
+		TreeTakeAllPhase = 0;
+	}
 }
 
 // ============================================================================ Vegetation debug exec commands (Stage 2)
@@ -3295,6 +3592,22 @@ void AExoPlayerController::ExoSetTime(float Hour)
 {
 	if (!FMath::IsFinite(Hour))
 	{
+		return;
+	}
+	// Stage 5.5 (Agent COMMANDS): drive the day/night clock through UExoTimeSubsystem when it is present so the
+	// console command and the chat "/time set" command share one authoritative clock (the subsystem applies it to
+	// AExoWorldEnvironment). The direct environment path stays as the fallback.
+	if (UExoTimeSubsystem* TimeSys = UExoTimeSubsystem::Get(this))
+	{
+		TimeSys->SetTimeOfDayHours(Hour);
+		if (AExoWorldEnvironment* Env = AExoWorldEnvironment::EnsureForWorld(GetWorld()))
+		{
+			PrintMessage(FString::Printf(TEXT("ExoSetTime: %.2f h via UExoTimeSubsystem (sun pitch %.1f, yaw %.1f)."), Hour, Env->GetSunPitch(), Env->GetSunYaw()), true, false);
+		}
+		else
+		{
+			PrintMessage(FString::Printf(TEXT("ExoSetTime: %.2f h via UExoTimeSubsystem."), Hour), true, false);
+		}
 		return;
 	}
 	if (AExoWorldEnvironment* Env = AExoWorldEnvironment::EnsureForWorld(GetWorld()))
@@ -4939,6 +5252,9 @@ void AExoPlayerController::ExoHelp()
 		TEXT("  ExoConBuild <blockId>  QA: enter build mode with a block (empty / 'none' leaves build mode)"),
 		TEXT("  ExoBaseInfo [sid]  log the Stage 5.2 base summary: blocks, weight, energy, storages, respawn point, permissions"),
 		TEXT("  ExoKill            QA: kill the local player (Health = 0) -> spawn select screen"),
+		TEXT("  ExoGamemode <0..3> host QA: 0 survival, 1 creative (free instant building + double-tap Space flight), 2 adventure (no building/digging), 3 spectator (noclip flight, no building)"),
+		TEXT("  ExoGamemodeStatus  log the gamemode, flight state and pawn location"),
+		TEXT("  ExoDigRequest [r]  QA: spherical dig at the camera hit through the real RequestDig path (gamemode + protection checks apply)"),
 		TEXT("  ExoRespawn [sid]   QA: respawn while dead (-1 = world start, >= 1 = base id with a respawn point)"),
 		TEXT("  ExoBaseSetRespawn [sid] [0|1]  QA: add/remove the base respawn point through SetRespawnPoint"),
 		TEXT("  ExoBaseAccess [sid] <playerId> <flags> <0|1>  QA: grant/revoke use(1)/build(2) through SetPlayerAccess"),
@@ -4961,4 +5277,779 @@ void AExoPlayerController::ExoHelp()
 	{
 		ShowToast(TEXT("Exo* commands written to the log: ExoSeed, ExoSave, ExoDig, ExoRaise, ExoWind, ExoVegInfo, ExoWaterInfo, ExoWaterLake, ExoWaterRiver, ExoWaterWaterfall"), 4.0f);
 	}
+}
+
+// ============================================================================ Stage 5.5 gamemode system (Agent COMMANDS)
+//
+// Gamemode (replicated uint8, 0 Survival default / 1 Creative / 2 Adventure / 3 Spectator):
+//  - Server authority: SetGamemodeServer() clamps + applies side effects + replicates to the owner (and to every
+//    connection; the controller is only relevant to its owner so in practice it reaches the owning client).
+//  - Creative: building is free + instant (Construction subsystem checks IsCreative()), survival stats do not drain
+//    and damage is ignored (UExoProfileComponent checks this controller), double-tap Space toggles flight
+//    (MOVE_Flying + gravity 0 + velocity driven from WASD/Space/Ctrl in PlayerTick).
+//  - Adventure: server rejects PlaceBlock / UpgradeBlock / RemoveBlock / terrain RequestDig with a throttled toast +
+//    chat notice (Client_NotifyGamemodeDenied).
+//  - Spectator: always flying, pawn collision disabled (noclip), building / digging rejected.
+//  - /kill still works in every mode (profile Server_Kill bypasses the damage immunity).
+
+namespace ExoGamemodePrivate
+{
+	constexpr double GDoubleTapSeconds = 0.35;
+	constexpr float GFlySpeedCmS = 800.0f;
+	constexpr float GFlySprintSpeedCmS = 1600.0f;
+	constexpr float GFlyMaxFlySpeedCmS = 1800.0f;
+	constexpr float GFallbackGravityScale = 1.0f;
+	constexpr float GFallbackMaxFlySpeed = 600.0f;
+
+	const TCHAR* LogName(uint8 Mode)
+	{
+		switch (Mode)
+		{
+		case 1: return TEXT("creative");
+		case 2: return TEXT("adventure");
+		case 3: return TEXT("spectator");
+		default: return TEXT("survival");
+		}
+	}
+}
+
+void AExoPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AExoPlayerController, Gamemode);
+}
+
+FString AExoPlayerController::GetGamemodeDisplayName(uint8 InMode)
+{
+	switch (InMode)
+	{
+	case 1: return EXOLOC("Творческий (Creative)", "Creative");
+	case 2: return EXOLOC("Приключение (Adventure)", "Adventure");
+	case 3: return EXOLOC("Наблюдатель (Spectator)", "Spectator");
+	default: return EXOLOC("Выживание (Survival)", "Survival");
+	}
+}
+
+bool AExoPlayerController::ParseGamemode(const FString& In, uint8& OutMode)
+{
+	const FString S = In.TrimStartAndEnd().ToLower();
+	if (S.IsEmpty())
+	{
+		return false;
+	}
+	if (S == TEXT("0") || S == TEXT("survival") || S == TEXT("выживание"))
+	{
+		OutMode = 0;
+		return true;
+	}
+	if (S == TEXT("1") || S == TEXT("creative") || S == TEXT("творческий") || S == TEXT("креатив"))
+	{
+		OutMode = 1;
+		return true;
+	}
+	if (S == TEXT("2") || S == TEXT("adventure") || S == TEXT("приключение"))
+	{
+		OutMode = 2;
+		return true;
+	}
+	if (S == TEXT("3") || S == TEXT("spectator") || S == TEXT("наблюдатель") || S == TEXT("спектатор"))
+	{
+		OutMode = 3;
+		return true;
+	}
+	return false;
+}
+
+void AExoPlayerController::SetGamemodeServer(uint8 NewMode)
+{
+	if (!HasAuthority())
+	{
+		UE_LOG(LogExoWorld, Verbose, TEXT("Gamemode: SetGamemodeServer ignored on non-authority %s."), *GetName());
+		return;
+	}
+	if (NewMode > 3)
+	{
+		NewMode = 0;
+	}
+	const uint8 OldMode = Gamemode;
+	Gamemode = NewMode;
+	UE_LOG(LogExoWorld, Log, TEXT("Gamemode: %s %s (%d) -> %s (%d)."), *GetName(),
+		ExoGamemodePrivate::LogName(OldMode), static_cast<int32>(OldMode), ExoGamemodePrivate::LogName(NewMode), static_cast<int32>(NewMode));
+
+	if (IsLocalController())
+	{
+		// Standalone / listen host: OnRep does not fire on the authority, so apply the local side effects directly.
+		ApplyLocalGamemodeEffects();
+		UpdateGamemodeFlight(0.0f);
+	}
+	else
+	{
+		// Remote client proxy on the server: the creative flight toggle is always off until the client asks for it.
+		bCreativeFlying = false;
+		ApplyServerPawnGamemodeMode();
+	}
+}
+
+void AExoPlayerController::OnRep_Gamemode()
+{
+	if (Gamemode > 3)
+	{
+		Gamemode = 0;
+	}
+	if (!IsLocalController())
+	{
+		return;
+	}
+	ApplyLocalGamemodeEffects();
+	UpdateGamemodeFlight(0.0f);
+}
+
+void AExoPlayerController::SetSpectatorNoClipLocal(bool bDisable)
+{
+	if (bSpectatorNoClip == bDisable)
+	{
+		return;
+	}
+	bSpectatorNoClip = bDisable;
+	if (APawn* P = GetPawn())
+	{
+		P->SetActorEnableCollision(!bDisable);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Spectator: noclip collision %s (%s)."), bDisable ? TEXT("OFF") : TEXT("ON"), *GetName());
+}
+
+void AExoPlayerController::ApplyLocalGamemodeEffects()
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	const uint8 Mode = (Gamemode <= 3) ? Gamemode : 0;
+	const bool bFirstApply = (LastLocalGamemode == 0xFF);
+	const bool bAnnounce = (!bFirstApply && LastLocalGamemode != Mode);
+	LastLocalGamemode = Mode;
+
+	if (Mode == 3)
+	{
+		bCreativeFlying = false;
+		SetSpectatorNoClipLocal(true);
+	}
+	else
+	{
+		// Leaving Spectator: restore collision (noclip off).
+		SetSpectatorNoClipLocal(false);
+		if (Mode != 1)
+		{
+			bCreativeFlying = false;
+		}
+	}
+
+	if (bAnnounce)
+	{
+		if (Mode == 1)
+		{
+			ShowToast(EXOLOC("Творческий режим: стройка бесплатна и мгновенна, дважды Space — полёт", "Creative mode: free instant building, double-tap Space to fly"), 3.0f);
+		}
+		else if (Mode == 2)
+		{
+			ShowToast(EXOLOC("Приключение: строительство и копание запрещены", "Adventure mode: building and digging disabled"), 3.0f);
+		}
+		else if (Mode == 3)
+		{
+			ShowToast(EXOLOC("Наблюдатель: полёт сквозь блоки, строительство запрещено", "Spectator mode: noclip flight, building disabled"), 3.0f);
+		}
+		else
+		{
+			ShowToast(EXOLOC("Режим выживания", "Survival mode"), 3.0f);
+		}
+	}
+}
+
+void AExoPlayerController::ApplyServerPawnGamemodeMode()
+{
+	if (!HasAuthority() || IsLocalController())
+	{
+		return;
+	}
+	AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn());
+	UCharacterMovementComponent* Move = Char ? Char->GetCharacterMovement() : nullptr;
+	if (!Char || !Move)
+	{
+		return;
+	}
+	const bool bDeadNow = bDead || (Profile && Profile->IsDead());
+	const bool bSeatedNow = bSeated;
+	const bool bWantFlight = !bDeadNow && !bSeatedNow && (IsSpectator() || (IsCreative() && bCreativeFlying));
+
+	// Spectator noclip on the proxy pawn (the owning client disables collision locally as well).
+	const bool bWantNoClip = IsSpectator();
+	if (bWantNoClip != bServerPawnNoClipApplied)
+	{
+		bServerPawnNoClipApplied = bWantNoClip;
+		Char->SetActorEnableCollision(!bWantNoClip);
+	}
+
+	if (bWantFlight)
+	{
+		Move->GravityScale = 0.0f;
+		Move->BrakingDecelerationFlying = 0.0f;
+		Move->MaxFlySpeed = ExoGamemodePrivate::GFlyMaxFlySpeedCmS;
+		if (Move->MovementMode != MOVE_Flying)
+		{
+			Move->SetMovementMode(MOVE_Flying);
+		}
+		bServerPawnFlightApplied = true;
+	}
+	else if (bServerPawnFlightApplied)
+	{
+		bServerPawnFlightApplied = false;
+		if (!bWantNoClip)
+		{
+			Move->GravityScale = 1.0f;
+			if (Move->MovementMode == MOVE_Flying)
+			{
+				Move->SetMovementMode(MOVE_Falling);
+			}
+		}
+	}
+}
+
+void AExoPlayerController::Server_SetCreativeFlying_Implementation(bool bFly)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	if (!IsCreative() || bDead)
+	{
+		bFly = false;
+	}
+	if (bCreativeFlying != bFly)
+	{
+		bCreativeFlying = bFly;
+		UE_LOG(LogExoWorld, Log, TEXT("Creative flight %s (server proxy %s)."), bFly ? TEXT("ON") : TEXT("OFF"), *GetName());
+	}
+	ApplyServerPawnGamemodeMode();
+}
+
+void AExoPlayerController::ToggleCreativeFlight()
+{
+	if (!IsLocalController() || !IsCreative())
+	{
+		return;
+	}
+	bCreativeFlying = !bCreativeFlying;
+	// Refresh immediately so the movement mode flips in the same frame as the double-tap.
+	UpdateGamemodeFlight(0.0f);
+	// UpdateGamemodeFlight sees the still-pressed Space edge and would arm a new double-tap window: clear it.
+	LastSpaceTapTime = -100.0;
+	if (!HasAuthority())
+	{
+		Server_SetCreativeFlying(bCreativeFlying);
+	}
+	ShowToast(bCreativeFlying
+		? EXOLOC("Полёт включён: WASD + Space вверх / Ctrl вниз, Shift — быстрее", "Flight ON: WASD + Space up / Ctrl down, Shift faster")
+		: EXOLOC("Полёт выключен", "Flight OFF"), 2.5f);
+	UE_LOG(LogExoWorld, Log, TEXT("Creative flight %s."), bCreativeFlying ? TEXT("ON") : TEXT("OFF"));
+}
+
+void AExoPlayerController::PlayerTick(float DeltaSeconds)
+{
+	Super::PlayerTick(DeltaSeconds);
+	UpdateGamemodeFlight(DeltaSeconds);
+	UpdateVehicleDrivingInput(DeltaSeconds);
+}
+
+void AExoPlayerController::UpdateGamemodeFlight(float DeltaSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	// Spectator noclip follows the current pawn (late possession / respawn recreate or teleport it).
+	if (IsSpectator() && !bSpectatorNoClip)
+	{
+		SetSpectatorNoClipLocal(true);
+	}
+	else if (!IsSpectator() && bSpectatorNoClip)
+	{
+		SetSpectatorNoClipLocal(false);
+	}
+
+	AExoPlayerCharacter* Char = Cast<AExoPlayerCharacter>(GetPawn());
+	UCharacterMovementComponent* Move = Char ? Char->GetCharacterMovement() : nullptr;
+	if (!Char || !Move)
+	{
+		return;
+	}
+
+	const bool bDeadNow = IsDead() || (Profile && Profile->IsDead()) || Char->IsDeadState();
+	const bool bSeatedNow = bSeated || Char->IsSeatedState();
+	const bool bUiBlocked = IsGameplayBlockedByUI();
+
+	// Creative: two Space presses within 0.35 s toggle flight.
+	if (IsCreative() && !bDeadNow && !bSeatedNow && !bUiBlocked)
+	{
+		if (WasInputKeyJustPressed(EKeys::SpaceBar))
+		{
+			const double Now = FPlatformTime::Seconds();
+			if (Now - LastSpaceTapTime <= ExoGamemodePrivate::GDoubleTapSeconds)
+			{
+				ToggleCreativeFlight();
+				return;
+			}
+			LastSpaceTapTime = Now;
+		}
+	}
+	else
+	{
+		LastSpaceTapTime = -100.0;
+	}
+
+	if (bDeadNow || bSeatedNow)
+	{
+		// Dead / seated: the character owns MOVE_None. Drop a pending creative flight request; Spectator re-engages
+		// automatically after respawn / standing up.
+		if (bDeadNow)
+		{
+			bCreativeFlying = false;
+		}
+		return;
+	}
+
+	// Remember the walking-mode values so leaving flight restores exactly what the character had.
+	if (!bFlyEngaged && Move->MovementMode != MOVE_Flying && Move->GravityScale > 0.5f)
+	{
+		FlyBaseGravityScale = Move->GravityScale;
+		FlyBaseMaxFlySpeed = Move->MaxFlySpeed;
+		FlyBaseBrakingDecelFlying = Move->BrakingDecelerationFlying;
+		bFlyDefaultsCached = true;
+	}
+
+	const bool bWantFlight = IsSpectator() || (IsCreative() && bCreativeFlying);
+	if (bWantFlight)
+	{
+		if (!bFlyEngaged)
+		{
+			bFlyEngaged = true;
+			Move->StopMovementImmediately();
+			UE_LOG(LogExoWorld, Log, TEXT("%s flight ON (%s)."), IsSpectator() ? TEXT("Spectator") : TEXT("Creative"), *GetName());
+		}
+		// Re-apply every tick: the character's water/respawn helpers reset these fields when they run.
+		Move->GravityScale = 0.0f;
+		Move->BrakingDecelerationFlying = 0.0f;
+		Move->MaxFlySpeed = ExoGamemodePrivate::GFlyMaxFlySpeedCmS;
+		if (Move->MovementMode != MOVE_Flying)
+		{
+			Move->SetMovementMode(MOVE_Flying);
+		}
+		// Drop queued walking input so PhysFlying does not add acceleration on top of the velocity set below.
+		Move->ConsumeInputVector();
+
+		FVector Desired = FVector::ZeroVector;
+		const bool bUpHeld = !bUiBlocked && IsInputKeyDown(EKeys::SpaceBar);
+		const bool bDownHeld = !bUiBlocked && (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl));
+		if (!bUiBlocked)
+		{
+			const FRotationMatrix ViewRot(GetControlRotation());
+			const FVector Fwd = ViewRot.GetUnitAxis(EAxis::X);
+			const FVector Right = ViewRot.GetUnitAxis(EAxis::Y);
+			const bool bSprint = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift);
+			const float Speed = bSprint ? ExoGamemodePrivate::GFlySprintSpeedCmS : ExoGamemodePrivate::GFlySpeedCmS;
+			if (IsInputKeyDown(EKeys::W)) { Desired += Fwd; }
+			if (IsInputKeyDown(EKeys::S)) { Desired -= Fwd; }
+			if (IsInputKeyDown(EKeys::D)) { Desired += Right; }
+			if (IsInputKeyDown(EKeys::A)) { Desired -= Right; }
+			if (bUpHeld && !bDownHeld) { Desired += FVector::UpVector; }
+			else if (bDownHeld && !bUpHeld) { Desired -= FVector::UpVector; }
+			if (!Desired.IsNearlyZero())
+			{
+				Desired = Desired.GetSafeNormal() * Speed;
+			}
+		}
+		// QA / debug evidence: log the vertical flight input on change and every 0.5 s while ascending or descending.
+		const int32 VerticalSign = (bUpHeld == bDownHeld) ? 0 : (bUpHeld ? 1 : -1);
+		const double NowReal = FPlatformTime::Seconds();
+		if (VerticalSign != LastFlyVerticalSign || (VerticalSign != 0 && NowReal - LastFlyLogRealTime >= 0.5))
+		{
+			LastFlyVerticalSign = VerticalSign;
+			LastFlyLogRealTime = NowReal;
+			if (VerticalSign != 0)
+			{
+				UE_LOG(LogExoWorld, Log, TEXT("%s flight: %s at Z=%.0f cm (pawn %s)."), IsSpectator() ? TEXT("Spectator") : TEXT("Creative"),
+					VerticalSign > 0 ? TEXT("ascending") : TEXT("descending"), Char->GetActorLocation().Z, *Char->GetName());
+			}
+		}
+		Move->Velocity = Desired;
+		return;
+	}
+	LastFlyVerticalSign = 0;
+
+	if (bFlyEngaged)
+	{
+		bFlyEngaged = false;
+		const float BaseGravity = bFlyDefaultsCached ? FlyBaseGravityScale : ExoGamemodePrivate::GFallbackGravityScale;
+		const float BaseMaxFly = bFlyDefaultsCached ? FlyBaseMaxFlySpeed : ExoGamemodePrivate::GFallbackMaxFlySpeed;
+		const float BaseBraking = bFlyDefaultsCached ? FlyBaseBrakingDecelFlying : 0.0f;
+		Move->GravityScale = BaseGravity;
+		Move->MaxFlySpeed = BaseMaxFly;
+		Move->BrakingDecelerationFlying = BaseBraking;
+		if (Move->MovementMode == MOVE_Flying)
+		{
+			Move->SetMovementMode(MOVE_Falling);
+		}
+		// Bleed free-flight momentum so normal gravity / walking takes over cleanly.
+		Move->Velocity = FVector(Move->Velocity.X * 0.25f, Move->Velocity.Y * 0.25f, FMath::Min(Move->Velocity.Z, 0.0f));
+		UE_LOG(LogExoWorld, Log, TEXT("%s flight OFF (%s)."), IsSpectator() ? TEXT("Spectator") : TEXT("Creative"), *GetName());
+	}
+}
+
+// Stage 5.6 driving input from the pilot seat: raw key reads -> VehicleInput requests at ~0.15 s keepalive while held,
+// one neutral request on release / stand-up / death / UI capture. The server validates the seated driver + 0.45 s timeout.
+void AExoPlayerController::UpdateVehicleDrivingInput(float DeltaSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+	constexpr double KeepaliveSec = 0.15;
+	constexpr float CheckIntervalSec = 0.5f;
+
+	UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	const UExoUISubsystem* UI = World ? World->GetSubsystem<UExoUISubsystem>() : nullptr;
+
+	auto SendVehInput = [this, Con](int32 StructureId, float Throttle, float Steer, float Brake)
+	{
+		if (!Con || StructureId <= 0)
+		{
+			return;
+		}
+		FExoConRequest Req;
+		Req.Type = static_cast<uint8>(EExoConRequestType::VehicleInput);
+		Req.A = StructureId;
+		SetVehRequestInput(Req, Throttle, Steer, Brake);
+		Con->SendRequest(this, Req);
+	};
+
+	auto ClearVehInputState = [this]()
+	{
+		VehDriveLastStructureId = 0;
+		VehDriveLastThrottle = 0.0f;
+		VehDriveLastSteer = 0.0f;
+		VehDriveLastBrake = 0.0f;
+		VehDriveLastSendTime = -100.0;
+	};
+
+	// One neutral request to the structure that last received non-neutral input (if any), then silence.
+	auto NeutralizeVehInput = [this, &SendVehInput, &ClearVehInputState](const TCHAR* Reason)
+	{
+		if (VehDriveLastStructureId > 0)
+		{
+			const int32 Sid = VehDriveLastStructureId;
+			SendVehInput(Sid, 0.0f, 0.0f, 0.0f);
+			UE_LOG(LogExoWorld, Log, TEXT("VehDrive: neutral (%s) structure %d"), Reason, Sid);
+		}
+		ClearVehInputState();
+	};
+
+	const bool bDeadNow = IsDead() || (Profile && Profile->IsDead());
+	const int32 SeatedSid = (IsSeated() && !bDeadNow) ? SeatedStructureId : 0;
+
+	// 1) Stood up / died / dismounted: stop the vehicle once and drop the seat cache.
+	if (SeatedSid <= 0)
+	{
+		NeutralizeVehInput(bDeadNow ? TEXT("dead") : TEXT("stood up"));
+		VehDriveCheckedStructureId = -1;
+		bVehDriveHasVehicleParts = false;
+		VehDriveCheckTimer = 0.0f;
+		return;
+	}
+
+	// 2) Chat input / pause menu / main menu own the keyboard: neutral once and wait. The pilot panel itself does NOT
+	// block driving (it is the normal state while seated), so IsGameplayInputBlocked() is deliberately not used here.
+	const bool bUiCapture = (UI && (UI->IsChatInputOpen() || UI->IsPausedMenuVisible() || UI->IsMainMenuVisible()))
+		|| (World && World->IsPaused());
+	if (bUiCapture)
+	{
+		NeutralizeVehInput(TEXT("input blocked"));
+		return;
+	}
+
+	// 3) Re-seated into another structure: neutralize the previous one before driving the new one.
+	if (VehDriveLastStructureId > 0 && VehDriveLastStructureId != SeatedSid)
+	{
+		NeutralizeVehInput(TEXT("seat changed"));
+	}
+
+	// 4) Cache whether the seated structure has any complete wheel / track block (refresh ~2 Hz and on seat change).
+	VehDriveCheckTimer -= DeltaSeconds;
+	if (SeatedSid != VehDriveCheckedStructureId || VehDriveCheckTimer <= 0.0f)
+	{
+		VehDriveCheckTimer = CheckIntervalSec;
+		VehDriveCheckedStructureId = SeatedSid;
+		bool bHasParts = false;
+		if (Con)
+		{
+			if (const TSharedPtr<FExoStructure> S = Con->FindStructure(SeatedSid))
+			{
+				for (const FExoBlockInstance& Block : S->Blocks)
+				{
+					if (!Block.IsComplete())
+					{
+						continue;
+					}
+					// Same predicate as ExoVeh::IsVehicleFamily (every wheel & track block); inlined so the driving input
+					// path has no link dependency on the vehicle physics module.
+					const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+					if (Def && (Def->Family == EExoBlockFamily::Wheel || Def->Family == EExoBlockFamily::Track))
+					{
+						bHasParts = true;
+						break;
+					}
+				}
+			}
+		}
+		bVehDriveHasVehicleParts = bHasParts;
+	}
+	if (!bVehDriveHasVehicleParts)
+	{
+		// Plain pilot seat (no wheels / tracks): zero packets.
+		NeutralizeVehInput(TEXT("no vehicle parts"));
+		return;
+	}
+
+	// 5) Raw key reads (Slate-focus independent, like creative flight): W/Up forward, S/Down reverse, A/Left steer left,
+	// D/Right steer right, Space brake. Shift / Ctrl stay free for other systems.
+	const bool bFwd = IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up);
+	const bool bBack = IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down);
+	const bool bLeft = IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left);
+	const bool bRight = IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right);
+	const float Throttle = (bFwd && !bBack) ? 1.0f : ((bBack && !bFwd) ? -1.0f : 0.0f);
+	const float Steer = (bLeft && !bRight) ? 1.0f : ((bRight && !bLeft) ? -1.0f : 0.0f);
+	const float Brake = IsInputKeyDown(EKeys::SpaceBar) ? 1.0f : 0.0f;
+	const bool bNonZero = Throttle != 0.0f || Steer != 0.0f || Brake != 0.0f;
+	const bool bChanged = Throttle != VehDriveLastThrottle || Steer != VehDriveLastSteer || Brake != VehDriveLastBrake;
+	const double Now = FPlatformTime::Seconds();
+
+	if (bNonZero)
+	{
+		// Send at once when the tuple changes, then a keepalive every 0.15 s while anything is held (timeout is 0.45 s).
+		if (bChanged || Now - VehDriveLastSendTime >= KeepaliveSec)
+		{
+			SendVehInput(SeatedStructureId, Throttle, Steer, Brake);
+			VehDriveLastStructureId = SeatedStructureId;
+			VehDriveLastSendTime = Now;
+			if (bChanged)
+			{
+				VehDriveLastThrottle = Throttle;
+				VehDriveLastSteer = Steer;
+				VehDriveLastBrake = Brake;
+				UE_LOG(LogExoWorld, Log, TEXT("VehDrive: structure %d input throttle=%.0f steer=%.0f brake=%.0f (seated block %d)"),
+					SeatedStructureId, Throttle, Steer, Brake, SeatedBlockIndex);
+			}
+		}
+	}
+	else if (VehDriveLastStructureId > 0 || bChanged)
+	{
+		// All keys released: exactly one neutral request, then silence until a key is pressed again.
+		SendVehInput(SeatedStructureId, 0.0f, 0.0f, 0.0f);
+		UE_LOG(LogExoWorld, Log, TEXT("VehDrive: structure %d input neutral (seated block %d)"), SeatedStructureId, SeatedBlockIndex);
+		ClearVehInputState();
+	}
+}
+
+void AExoPlayerController::DeliverGamemodeNotice(const FString& Reason)
+{
+	if (IsLocalController())
+	{
+		ShowToast(Reason, 2.2f);
+		if (Chat)
+		{
+			Chat->AddLocalNotice(Reason);
+		}
+	}
+	else
+	{
+		Client_NotifyGamemodeDenied(Reason);
+	}
+}
+
+bool AExoPlayerController::IsBlockedFromBuildingByGamemode(const TCHAR* ActionName)
+{
+	if (!IsAdventure() && !IsSpectator())
+	{
+		return false;
+	}
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastGamemodeDenyNotifyTime >= 1.0)
+	{
+		LastGamemodeDenyNotifyTime = Now;
+		const bool bAdv = IsAdventure();
+		const FString Reason = bAdv
+			? EXOLOC("Приключение: строительство запрещено (Adventure: building disabled)", "Adventure: building disabled")
+			: EXOLOC("Наблюдатель: строительство запрещено (Spectator: building disabled)", "Spectator: building disabled");
+		UE_LOG(LogExoWorld, Log, TEXT("GamemodeDenied: %s: %s blocked (player %s, id %d, gamemode %s)."),
+			bAdv ? TEXT("Adventure: building disabled") : TEXT("Spectator: building disabled"),
+			ActionName ? ActionName : TEXT("Action"), *GetName(), PlayerState ? PlayerState->GetPlayerId() : 0,
+			ExoGamemodePrivate::LogName(Gamemode));
+		DeliverGamemodeNotice(Reason);
+	}
+	return true;
+}
+
+void AExoPlayerController::NotifyGamemodeDenied(const FString& Reason, double ThrottleSeconds)
+{
+	const double Now = FPlatformTime::Seconds();
+	if (Now - LastGamemodeDenyNotifyTime < ThrottleSeconds)
+	{
+		return;
+	}
+	LastGamemodeDenyNotifyTime = Now;
+	UE_LOG(LogExoWorld, Log, TEXT("GamemodeDenied: %s (player %s, gamemode %s)."), *Reason, *GetName(), ExoGamemodePrivate::LogName(Gamemode));
+	DeliverGamemodeNotice(Reason);
+}
+
+void AExoPlayerController::Client_NotifyGamemodeDenied_Implementation(const FString& Reason)
+{
+	ShowToast(Reason, 2.2f);
+	if (Chat)
+	{
+		Chat->AddLocalNotice(Reason);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Client_NotifyGamemodeDenied: %s (%s)."), *Reason, *GetName());
+}
+
+bool AExoPlayerController::TeleportPawnServer(const FVector& LocationCm)
+{
+	if (!HasAuthority() || LocationCm.ContainsNaN())
+	{
+		return false;
+	}
+	if (!FMath::IsFinite(LocationCm.X) || !FMath::IsFinite(LocationCm.Y) || !FMath::IsFinite(LocationCm.Z))
+	{
+		return false;
+	}
+	APawn* P = GetPawn();
+	if (!P || !IsValid(P))
+	{
+		return false;
+	}
+	if (ACharacter* C = Cast<ACharacter>(P))
+	{
+		if (UCharacterMovementComponent* Move = C->GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+	}
+	if (AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(P))
+	{
+		ExoChar->NotifyTeleported();
+	}
+	const bool bMoved = P->SetActorLocation(LocationCm, false, nullptr, ETeleportType::TeleportPhysics);
+	// Note: NotifyTeleported() above resets water/swim state (and transiently clears MOVE_Flying); flying modes re-engage
+	// on the next PlayerTick.
+	UE_LOG(LogExoWorld, Log, TEXT("TeleportPawnServer: %s -> (%.0f, %.0f, %.0f) cm (moved=%d, authority=%d)."),
+		*GetName(), LocationCm.X, LocationCm.Y, LocationCm.Z, bMoved ? 1 : 0, HasAuthority() ? 1 : 0);
+	return bMoved;
+}
+
+void AExoPlayerController::ExoGamemode(int32 Mode)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoGamemode: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	const uint8 NewMode = static_cast<uint8>(FMath::Clamp(Mode, 0, 3));
+	SetGamemodeServer(NewMode);
+	PrintMessage(FString::Printf(TEXT("ExoGamemode: %d (%s)"), static_cast<int32>(NewMode), *GetGamemodeDisplayName(NewMode)), true, false);
+}
+
+void AExoPlayerController::ExoGamemodeStatus()
+{
+	const APawn* P = GetPawn();
+	const FVector Loc = P ? P->GetActorLocation() : FVector::ZeroVector;
+	const UExoProfileComponent* Prof = GetProfile();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGamemodeStatus: %s gamemode=%d (%s) flying=%d flyEngaged=%d canFly=%d collision=%d dead=%d health=%.0f water=%.0f energy=%.0f pawn=%s loc=(%.0f, %.0f, %.0f) cm."),
+		*GetName(), GetGamemode(), ExoGamemodePrivate::LogName(Gamemode), (IsCreative() && bCreativeFlying) || (IsSpectator() && bFlyEngaged) ? 1 : 0,
+		bFlyEngaged ? 1 : 0, CanFly() ? 1 : 0, (P && P->GetActorEnableCollision()) ? 1 : 0, IsDead() ? 1 : 0,
+		Prof ? Prof->Health : -1.0f, Prof ? Prof->Water : -1.0f, Prof ? Prof->Energy : -1.0f, P ? *P->GetName() : TEXT("none"), Loc.X, Loc.Y, Loc.Z);
+}
+
+void AExoPlayerController::ExoDigRequest(float Radius)
+{
+	UWorld* World = GetWorld();
+	APawn* LocalPawn = GetPawn();
+	if (!World || !LocalPawn)
+	{
+		PrintMessage(TEXT("ExoDigRequest: no pawn available."), true, true);
+		return;
+	}
+	FVector ViewLocation = FVector::ZeroVector;
+	FVector Direction = FVector::ForwardVector;
+	if (const AExoPlayerCharacter* ExoChar = Cast<AExoPlayerCharacter>(LocalPawn))
+	{
+		ViewLocation = ExoChar->GetCameraLocation();
+		Direction = ExoChar->GetCameraForward();
+	}
+	else
+	{
+		FRotator ViewRotation = FRotator::ZeroRotator;
+		GetPlayerViewPoint(ViewLocation, ViewRotation);
+		Direction = ViewRotation.Vector();
+	}
+	constexpr float DebugTraceDistanceCm = 30000.0f;
+	FHitResult Hit;
+	FCollisionQueryParams Params(FName(TEXT("ExoDigRequest")), false);
+	const bool bHit = World->LineTraceSingleByObjectType(
+		Hit, ViewLocation, ViewLocation + Direction * DebugTraceDistanceCm, FCollisionObjectQueryParams(ECC_WorldStatic), Params);
+	if (!bHit)
+	{
+		PrintMessage(TEXT("ExoDigRequest: no world-static surface in front of the camera."), true, true);
+		return;
+	}
+	const float ClampedRadius = FMath::Clamp(Radius, 50.0f, 300.0f);
+	const float InsetCm = FMath::Min(100.0f, ClampedRadius * 0.7f);
+	FExoDigOp Op;
+	Op.Center = FVector_NetQuantize(Hit.ImpactPoint - Hit.ImpactNormal * InsetCm);
+	Op.Axis = FVector_NetQuantizeNormal(-Hit.ImpactNormal);
+	Op.RadiusCm = ClampedRadius;
+	Op.LengthCm = 0.0f;
+	Op.Profile = static_cast<uint8>(EExoDigProfile::Sphere);
+	Op.Seed = static_cast<uint8>(FMath::RandRange(0, 255));
+	Op.Sequence = 0;
+	Op.bCollapse = false;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoDigRequest: RequestDig r=%.0f at (%.0f, %.0f, %.0f) gamemode=%d (authority=%d)."),
+		ClampedRadius, Op.Center.X, Op.Center.Y, Op.Center.Z, GetGamemode(), HasAuthority() ? 1 : 0);
+	// Real gameplay entry point: RequestDig -> authority gate (gamemode + base protection) or Server_RequestDig on clients.
+	RequestDig(Op);
+}
+
+void AExoPlayerController::ExoGive(const FString& ItemId, int32 Count)
+{
+	if (!HasAuthority())
+	{
+		PrintMessage(TEXT("ExoGive: server only (run it on the host or in standalone)."), true, true);
+		return;
+	}
+	UExoInventoryComponent* Inv = GetInventory();
+	const FName Id(*ItemId);
+	if (!Inv || Id.IsNone())
+	{
+		PrintMessage(TEXT("ExoGive: inventory unavailable or empty item id."), true, true);
+		return;
+	}
+	const int32 Before = Inv->CountItem(Id);
+	const int32 Added = Inv->GrantItem(Id, Count);
+	const int32 After = Inv->CountItem(Id);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoGive: %s x%d -> inventory %s %d -> %d (leftover %d)."), *Id.ToString(), Count, *Id.ToString(), Before, After, Added);
+}
+
+void AExoPlayerController::ExoCount(const FString& ItemId)
+{
+	const UExoInventoryComponent* Inv = GetInventory();
+	const FName Id(*ItemId);
+	const int32 Held = Inv ? Inv->CountItem(Id) : -1;
+	UE_LOG(LogExoWorld, Log, TEXT("ExoCount: inventory holds %s x%d."), *Id.ToString(), Held);
 }

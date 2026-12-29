@@ -19,6 +19,7 @@ class AExoPlayerController;
 class UExoChunkSubsystem;
 class AExoWorldManager;
 class UCharacterMovementComponent;
+class UExoCharacterMovementComponent;
 
 /** Stage 3 water locomotion state of the player (see WATER_PHYSICS.md). */
 UENUM(BlueprintType)
@@ -52,8 +53,11 @@ enum class EExoHeldMode : uint8
 /**
  * First-person ExoWorld player character.
  *
- *  - Capsule 36 / 90 cm, CharacterMovement tuned for responsive exploration (walk 560, sprint 880,
- *    crouch 260 cm/s, jump 470 cm/s, 48 degree slopes, 48 cm steps).
+ *  - Capsule 36 / 90 cm, CharacterMovement (UExoCharacterMovementComponent, Stage 5.5) tuned for real-feel
+ *    exploration: walk 560, sprint 880, crouch 260 cm/s, jump 430 cm/s (~94 cm apex, 9.81 m/s^2 gravity),
+ *    52 degree slopes, 52 cm steps; coyote time 0.14 s, jump buffer 0.14 s, variable jump height (Space release
+ *    cuts the rise to 50 %); automatic ledge mantle / vault (<= 125 cm grounded, <= 118 cm above the feet while
+ *    jumping -> 2 m stacks and 4 m cliffs are climbable; ~0.30-0.44 s procedural arc, no double jump).
  *  - Camera on the capsule (relative Z 68 standing / 46 crouched, FOV 92) driven by the pawn control
  *    rotation (pitch clamped to +/-85 degrees); headlamp spot light on the camera (F toggles, on by
  *    default); owner-only tool cylinder in the lower right.
@@ -77,15 +81,22 @@ class EXOWORLD_API AExoPlayerCharacter : public ACharacter
 
 	/** Stage 5.1 character visuals helper (held-item viewmodel + remote-body animation) reads tool/movement state. */
 	friend class UExoCharacterVisuals;
+	/** Stage 5.5 movement component (jump assist) reads the input gates. */
+	friend class UExoCharacterMovementComponent;
 
 public:
-	AExoPlayerCharacter();
+	/** Stage 5.5: swaps the default CharacterMovement subobject for UExoCharacterMovementComponent (jump assist). */
+	AExoPlayerCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void OnStartCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
 	virtual void OnEndCrouch(float HalfHeightAdjust, float ScaledHalfHeightAdjust) override;
+	/** Stage 5.5: hard landing callback (landing camera dip; the momentum itself is kept by CharacterMovement). */
+	virtual void Landed(const FHitResult& Hit) override;
+	/** Stage 5.5 coyote time: allows a first jump while falling inside the short window after walking off a ledge. */
+	virtual bool CanJumpWhileFalling() const override;
 
 	// ==================================================================== Input handlers
 	void MoveForward(float Value);
@@ -261,6 +272,34 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	bool IsCrouchToggled() const { return bCrouchToggled; }
 
+	/** Stage 5.5: true while the procedural ledge mantle / vault is playing (MOVE_None, normal falling locked). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Movement")
+	bool IsMantling() const { return bMantling; }
+
+	/** Stage 5.5: 0..1 progress through the active mantle (0 when idle). */
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Movement")
+	float GetMantleProgress() const { return bMantling ? FMath::Clamp(MantleElapsed / FMath::Max(MantleDuration, 0.01f), 0.0f, 1.0f) : 0.0f; }
+
+	/** Stage 5.5: switch the automatic ledge mantle on/off at runtime (ExoMove.Mantle 0|1). */
+	UFUNCTION(BlueprintCallable, Category = "ExoWorld|Movement")
+	void SetMantleEnabled(bool bEnabled) { bMantleEnabled = bEnabled; }
+	UFUNCTION(BlueprintPure, Category = "ExoWorld|Movement")
+	bool IsMantleEnabled() const { return bMantleEnabled; }
+	float GetMantleReachGroundCm() const { return MantleReachGroundCm; }
+	float GetMantleReachAirCm() const { return MantleReachAirCm; }
+	float GetMantleMinHeightCm() const { return MantleMinHeightCm; }
+	float GetMantleCooldownSeconds() const { return MantleCooldownSeconds; }
+
+	/** QA only: cancels any mantle / jump buffer / velocity and places the capsule with its feet at Feet, facing Yaw. */
+	void QATeleportToFeet(const FVector& Feet, float Yaw);
+
+	/**
+	 * QA only (ExoMove.Legacy 0|1): switches between the original Stage 1-5.4 movement tuning (jump 470, air control 0.28,
+	 * 48 deg / 48 cm, friction 8 / braking 2048 / accel 2400, falling braking 300, perch +40, no mantle / coyote / buffer /
+	 * jump cut) and the Stage 5.5 real-feel tuning. Used for the same-build A/B baseline measurements.
+	 */
+	void QASetLegacyMovementTuning(bool bLegacy);
+
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	uint8 GetLocalSeed() const { return LocalSeed; }
 
@@ -431,6 +470,39 @@ protected:
 	/** Short downward trace from the capsule bottom (used to stand up in shallow water while swimming). */
 	bool IsTouchingGroundBelow(float TraceCm) const;
 
+	// -----------------------------------------------------------------=== Stage 5.5 land movement (mantle / jump feel)
+	/** Mantle / vault target found by FindMantleTarget (world space; feet positions). */
+	struct FExoMantleTarget
+	{
+		/** Feet position where the capsule ends up standing on the ledge top. */
+		FVector EndFeet = FVector::ZeroVector;
+		/** World Z of the standable top surface. */
+		float TopZ = 0.0f;
+		/** Ledge height above the feet at detection time (cm). */
+		float HeightCm = 0.0f;
+		/** Horizontal travel of the capsule centre (cm). */
+		float ForwardCm = 0.0f;
+		/** Distance from the capsule centre to the wall face along the approach direction (cm). */
+		float WallDistCm = 0.0f;
+		/** Horizontal wall normal at the contact (points away from the wall). */
+		FVector WallNormal = FVector::ZeroVector;
+	};
+
+	/** Advances an active mantle or detects a new ledge while pushing into a wall (WishDir = world-space move input). */
+	void UpdateMantle(float DeltaSeconds, const FVector& WishDir);
+	/**
+	 * World-collision ledge search (no axis-aligned assumption; works for voxel terrain, rocks and rotated structures):
+	 *  1) blocking non-walkable wall right in front of the capsule along Dir (pressed against it);
+	 *  2) drop a capsule onto the top surface just inside the wall (walkable normal, ledge height within reach);
+	 *  3) headroom above the current feet (pull-up column) and a free landing capsule on top.
+	 */
+	bool FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget) const;
+	void StartMantle(const FExoMantleTarget& Target, bool bFromAir);
+	void AdvanceMantle(float DeltaSeconds);
+	void FinishMantle();
+	/** Drops an in-progress / cooling-down mantle (freeze, seat, death, teleport, respawn) without touching the movement mode. */
+	void ResetMantleState();
+
 	bool CanProcessInput() const;
 	void PerformRespawn();
 	bool ComputeMiningTarget(FHitResult& OutHit, EExoMaterial& OutMaterial) const;
@@ -515,17 +587,58 @@ protected:
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
 	float CrouchSpeed = 260.0f;
 
+	/** Take-off speed (cm/s): 430 -> ~94 cm apex, ~0.88 s air time (full held jump); releasing Space early cuts the rise. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
-	float JumpVelocity = 470.0f;
+	float JumpVelocity = 430.0f;
 
+	/** Air steering authority (0..1): 0.36 gives moderate mid-air control without killing the jump momentum. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
-	float AirControl = 0.28f;
+	float AirControl = 0.36f;
 
+	/** Walkable slope limit (degrees): 52 keeps rocky terrain slopes walkable while steeper cliffs need the mantle. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
-	float MaxWalkableFloorAngle = 48.0f;
+	float MaxWalkableFloorAngle = 52.0f;
 
+	/** Step-up height (cm): 52 clears small voxel / rock steps; taller ledges (>= 58 cm) are mantled. */
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
-	float MaxStepHeightCm = 48.0f;
+	float MaxStepHeightCm = 52.0f;
+
+	// ---- Stage 5.5 mantle / vault (cm, seconds)
+	/** Automatic ledge mantle while pushing into a wall on the ground (ledge top up to this high above the feet). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleReachGroundCm = 125.0f;
+
+	/** Ledge mantle while airborne (jumping against a wall): ledge top up to this high above the current feet. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleReachAirCm = 118.0f;
+
+	/** Ledge tops lower than this above the feet are left to the normal MaxStepHeight step-up. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleMinHeightCm = 58.0f;
+
+	/** Mantle duration for a 0 m ledge (clamped to 0.30..0.44 s; 1 m block ~0.40 s). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleBaseDurationSeconds = 0.27f;
+
+	/** Extra mantle duration per metre of ledge height (s/m). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleDurationPerMeter = 0.13f;
+
+	/** Pause after a finished mantle before another one may start (s). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleCooldownSeconds = 0.25f;
+
+	/** Small hop arc (cm) while the capsule slides over the lip onto the top surface. */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float MantleArcHeightCm = 6.0f;
+
+	/** QA / comfort switch: allow the automatic ledge mantle (0 via ExoMove.Mantle 0 disables it). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	bool bMantleEnabled = true;
+
+	/** Max landing camera dip (cm) after a hard fall (purely visual; decays in ~0.3 s). */
+	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
+	float LandingDipMaxCm = 7.0f;
 
 	UPROPERTY(EditAnywhere, Category = "ExoWorld|Movement")
 	float CrouchedHalfHeight = 52.0f;
@@ -787,6 +900,23 @@ protected:
 
 	// Smooth crouch camera.
 	float CurrentCameraZ = 68.0f;
+
+	// Stage 5.5 land movement state (mantle / landing dip / per-frame move input for the mantle probe).
+	/** True while the procedural mantle / vault is playing (MovementMode is MOVE_None; Tick drives the arc). */
+	bool bMantling = false;
+	float MantleElapsed = 0.0f;
+	float MantleDuration = 0.34f;
+	float MantleCooldownRemaining = 0.0f;
+	float MantleHeightCm = 0.0f;
+	float MantleForwardCm = 0.0f;
+	/** Feet positions of the mantle arc: start (detection), stage (straight above the start at top clearance), end (on top). */
+	FVector MantleStartFeet = FVector::ZeroVector;
+	FVector MantleStageFeet = FVector::ZeroVector;
+	FVector MantleEndFeet = FVector::ZeroVector;
+	/** Landing camera dip (cm), decays to 0 in UpdateCameraHeight. */
+	float LandingDipCm = 0.0f;
+	/** World-space move input accumulated by MoveForward/MoveRight this frame (consumed at the start of Tick). */
+	FVector PendingMoveInput = FVector::ZeroVector;
 
 	// Stage 3 water state (refreshed by UpdateWaterMovement every Tick).
 	EExoPlayerWaterState WaterState = EExoPlayerWaterState::Dry;

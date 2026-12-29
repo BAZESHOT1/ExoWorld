@@ -109,6 +109,7 @@ namespace ExoInventoryPrivate
 			case EExoBlockCategory::Production:   L = EXOLOC("Производство", "Production"); break;
 			case EExoBlockCategory::Energy:       L = EXOLOC("Энергия", "Energy"); break;
 			case EExoBlockCategory::Control:      L = EXOLOC("Управление", "Control"); break;
+			case EExoBlockCategory::Movement:     L = EXOLOC("Движение", "Movement"); break;
 			default:                              L = EXOLOC("Прочее", "Other"); break;
 			}
 		}
@@ -120,6 +121,7 @@ namespace ExoInventoryPrivate
 			if (L == TEXT("Производство")) { return TEXT("Production"); }
 			if (L == TEXT("Энергия")) { return TEXT("Energy"); }
 			if (L == TEXT("Управление")) { return TEXT("Control"); }
+			if (L == TEXT("Движение")) { return TEXT("Movement"); }
 			if (L == TEXT("Прочее")) { return TEXT("Other"); }
 		}
 		return L;
@@ -1409,8 +1411,8 @@ namespace ExoInventoryPrivate
 			}
 			else
 			{
-				// Stage 5.3: every block category from the registry enum (Construction, Storage, Production, Energy, Control).
-				for (int32 i = 0; i <= (int32)EExoBlockCategory::Control; ++i)
+				// Stage 5.3 / 5.6: every block category from the registry enum (Construction, Storage, Production, Energy, Control, Movement).
+				for (int32 i = 0; i <= (int32)EExoBlockCategory::Movement; ++i)
 				{
 					L.ChipLabels.Add(BlockCategoryLabelDisp((EExoBlockCategory)i));
 					L.ChipKeys.Add(FString());
@@ -1544,12 +1546,12 @@ namespace ExoInventoryPrivate
 			}
 			else
 			{
-				// Stage 5.3: all placeable blocks from the unified ExoBlocks registry, filtered by purpose category
-				// (0 = all, 1 = Construction, 2 = Storage, 3 = Production, 4 = Energy, 5 = Control).
-				BuildFilter = FMath::Clamp(BuildFilter, 0, (int32)EExoBlockCategory::Control + 1);
+				// Stage 5.3 / 5.6: all placeable blocks from the unified ExoBlocks registry, filtered by purpose category
+				// (0 = all, 1 = Construction, 2 = Storage, 3 = Production, 4 = Energy, 5 = Control, 6 = Movement).
+				BuildFilter = FMath::Clamp(BuildFilter, 0, (int32)EExoBlockCategory::Movement + 1);
 				if (GQABuildFilterOverride >= 0)
 				{
-					BuildFilter = FMath::Clamp(GQABuildFilterOverride, 0, (int32)EExoBlockCategory::Control + 1);
+					BuildFilter = FMath::Clamp(GQABuildFilterOverride, 0, (int32)EExoBlockCategory::Movement + 1);
 				}
 				if (!GQABuildSelectOverride.IsEmpty())
 				{
@@ -3190,8 +3192,8 @@ namespace ExoInventoryPrivate
 		}
 		else if (Cmd == TEXT("bfilter"))
 		{
-			// Build tab category chip: 0 all, 1 Construction, 2 Storage, 3 Production, 4 Energy, 5 Control.
-			GQABuildFilterOverride = FMath::Clamp(FCString::Atoi(*Args), 0, (int32)EExoBlockCategory::Control + 1);
+			// Build tab category chip: 0 all, 1 Construction, 2 Storage, 3 Production, 4 Energy, 5 Control, 6 Movement.
+			GQABuildFilterOverride = FMath::Clamp(FCString::Atoi(*Args), 0, (int32)EExoBlockCategory::Movement + 1);
 			Delay = 0.25;
 		}
 		else if (Cmd == TEXT("bselect"))

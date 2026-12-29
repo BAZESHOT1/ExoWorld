@@ -12,6 +12,7 @@
 #include "Construction/ExoPowerNetwork.h"
 #include "Construction/ExoStructureActor.h"
 #include "Construction/ExoStructureOps.h"
+#include "Construction/ExoVehiclePhysics.h" // Stage 5.6 vehicle physics + helpers (Agent VEH-PHYSICS)
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
 #include "Core/ExoLog.h"
@@ -266,6 +267,7 @@ namespace
 		ExoPower::FExoPowerEnv Env;
 		FRotator SunRot(-32.0f, 35.0f, 0.0f);
 		bool bFound = false;
+		float OverrideDaylight = -1.0f;   // Stage 5.5: smooth daylight from the sky rig clock when available
 		if (World)
 		{
 			if (AExoWorldEnvironment* ExoEnv = AExoWorldEnvironment::EnsureForWorld(World))
@@ -279,6 +281,10 @@ namespace
 				{
 					SunRot = FRotator(ExoEnv->GetSunPitch(), ExoEnv->GetSunYaw(), 0.0f);
 					bFound = true;
+				}
+				if (ExoEnv->IsBuilt())
+				{
+					OverrideDaylight = ExoEnv->GetDaylight01();
 				}
 			}
 			if (!bFound)
@@ -301,9 +307,13 @@ namespace
 			SunDir = FVector(0.3, 0.2, 0.9).GetSafeNormal();
 		}
 		Env.SunDirWorld = SunDir;
-		// Daylight ramps with sun elevation (sin elevation = SunDir.Z) with a small night floor.
+		// Stage 5.5: daylight is a smooth 0..1 factor of the sun elevation: exactly 0 with the sun at/below the horizon
+		// (solar power = 0 at night), 1 at high sun. Prefer the sky rig's GetDaylight01() (same smoothstep(0..10 deg)
+		// the time subsystem exposes); the local fallback gives the same 0..1 ramp without an environment.
 		const float Elevation = static_cast<float>(SunDir.Z);
-		Env.Daylight01 = FMath::Clamp(FMath::Max(0.05f, Elevation * 1.6f), 0.0f, 1.0f);
+		Env.Daylight01 = OverrideDaylight >= 0.0f
+			? FMath::Clamp(OverrideDaylight, 0.0f, 1.0f)
+			: FMath::Clamp(FMath::SmoothStep(0.0f, 0.12f, Elevation), 0.0f, 1.0f);
 		return Env;
 	}
 
@@ -739,6 +749,8 @@ void UExoConstructionSubsystem::HandleRequestServer(AExoPlayerController* PC, co
 	case EExoConRequestType::MoveItemBetween: HandleMoveItemBetween(PC, Req); break;
 	case EExoConRequestType::RequestPlayerList: HandleRequestPlayerList(PC, Req); break;
 	case EExoConRequestType::SitSeat:         HandleSitSeat(PC, Req); break;
+	case EExoConRequestType::SetVehicleSettings: HandleSetVehicleSettings(PC, Req); break; // Stage 5.6
+	case EExoConRequestType::VehicleInput:       HandleVehicleInput(PC, Req); break;        // Stage 5.6
 	default:
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: unknown request type %d from player %d."), static_cast<int32>(Req.Type), PlayerIdOf(PC));
 		break;
@@ -858,6 +870,25 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 			Affected += OldBounds;
 			Affected += NewBounds;
 			NotifyWaterConstructionChanged(Affected);
+		}
+		break;
+	}
+	case EExoConEventType::VehicleSync:
+	{
+		// Stage 5.6: vehicle telemetry/animation sync (server authority broadcasts ~15 Hz while driving).
+		const int32 Sid = (Event.GridId != 0) ? Event.GridId : Event.IntA;
+		const TSharedPtr<FExoStructure>* Found = Structures.Find(Sid);
+		if (Found && Found->IsValid())
+		{
+			FExoStructure& S = **Found;
+			ExoVeh::ApplyVehicleSyncEvent(S, Event);
+			if (AExoStructureActor* Actor = StructureActors.FindRef(Sid).Get())
+			{
+				if (IsValid(Actor))
+				{
+					Actor->ApplyVehicleRuntime(S);
+				}
+			}
 		}
 		break;
 	}
@@ -983,6 +1014,12 @@ int32 UExoConstructionSubsystem::AddBlockAuthoritative(FExoStructure& S, FName D
 		return INDEX_NONE;
 	}
 	FExoBlockInstance Block = MakeBlockInstance(DefId, *Def, Cell, LocalRot, InitialProgress, S.Blocks.Num());
+	// Stage 5.6: freshly added wheel/track blocks get the default settings for their size (single choke point for
+	// placement, demo/test vehicles and other authoritative additions; persistence loads keep their saved settings).
+	if (Def->VehiclePart != EExoVehiclePart::None)
+	{
+		ExoVeh::ApplyDefaultSettings(*Def, Block.Vehicle);
+	}
 	S.Occupy(Block, SizeCells);
 	S.Blocks.Add(Block);
 	S.Version++;
@@ -1008,6 +1045,12 @@ void UExoConstructionSubsystem::RebuildStructureGraph(int32 StructureId)
 
 bool UExoConstructionSubsystem::UpgradeBlockAuthoritative(int32 StructureId, int32 BlockIndex, AExoPlayerController* By)
 {
+	// Stage 5.5 (Agent COMMANDS): Adventure / Spectator cannot build; Creative upgrades are free and instant.
+	if (By && By->IsBlockedFromBuildingByGamemode(TEXT("UpgradeBlock")))
+	{
+		return false;
+	}
+	const bool bCreative = By && By->IsCreative();
 	TSharedPtr<FExoStructure> S;
 	FExoBlockInstance* Block = nullptr;
 	const FExoBlockDef* Def = nullptr;
@@ -1026,24 +1069,33 @@ bool UExoConstructionSubsystem::UpgradeBlockAuthoritative(int32 StructureId, int
 		return false;
 	}
 
-	const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, S->GridKind);
-	const int32 HitStep = ExoStructureOps::MalletStepForProgress(Block->Progress);
-	TArray<FExoCraftIngredient> StepCost;
-	ExoStructureOps::GetMalletStepCost(Cost, HitStep, StepCost);
-	if (!CanAfford(Inv, StepCost))
-	{
-		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock rejected: not enough materials for hit %d on structure %d block %d '%s'."),
-			HitStep, StructureId, BlockIndex, *Def->Id.ToString());
-		return false;
-	}
-	if (!ConsumeAffordable(Inv, StepCost))
-	{
-		UE_LOG(LogExoWorld, Warning, TEXT("Con: UpgradeBlock cost consumption failed mid-way on structure %d block %d."), StructureId, BlockIndex);
-		return false;
-	}
-
 	const int32 OldProgress = Block->Progress;
-	Block->Progress = static_cast<uint8>(FMath::Min(100, static_cast<int32>(Block->Progress) + 25));
+	if (bCreative)
+	{
+		// Creative: one mallet hit / build request completes the block for free (no material check or consumption).
+		Block->Progress = 100;
+		UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock creative: structure=%d block=%d '%s' progress %d->100 (free, instant; player %d)."),
+			StructureId, BlockIndex, *Def->Id.ToString(), OldProgress, PlayerIdOf(By));
+	}
+	else
+	{
+		const TArray<FExoCraftIngredient>& Cost = ExoBlocks::CostFor(*Def, S->GridKind);
+		const int32 HitStep = ExoStructureOps::MalletStepForProgress(Block->Progress);
+		TArray<FExoCraftIngredient> StepCost;
+		ExoStructureOps::GetMalletStepCost(Cost, HitStep, StepCost);
+		if (!CanAfford(Inv, StepCost))
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("Con: UpgradeBlock rejected: not enough materials for hit %d on structure %d block %d '%s'."),
+				HitStep, StructureId, BlockIndex, *Def->Id.ToString());
+			return false;
+		}
+		if (!ConsumeAffordable(Inv, StepCost))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("Con: UpgradeBlock cost consumption failed mid-way on structure %d block %d."), StructureId, BlockIndex);
+			return false;
+		}
+		Block->Progress = static_cast<uint8>(FMath::Min(100, static_cast<int32>(Block->Progress) + 25));
+	}
 	const bool bCompleted = Block->Progress >= 100;
 	S->Version++;
 	MarkDirty();
@@ -1077,6 +1129,11 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 	}
 	if (By)
 	{
+		// Stage 5.5 (Agent COMMANDS): Adventure / Spectator cannot dismantle; Creative dismantles for free without refund.
+		if (By->IsBlockedFromBuildingByGamemode(TEXT("RemoveBlock")))
+		{
+			return false;
+		}
 		if (!IsStructureAccessAllowed(*S, By, true))
 		{
 			UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock rejected: access denied (structure %d, player %d)."), StructureId, PlayerIdOf(By));
@@ -1106,7 +1163,13 @@ bool UExoConstructionSubsystem::RemoveBlockAuthoritative(int32 StructureId, int3
 	// (By == nullptr) get no refund. Refund = materials actually invested so far (placement frame + hits applied);
 	// at Progress 100 this is the full block cost. Items that do not fit in the inventory drop as a pickup at the feet.
 	TArray<FExoCraftIngredient> Refund;
-	if (By && By->GetInventory() && RemovedDef)
+	if (By && By->IsCreative())
+	{
+		// Stage 5.5 (Agent COMMANDS): Creative builds for free, so dismantling refunds nothing (no material duplication).
+		UE_LOG(LogExoWorld, Log, TEXT("Con: RemoveBlock creative: structure=%d block=%d '%s' progress=%d -> no refund (creative dismantle is free; player %d)."),
+			StructureId, BlockIndex, *Removed.DefId.ToString(), static_cast<int32>(Removed.Progress), PlayerIdOf(By));
+	}
+	else if (By && By->GetInventory() && RemovedDef)
 	{
 		ExoBase::ComputeInvestedMaterials(ExoBlocks::CostFor(*RemovedDef, S->GridKind), static_cast<int32>(Removed.Progress), Refund);
 		for (const FExoCraftIngredient& Entry : Refund)
@@ -1271,10 +1334,23 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	{
 		return false;
 	}
+	// Stage 5.5 (Agent COMMANDS): Adventure / Spectator cannot build; Creative places blocks for free and complete.
+	if (PC->IsBlockedFromBuildingByGamemode(TEXT("PlaceBlock")))
+	{
+		return false;
+	}
+	const bool bCreative = PC->IsCreative();
 	const FExoBlockDef* Def = ExoBlocks::Find(Req.Key);
 	if (!Def)
 	{
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: unknown block '%s'."), *Req.Key.ToString());
+		return false;
+	}
+	// Stage 5.6: wheels/tracks are mounted under a structural block (top mount face) — they can never be the first block
+	// of a new structure.
+	if (Req.C == 0 && Def->VehiclePart != EExoVehiclePart::None)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no mounting block above / not upright / vehicle part cannot be the first block) '%s'."), *Def->Id.ToString());
 		return false;
 	}
 	UExoInventoryComponent* Inv = PC->GetInventory();
@@ -1332,13 +1408,13 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		if (FrameIdx != INDEX_NONE)
 		{
 			FrameCost.Add(MakeIngredient(Cost[FrameIdx].ItemId, 1));
-			if (!CanAfford(Inv, FrameCost))
+			if (!bCreative && !CanAfford(Inv, FrameCost))
 			{
 				UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: not enough frame material (%s) for '%s'."), *Cost[FrameIdx].ItemId.ToString(), *Def->Id.ToString());
 				return false;
 			}
 		}
-		if (!ConsumeAffordable(Inv, FrameCost))
+		if (!bCreative && !ConsumeAffordable(Inv, FrameCost))
 		{
 			UE_LOG(LogExoWorld, Warning, TEXT("Con: PlaceBlock frame cost consumption failed for '%s'."), *Def->Id.ToString());
 			return false;
@@ -1348,13 +1424,21 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		{
 			return false;
 		}
-		FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, FIntVector::ZeroValue, FQuat::Identity, 0, 0);
+		// Stage 5.5 (Agent COMMANDS): Creative places a finished block (Progress 100) in one request, no frame cost.
+		FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, FIntVector::ZeroValue, FQuat::Identity, bCreative ? 100 : 0, 0);
 		S->Occupy(Block, SizeCells);
 		S->Blocks.Add(Block);
 		S->Version++;
 		ExoPower::RebuildComponents(*S);
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock created structure=%d '%s' grid=%d align=%d owner=%d at (%.0f,%.0f,%.0f) rot=(P%.0f,Y%.0f,R%.0f) frameCost=%d."),
-			S->Id, *Def->Id.ToString(), GridKind, Align, S->OwnerPlayerId, Origin.X, Origin.Y, Origin.Z, Req.Rot.Pitch, Req.Rot.Yaw, Req.Rot.Roll, FrameCost.Num());
+			S->Id, *Def->Id.ToString(), GridKind, Align, S->OwnerPlayerId, Origin.X, Origin.Y, Origin.Z, Req.Rot.Pitch, Req.Rot.Yaw, Req.Rot.Roll, bCreative ? 0 : FrameCost.Num());
+		if (bCreative)
+		{
+			// A complete block (Progress 100) needs the functional/power graph rebuilt the same way UpgradeBlock completion does.
+			RebuildStructureGraph(S->Id);
+			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock creative: structure=%d '%s' block=0 progress=100 (free, instant, no frame cost consumed; player %d)."),
+				S->Id, *Def->Id.ToString(), PlayerIdOf(PC));
+		}
 		MarkDirty();
 		// Stage 5.3: new solid candidate in the world -> water re-reads the block box (MergeAdjacentStructures also notifies
 		// the final structure bounds, covering any structures merged into it).
@@ -1384,6 +1468,35 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: cell (%d,%d,%d) occupied on structure %d."), Cell.X, Cell.Y, Cell.Z, S->Id);
 		return false;
 	}
+	if (Def->VehiclePart != EExoVehiclePart::None)
+	{
+		// Stage 5.6 mounting rule: only the top (+Z) mount face attaches, so the wheel/track must be upright (local pitch/roll
+		// ~ 0, yaw multiple of 90 deg is fine) and at least one cell directly above its footprint must already be occupied.
+		const FQuat LocalRotV = (S->Rotation.Inverse() * RotQ).GetNormalized();
+		const FRotator LR(LocalRotV);
+		const float YawMod = FMath::Abs(FMath::Fmod(FMath::Abs(LR.Yaw), 90.0f));
+		const bool bUpright = FMath::Abs(LR.Pitch) <= 1.5f && FMath::Abs(LR.Roll) <= 1.5f && (YawMod <= 1.5f || YawMod >= 88.5f);
+		bool bMounted = false;
+		if (bUpright)
+		{
+			for (int32 dy = 0; dy < SizeCells.Y && !bMounted; ++dy)
+			{
+				for (int32 dx = 0; dx < SizeCells.X && !bMounted; ++dx)
+				{
+					if (S->FindBlockAtCell(FIntVector(Cell.X + dx, Cell.Y + dy, Cell.Z + SizeCells.Z)) != INDEX_NONE)
+					{
+						bMounted = true;
+					}
+				}
+			}
+		}
+		if (!bUpright || !bMounted)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("VehPlace: rejected (no mounting block above / not upright) structure=%d block='%s' cell=(%d,%d,%d) upright=%d mounted=%d."),
+				S->Id, *Def->Id.ToString(), Cell.X, Cell.Y, Cell.Z, bUpright ? 1 : 0, bMounted ? 1 : 0);
+			return false;
+		}
+	}
 	const double CellCm = static_cast<double>(ExoGrid::CellCm(GridKind));
 	const FVector Center = S->OriginCm + S->Rotation.RotateVector(S->CellToLocalCm(Cell) + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5));
 	const double CenterDist = FVector::Dist(Eye, Center);
@@ -1404,24 +1517,35 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 	if (FrameIdx != INDEX_NONE)
 	{
 		FrameCost.Add(MakeIngredient(Cost[FrameIdx].ItemId, 1));
-		if (!CanAfford(Inv, FrameCost))
+		if (!bCreative && !CanAfford(Inv, FrameCost))
 		{
 			UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock rejected: not enough frame material (%s) for '%s'."), *Cost[FrameIdx].ItemId.ToString(), *Def->Id.ToString());
 			return false;
 		}
 	}
-	if (!ConsumeAffordable(Inv, FrameCost))
+	if (!bCreative && !ConsumeAffordable(Inv, FrameCost))
 	{
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: PlaceBlock frame cost consumption failed for '%s'."), *Def->Id.ToString());
 		return false;
 	}
 	const FQuat LocalRot = (S->Rotation.Inverse() * RotQ).GetNormalized();
-	FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, Cell, LocalRot, 0, S->Blocks.Num());
+	// Stage 5.5 (Agent COMMANDS): Creative places a finished block (Progress 100) in one request, no frame cost.
+	FExoBlockInstance Block = MakeBlockInstance(Def->Id, *Def, Cell, LocalRot, bCreative ? 100 : 0, S->Blocks.Num());
+	if (Def->VehiclePart != EExoVehiclePart::None)
+	{
+		ExoVeh::ApplyDefaultSettings(*Def, Block.Vehicle); // Stage 5.6: default wheel/track settings for the block size
+	}
 	S->Occupy(Block, SizeCells);
 	S->Blocks.Add(Block);
 	S->Version++;
 	UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock structure=%d + '%s' block=%d cell=(%d,%d,%d) blocks=%d (player %d)."),
 		S->Id, *Def->Id.ToString(), Block.Index, Cell.X, Cell.Y, Cell.Z, S->Blocks.Num(), PlayerIdOf(PC));
+	if (bCreative)
+	{
+		RebuildStructureGraph(S->Id);
+		UE_LOG(LogExoWorld, Log, TEXT("Con: PlaceBlock creative: structure=%d '%s' block=%d progress=100 (free, instant, no frame cost consumed; player %d)."),
+			S->Id, *Def->Id.ToString(), Block.Index, PlayerIdOf(PC));
+	}
 	MarkDirty();
 	// Stage 5.3: watertight hook for the newly added block (then the merged structure bounds).
 	NotifyWaterConstructionChanged(ExoStructureOps::BlockWorldBounds(*S, Block, Def));
@@ -2074,6 +2198,357 @@ bool UExoConstructionSubsystem::HandleSitSeat(AExoPlayerController* PC, const FE
 	return true;
 }
 
+// ============================================================================ Stage 5.6 vehicle requests + QA hooks
+void UExoConstructionSubsystem::QaVehicleSetField(int32 StructureId, int32 BlockIndex, int32 FieldInt, float Value)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return;
+	}
+	FExoBlockInstance& Block = S->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || Def->VehiclePart == EExoVehiclePart::None || !Block.IsComplete())
+	{
+		return;
+	}
+	if (FieldInt < 0 || FieldInt >= static_cast<int32>(EExoVehicleField::Count))
+	{
+		return;
+	}
+	const EExoVehicleField Field = static_cast<EExoVehicleField>(FieldInt);
+	if (!ExoVeh::IsFieldApplicable(Def->VehiclePart, Field))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("VehSettings: rejected - field %d is not applicable to '%s' (structure %d block %d)."), FieldInt, *Def->Id.ToString(), StructureId, BlockIndex);
+		return;
+	}
+	if (!Block.Vehicle.bInit)
+	{
+		ExoVeh::ApplyDefaultSettings(*Def, Block.Vehicle);
+	}
+	Block.Vehicle.Set(Field, Value);
+	Block.Vehicle.bInit = true;
+	MarkDynamicsDirty(StructureId);
+	MarkDirty();
+	VehicleSyncDirtyStructures.Add(StructureId);
+	UE_LOG(LogExoWorld, Log, TEXT("VehSettings: structure %d block %d field %s = %s"),
+		StructureId, BlockIndex, *ExoVeh::FieldLabel(Field, false), *ExoVeh::FormatFieldValue(Field, Block.Vehicle, false));
+	BroadcastStructureSync(StructureId); // clients get the settings in the snapshot + a refreshed actor
+}
+
+bool UExoConstructionSubsystem::HandleSetVehicleSettings(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	ExoBlocks::EnsureInit();
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(Req.B))
+	{
+		return false;
+	}
+	const FExoBlockInstance& Block = S->Blocks[Req.B];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || Def->VehiclePart == EExoVehiclePart::None || !Block.IsComplete())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("VehSettings: rejected - structure %d block %d is not a complete wheel/track (player %d)."), Req.A, Req.B, PlayerIdOf(PC));
+		return false;
+	}
+	if (Req.C < 0 || Req.C >= static_cast<int32>(EExoVehicleField::Count))
+	{
+		return false;
+	}
+	const EExoVehicleField Field = static_cast<EExoVehicleField>(Req.C);
+	if (!ExoVeh::IsFieldApplicable(Def->VehiclePart, Field))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("VehSettings: rejected - field %d is not applicable to '%s' (structure %d block %d, player %d)."), Req.C, *Def->Id.ToString(), Req.A, Req.B, PlayerIdOf(PC));
+		return false;
+	}
+	// Owner, public-use (AccessMode >= 1) or granted "use" players may tune vehicle parts (pilot panel + base panel users).
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("VehSettings: rejected - use access denied (structure %d, player %d)."), Req.A, PlayerIdOf(PC));
+		return false;
+	}
+	QaVehicleSetField(Req.A, Req.B, Req.C, Req.FloatA);
+	return true;
+}
+
+bool UExoConstructionSubsystem::HandleVehicleInput(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	UWorld* World = GetWorld();
+	if (!PC || !World)
+	{
+		return false;
+	}
+	if (!(PC->IsSeated() && PC->GetSeatedStructureId() == Req.A))
+	{
+		return false; // only the seated driver of this structure may drive it
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid())
+	{
+		return false;
+	}
+	TArray<int32> Units;
+	ExoVeh::CollectVehicleUnitBlocks(*S, Units);
+	if (Units.Num() == 0)
+	{
+		return false;
+	}
+	S->Vehicle.Throttle = FMath::Clamp(Req.FloatA, -1.0f, 1.0f);
+	S->Vehicle.Steer = FMath::Clamp(Req.FloatB, -1.0f, 1.0f);
+	S->Vehicle.Brake = FMath::Clamp(Req.FloatC, 0.0f, 1.0f);
+	S->Vehicle.LastInputTimeSec = World->GetTimeSeconds();
+	return true;
+}
+
+void UExoConstructionSubsystem::QaVehicleInput(int32 StructureId, float Throttle, float Steer, float Brake)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return;
+	}
+	TArray<int32> Units;
+	ExoVeh::CollectVehicleUnitBlocks(*S, Units);
+	if (Units.Num() == 0)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVehInput: structure %d has no complete vehicle units."), StructureId);
+		return;
+	}
+	S->Vehicle.Throttle = FMath::Clamp(Throttle, -1.0f, 1.0f);
+	S->Vehicle.Steer = FMath::Clamp(Steer, -1.0f, 1.0f);
+	S->Vehicle.Brake = FMath::Clamp(Brake, 0.0f, 1.0f);
+	const double Now = World->GetTimeSeconds();
+	S->Vehicle.LastInputTimeSec = Now;
+	QaVehicleInputUntil.Add(StructureId, Now + static_cast<double>(ExoVeh::InputTimeoutSec) + 0.5); // QA bypasses the seated-driver check
+}
+
+int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
+{
+	if (!IsAuthority())
+	{
+		return 0;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	ExoBlocks::EnsureInit();
+	const FString Mode = Kind.IsEmpty() ? FString(TEXT("rover")) : Kind.ToLower();
+	const FExoBlockDef* WheelDef = nullptr;
+	const FExoBlockDef* TrackDef = nullptr;
+	for (const FExoBlockDef& D : ExoBlocks::All())
+	{
+		if (D.VehiclePart == EExoVehiclePart::Wheel && D.VehicleSizeBlocks == 1 && D.VehicleWidthBlocks == 1 && !WheelDef)
+		{
+			WheelDef = &D;
+		}
+		if (D.VehiclePart == EExoVehiclePart::Track && D.VehicleSizeBlocks == 5 && D.VehicleWidthBlocks == 1 && !TrackDef)
+		{
+			TrackDef = &D;
+		}
+	}
+	const FExoBlockDef* Wood = ExoBlocks::Find(FName(TEXT("wood_block")));
+	const FExoBlockDef* Iron = ExoBlocks::Find(FName(TEXT("iron_sheathing")));
+	const FExoBlockDef* Seat = ExoBlocks::Find(FName(TEXT("pilot_seat")));
+	const FExoBlockDef* Battery = ExoBlocks::Find(FName(TEXT("battery_large"))); // QA demo vehicles carry a small battery bank (8 x 500 W discharge)
+	if (!Wood || !Seat)
+	{
+		UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: missing wood_block / pilot_seat defs."));
+		return 0;
+	}
+
+	AExoPlayerController* LocalPC = nullptr;
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (PC && PC->IsLocalController())
+		{
+			LocalPC = PC;
+			break;
+		}
+	}
+	const int32 OwnerId = PlayerIdOf(LocalPC);
+	FVector PlayerLoc = FVector(0.0, 0.0, 300.0);
+	if (LocalPC && LocalPC->GetPawn())
+	{
+		PlayerLoc = LocalPC->GetPawn()->GetActorLocation();
+	}
+	else
+	{
+		ExoBase::GetWorldSpawnLocation(World, PlayerLoc);
+	}
+	// QA helper: spawn 2.8 m ahead of the player so the demo vehicle is visible and its seat is within the 5 m SitSeat reach.
+	const double OriginX = FMath::FloorToDouble((PlayerLoc.X + 280.0) / 100.0) * 100.0;
+	const double OriginY = FMath::FloorToDouble(PlayerLoc.Y / 100.0) * 100.0;
+	double OriginZ = PlayerLoc.Z - 80.0;
+	UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+	if (Chunks && Chunks->IsWorldInitialized())
+	{
+		const float H = Chunks->GetTerrainHeightCm(static_cast<float>(OriginX + 250.0), static_cast<float>(OriginY + 150.0));
+		if (FMath::IsFinite(H))
+		{
+			OriginZ = static_cast<double>(H);
+		}
+	}
+	const FVector Origin(OriginX, OriginY, OriginZ);
+	const double CellCm = static_cast<double>(ExoGrid::CellCm(0));
+	const FExoBlockDef* FloorDef = (Mode == TEXT("hauler") && Iron) ? Iron : Wood;
+
+	struct FVehPart { const FExoBlockDef* Def; int32 X; int32 Y; int32 Z; };
+	TArray<FVehPart> Parts;
+	if (Mode == TEXT("tracked"))
+	{
+		if (!TrackDef)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: no track_1x5 (5x1) block def registered."));
+			return 0;
+		}
+		const FIntVector TS = ExoBlocks::SizeCellsFor(*TrackDef, 0);
+		if (TS.X != 5 || TS.Y != 1)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: track 1x5 footprint is %dx%dx%d cells (expected 5x1x1)."), TS.X, TS.Y, TS.Z);
+			return 0;
+		}
+		Parts.Add(FVehPart{ TrackDef, 0, 0, 0 }); // left track
+		Parts.Add(FVehPart{ TrackDef, 0, 2, 0 }); // right track
+		for (int32 x = 0; x < 5; ++x)
+		{
+			for (int32 y = 0; y < 3; ++y)
+			{
+				Parts.Add(FVehPart{ FloorDef, x, y, TS.Z });
+			}
+		}
+		Parts.Add(FVehPart{ Seat, 1, 1, TS.Z + 1 });
+		if (Battery)
+		{
+			for (int32 x : { 0, 2, 4 })
+			{
+				Parts.Add(FVehPart{ Battery, x, 0, TS.Z + 1 });
+				Parts.Add(FVehPart{ Battery, x, 2, TS.Z + 1 });
+			}
+			Parts.Add(FVehPart{ Battery, 3, 1, TS.Z + 1 });
+			Parts.Add(FVehPart{ Battery, 0, 1, TS.Z + 1 });
+		}
+	}
+	else if (Mode == TEXT("hauler"))
+	{
+		if (!WheelDef)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: no wheel_1x1 block def registered."));
+			return 0;
+		}
+		for (int32 x = 0; x < 5; ++x)
+		{
+			for (int32 y = 0; y < 2; ++y)
+			{
+				Parts.Add(FVehPart{ FloorDef, x, y, 1 });
+			}
+		}
+		for (int32 x = 0; x <= 4; x += 2)
+		{
+			for (int32 y = 0; y < 2; ++y)
+			{
+				Parts.Add(FVehPart{ WheelDef, x, y, 0 });
+			}
+		}
+		Parts.Add(FVehPart{ Seat, 1, 0, 2 });
+		if (Battery)
+		{
+			for (int32 z = 2; z <= 3; ++z)
+			{
+				for (int32 x : { 0, 2, 4 })
+				{
+					Parts.Add(FVehPart{ Battery, x, 1, z });
+				}
+				Parts.Add(FVehPart{ Battery, 3, 1, z });
+			}
+		}
+	}
+	else // rover
+	{
+		if (!WheelDef)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: no wheel_1x1 block def registered."));
+			return 0;
+		}
+		for (int32 x = 0; x < 3; ++x)
+		{
+			for (int32 y = 0; y < 3; ++y)
+			{
+				Parts.Add(FVehPart{ FloorDef, x, y, 1 });
+			}
+		}
+		Parts.Add(FVehPart{ WheelDef, 0, 0, 0 });
+		Parts.Add(FVehPart{ WheelDef, 0, 2, 0 });
+		Parts.Add(FVehPart{ WheelDef, 2, 0, 0 });
+		Parts.Add(FVehPart{ WheelDef, 2, 2, 0 });
+		Parts.Add(FVehPart{ Seat, 1, 1, 2 });
+		if (Battery)
+		{
+			// 8 x battery_large on top of the 3x3 floor around the seat (4 kW discharge -> 4 x 600 W wheels + idle)
+			Parts.Add(FVehPart{ Battery, 0, 0, 2 });
+			Parts.Add(FVehPart{ Battery, 2, 0, 2 });
+			Parts.Add(FVehPart{ Battery, 0, 2, 2 });
+			Parts.Add(FVehPart{ Battery, 2, 2, 2 });
+			Parts.Add(FVehPart{ Battery, 0, 0, 3 });
+			Parts.Add(FVehPart{ Battery, 2, 0, 3 });
+			Parts.Add(FVehPart{ Battery, 0, 2, 3 });
+			Parts.Add(FVehPart{ Battery, 2, 2, 3 });
+		}
+	}
+
+	const TSharedPtr<FExoStructure> S = CreateStructureAuthoritative(Origin, FQuat::Identity, 0, OwnerId);
+	if (!S.IsValid())
+	{
+		return 0;
+	}
+	int32 Added = 0;
+	for (const FVehPart& Part : Parts)
+	{
+		const FVector WorldLoc = Origin + FVector(Part.X, Part.Y, Part.Z) * CellCm;
+		if (Part.Def && AddBlockAuthoritative(*S, Part.Def->Id, WorldLoc, FQuat::Identity, 100) != INDEX_NONE)
+		{
+			++Added;
+		}
+	}
+	// QA demo vehicles: batteries come pre-charged (a player-built battery starts empty and is charged by generators).
+	for (FExoBlockInstance& B : S->Blocks)
+	{
+		const FExoBlockDef* BDef = ExoBlocks::Find(B.DefId);
+		if (BDef && BDef->bStoresPower && BDef->PowerCapWh > 0.0f)
+		{
+			B.ChargeWh = BDef->PowerCapWh;
+		}
+	}
+	S->Vehicle.LastInputTimeSec = -1.0e9;
+	S->Vehicle.Brake = 1.0f; // parking brake until the first driver/QAA input
+	MarkDynamicsDirty(S->Id);
+	MarkDirty();
+	BroadcastStructureSync(S->Id);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoVehBuildTest: spawned '%s' structure=%d blocks=%d/%d at (%.0f, %.0f, %.0f) owner=%d."),
+		*Mode, S->Id, Added, Parts.Num(), Origin.X, Origin.Y, Origin.Z, OwnerId);
+	return S->Id;
+}
+
 void UExoConstructionSubsystem::StandUpFromSeat(AExoPlayerController* PC)
 {
 	if (!PC || !PC->IsSeated())
@@ -2258,6 +2733,126 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 		if (bPeriodicMassRefresh || bDirty || S->TotalMassKg <= 0.0f)
 		{
 			ExoDyn::RecomputeMassProperties(*S);
+		}
+
+		// ================================================================ Stage 5.6: vehicle structures (wheels / tracks)
+		{
+			// Seated driver of this structure (if any): its seat defines forward/left and keeps the inputs alive.
+			bool bHasDriver = false;
+			int32 SeatedSeatIndex = INDEX_NONE;
+			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				const AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+				if (PC && PC->IsSeated() && PC->GetSeatedStructureId() == Pair.Key && S->Blocks.IsValidIndex(PC->GetSeatedBlockIndex()))
+				{
+					bHasDriver = true;
+					SeatedSeatIndex = PC->GetSeatedBlockIndex();
+					break;
+				}
+			}
+			// Refreshes bHasVehicleParts / UnitCount / seat frame and applies default settings to new vehicle blocks.
+			const int32 VehUnits = ExoVeh::RefreshVehicleBasics(*S, SeatedSeatIndex);
+			if (VehUnits > 0)
+			{
+				// Vehicles are always simulated as dynamic bodies supported by their wheels/tracks (bGrounded stays false).
+				S->bDynamic = true;
+				S->bGrounded = false;
+				const double Now = World->GetTimeSeconds();
+				const bool bTimedOut = (Now - S->Vehicle.LastInputTimeSec) > ExoVeh::InputTimeoutSec;
+				const bool bQaOverride = QaVehicleInputUntil.Contains(Pair.Key) && Now <= QaVehicleInputUntil.FindRef(Pair.Key);
+				if (bTimedOut || (!bHasDriver && !bQaOverride))
+				{
+					// No fresh VehicleInput (or nobody seated): throttle/steer drop to neutral and the parking brake engages,
+					// so an unmanned vehicle holds its position on slopes instead of rolling away.
+					S->Vehicle.Throttle = 0.0f;
+					S->Vehicle.Steer = 0.0f;
+					S->Vehicle.Brake = 1.0f;
+				}
+				const FBox OldBounds = S->GetBoundsWorld();
+				const FVector OldOrigin = S->OriginCm;
+				const FQuat OldRotation = S->Rotation;
+				ExoVeh::StepVehiclePhysics(*S, Dt, TerrainAt, SeatedSeatIndex);
+				const bool bMoved = !S->OriginCm.Equals(OldOrigin, 0.02) || !S->Rotation.Equals(OldRotation, 1.0e-5f);
+				if (bMoved)
+				{
+					UpdateSeatedRiders(*S);
+					if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
+					{
+						if (IsValid(LocalActor))
+						{
+							LocalActor->SetMotionTarget(S->OriginCm, S->Rotation, static_cast<float>(S->LinearVelocity.Size()), static_cast<float>(S->AngularVelocity.Size()));
+						}
+					}
+				}
+				// Telemetry (wheel spin / steer / travel / track rollers) goes to the local actor every vehicle tick.
+				if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
+				{
+					if (IsValid(LocalActor))
+					{
+						LocalActor->ApplyVehicleRuntime(*S);
+					}
+				}
+				// Motion sync (~10 Hz) only when the transform changed or the body is still visibly moving (as in Stage 5.4).
+				const FVector LastOrigin = LastMotionSyncOrigin.FindRef(Pair.Key);
+				const FQuat LastRotation = LastMotionSyncRotation.FindRef(Pair.Key);
+				const bool bChangedEnough = !S->OriginCm.Equals(LastOrigin, 0.15) || !S->Rotation.Equals(LastRotation, 2.0e-4f) || S->LinearVelocity.Size() > 2.0f;
+				if (bChangedEnough)
+				{
+					LastMotionSyncOrigin.Add(Pair.Key, S->OriginCm);
+					LastMotionSyncRotation.Add(Pair.Key, S->Rotation);
+					EmitEvent(ExoDyn::MakeMotionSyncEvent(*S));
+				}
+				if (bMoved)
+				{
+					const FVector LastNotify = LastDynamicWaterNotifyOrigin.FindRef(Pair.Key);
+					if ((S->OriginCm - LastNotify).SizeSquared() > FMath::Square(25.0))
+					{
+						LastDynamicWaterNotifyOrigin.Add(Pair.Key, S->OriginCm);
+						FBox Affected = OldBounds;
+						Affected += S->GetBoundsWorld();
+						NotifyWaterConstructionChanged(Affected);
+					}
+				}
+				// VehicleSync (~15 Hz) while moving / inputs active / settings dirty; one initial sync and one final sync on stop.
+				const bool bInputsActive = FMath::Abs(S->Vehicle.Throttle) > 0.02f || FMath::Abs(S->Vehicle.Steer) > 0.02f || FMath::Abs(S->Vehicle.Brake) > 0.02f;
+				const bool bSyncing = FMath::Abs(S->Vehicle.SpeedKmh) > 0.5f || S->LinearVelocity.Size() > 2.0f || S->AngularVelocity.Size() > 1.0f || bInputsActive || bMoved;
+				const bool bDirtySync = VehicleSyncDirtyStructures.Contains(Pair.Key);
+				const bool bEverSynced = LastVehicleSyncTime.Contains(Pair.Key);
+				const double LastSync = LastVehicleSyncTime.FindRef(Pair.Key);
+				const bool bWasSyncing = VehicleWasSyncing.FindRef(Pair.Key);
+				const double SyncInterval = 1.0 / FMath::Max(1.0f, ExoVeh::SyncHz);
+				bool bEmitSync = false;
+				if (!bEverSynced || bDirtySync)
+				{
+					bEmitSync = true;
+				}
+				else if (bSyncing)
+				{
+					bEmitSync = (Now - LastSync) >= SyncInterval;
+				}
+				else if (bWasSyncing)
+				{
+					bEmitSync = true; // final sync when the vehicle comes to rest
+				}
+				if (bEmitSync)
+				{
+					LastVehicleSyncTime.Add(Pair.Key, Now);
+					VehicleWasSyncing.Add(Pair.Key, bSyncing);
+					VehicleSyncDirtyStructures.Remove(Pair.Key);
+					EmitEvent(ExoVeh::MakeVehicleSyncEvent(*S));
+				}
+				else if (bSyncing)
+				{
+					VehicleWasSyncing.Add(Pair.Key, true);
+				}
+				continue;
+			}
+			// No complete vehicle units: forget vehicle tick caches (RefreshVehicleBasics already reset S->Vehicle) and
+			// fall through to the classic grounding / buoyancy path (a vehicle that lost its last wheel is classified normally).
+			LastVehicleSyncTime.Remove(Pair.Key);
+			VehicleWasSyncing.Remove(Pair.Key);
+			VehicleSyncDirtyStructures.Remove(Pair.Key);
+			QaVehicleInputUntil.Remove(Pair.Key);
 		}
 
 		// ---- grounded / dynamic classification
@@ -2593,6 +3188,11 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 		LastMotionSyncOrigin.Reset();
 		LastMotionSyncRotation.Reset();
 		LastDynamicWaterNotifyOrigin.Reset();
+		// Stage 5.6: forget per-structure vehicle sync/QA caches of the old world.
+		LastVehicleSyncTime.Reset();
+		VehicleWasSyncing.Reset();
+		VehicleSyncDirtyStructures.Reset();
+		QaVehicleInputUntil.Reset();
 		bDynamicsClassifyAll = true;
 		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
 		LoadFromDisk();
@@ -2777,6 +3377,8 @@ void UExoConstructionSubsystem::SyncStructureActor(int32 StructureId)
 		StructureActors.Add(StructureId, Actor);
 	}
 	Actor->SyncFromStructure(*S);
+	// Stage 5.6: push the latest vehicle telemetry right after snapshot/sync (wheels, steering, suspension, track rollers).
+	Actor->ApplyVehicleRuntime(*S);
 	SyncedActorVersions.Add(StructureId, S->Version);
 }
 

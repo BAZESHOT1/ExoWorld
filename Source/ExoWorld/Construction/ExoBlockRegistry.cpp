@@ -590,6 +590,97 @@ namespace
 			Def.PowerUseW = 0.0f;
 			AddDef(MoveTemp(Def));
 		}
+
+		// ------------------------------------------------------------------ Stage 5.6 vehicle parts: wheels with suspension + caterpillar tracks
+		// Same physical size on both grids (Big 1 m / Small 0.25 m cells): wheel 1x1 / 3x3 / 5x5, track 1x5 / 2x9 / 3x16 (length X, width Y).
+		// Attach only by the top mounting face to a structural block above; driven from the Pilot Seat; every tuning parameter
+		// (stiffness, clearance, tire pressure/grip, max speed, drive power, steering, direction) is configured in the pilot panel.
+		// bConsumesPower = true with PowerUseW = 0: the real draw comes from the vehicle simulation (RequestedPowerW).
+		{
+			struct FVehSpec
+			{
+				const TCHAR* Id;
+				const TCHAR* Label;       // size label for RU/EN names and descriptions ("1×1", "2×9", ...)
+				EExoBlockFamily Family;
+				EExoVehiclePart Part;
+				FIntVector Big;
+				FIntVector Small;
+				int32 SizeBlocks;
+				int32 WidthBlocks;
+				const TCHAR* Mesh;
+				const TCHAR* MountMesh;
+				const TCHAR* Icon;
+				const FLinearColor Tint;
+				float MassKg;
+				float BuoyancyCm3;
+				std::initializer_list<TPair<const TCHAR*, int32>> CostBig;
+				std::initializer_list<TPair<const TCHAR*, int32>> CostSmall;
+			};
+			const FLinearColor WheelTint(0.62f, 0.65f, 0.70f);  // steel grey
+			const FLinearColor TrackTint(0.90f, 0.45f, 0.16f);  // orange accent
+			static const FVehSpec VehSpecs[] = {
+				// wheels: suspension + wheel, diameter = 1/3/5 m (size blocks), width = 1 block equivalent
+				{ TEXT("wheel_1x1"), TEXT("1×1"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), 1, 1,
+					TEXT("SM_Con_wheel_1"), TEXT("SM_Con_wheelsusp_1"), TEXT("block_wheel_1x1"), WheelTint, 60.0f, 1000000.0f,
+					{ { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 } },
+					{ { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 1 } } },
+				{ TEXT("wheel_3x3"), TEXT("3×3"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(3, 3, 3), FIntVector(12, 12, 12), 3, 1,
+					TEXT("SM_Con_wheel_3"), TEXT("SM_Con_wheelsusp_3"), TEXT("block_wheel_3x3"), WheelTint, 480.0f, 27000000.0f,
+					{ { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 4 }, { TEXT("fasteners"), 8 } },
+					{ { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 2 } } },
+				{ TEXT("wheel_5x5"), TEXT("5×5"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(5, 5, 5), FIntVector(20, 20, 20), 5, 1,
+					TEXT("SM_Con_wheel_5"), TEXT("SM_Con_wheelsusp_5"), TEXT("block_wheel_5x5"), WheelTint, 1400.0f, 125000000.0f,
+					{ { TEXT("steel_plate"), 14 }, { TEXT("motor"), 4 }, { TEXT("servo_drive"), 2 }, { TEXT("gear"), 8 }, { TEXT("fasteners"), 16 }, { TEXT("metal_grid"), 2 } },
+					{ { TEXT("steel_plate"), 4 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 }, { TEXT("metal_grid"), 1 } } },
+				// tracks: length = 5/9/16 blocks along X, width = 1/2/3 blocks along Y
+				{ TEXT("track_1x5"), TEXT("1×5"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(5, 1, 1), FIntVector(20, 4, 4), 5, 1,
+					TEXT("SM_Con_track_1x5"), TEXT("SM_Con_trackframe_1x5"), TEXT("block_track_1x5"), TrackTint, 520.0f, 5000000.0f,
+					{ { TEXT("steel_plate"), 8 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 4 }, { TEXT("fasteners"), 8 }, { TEXT("metal_pipe"), 2 } },
+					{ { TEXT("steel_plate"), 3 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 2 }, { TEXT("metal_pipe"), 1 } } },
+				{ TEXT("track_2x9"), TEXT("2×9"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(9, 2, 1), FIntVector(36, 8, 4), 9, 2,
+					TEXT("SM_Con_track_2x9"), TEXT("SM_Con_trackframe_2x9"), TEXT("block_track_2x9"), TrackTint, 1900.0f, 18000000.0f,
+					{ { TEXT("steel_plate"), 13 }, { TEXT("motor"), 3 }, { TEXT("servo_drive"), 2 }, { TEXT("gear"), 6 }, { TEXT("fasteners"), 12 }, { TEXT("metal_pipe"), 4 }, { TEXT("metal_grid"), 2 } },
+					{ { TEXT("steel_plate"), 4 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 }, { TEXT("metal_pipe"), 1 } } },
+				{ TEXT("track_3x16"), TEXT("3×16"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(16, 3, 1), FIntVector(64, 12, 4), 16, 3,
+					TEXT("SM_Con_track_3x16"), TEXT("SM_Con_trackframe_3x16"), TEXT("block_track_3x16"), TrackTint, 5200.0f, 48000000.0f,
+					{ { TEXT("steel_plate"), 20 }, { TEXT("motor"), 6 }, { TEXT("servo_drive"), 4 }, { TEXT("gear"), 10 }, { TEXT("fasteners"), 20 }, { TEXT("metal_pipe"), 6 }, { TEXT("metal_grid"), 4 }, { TEXT("energy_cell"), 1 } },
+					{ { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 3 }, { TEXT("fasteners"), 6 }, { TEXT("metal_pipe"), 2 }, { TEXT("metal_grid"), 1 } } },
+			};
+			for (const FVehSpec& S : VehSpecs)
+			{
+				const bool bWheel = (S.Part == EExoVehiclePart::Wheel);
+				const FString RuName = FString::Printf(TEXT("%s %s"), bWheel ? TEXT("Колесо") : TEXT("Гусеница"), S.Label);
+				const FString EnName = FString::Printf(TEXT("%s %s"), bWheel ? TEXT("Wheel") : TEXT("Track"), S.Label);
+				const FString RuDesc = bWheel
+					? FString::Printf(TEXT("Колесо %s с независимой подвеской. Крепится только верхней монтажной гранью к строительному блоку снизу. Приводится в движение из кресла пилота; все параметры (жёсткость подвески, клиренс, давление в шине и сцепление, максимальная скорость, мощность привода, поворот, направление) настраиваются в панели пилота. Потребляет энергию под нагрузкой."), S.Label)
+					: FString::Printf(TEXT("Гусеничный движитель %s. Крепится только верхней монтажной гранью к строительному блоку снизу. Приводится в движение из кресла пилота; все параметры (жёсткость подвески, клиренс, сцепление, максимальная скорость, мощность привода, поворот, направление) настраиваются в панели пилота. Потребляет энергию под нагрузкой."), S.Label);
+				const FString EnDesc = bWheel
+					? FString::Printf(TEXT("Wheel %s with independent suspension. Attaches only by its top mounting face to a structural block above it. Driven from the Pilot Seat; all parameters (suspension stiffness, ground clearance, tire pressure/grip, max speed, drive power, steering, direction) are configured in the pilot panel. Consumes power under load."), S.Label)
+					: FString::Printf(TEXT("Caterpillar track unit %s. Attaches only by its top mounting face to a structural block above it. Driven from the Pilot Seat; all parameters (suspension stiffness, ground clearance, grip, max speed, drive power, steering, direction) are configured in the pilot panel. Consumes power under load."), S.Label);
+				FExoBlockDef Def = MakeBase(S.Id, *RuName, *EnName, *RuDesc, *EnDesc, EExoBlockCategory::Movement, S.Family, S.Mesh, S.Icon, S.Tint);
+				Def.SizeCellsBig = S.Big;
+				Def.SizeCellsSmall = S.Small;
+				Def.MassKg = S.MassKg;
+				Def.BuoyancyVolumeCm3 = S.BuoyancyCm3;
+				SetCost(Def.CostBig, S.CostBig);
+				SetCost(Def.CostSmall, S.CostSmall);
+				Def.bFunctional = true;
+				Def.bConductive = true;
+				Def.bStoresItems = false;
+				Def.bIsPipe = false;
+				Def.bGeneratesPower = false;
+				Def.bConsumesPower = true;   // consumes power under load; real draw comes from the vehicle simulation
+				Def.bStoresPower = false;
+				Def.PowerUseW = 0.0f;
+				Def.InputSlots = 0;
+				Def.OutputSlots = 0;
+				Def.VehiclePart = S.Part;
+				Def.VehicleSizeBlocks = S.SizeBlocks;
+				Def.VehicleWidthBlocks = S.WidthBlocks;
+				Def.VehicleMountMeshPath = MeshAssetPath(S.MountMesh);
+				AddDef(MoveTemp(Def));
+			}
+		}
 	}
 
 	FString PickLoc(const FString& Ru, const FString& En)
@@ -639,7 +730,7 @@ namespace ExoBlocks
 		}
 		GBlocks.Reset();
 		GBlockIndexById.Reset();
-		GBlocks.Reserve(36);
+		GBlocks.Reserve(40);
 		BuildBlockRegistry();
 		GBlockRegistryInitialized = true;
 	}
@@ -688,6 +779,7 @@ namespace ExoBlocks
 		case EExoBlockCategory::Production:   return EXOLOC("Производство", "Production");
 		case EExoBlockCategory::Energy:       return EXOLOC("Энергия", "Energy");
 		case EExoBlockCategory::Control:      return EXOLOC("Управление", "Control");
+		case EExoBlockCategory::Movement:     return EXOLOC("Движение", "Movement");
 		default:                              return EXOLOC("Прочее", "Misc");
 		}
 	}
@@ -724,7 +816,7 @@ namespace ExoBlocks
 		EnsureInit();
 		const TArray<FExoBlockDef>& List = All();
 
-		// ---- 1) ids: 33 unique definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4), Find() resolves each + rejects unknown
+		// ---- 1) ids: 39 unique definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6), Find() resolves each + rejects unknown
 		{
 			int32 Unique = 0;
 			int32 FindOk = 0;
@@ -748,9 +840,9 @@ namespace ExoBlocks
 				}
 			}
 			const bool bUnknown = Find(FName(TEXT("does_not_exist_block"))) == nullptr && Find(NAME_None) == nullptr;
-			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat: 23 + 9 + 1 = 33 definitions.
-			Report(List.Num() == 33 && Unique == 33 && FindOk == 33 && bUnknown,
-				FString::Printf(TEXT("blocks: 33 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
+			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat, Stage 5.6 adds 6 vehicle parts: 23 + 9 + 1 + 6 = 39 definitions.
+			Report(List.Num() == 39 && Unique == 39 && FindOk == 39 && bUnknown,
+				FString::Printf(TEXT("blocks: 39 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
 			Report(EmptyNames == 0, FString::Printf(TEXT("blocks: every definition has non-empty RU/EN names and descriptions (%d bad)"), EmptyNames));
 		}
 
@@ -853,6 +945,19 @@ namespace ExoBlocks
 			Expect(TEXT("base_panel"), 1, { { TEXT("circuit"), 1 }, { TEXT("steel_plate"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("wire"), 1 } });
 			Expect(TEXT("pilot_seat"), 0, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
 			Expect(TEXT("pilot_seat"), 1, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
+			// Stage 5.6 vehicle parts (wheels + tracks): Big grid costs > Small grid costs
+			Expect(TEXT("wheel_1x1"), 0, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 } });
+			Expect(TEXT("wheel_1x1"), 1, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 1 } });
+			Expect(TEXT("wheel_3x3"), 0, { { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 4 }, { TEXT("fasteners"), 8 } });
+			Expect(TEXT("wheel_3x3"), 1, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 2 } });
+			Expect(TEXT("wheel_5x5"), 0, { { TEXT("steel_plate"), 14 }, { TEXT("motor"), 4 }, { TEXT("servo_drive"), 2 }, { TEXT("gear"), 8 }, { TEXT("fasteners"), 16 }, { TEXT("metal_grid"), 2 } });
+			Expect(TEXT("wheel_5x5"), 1, { { TEXT("steel_plate"), 4 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 }, { TEXT("metal_grid"), 1 } });
+			Expect(TEXT("track_1x5"), 0, { { TEXT("steel_plate"), 8 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 4 }, { TEXT("fasteners"), 8 }, { TEXT("metal_pipe"), 2 } });
+			Expect(TEXT("track_1x5"), 1, { { TEXT("steel_plate"), 3 }, { TEXT("motor"), 1 }, { TEXT("gear"), 1 }, { TEXT("fasteners"), 2 }, { TEXT("metal_pipe"), 1 } });
+			Expect(TEXT("track_2x9"), 0, { { TEXT("steel_plate"), 13 }, { TEXT("motor"), 3 }, { TEXT("servo_drive"), 2 }, { TEXT("gear"), 6 }, { TEXT("fasteners"), 12 }, { TEXT("metal_pipe"), 4 }, { TEXT("metal_grid"), 2 } });
+			Expect(TEXT("track_2x9"), 1, { { TEXT("steel_plate"), 4 }, { TEXT("motor"), 1 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 2 }, { TEXT("fasteners"), 4 }, { TEXT("metal_pipe"), 1 } });
+			Expect(TEXT("track_3x16"), 0, { { TEXT("steel_plate"), 20 }, { TEXT("motor"), 6 }, { TEXT("servo_drive"), 4 }, { TEXT("gear"), 10 }, { TEXT("fasteners"), 20 }, { TEXT("metal_pipe"), 6 }, { TEXT("metal_grid"), 4 }, { TEXT("energy_cell"), 1 } });
+			Expect(TEXT("track_3x16"), 1, { { TEXT("steel_plate"), 6 }, { TEXT("motor"), 2 }, { TEXT("servo_drive"), 1 }, { TEXT("gear"), 3 }, { TEXT("fasteners"), 6 }, { TEXT("metal_pipe"), 2 }, { TEXT("metal_grid"), 1 } });
 			// every ingredient of every def (both grids) resolves to an item, counts positive, TotalCostUnits matches the sum
 			for (const FExoBlockDef& D : List)
 			{
@@ -901,8 +1006,11 @@ namespace ExoBlocks
 				case EExoBlockFamily::Battery: case EExoBlockFamily::Solar: case EExoBlockFamily::WindTurbine:
 					return EExoBlockCategory::Energy;
 				case EExoBlockFamily::BasePanel: case EExoBlockFamily::PilotSeat:
-				default:
 					return EExoBlockCategory::Control;
+				case EExoBlockFamily::Wheel: case EExoBlockFamily::Track:
+					return EExoBlockCategory::Movement;
+				default:
+					return EExoBlockCategory::Construction;
 				}
 			};
 			struct FExpect
@@ -924,10 +1032,17 @@ namespace ExoBlocks
 				{ TEXT("assembler_advanced"), EExoBlockFamily::AssemblerAdvanced, FIntVector(2, 1, 1), FIntVector(8, 4, 4), true, false, false, true, false, 0, 120, 0, 0, 0, 12, 6, true },
 				{ TEXT("base_panel"), EExoBlockFamily::BasePanel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, false },
 				{ TEXT("pilot_seat"), EExoBlockFamily::PilotSeat, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, false },
+				// Stage 5.6 vehicle parts: consume power under load (bConsumesPower true, PowerUseW 0 = draw comes from simulation), no storage/ports
+				{ TEXT("wheel_1x1"), EExoBlockFamily::Wheel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("wheel_3x3"), EExoBlockFamily::Wheel, FIntVector(3, 3, 3), FIntVector(12, 12, 12), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("wheel_5x5"), EExoBlockFamily::Wheel, FIntVector(5, 5, 5), FIntVector(20, 20, 20), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("track_1x5"), EExoBlockFamily::Track, FIntVector(5, 1, 1), FIntVector(20, 4, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("track_2x9"), EExoBlockFamily::Track, FIntVector(9, 2, 1), FIntVector(36, 8, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
+				{ TEXT("track_3x16"), EExoBlockFamily::Track, FIntVector(16, 3, 1), FIntVector(64, 12, 4), false, false, false, true, false, 0, 0, 0, 0, 0, 0, 0, false },
 			};
 			int32 BadFunc = 0;
 			int32 FunctionalCount = 0;
-			int32 CatCounts[5] = { 0, 0, 0, 0, 0 };
+			int32 CatCounts[6] = { 0, 0, 0, 0, 0, 0 };
 			for (const FExoBlockDef& D : List)
 			{
 				const EExoBlockCategory WantCat = CategoryForFamily(D.Family);
@@ -936,7 +1051,7 @@ namespace ExoBlocks
 					++BadFunc;
 				}
 				const int32 CatIdx = static_cast<int32>(D.Category);
-				if (CatIdx >= 0 && CatIdx <= static_cast<int32>(EExoBlockCategory::Control))
+				if (CatIdx >= 0 && CatIdx <= static_cast<int32>(EExoBlockCategory::Movement))
 				{
 					++CatCounts[CatIdx];
 				}
@@ -992,6 +1107,17 @@ namespace ExoBlocks
 							++BadFunc;
 						}
 					}
+					else if (D.Category == EExoBlockCategory::Movement)
+					{
+						// vehicle parts: consume power under load (PowerUseW 0, draw from simulation), no generation/storage/items/ports
+						if (!D.bConsumesPower || D.bGeneratesPower || D.bStoresPower || D.bStoresItems || D.bIsPipe
+							|| D.PowerPeakW != 0.0f || D.PowerUseW != 0.0f || D.PowerCapWh != 0.0f || D.MaxChargeW != 0.0f || D.MaxDischargeW != 0.0f
+							|| D.InputSlots != 0 || D.OutputSlots != 0 || D.Ports.Num() != 0 || D.DefaultFilter != EExoItemFilter::All
+							|| D.VehiclePart == EExoVehiclePart::None || D.VehicleMountMeshPath.IsEmpty() || D.VehicleSizeBlocks < 1 || D.VehicleWidthBlocks < 1)
+						{
+							++BadFunc;
+						}
+					}
 				}
 			}
 			for (const FExpect& E : Exp)
@@ -1012,10 +1138,10 @@ namespace ExoBlocks
 			}
 			const FExoBlockDef* Cont = Find(FName(TEXT("container")));
 			const bool bContainerFilterDefault = Cont && Cont->DefaultFilter == EExoItemFilter::All && Cont->InputSlots == 27 && Cont->OutputSlots == 0;
-			Report(FunctionalCount == 15 && BadFunc == 0 && bContainerFilterDefault
-				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 2,
-				FString::Printf(TEXT("blocks: role categories cover all 33 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel + pilot seat) and 15 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6; %d bad)"),
-					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], BadFunc));
+			Report(FunctionalCount == 21 && BadFunc == 0 && bContainerFilterDefault
+				&& CatCounts[0] == 18 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 4 && CatCounts[4] == 2 && CatCounts[5] == 6,
+				FString::Printf(TEXT("blocks: role categories cover all 39 defs (Construction %d = 16 wood/stone + iron block/frame; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind; Control %d = base panel + pilot seat; Movement %d = 3 wheels + 3 tracks) and 21 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, slots 27/0, 6/4, 8/4, 12/6, vehicle parts consume power 0 W no storage/ports; %d bad)"),
+					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], CatCounts[5], BadFunc));
 		}
 
 		// ---- 5) explicit ports: machines (refiner/assembler/assembler_advanced), pipes (±X conveyor + 4 curved) and defaults
@@ -1177,7 +1303,7 @@ namespace ExoBlocks
 				FString::Printf(TEXT("blocks: wind_turbine_small rotor (SM_Con_wind_turbine_rotor, offset 85/50/185, axis +X, max 9 rad/s, 450 W, 1x1x2 / 4x4x8, Energy), base_panel (BasePanel, Control, 1x1x1 / 4x4x4, no storage, 0 W) and iron construction blocks (Block/Frame family, Construction category, mesh contracts)")));
 		}
 
-		// ---- 5c) Stage 5.4: physical mass/buoyancy for all 33 blocks + pilot_seat definition
+		// ---- 5c) Stage 5.4: physical mass/buoyancy for all 39 blocks + pilot_seat definition
 		{
 			int32 BadPhysical = 0;
 			for (const FExoBlockDef& D : List)
@@ -1204,9 +1330,77 @@ namespace ExoBlocks
 				&& CostEquals(Seat->CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } })
 				&& CostEquals(Seat->CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
 			Report(BadPhysical == 0 && bWoodFloats && bStoneSinks,
-				FString::Printf(TEXT("blocks: all 33 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
+				FString::Printf(TEXT("blocks: all 39 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
 					BadPhysical, WoodBlock ? WoodBlock->MassKg : 0.0f, WoodBlock ? WoodBlock->BuoyancyVolumeCm3 : 0.0f, StoneBlock ? StoneBlock->MassKg : 0.0f, StoneBlock ? StoneBlock->BuoyancyVolumeCm3 : 0.0f));
 			Report(bSeat, TEXT("blocks: pilot_seat — PilotSeat / Control, 1x1x1 / 4x4x4, functional conductive 0 W no storage/ports, mesh SM_Con_pilot_seat, icon block_pilot_seat, costs steel_plate+circuit+motor+metal_grid+fasteners, 85 kg / 1,000,000 cm3"));
+		}
+
+		// ---- 5d) Stage 5.6: vehicle parts (wheels + caterpillar tracks) — ids, family/category, sizes, part data, meshes, mass, costs
+		{
+			struct FVehExpect
+			{
+				const TCHAR* Id; const TCHAR* RuName; const TCHAR* EnName;
+				EExoBlockFamily Family; EExoVehiclePart Part;
+				FIntVector Big; FIntVector Small; int32 SizeBlocks; int32 WidthBlocks;
+				const TCHAR* Mesh; const TCHAR* MountMesh; const TCHAR* Icon;
+				float MassKg; float BuoyancyCm3;
+			};
+			const FVehExpect Veh[] = {
+				{ TEXT("wheel_1x1"), TEXT("Колесо 1×1"), TEXT("Wheel 1×1"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(1, 1, 1), FIntVector(4, 4, 4), 1, 1, TEXT("SM_Con_wheel_1"), TEXT("SM_Con_wheelsusp_1"), TEXT("block_wheel_1x1"), 60.0f, 1000000.0f },
+				{ TEXT("wheel_3x3"), TEXT("Колесо 3×3"), TEXT("Wheel 3×3"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(3, 3, 3), FIntVector(12, 12, 12), 3, 1, TEXT("SM_Con_wheel_3"), TEXT("SM_Con_wheelsusp_3"), TEXT("block_wheel_3x3"), 480.0f, 27000000.0f },
+				{ TEXT("wheel_5x5"), TEXT("Колесо 5×5"), TEXT("Wheel 5×5"), EExoBlockFamily::Wheel, EExoVehiclePart::Wheel, FIntVector(5, 5, 5), FIntVector(20, 20, 20), 5, 1, TEXT("SM_Con_wheel_5"), TEXT("SM_Con_wheelsusp_5"), TEXT("block_wheel_5x5"), 1400.0f, 125000000.0f },
+				{ TEXT("track_1x5"), TEXT("Гусеница 1×5"), TEXT("Track 1×5"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(5, 1, 1), FIntVector(20, 4, 4), 5, 1, TEXT("SM_Con_track_1x5"), TEXT("SM_Con_trackframe_1x5"), TEXT("block_track_1x5"), 520.0f, 5000000.0f },
+				{ TEXT("track_2x9"), TEXT("Гусеница 2×9"), TEXT("Track 2×9"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(9, 2, 1), FIntVector(36, 8, 4), 9, 2, TEXT("SM_Con_track_2x9"), TEXT("SM_Con_trackframe_2x9"), TEXT("block_track_2x9"), 1900.0f, 18000000.0f },
+				{ TEXT("track_3x16"), TEXT("Гусеница 3×16"), TEXT("Track 3×16"), EExoBlockFamily::Track, EExoVehiclePart::Track, FIntVector(16, 3, 1), FIntVector(64, 12, 4), 16, 3, TEXT("SM_Con_track_3x16"), TEXT("SM_Con_trackframe_3x16"), TEXT("block_track_3x16"), 5200.0f, 48000000.0f },
+			};
+			int32 BadVeh = 0;
+			int32 PartCounts[3] = { 0, 0, 0 }; // None / Wheel / Track
+			for (const FExoBlockDef& D : List)
+			{
+				const int32 PartIdx = static_cast<int32>(D.VehiclePart);
+				if (PartIdx >= 0 && PartIdx <= 2) { ++PartCounts[PartIdx]; } else { ++BadVeh; }
+			}
+			FString VehFailInfo;
+			for (const FVehExpect& E : Veh)
+			{
+				const FExoBlockDef* D = Find(FName(E.Id));
+				const FString WantMesh = FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), E.Mesh, E.Mesh);
+				const FString WantMount = FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), E.MountMesh, E.MountMesh);
+				const FString WantDescRu = (E.Part == EExoVehiclePart::Wheel) ? FString(TEXT("Колесо")) : FString(TEXT("Гусеничный движитель"));
+				int32 Mask = 0;
+				if (!D)
+				{
+					Mask = 0xFFFF;
+				}
+				else
+				{
+					if (!(D->Category == EExoBlockCategory::Movement && D->Family == E.Family && D->VehiclePart == E.Part)) { Mask |= 1; }
+					if (!(D->NameRu == E.RuName && D->NameEn == E.EnName)) { Mask |= 2; }
+					if (!(D->DescRu.Contains(WantDescRu) && D->DescRu.Contains(TEXT("верхней монтажной гранью")) && D->DescRu.Contains(TEXT("из кресла пилота")) && D->DescRu.Contains(TEXT("в панели пилота")) && D->DescRu.Contains(TEXT("Потребляет энергию под нагрузкой")))) { Mask |= 4; }
+					if (!(D->DescEn.Contains(TEXT("top mounting face")) && D->DescEn.Contains(TEXT("Pilot Seat")) && D->DescEn.Contains(TEXT("pilot panel")) && D->DescEn.Contains(TEXT("Consumes power under load")))) { Mask |= 8; }
+					if (!(D->SizeCellsBig == E.Big && D->SizeCellsSmall == E.Small)) { Mask |= 16; }
+					if (!(D->VehicleSizeBlocks == E.SizeBlocks && D->VehicleWidthBlocks == E.WidthBlocks && D->MeshCompletePath == WantMesh && D->VehicleMountMeshPath == WantMount && D->IconId == FName(E.Icon))) { Mask |= 32; }
+					if (!(FMath::IsNearlyEqual(D->MassKg, E.MassKg, 0.01f) && FMath::IsNearlyEqual(D->BuoyancyVolumeCm3, E.BuoyancyCm3, 1.0f))) { Mask |= 64; }
+					if (!(D->bFunctional && D->bConductive && D->bConsumesPower && !D->bGeneratesPower && !D->bStoresPower && !D->bStoresItems && !D->bIsPipe
+						&& D->PowerUseW == 0.0f && D->PowerPeakW == 0.0f && D->PowerCapWh == 0.0f && D->MaxChargeW == 0.0f && D->MaxDischargeW == 0.0f
+						&& D->InputSlots == 0 && D->OutputSlots == 0 && D->Ports.Num() == 0)) { Mask |= 128; }
+					if (!(D->CostBig.Num() > 0 && D->CostSmall.Num() > 0 && TotalCostUnits(D->CostBig) > TotalCostUnits(D->CostSmall))) { Mask |= 256; }
+					// physical size consistency: Small cells = Big cells x 4; track length X / width Y; wheel width = 1
+					if (D->SizeCellsSmall != D->SizeCellsBig * 4) { Mask |= 512; }
+					if (E.Part == EExoVehiclePart::Wheel && (D->SizeCellsBig.X != E.SizeBlocks || D->SizeCellsBig.Y != E.SizeBlocks || D->SizeCellsBig.Z != E.SizeBlocks || E.WidthBlocks != 1)) { Mask |= 1024; }
+					if (E.Part == EExoVehiclePart::Track && (D->SizeCellsBig.X != E.SizeBlocks || D->SizeCellsBig.Y != E.WidthBlocks || D->SizeCellsBig.Z != 1)) { Mask |= 2048; }
+				}
+				if (Mask != 0)
+				{
+					++BadVeh;
+					VehFailInfo += FString::Printf(TEXT(" %s:0x%x"), E.Id, Mask);
+				}
+			}
+			const bool bThreeFamilies = PartCounts[1] == 3 && PartCounts[2] == 3 && PartCounts[0] == 33; // 33 non-vehicle defs + 3 wheels + 3 tracks
+			const bool bMovementLabel = CategoryLabel(EExoBlockCategory::Movement) == ExoLoc::Tr(TEXT("Движение"), TEXT("Movement"));
+			Report(BadVeh == 0 && bThreeFamilies && bMovementLabel,
+				FString::Printf(TEXT("blocks: Stage 5.6 vehicle parts — 6 defs in category Movement (RU «Движение»), Wheel x3 (wheel_1x1/3x3/5x5) + Track x3 (track_1x5/2x9/3x16), sizes Big->Small x4 cells, VehiclePart/SizeBlocks/WidthBlocks, complete + mount meshes SM_Con_wheel_*/wheelsusp_*, SM_Con_track_*/trackframe_*, icons block_*, mass/buoyancy (60..5200 kg / 1..48 M cm3), functional conductive consumers 0 W no storage/ports, costs Big > Small; EExoVehiclePart counts None %d / Wheel %d / Track %d (%d bad%s)"),
+					PartCounts[0], PartCounts[1], PartCounts[2], BadVeh, *VehFailInfo));
 		}
 
 		// ---- 6) icon ids exact + material/mesh path contracts
@@ -1229,6 +1423,9 @@ namespace ExoBlocks
 				{ TEXT("assembler_advanced"), TEXT("block_assembler_advanced") }, { TEXT("base_panel"), TEXT("block_base_panel") },
 				// Stage 5.4
 				{ TEXT("pilot_seat"), TEXT("block_pilot_seat") },
+				// Stage 5.6
+				{ TEXT("wheel_1x1"), TEXT("block_wheel_1x1") }, { TEXT("wheel_3x3"), TEXT("block_wheel_3x3") }, { TEXT("wheel_5x5"), TEXT("block_wheel_5x5") },
+				{ TEXT("track_1x5"), TEXT("block_track_1x5") }, { TEXT("track_2x9"), TEXT("block_track_2x9") }, { TEXT("track_3x16"), TEXT("block_track_3x16") },
 			};
 			int32 BadIcons = 0;
 			int32 BadPaths = 0;
@@ -1267,8 +1464,8 @@ namespace ExoBlocks
 					++BadPaths;
 				}
 			}
-			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 33,
-				FString::Printf(TEXT("blocks: exact icon ids for all 33 blocks, FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
+			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 39,
+				FString::Printf(TEXT("blocks: exact icon ids for all 39 blocks, FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
 		}
 
 		// ---- 7) lookup helpers: DisplayName / Description / CategoryLabel, grid-kind dispatch
@@ -1281,7 +1478,7 @@ namespace ExoBlocks
 					++EmptyLoc;
 				}
 			}
-			for (int32 Cat = 0; Cat <= static_cast<int32>(EExoBlockCategory::Control); ++Cat)
+			for (int32 Cat = 0; Cat <= static_cast<int32>(EExoBlockCategory::Movement); ++Cat)
 			{
 				if (CategoryLabel(static_cast<EExoBlockCategory>(Cat)).IsEmpty())
 				{
@@ -1293,13 +1490,14 @@ namespace ExoBlocks
 				&& CategoryLabel(EExoBlockCategory::Storage) == ExoLoc::Tr(TEXT("Хранение"), TEXT("Storage"))
 				&& CategoryLabel(EExoBlockCategory::Production) == ExoLoc::Tr(TEXT("Производство"), TEXT("Production"))
 				&& CategoryLabel(EExoBlockCategory::Energy) == ExoLoc::Tr(TEXT("Энергия"), TEXT("Energy"))
-				&& CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"));
+				&& CategoryLabel(EExoBlockCategory::Control) == ExoLoc::Tr(TEXT("Управление"), TEXT("Control"))
+				&& CategoryLabel(EExoBlockCategory::Movement) == ExoLoc::Tr(TEXT("Движение"), TEXT("Movement"));
 			const bool bFallback = DisplayName(FName(TEXT("unknown_block"))) == TEXT("unknown_block") && Description(FName(TEXT("unknown_block"))).IsEmpty();
 			const FExoBlockDef* Ref = Find(FName(TEXT("refiner")));
 			const bool bDispatch = Ref && SizeCellsFor(*Ref, 0) == FIntVector(2, 1, 1) && SizeCellsFor(*Ref, 1) == FIntVector(8, 4, 4)
 				&& &CostFor(*Ref, 0) == &Ref->CostBig && &CostFor(*Ref, 1) == &Ref->CostSmall && TotalCostUnits(Ref->CostBig) == 17;
 			Report(EmptyLoc == 0 && bFallback && bDispatch && bRoleLabels,
-				FString::Printf(TEXT("blocks: localized DisplayName/Description/CategoryLabel non-empty (Construction blocks / Storage / Production / Energy / Control), unknown ids fall back to the id, SizeCellsFor/CostFor dispatch by grid kind (0 Big, 1 Small, %d bad)"), EmptyLoc));
+				FString::Printf(TEXT("blocks: localized DisplayName/Description/CategoryLabel non-empty (Construction blocks / Storage / Production / Energy / Control / Movement), unknown ids fall back to the id, SizeCellsFor/CostFor dispatch by grid kind (0 Big, 1 Small, %d bad)"), EmptyLoc));
 		}
 	}
 }

@@ -24,10 +24,19 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
+#include "UnrealEngine.h"
 
 namespace
 {
+	/** Stage 5.5 spawn-in growth A/B switch (cvar Exo.Tree.SpawnAnim): 1 = streamed trees grow in smoothly. */
+	TAutoConsoleVariable<int32> CVarExoTreeSpawnAnim(
+		TEXT("Exo.Tree.SpawnAnim"),
+		1,
+		TEXT("Stage 5.5: 1 = streamed Black Alder trees grow in smoothly (0.84 -> 1.0 scale, ease-out) when loaded near the player (default); 0 = legacy instant full-size insertion (A/B QA)."),
+		ECVF_Default);
+
 	/** Axe reach aim assist (horizontal distance from the ray to the trunk axis), cm. */
 	constexpr float TreeSubAimAssistRadiusCm = 120.0f;
 	/** Per-requester minimum interval between accepted tree hits (anti-spam), seconds. */
@@ -171,6 +180,19 @@ void UExoTreeSubsystem::InitializeWorld(uint32 InSeed, bool bInAuthoritative)
 		case EExoQualityPreset::Ultra:  ViewRadiusChunks = 9; FarCullCm = 27000.0f; break;
 		default: break;
 		}
+	}
+	// Stage 5.5 pop-in fix: the tree stream ring must lie completely beyond the HISM cull distance, otherwise whole
+	// trees pop in at the visible range edge every time the player approaches a newly streamed chunk. The worst-case
+	// distance from the focus to a tree of a chunk at Chebyshev ring R is (R-1)*3200 cm, so R >= 2 + floor(EffFar/3200).
+	// (HISM cull distances are scaled by r.ViewDistanceScale on the render thread: 1.0 in this project, 0.6/low presets.)
+	// (The main view-distance cvar is 1.0 in this project because the UI display settings override the quality
+	//  preset's 0.6 at startup, so assume at least 1.0: the ring must cover the full configured cull distance.)
+	{
+		const float ViewScale = FMath::Clamp(FMath::Max(1.0f, GetCachedScalabilityCVars().ViewDistanceScale), 1.0f, 4.0f);
+		const float EffFarCm = (FarCullCm + 1500.0f) * ViewScale;
+		const int32 MinRadius = 2 + FMath::FloorToInt(EffFarCm / 3200.0f);
+		ViewRadiusChunks = FMath::Max(ViewRadiusChunks, MinRadius);
+		MaxChunkBuildsPerTick = 3; // ~0.15-0.3 ms per chunk; the warm-up ring (17x17 at Medium) fills in ~1.5 s
 	}
 	EnsureWorldActor();
 	if (WorldActor)
@@ -436,6 +458,12 @@ void UExoTreeSubsystem::TickStreaming(float DeltaSeconds)
 		StreamTimer = 0.0;
 		RefreshDesiredChunks(Focus);
 	}
+	if (WorldActor)
+	{
+		// Stage 5.5: spawn-in growth uses the same view focus as the streaming ring.
+		WorldActor->SetSpawnAnimationEnabled(CVarExoTreeSpawnAnim.GetValueOnGameThread() != 0);
+		WorldActor->SetGrowthFocus(Focus);
+	}
 
 	int32 Built = 0;
 	while (Built < MaxChunkBuildsPerTick && PendingChunks.Num() > 0)
@@ -448,7 +476,18 @@ void UExoTreeSubsystem::TickStreaming(float DeltaSeconds)
 		BuildChunk(Coord);
 		++Built;
 	}
+	if (WorldActor)
+	{
+		WorldActor->AdvanceSpawnAnimation(DeltaSeconds);
+	}
 	LastStreamTickMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+	if (ExoStreamLogEnabled() && LastStreamTickMs >= 2.0)
+	{
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamTrees: t=%.3f tick=%.2fms built=%d lastChunkGen=%.2fms anim=%.2fms growing=%d pending=%d chunks=%d loadedTrees=%d focusChunk=(%d,%d) radius=%d farCull=%.0f"),
+			Now, LastStreamTickMs, Built, LastChunkGenMs, WorldActor ? WorldActor->GetLastAnimMs() : 0.0, WorldActor ? WorldActor->GetGrowingInstanceCount() : 0,
+			PendingChunks.Num(), Chunks.Num(), LoadedTrees.Num(), FocusChunk.X, FocusChunk.Y, ViewRadiusChunks, FarCullCm);
+	}
 }
 
 void UExoTreeSubsystem::RefreshDesiredChunks(const FVector& Focus)
@@ -563,6 +602,11 @@ void UExoTreeSubsystem::BuildChunk(const FIntPoint& Coord)
 	LastChunkGenMs = (FPlatformTime::Seconds() - Start) * 1000.0;
 	TotalChunkGenMs += LastChunkGenMs;
 	++ChunkGenSamples;
+	if (ExoStreamLogEnabled() && LastChunkGenMs >= 2.0)
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("ExoStreamTrees: chunk (%d,%d) built in %.2fms (%d trees) t=%.3f"),
+			Coord.X, Coord.Y, LastChunkGenMs, Entries.Num(), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+	}
 }
 
 void UExoTreeSubsystem::UnloadChunk(int64 Key)
@@ -801,6 +845,12 @@ void UExoTreeSubsystem::SyncActorForTree(uint64 TreeId, bool bJustFelledLive, bo
 	if (!Tree || !Mod)
 	{
 		return;
+	}
+	// Stage 5.5: if the tree is still growing in, finish its HISM growth first so the actor (spawned at the full
+	// authored scale below) takes over at the exact transform with no size jump or visible gap.
+	if (WorldActor)
+	{
+		WorldActor->FinishAllSpawnAnimation(TreeId);
 	}
 	// Handoff order: create + initialise the actor with the exact HISM transform first, then
 	// remove the HISM instance in the same frame -> no visible jump or gap.
@@ -1531,6 +1581,50 @@ void UExoTreeSubsystem::ResetAllTrees()
 
 // ============================================================================ Stats
 
+int32 UExoTreeSubsystem::GetGrowingInstanceCount() const
+{
+	return WorldActor ? WorldActor->GetGrowingInstanceCount() : 0;
+}
+
+void UExoTreeSubsystem::DebugRegrowNearFocus(int32 RadiusChunks)
+{
+	if (!bWorldInitialized || !WorldActor)
+	{
+		return;
+	}
+	const FVector Focus = ComputeFocus();
+	const FIntPoint FC = FExoTreeGenerator::WorldToChunkXY(Focus);
+	int32 Unloaded = 0;
+	for (auto It = Chunks.CreateIterator(); It; ++It)
+	{
+		if (ChebyshevDistance(It.Value().Coord, FC) <= RadiusChunks)
+		{
+			UnloadChunk(It.Key());
+			It.RemoveCurrent();
+			++Unloaded;
+		}
+	}
+	RefreshDesiredChunks(Focus);
+	UE_LOG(LogExoWorld, Log, TEXT("Exo.Tree.Regrow: unloaded %d chunk(s) around focus (%.0f,%.0f) radius=%d: pending=%d growing=%d addedTotal=%d (Exo.Tree.SpawnAnim=%d)"),
+		Unloaded, Focus.X, Focus.Y, RadiusChunks, PendingChunks.Num(), WorldActor->GetGrowingInstanceCount(), WorldActor->GetSpawnAnimatedTotal(), CVarExoTreeSpawnAnim.GetValueOnGameThread());
+}
+
+static void ExoTreeRegrowCommand(const TArray<FString>& Args, UWorld* World)
+{
+	UExoTreeSubsystem* Trees = World ? World->GetSubsystem<UExoTreeSubsystem>() : nullptr;
+	if (!Trees || !Trees->IsWorldInitialized())
+	{
+		return;
+	}
+	const int32 Radius = Args.Num() > 0 ? FMath::Clamp(FCString::Atoi(*Args[0]), 0, 6) : 1;
+	Trees->DebugRegrowNearFocus(Radius);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GExoTreeRegrowCmd(
+	TEXT("Exo.Tree.Regrow"),
+	TEXT("Stage 5.5 QA: Exo.Tree.Regrow [radiusChunks=1] - unloads and reloads the tree chunks around the local player so the tree spawn-in growth can be observed / captured."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoTreeRegrowCommand));
+
 FExoTreeStats UExoTreeSubsystem::GetStats() const
 {
 	FExoTreeStats S;
@@ -1923,6 +2017,12 @@ bool UExoTreeSubsystem::ServerHarvestLog(AExoPlayerController* PC, uint64 TreeId
 		const int32 StickOverflow = Inv->GrantItem(FName(TEXT("stick")), CanSticks);
 		GrantedSticks = CanSticks - FMath::Clamp(StickOverflow, 0, CanSticks);
 	}
+	// Stage 5.5: top-of-screen pickup feed (one line per granted item).
+	Inv->NotifyOwnerPickup(FName(TEXT("wood_log")), 1);
+	if (GrantedSticks > 0)
+	{
+		Inv->NotifyOwnerPickup(FName(TEXT("stick")), GrantedSticks);
+	}
 	++LogsHarvestedTotal;
 	--Mod->LogsRemaining;
 	MarkDirty();
@@ -1949,6 +2049,122 @@ bool UExoTreeSubsystem::ServerHarvestLog(AExoPlayerController* PC, uint64 TreeId
 		BroadcastEvent(MakeEvent(*Mod, EExoTreeEventType::Harvest, /*bSilent*/ false));
 		UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx harvested by %s: wood_log +1, stick +%d, logs left %u/%u."),
 			static_cast<unsigned long long>(TreeId), *PC->GetName(), GrantedSticks, static_cast<uint32>(Mod->LogsRemaining), static_cast<uint32>(Mod->LogsTotal));
+	}
+	return true;
+}
+
+// Stage 5.5 (Agent PICKUPS): one F press takes ALL remaining logs (+ sticks) from a felled trunk.
+bool UExoTreeSubsystem::ServerHarvestLogsAll(AExoPlayerController* PC, uint64 TreeId)
+{
+	if (!bAuthoritative || !bWorldInitialized || !PC || TreeId == 0)
+	{
+		return false;
+	}
+	FLoadedTree* Tree = LoadedTrees.Find(TreeId);
+	FExoTreeMod* Mod = Mods.Find(TreeId);
+	if (!Tree || !Mod || Mod->State != EExoTreeState::Felled || Mod->LogsRemaining == 0)
+	{
+		return false;
+	}
+	// The trunk must have finished falling before it can be harvested.
+	if (AExoAlderActor* A = Actors.FindRef(TreeId))
+	{
+		if (!A->IsFelledNow())
+		{
+			return false;
+		}
+	}
+	const APawn* Pawn = PC->GetPawn();
+	if (!Pawn)
+	{
+		return false;
+	}
+	FVector NearPoint;
+	float DistCm = 0.0f;
+	if (!ComputeTrunkNearPoint(TreeId, Pawn->GetActorLocation(), NearPoint, DistCm) || DistCm > TreeSubHarvestReachCm)
+	{
+		return false;
+	}
+	const double Now = FPlatformTime::Seconds();
+	double& Last = LastHarvestRealTime.FindOrAdd(PC);
+	if (Last > 0.0 && Now - Last < TreeSubHarvestRateLimitSeconds)
+	{
+		return false;
+	}
+	UExoInventoryComponent* Inv = PC->GetInventory();
+	if (!Inv)
+	{
+		return false;
+	}
+	if (InventoryCapacityFor(*Inv, FName(TEXT("wood_log"))) < 1)
+	{
+		UE_LOG(LogExoNet, Verbose, TEXT("Tree harvest rejected: inventory full for wood_log."));
+		return false;
+	}
+	Last = Now;
+
+	// Loop over every remaining log: 1 wood_log + the same deterministic 1..2 sticks per log as ServerHarvestLog.
+	// Partial take: the loop stops at the first log that no longer fits (remaining logs stay on the trunk).
+	int32 GrantedLogs = 0;
+	int32 GrantedSticks = 0;
+	while (Mod->LogsRemaining > 0)
+	{
+		if (InventoryCapacityFor(*Inv, FName(TEXT("wood_log"))) < 1)
+		{
+			break;
+		}
+		const int32 WoodOverflow = Inv->GrantItem(FName(TEXT("wood_log")), 1);
+		if (WoodOverflow > 0)
+		{
+			break;
+		}
+		++GrantedLogs;
+		const uint64 Hash = ExoTreeIds::Mix64(TreeId ^ (static_cast<uint64>(Mod->LogsRemaining) * 0x9E3779B97F4A7C15ULL));
+		const int32 WantSticks = 1 + static_cast<int32>(Hash & 1ULL); // 1..2 sticks per log
+		const int32 CanSticks = FMath::Min(WantSticks, InventoryCapacityFor(*Inv, FName(TEXT("stick"))));
+		if (CanSticks > 0)
+		{
+			const int32 StickOverflow = Inv->GrantItem(FName(TEXT("stick")), CanSticks);
+			GrantedSticks += CanSticks - FMath::Clamp(StickOverflow, 0, CanSticks);
+		}
+		++LogsHarvestedTotal;
+		--Mod->LogsRemaining;
+	}
+	if (GrantedLogs <= 0)
+	{
+		return false;
+	}
+	MarkDirty();
+
+	// Stage 5.5: pickup feed lines for everything taken in this single press.
+	Inv->NotifyOwnerPickup(FName(TEXT("wood_log")), GrantedLogs);
+	if (GrantedSticks > 0)
+	{
+		Inv->NotifyOwnerPickup(FName(TEXT("stick")), GrantedSticks);
+	}
+
+	const uint8 FxSeed = static_cast<uint8>(((TreeId >> 7) ^ static_cast<uint64>(Mod->LogsRemaining * 31)) & 0xFFu);
+	const FVector FxPoint = NearPoint + FVector(0.0, 0.0, 12.0);
+	AExoAlderActor* Actor = Actors.FindRef(TreeId);
+	if (Mod->LogsRemaining == 0)
+	{
+		// Every log taken: the trunk disappears and a pile of sticks is left for [F] pickup.
+		Mod->State = EExoTreeState::Harvested;
+		RemoveActorForTree(TreeId);
+		SpawnStickPileIfNeeded(TreeId);
+		BroadcastEvent(MakeEvent(*Mod, EExoTreeEventType::Harvested, /*bSilent*/ false));
+		UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx take-all by %s: wood_log +%d, stick +%d (all remaining logs) -> trunk removed, stick pile left (%d sticks)."),
+			static_cast<unsigned long long>(TreeId), *PC->GetName(), GrantedLogs, GrantedSticks, TreeSubStickPileCount);
+	}
+	else
+	{
+		if (Actor)
+		{
+			Actor->PlayHarvestFx(FxPoint, FxSeed);
+		}
+		BroadcastEvent(MakeEvent(*Mod, EExoTreeEventType::Harvest, /*bSilent*/ false));
+		UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx take-all (partial) by %s: wood_log +%d, stick +%d, logs left %u/%u."),
+			static_cast<unsigned long long>(TreeId), *PC->GetName(), GrantedLogs, GrantedSticks, static_cast<uint32>(Mod->LogsRemaining), static_cast<uint32>(Mod->LogsTotal));
 	}
 	return true;
 }
@@ -2005,5 +2221,6 @@ bool UExoTreeSubsystem::ServerPickupStickPile(AExoPlayerController* PC, uint64 T
 	StickPiles.Remove(TreeId);
 	MarkDirty();
 	UE_LOG(LogExoWorld, Log, TEXT("Black Alder #%016llx stick pile picked up by %s: stick +%d."), static_cast<unsigned long long>(TreeId), *PC->GetName(), Sticks);
+	Inv->NotifyOwnerPickup(FName(TEXT("stick")), Sticks); // Stage 5.5: pickup feed line
 	return true;
 }

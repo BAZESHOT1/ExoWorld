@@ -210,6 +210,10 @@ private:
 		bool bHasCollision = false;
 		/** Collision was requested and applied for this chunk at its current focus distance. */
 		bool bCollisionApplied = false;
+		/** Stage 5.5: async collision cook is in flight; bCollisionReady becomes true when the body is installed. */
+		bool bCollisionCooking = false;
+		bool bCollisionReady = true;
+		double CollisionCookStartReal = 0.0;
 		bool bVegLoaded = false;
 		/** Stage 3: UExoWaterSubsystem::OnChunkReady was delivered for this chunk (once per load). */
 		bool bWaterNotified = false;
@@ -245,7 +249,7 @@ private:
 	/** Chunks no longer desired; unloaded at most a few per frame instead of all at once. */
 	TSet<int64> PendingRemoveKeys;
 	/** Applies at most Budget heavy chunk operations (0 = unlimited within budget). Returns number applied. */
-	int32 PumpPendingApplies(int32 Budget);
+	int32 PumpPendingApplies(int32 Budget, double MaxSeconds = 1.0e9);
 	/** Unloads at most Budget chunks from PendingRemoveKeys. Returns number removed. */
 	int32 PumpPendingRemovals(int32 Budget);
 	bool IsPendingApplyValid(const FPendingApply& Pending, bool& bOutGeneration) const;
@@ -278,6 +282,9 @@ private:
 
 	/** Stage 3: deliver OnChunkReady to the water subsystem once per applied chunk (defers if water is not initialised yet). */
 	void NotifyWaterReadyForChunk(FChunkRecord& Record);
+	/** Stage 5.5: polls in-flight async collision cooks of applied chunks; marks bCollisionReady when done. */
+	void PollPendingCollisionCooks();
+	TArray<int64> PendingCollisionKeys;
 	bool bHasPendingWaterNotify = false;
 	double LastWetnessMs = 0.0;
 	int32 LastWetnessVertices = 0;
@@ -328,4 +335,42 @@ private:
 	int32 SerialCounter = 1;
 	TArray<FExoInstabilityMarker> InstabilityMarkers;
 	float SavedIndicatorTimer = 0.0f;
+
+	// Stage 5.5 streaming diagnostics (Exo.Stream.Log / -ExoStreamLog). Cheap counters are always kept; the
+	// per-frame CSV (Saved/Profiling/ExoStreamLog.csv) and event logs are only produced when enabled.
+	void TickStreamDiagnostics(double TickStartSeconds, double FrameGapMs, double RefreshMs, double PollMs, double RemoveMs, double ApplyMs, double ScheduleMs, int32 Applied, int32 Removed);
+	/** Logs a pawn-gate transition (called from IsAreaReadyForPawn with the exact state the Character sees). */
+	void LogGateTransition(bool bReady, const FVector& LocationCm) const;
+	void FlushStreamCsv(bool bForce);
+	mutable bool bGateWasReady = true;
+	mutable bool bGateEverChecked = false;
+	mutable double GateFalseStartWorld = -1.0;
+	mutable double GateFalseStartReal = -1.0;
+	mutable int32 GateFlickerCount = 0;
+	mutable int32 GateFalseFrames = 0;
+	mutable int32 GateCheckCount = 0;
+	mutable int32 GateFalseCount = 0;
+	double LastTickRealSeconds = 0.0;
+	mutable double LastHitchLogReal = -100.0;
+	mutable int32 HitchCount33 = 0;
+	mutable int32 HitchCount50 = 0;
+	mutable double HitchMaxMs = 0.0;
+	double LastStreamTickMs = 0.0;
+	double PeakStreamTickMs = 0.0;
+	int32 StreamSlowTickCount = 0;
+	int32 LastFrameApplied = 0;
+	int32 LastFrameRemoved = 0;
+	// CSV diagnostics state (game thread only).
+	FString StreamCsvBuffer;
+	FString StreamCsvPath;
+	double StreamCsvLastFlushReal = 0.0;
+	double StreamCsvOpenReal = -1.0;
+	int32 StreamCsvFrames = 0;
+	double StreamCsvWindowStartReal = 0.0;
+	double StreamCsvWindowMaxFrame = 0.0;
+	int32 StreamCsvWindowHitch25 = 0;
+	int32 StreamCsvWindowHitch33 = 0;
+	int32 StreamCsvWindowHitch50 = 0;
+	int32 StreamCsvWindowApplied = 0;
+	int32 StreamCsvWindowRemoved = 0;
 };

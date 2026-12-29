@@ -253,6 +253,8 @@ namespace ExoBasePanelPrivate
 		case EExoBlockFamily::AssemblerAdvanced: return EXOLOC("Продвинутые сборщики", "Advanced assemblers");
 		case EExoBlockFamily::WindTurbine:       return EXOLOC("Ветрогенераторы", "Wind turbines");
 		case EExoBlockFamily::BasePanel:         return EXOLOC("Панели базы", "Base panels");
+		case EExoBlockFamily::Wheel:             return EXOLOC("Колёса", "Wheels");
+		case EExoBlockFamily::Track:             return EXOLOC("Гусеницы", "Tracks");
 		default:                                 return EXOLOC("Устройства", "Devices");
 		}
 	}
@@ -416,6 +418,14 @@ namespace ExoBasePanelPrivate
 			Out.Color = ExoUI::ColCyan;
 			Out.Label = EXOLOC("Терминал базы", "Base terminal");
 		}
+		else if (Def->VehiclePart == EExoVehiclePart::Wheel || Def->VehiclePart == EExoVehiclePart::Track)
+		{
+			// Stage 5.6 vehicle units: contact state + current electric draw.
+			const bool bContact = B.VehicleState.bContact != 0;
+			Out.Color = bContact ? ExoUI::ColGreen : ExoUI::ColTextDim;
+			Out.Label = bContact ? EXOLOC("Контакт", "Contact") : EXOLOC("В воздухе", "Airborne");
+			Out.Metric = B.VehicleState.PowerW > 0.5f ? FmtW(B.VehicleState.PowerW) : FString();
+		}
 		else
 		{
 			Out.Color = ExoUI::ColGreen;
@@ -483,6 +493,128 @@ namespace ExoBasePanelPrivate
 		int32 Bit = 0; // 0 = use, 1 = build, 2 = revoke (C=0,D=0)
 	};
 
+	// ====================================================================================================================
+	// Stage 5.6 vehicle (Movement tab) helpers. Self-contained on purpose: ExoVeh::FormatFieldValue / FieldLabel /
+	// FieldRange are implemented in ExoVehiclePhysics.cpp (parallel agent) — the panel only relies on the inline contract
+	// helpers of ExoVehicleTypes.h (IsFieldApplicable / ClampFieldValue / FExoVehicleSettings::Get/Set / limit constants).
+	// ====================================================================================================================
+	bool VehIsDiscrete(EExoVehicleField Field)
+	{
+		return Field == EExoVehicleField::DriveMode || Field == EExoVehicleField::SteerMode;
+	}
+
+	void VehFieldRange(EExoVehicleField Field, float& OutMin, float& OutMax, float& OutStep)
+	{
+		switch (Field)
+		{
+		case EExoVehicleField::Stiffness:    OutMin = ExoVeh::MinStiffness; OutMax = ExoVeh::MaxStiffness; OutStep = 0.05f; break;
+		case EExoVehicleField::Nonlinearity: OutMin = ExoVeh::MinNonlinearity; OutMax = ExoVeh::MaxNonlinearity; OutStep = 0.05f; break;
+		case EExoVehicleField::RideHeight:   OutMin = ExoVeh::MinRideHeightBlocks; OutMax = ExoVeh::MaxRideHeightBlocks; OutStep = 0.05f; break;
+		case EExoVehicleField::TirePressure: OutMin = ExoVeh::MinTirePressure; OutMax = ExoVeh::MaxTirePressure; OutStep = 0.05f; break;
+		case EExoVehicleField::Grip:         OutMin = ExoVeh::MinGrip; OutMax = ExoVeh::MaxGrip; OutStep = 0.05f; break;
+		case EExoVehicleField::MaxSpeedKmh:  OutMin = ExoVeh::MinSpeedKmh; OutMax = ExoVeh::MaxSpeedKmh; OutStep = 5.0f; break;
+		case EExoVehicleField::DrivePowerKW: OutMin = ExoVeh::MinDrivePowerKW; OutMax = ExoVeh::MaxDrivePowerKW; OutStep = 0.25f; break;
+		case EExoVehicleField::MaxSteerDeg:  OutMin = ExoVeh::MinSteerDeg; OutMax = ExoVeh::MaxSteerDeg; OutStep = 1.0f; break;
+		case EExoVehicleField::DriveMode:
+		case EExoVehicleField::SteerMode:    OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
+		default:                             OutMin = 0.0f; OutMax = 1.0f; OutStep = 0.05f; break;
+		}
+	}
+
+	/** Snaps a raw continuous value to the field grid (Min + k*Step) and clamps it to the legal range. */
+	float VehSnapValue(EExoVehicleField Field, float Raw)
+	{
+		float Min = 0.f, Max = 1.f, Step = 0.05f;
+		VehFieldRange(Field, Min, Max, Step);
+		const float Clamped = FMath::Clamp(Raw, Min, Max);
+		const float K = FMath::RoundToFloat((Clamped - Min) / Step);
+		return ExoVeh::ClampFieldValue(Field, Min + K * Step);
+	}
+
+	FString VehFieldLabelDisp(EExoVehicleField Field)
+	{
+		switch (Field)
+		{
+		case EExoVehicleField::Stiffness:    return EXOLOC("Жёсткость подвески", "Suspension stiffness");
+		case EExoVehicleField::Nonlinearity: return EXOLOC("Нелинейность пружины", "Progressive rate");
+		case EExoVehicleField::RideHeight:   return EXOLOC("Высота подвески", "Ride height");
+		case EExoVehicleField::TirePressure: return EXOLOC("Давление в шинах", "Tire pressure");
+		case EExoVehicleField::Grip:         return EXOLOC("Сцепление", "Grip");
+		case EExoVehicleField::MaxSpeedKmh:  return EXOLOC("Макс. скорость", "Max speed");
+		case EExoVehicleField::DrivePowerKW: return EXOLOC("Мощность привода", "Drive power");
+		case EExoVehicleField::DriveMode:    return EXOLOC("Режим привода", "Drive mode");
+		case EExoVehicleField::SteerMode:    return EXOLOC("Режим руля", "Steering mode");
+		case EExoVehicleField::MaxSteerDeg:  return EXOLOC("Макс. угол поворота", "Max steering angle");
+		default:                             return FString();
+		}
+	}
+
+	FString VehFormatValueDisp(EExoVehicleField Field, const FExoVehicleSettings& Set)
+	{
+		const float V = Set.Get(Field);
+		switch (Field)
+		{
+		case EExoVehicleField::Stiffness:    return FString::Printf(TEXT("%.2f"), V);
+		case EExoVehicleField::Nonlinearity: return FString::Printf(TEXT("%.2f"), V);
+		case EExoVehicleField::RideHeight:   return FString::Printf(TEXT("%+.2f %s"), V, *EXOLOC("бл.", "blk"));
+		case EExoVehicleField::TirePressure: return FString::Printf(TEXT("%.2f %s"), V, *EXOLOC("бар", "bar"));
+		case EExoVehicleField::Grip:         return FString::Printf(TEXT("%.2f"), V);
+		case EExoVehicleField::MaxSpeedKmh:  return FString::Printf(TEXT("%d %s"), FMath::RoundToInt(V), *EXOLOC("км/ч", "km/h"));
+		case EExoVehicleField::DrivePowerKW: return FString::Printf(TEXT("%.2f %s"), V, *EXOLOC("кВт", "kW"));
+		case EExoVehicleField::MaxSteerDeg:  return FString::Printf(TEXT("%d°"), FMath::RoundToInt(V));
+		case EExoVehicleField::DriveMode:
+		case EExoVehicleField::SteerMode:
+		default:                             return FString::Printf(TEXT("%d"), FMath::RoundToInt(V));
+		}
+	}
+
+	FString VehChipLabelDisp(EExoVehicleField Field, int32 Value)
+	{
+		if (Field == EExoVehicleField::DriveMode)
+		{
+			switch (Value)
+			{
+			case 0: return EXOLOC("Авто", "Auto");
+			case 1: return EXOLOC("Вперёд", "Forward");
+			case 2: return EXOLOC("Реверс", "Reverse");
+			default: return EXOLOC("Откл", "Off");
+			}
+		}
+		switch (Value)
+		{
+		case 0: return EXOLOC("Авто", "Auto");
+		case 1: return EXOLOC("Рулевое", "Steer");
+		case 2: return EXOLOC("Фиксир.", "Fixed");
+		default: return EXOLOC("Инверт.", "Inverted");
+		}
+	}
+
+	struct FMoveUnitRowVis
+	{
+		FBPRect Rect;
+		int32 Block = INDEX_NONE;
+		int32 UnitIdx = 0;
+	};
+
+	struct FMoveSliderVis
+	{
+		FBPRect Row;     // full pressable row band (LMB anywhere on the row drags the slider)
+		FBPRect Track;   // visual track bar (cursor X is mapped to Track.X .. Track.R())
+		FBPRect Minus;   // − stepper
+		FBPRect Plus;    // + stepper
+		int32 Block = INDEX_NONE;
+		EExoVehicleField Field = EExoVehicleField::Stiffness;
+		float Min = 0.f, Max = 1.f, Step = 0.05f;
+	};
+
+	struct FMoveChipVis
+	{
+		FBPRect Rect;
+		int32 Block = INDEX_NONE;
+		EExoVehicleField Field = EExoVehicleField::DriveMode;
+		int32 Value = 0;
+	};
+
 	struct FBPLayout
 	{
 		float S = 1.f;
@@ -491,7 +623,7 @@ namespace ExoBasePanelPrivate
 		FBPRect CloseBtn;
 		FVector2D HeaderIcon = FVector2D::ZeroVector;
 		FBPRect PowerPill;
-		FBPRect TabRect[4];
+		FBPRect TabRect[5];
 		// sidebar
 		FBPRect Sidebar;
 		FBPRect SideList;
@@ -533,6 +665,20 @@ namespace ExoBasePanelPrivate
 		float AccessHintY = 0.f, AccessColCaptionsY = 0.f;
 		FBPRect PlayerListView;
 		float PlayerRowH = 54.f, PlayerRowStride = 60.f, PlayerMaxScroll = 0.f, PlayerScroll = 0.f;
+		// Stage 5.6 movement tab (vehicle units + selected unit settings)
+		FBPRect MoveSum;
+		FBPRect MoveListCard;
+		FBPRect MoveListView;
+		FBPRect MoveSetCard;
+		FBPRect MoveSetView; // clipped settings area between the header and the note
+		float MoveRowH = 58.f, MoveRowStride = 62.f, MoveMaxScroll = 0.f, MoveScroll = 0.f;
+		float MoveNoteTop = 0.f, MovePilotHintY = 0.f;
+		int32 MoveSelBlock = INDEX_NONE;
+		bool bMoveHasUnits = false;
+		TArray<int32> MoveUnits;
+		TArray<FMoveUnitRowVis> MoveRows;
+		TArray<FMoveSliderVis> MoveSliders;
+		TArray<FMoveChipVis> MoveChips;
 		// footer
 		float FooterSepY = 0.f, FooterCY = 0.f;
 		// caches
@@ -602,7 +748,19 @@ namespace ExoBasePanelPrivate
 				MachineScroll = 0.f;
 				CraftScroll = 0.f;
 				PlayerScroll = 0.f;
+				MoveScroll = 0.f;
+				MoveSelBlock = INDEX_NONE;
+				CancelMoveDrag();
 				LastAccessRefresh = -100.0;
+			}
+			// Stage 5.6 Movement tab: trailing flush of the throttled slider drag + cancel when another tab is active.
+			if (U->GetBasePanelTab() != 4)
+			{
+				CancelMoveDrag();
+			}
+			else
+			{
+				TickMoveDrag();
 			}
 			// Access tab: refresh the player list once on tab entry (throttled) so a panel opened on Обзор still shows fresh data.
 			if (U->GetBasePanelTab() == 3 && LastAccessTab != 3 && FPlatformTime::Seconds() - LastAccessRefresh > 1.0)
@@ -720,13 +878,14 @@ namespace ExoBasePanelPrivate
 			// ---- top mode switch tabs -----------------------------------------------------------------------------
 			{
 				struct FTabDef { const TCHAR* Ru; const TCHAR* En; const TCHAR* Icon; };
-				const FTabDef Tabs[4] = {
+				const FTabDef Tabs[5] = {
 					{ TEXT("Обзор"), TEXT("Overview"), TEXT("grid") },
 					{ TEXT("Крафт компонентов"), TEXT("Component crafting"), TEXT("craft") },
 					{ TEXT("Инвентари"), TEXT("Inventories"), TEXT("bag") },
 					{ TEXT("Доступ"), TEXT("Access"), TEXT("user") },
+					{ TEXT("Движение"), TEXT("Movement"), TEXT("vehicle") },
 				};
-				for (int32 i = 0; i < 4; ++i)
+				for (int32 i = 0; i < 5; ++i)
 				{
 					const FBPRect& R = L.TabRect[i];
 					const bool bActive = (L.Tab == i);
@@ -772,6 +931,7 @@ namespace ExoBasePanelPrivate
 			case 1:  PaintCraft(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			case 2:  PaintInventory(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			case 3:  PaintAccess(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
+			case 4:  PaintMovement(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			case 0:
 			default: PaintOverview(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			}
@@ -795,7 +955,8 @@ namespace ExoBasePanelPrivate
 				}
 				const FString RightTxt = L.Tab == 2
 					? EXOLOC("A ↔ B: перетаскивание между хранилищами базы", "A ↔ B: drag between base storages")
-					: (L.Tab == 1 ? EXOLOC("Очередь: − / + (Shift или Ctrl — по 10)", "Queue: − / + (Shift or Ctrl — 10 at once)") : FString());
+					: (L.Tab == 1 ? EXOLOC("Очередь: − / + (Shift или Ctrl — по 10)", "Queue: − / + (Shift or Ctrl — 10 at once)")
+						: (L.Tab == 4 ? EXOLOC("Движители: выберите строку слева · ползунок тянется ЛКМ · − / + шаг", "Units: pick a row on the left · drag sliders with LMB · − / + step") : FString()));
 				if (!RightTxt.IsEmpty())
 				{
 					DrawTextC(OutDrawElements, L0 + 6, AllottedGeometry, L.Panel.R() - 22.f * S, L.FooterCY, ExoUI::Ellipsize(RightTxt, 11.f * S, false, 420.f * S), 11.f * S, ExoUI::ColTextFaint, false, 1.0f);
@@ -873,13 +1034,14 @@ namespace ExoBasePanelPrivate
 			}
 
 			// tabs
-			for (int32 i = 0; i < 4; ++i)
+			for (int32 i = 0; i < 5; ++i)
 			{
 				if (L.TabRect[i].Contains(LastMousePos))
 				{
 					if (U->GetBasePanelTab() != i)
 					{
 						ResetDrag();
+						CancelMoveDrag();
 						U->SetBasePanelTab(i);
 						if (i == 3)
 						{
@@ -1033,6 +1195,60 @@ namespace ExoBasePanelPrivate
 					}
 				}
 			}
+			else if (L.Tab == 4)
+			{
+				// Stage 5.6 Movement tab: unit rows, chips, steppers and slider rows (LMB press on a row starts the drag).
+				if (!L.bMoveHasUnits)
+				{
+					return FocusReply();
+				}
+				for (const FMoveUnitRowVis& Row : L.MoveRows)
+				{
+					if (Row.Rect.Contains(LastMousePos))
+					{
+						CancelMoveDrag();
+						if (MoveSelBlock != Row.Block)
+						{
+							MoveSelBlock = Row.Block;
+							UE_LOG(LogExoWorld, Log, TEXT("ExoUI: movement tab selected unit block=%d (#%d)."), Row.Block, Row.UnitIdx + 1);
+						}
+						return FocusReply();
+					}
+				}
+				// discrete chips (DriveMode / SteerMode) — sent instantly
+				for (const FMoveChipVis& Chip : L.MoveChips)
+				{
+					if (Chip.Rect.Contains(LastMousePos))
+					{
+						SendVehicleValue(Chip.Block, Chip.Field, static_cast<float>(Chip.Value), false);
+						return FocusReply();
+					}
+				}
+				// stepper buttons − / + — sent instantly (one grid step per click)
+				for (const FMoveSliderVis& Sl : L.MoveSliders)
+				{
+					const bool bMinus = Sl.Minus.Contains(LastMousePos);
+					const bool bPlus = Sl.Plus.Contains(LastMousePos);
+					if (bMinus || bPlus)
+					{
+						const int32 Cur = GetLiveFieldValue(Sl.Block, Sl.Field);
+						const float NewVal = VehSnapValue(Sl.Field, Cur + (bPlus ? Sl.Step : -Sl.Step));
+						SendVehicleValue(Sl.Block, Sl.Field, NewVal, false);
+						return FocusReply();
+					}
+				}
+				// continuous slider rows — press anywhere on the row band and drag
+				for (const FMoveSliderVis& Sl : L.MoveSliders)
+				{
+					if (Sl.Row.Contains(LastMousePos))
+					{
+						BeginMoveDrag(Sl);
+						ApplyMoveDragAt(LastMousePos, false);
+						UE_LOG(LogExoWorld, Log, TEXT("ExoUI: movement slider drag start struct=%d block=%d field=%d value=%.3f."), Sid, Sl.Block, (int32)Sl.Field, MoveDragValue);
+						return FocusReply().CaptureMouse(SharedThis(this));
+					}
+				}
+			}
 			return FocusReply();
 		}
 
@@ -1055,6 +1271,14 @@ namespace ExoBasePanelPrivate
 			LastMousePos = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 			bMouseInside = true;
 			ComputeLayout(MyGeometry.GetLocalSize());
+			if (bMoveDragActive)
+			{
+				// final flush of the dragged slider value before releasing the mouse capture
+				ApplyMoveDragAt(LastMousePos, false);
+				UE_LOG(LogExoWorld, Log, TEXT("ExoUI: movement slider drag end block=%d field=%d value=%.3f."), MoveDragBlock, (int32)MoveDragField, MoveDragValue);
+				CancelMoveDrag();
+				return FReply::Handled().ReleaseMouseCapture();
+			}
 			if (bDragCandidate || bDragging)
 			{
 				if (bDragging)
@@ -1079,6 +1303,12 @@ namespace ExoBasePanelPrivate
 			LastMousePos = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 			bMouseInside = true;
 			ComputeLayout(MyGeometry.GetLocalSize());
+			if (bMoveDragActive)
+			{
+				// keep tracking while the mouse is held (even outside the bar vertically): value comes from the cursor X only
+				ApplyMoveDragAt(LastMousePos, true);
+				return FReply::Handled();
+			}
 			if (bDragCandidate)
 			{
 				if (!bDragging && FVector2D::DistSquared(LastMousePos, DragStart) > FMath::Square(6.f * Layout.S))
@@ -1145,6 +1375,14 @@ namespace ExoBasePanelPrivate
 					return FReply::Handled();
 				}
 			}
+			else if (L.Tab == 4)
+			{
+				if (L.MoveListView.Contains(P) && L.MoveMaxScroll > 0.f)
+				{
+					MoveScroll = FMath::Clamp(MoveScroll - Wheel * (L.MoveRowStride * 1.5f), 0.f, L.MoveMaxScroll);
+					return FReply::Handled();
+				}
+			}
 			return FReply::Handled();
 		}
 
@@ -1163,10 +1401,11 @@ namespace ExoBasePanelPrivate
 				return FReply::Handled();
 			}
 			// Tab switching with 1..4 / Q/E is a small convenience (ignored while a text field would be active — none here).
-			if (Key == EKeys::One) { ResetDrag(); U->SetBasePanelTab(0); return FReply::Handled(); }
-			if (Key == EKeys::Two) { ResetDrag(); U->SetBasePanelTab(1); return FReply::Handled(); }
-			if (Key == EKeys::Three) { ResetDrag(); U->SetBasePanelTab(2); return FReply::Handled(); }
-			if (Key == EKeys::Four) { ResetDrag(); U->SetBasePanelTab(3); RequestPlayerList(); return FReply::Handled(); }
+			if (Key == EKeys::One) { ResetDrag(); CancelMoveDrag(); U->SetBasePanelTab(0); return FReply::Handled(); }
+			if (Key == EKeys::Two) { ResetDrag(); CancelMoveDrag(); U->SetBasePanelTab(1); return FReply::Handled(); }
+			if (Key == EKeys::Three) { ResetDrag(); CancelMoveDrag(); U->SetBasePanelTab(2); return FReply::Handled(); }
+			if (Key == EKeys::Four) { ResetDrag(); CancelMoveDrag(); U->SetBasePanelTab(3); RequestPlayerList(); return FReply::Handled(); }
+			if (Key == EKeys::Five) { ResetDrag(); CancelMoveDrag(); U->SetBasePanelTab(4); return FReply::Handled(); }
 			// I / B / F and every other gameplay key: the subsystem ignores them while the panel is open.
 			return FReply::Unhandled();
 		}
@@ -1327,6 +1566,123 @@ namespace ExoBasePanelPrivate
 			Req.C = Delta;
 			Req.Key = RecipeId;
 			Con->SendRequest(PC, Req);
+		}
+
+		// ------------------------------------------------------------------------------------------------------------
+		// Stage 5.6 Movement tab: selected unit settings (live read-back + throttled SetVehicleSettings requests)
+		// ------------------------------------------------------------------------------------------------------------
+		/** Live value of a field on a block in the client-synced structure snapshot (0 when the block is gone). */
+		float GetLiveFieldValue(int32 BlockIdx, EExoVehicleField Field) const
+		{
+			UExoConstructionSubsystem* Con = GetCon();
+			TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(PanelStructureId()) : nullptr;
+			if (S.IsValid() && S->Blocks.IsValidIndex(BlockIdx))
+			{
+				return S->Blocks[BlockIdx].Vehicle.Get(Field);
+			}
+			return 0.f;
+		}
+
+		/**
+		 * Sends SetVehicleSettings {A=StructureId, B=BlockIndex, C=Field, FloatA=Value} unless the same value was already
+		 * requested for this block+field (duplicate suppression, epsilon 0.004). With bThrottle = true (slider drags) the
+		 * request rate is limited to ~10 Hz; the newest skipped value is kept as pending and flushed by TickMoveDrag()
+		 * (mouse held still) or on mouse-up.
+		 */
+		void SendVehicleValue(int32 BlockIdx, EExoVehicleField Field, float Value, bool bThrottle)
+		{
+			Value = VehIsDiscrete(Field)
+				? ExoVeh::ClampFieldValue(Field, FMath::RoundToFloat(Value))
+				: VehSnapValue(Field, Value);
+			const double Now = FPlatformTime::Seconds();
+			const bool bSameTarget = (MoveLastSentBlock == BlockIdx && MoveLastSentField == Field);
+			if (bSameTarget && FMath::Abs(Value - MoveLastSentValue) < 0.004f)
+			{
+				if (bMovePending && MovePendingBlock == BlockIdx && MovePendingField == Field)
+				{
+					bMovePending = false; // pending value resolved back to what was already sent
+				}
+				return; // duplicate: do not spam the server
+			}
+			if (bThrottle && bSameTarget && (Now - MoveLastSendTime) < 0.1)
+			{
+				bMovePending = true;
+				MovePendingBlock = BlockIdx;
+				MovePendingField = Field;
+				MovePendingValue = Value;
+				return;
+			}
+			AExoPlayerController* PC = GetPC();
+			UExoConstructionSubsystem* Con = GetCon();
+			if (!PC || !Con)
+			{
+				return;
+			}
+			FExoConRequest Req;
+			Req.Type = (uint8)EExoConRequestType::SetVehicleSettings;
+			Req.A = PanelStructureId();
+			Req.B = BlockIdx;
+			Req.C = (int32)Field;
+			Req.FloatA = Value;
+			Con->SendRequest(PC, Req);
+			MoveLastSentBlock = BlockIdx;
+			MoveLastSentField = Field;
+			MoveLastSentValue = Value;
+			MoveLastSendTime = Now;
+			bMovePending = false;
+			UE_LOG(LogExoWorld, Log, TEXT("ExoUI: SetVehicleSettings request struct=%d block=%d field=%d value=%.3f."), Req.A, BlockIdx, Req.C, Value);
+		}
+
+		/** Flushes a skipped slider-drag value once the 0.1 s throttle window elapsed (e.g. cursor held still). */
+		void TickMoveDrag()
+		{
+			if (!bMovePending)
+			{
+				return;
+			}
+			if (FPlatformTime::Seconds() - MoveLastSendTime < 0.1)
+			{
+				return;
+			}
+			const int32 B = MovePendingBlock;
+			const EExoVehicleField F = MovePendingField;
+			const float V = MovePendingValue;
+			bMovePending = false;
+			SendVehicleValue(B, F, V, false);
+		}
+
+		void CancelMoveDrag()
+		{
+			bMoveDragActive = false;
+			bMovePending = false;
+			MoveDragBlock = INDEX_NONE;
+		}
+
+		void BeginMoveDrag(const FMoveSliderVis& Sl)
+		{
+			bMoveDragActive = true;
+			bMovePending = false;
+			MoveDragBlock = Sl.Block;
+			MoveDragField = Sl.Field;
+			MoveDragTrackX = Sl.Track.X;
+			MoveDragTrackW = FMath::Max(1.f, Sl.Track.W);
+			MoveDragMin = Sl.Min;
+			MoveDragMax = Sl.Max;
+			MoveDragValue = GetLiveFieldValue(Sl.Block, Sl.Field);
+		}
+
+		/** Maps the cursor X (independent of Y, so the drag survives leaving the bar vertically) onto the slider range. */
+		void ApplyMoveDragAt(const FVector2D& P, bool bThrottle)
+		{
+			if (!bMoveDragActive || MoveDragBlock == INDEX_NONE)
+			{
+				return;
+			}
+			const float Frac = FMath::Clamp((static_cast<float>(P.X) - MoveDragTrackX) / MoveDragTrackW, 0.f, 1.f);
+			const float Raw = MoveDragMin + (MoveDragMax - MoveDragMin) * Frac;
+			const float Val = VehSnapValue(MoveDragField, Raw);
+			MoveDragValue = Val;
+			SendVehicleValue(MoveDragBlock, MoveDragField, Val, bThrottle);
 		}
 
 		// ------------------------------------------------------------------------------------------------------------
@@ -1591,7 +1947,7 @@ namespace ExoBasePanelPrivate
 			const FExoStructure& Struct = *StructPtr;
 			const int32 Sid = Struct.Id;
 			const int32 LocalPid = GetLocalPlayerId();
-			L.Tab = FMath::Clamp(U->GetBasePanelTab(), 0, 3);
+			L.Tab = FMath::Clamp(U->GetBasePanelTab(), 0, 4);
 
 			// ---- panel frame ----
 			const float Margin = 14.f * S;
@@ -1613,9 +1969,9 @@ namespace ExoBasePanelPrivate
 			{
 				const float TabY = PY + 62.f * S;
 				const float TabH = 44.f * S;
-				const float TabW[4] = { 228.f * S, 306.f * S, 196.f * S, 176.f * S };
+				const float TabW[5] = { 228.f * S, 306.f * S, 196.f * S, 176.f * S, 172.f * S };
 				float TX = PX + 18.f * S;
-				for (int32 i = 0; i < 4; ++i)
+				for (int32 i = 0; i < 5; ++i)
 				{
 					L.TabRect[i] = FBPRect(TX, TabY, TabW[i], TabH);
 					TX += TabW[i] + 8.f * S;
@@ -2218,6 +2574,136 @@ namespace ExoBasePanelPrivate
 					Use.PlayerId = Row.PlayerId;
 					Use.Bit = 0;
 					L.AccessChips.Add(Use);
+				}
+			}
+			// ========================================================================================================
+			// Tab 4: Movement (Stage 5.6 vehicle units: summary strip, unit list, per-unit settings)
+			// ========================================================================================================
+			else if (L.Tab == 4)
+			{
+				// vehicle units = complete wheel / track blocks in block order
+				for (int32 i = 0; i < Struct.Blocks.Num(); ++i)
+				{
+					const FExoBlockInstance& B = Struct.Blocks[i];
+					const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+					if (Def && B.IsComplete() && (Def->VehiclePart == EExoVehiclePart::Wheel || Def->VehiclePart == EExoVehiclePart::Track))
+					{
+						L.MoveUnits.Add(i);
+					}
+				}
+				L.bMoveHasUnits = L.MoveUnits.Num() > 0;
+				L.MoveSelBlock = INDEX_NONE;
+				if (L.MoveUnits.Num() == 0)
+				{
+					MoveSelBlock = INDEX_NONE;
+					MoveScroll = 0.f;
+					L.MoveSelBlock = INDEX_NONE;
+					return;
+				}
+				// keep the selection valid when blocks change (default = first unit)
+				if (!L.MoveUnits.Contains(MoveSelBlock))
+				{
+					MoveSelBlock = L.MoveUnits[0];
+				}
+				L.MoveSelBlock = MoveSelBlock;
+
+				// summary strip
+				L.MoveSum = FBPRect(C.X, C.Y, C.W, 92.f * S);
+				const float TopY = L.MoveSum.B() + 10.f * S;
+				const float ColsH = FMath::Max(120.f * S, C.B() - TopY);
+				const float ListW = FMath::Clamp(C.W * 0.34f, 230.f * S, 360.f * S);
+				L.MoveListCard = FBPRect(C.X, TopY, ListW, ColsH);
+				L.MoveListView = FBPRect(L.MoveListCard.X + 8.f * S, L.MoveListCard.Y + 34.f * S, L.MoveListCard.W - 16.f * S, FMath::Max(40.f * S, L.MoveListCard.H - 42.f * S));
+				const float SetX = L.MoveListCard.R() + 8.f * S;
+				L.MoveSetCard = FBPRect(SetX, TopY, FMath::Max(200.f * S, C.R() - SetX), ColsH);
+
+				// unit rows + scroll
+				L.MoveMaxScroll = FMath::Max(0.f, static_cast<float>(L.MoveUnits.Num()) * L.MoveRowStride - L.MoveRowH - L.MoveListView.H + 4.f * S);
+				MoveScroll = FMath::Clamp(MoveScroll, 0.f, L.MoveMaxScroll);
+				L.MoveScroll = MoveScroll;
+				L.MoveRows.Reset();
+				for (int32 u = 0; u < L.MoveUnits.Num(); ++u)
+				{
+					const float RY = L.MoveListView.Y + static_cast<float>(u) * L.MoveRowStride - L.MoveScroll;
+					if (RY + L.MoveRowH < L.MoveListView.Y - 2.f * S || RY > L.MoveListView.B() + 2.f * S)
+					{
+						continue;
+					}
+					FMoveUnitRowVis Row;
+					Row.Rect = FBPRect(L.MoveListView.X, RY, L.MoveListView.W, L.MoveRowH);
+					Row.Block = L.MoveUnits[u];
+					Row.UnitIdx = u;
+					L.MoveRows.Add(Row);
+				}
+
+				// selected unit settings: header (56S) + clipped rows + note block at the bottom
+				const float CardX = L.MoveSetCard.X;
+				const float CardW = L.MoveSetCard.W;
+				const float PadX = 18.f * S;
+				const float RowX = CardX + PadX;
+				const float RowR = CardX + CardW - PadX;
+				const float NoteBlockH = (IsPilotMode() ? 70.f : 54.f) * S;
+				L.MoveNoteTop = L.MoveSetCard.B() - NoteBlockH;
+				L.MovePilotHintY = L.MoveNoteTop + 8.f * S;
+				const float ViewTop = L.MoveSetCard.Y + 60.f * S;
+				L.MoveSetView = FBPRect(RowX, ViewTop, RowR - RowX, FMath::Max(20.f * S, L.MoveNoteTop - ViewTop));
+
+				const FExoBlockInstance& SelUnitBlk = Struct.Blocks[L.MoveSelBlock];
+				const FExoBlockDef* SelDef = ExoBlocks::Find(SelUnitBlk.DefId);
+				const EExoVehiclePart Part = SelDef ? SelDef->VehiclePart : EExoVehiclePart::None;
+				L.MoveSliders.Reset();
+				L.MoveChips.Reset();
+				float Y = ViewTop;
+				const float TrackH = 14.f * S;
+				const float Btn = 24.f * S;
+				for (int32 f = 0; f < (int32)EExoVehicleField::Count; ++f)
+				{
+					const EExoVehicleField Field = static_cast<EExoVehicleField>(f);
+					if (!ExoVeh::IsFieldApplicable(Part, Field))
+					{
+						continue;
+					}
+					if (VehIsDiscrete(Field))
+					{
+						const float ChipH = 26.f * S;
+						const float ChipCY = Y + 18.f * S;
+						const float LabelW = static_cast<float>(ExoUI::MeasureText(VehFieldLabelDisp(Field) + TEXT(":"), 12.f * S, false).X) + 14.f * S;
+						float CX = RowX + FMath::Max(150.f * S, LabelW);
+						for (int32 v = 0; v < 4; ++v)
+						{
+							const FString Lbl = VehChipLabelDisp(Field, v);
+							const float CW = static_cast<float>(ExoUI::MeasureText(Lbl, 11.5f * S, true).X) + 24.f * S;
+							if (CX + CW > RowR)
+							{
+								break;
+							}
+							FMoveChipVis Chip;
+							Chip.Rect = FBPRect(CX, ChipCY - ChipH * 0.5f, CW, ChipH);
+							Chip.Block = L.MoveSelBlock;
+							Chip.Field = Field;
+							Chip.Value = v;
+							L.MoveChips.Add(Chip);
+							CX += CW + 6.f * S;
+						}
+						Y += 38.f * S;
+					}
+					else
+					{
+						const float RowH = 50.f * S;
+						const float CY = Y + 36.f * S;
+						FMoveSliderVis Sl;
+						Sl.Row = FBPRect(RowX, Y, RowR - RowX, RowH);
+						Sl.Minus = FBPRect(RowX, CY - Btn * 0.5f, Btn, Btn);
+						Sl.Plus = FBPRect(RowR - Btn, CY - Btn * 0.5f, Btn, Btn);
+						const float TrX = RowX + Btn + 8.f * S;
+						const float TrW = FMath::Max(40.f * S, RowR - Btn - 8.f * S - TrX);
+						Sl.Track = FBPRect(TrX, CY - TrackH * 0.5f, TrW, TrackH);
+						Sl.Block = L.MoveSelBlock;
+						Sl.Field = Field;
+						VehFieldRange(Field, Sl.Min, Sl.Max, Sl.Step);
+						L.MoveSliders.Add(Sl);
+						Y += RowH;
+					}
 				}
 			}
 		}
@@ -3438,6 +3924,366 @@ namespace ExoBasePanelPrivate
 		}
 
 		// ------------------------------------------------------------------------------------------------------------
+		// Stage 5.6: Tab 4 «Движение» — telemetry summary strip, vehicle unit list (left) and unit settings (right)
+		// ------------------------------------------------------------------------------------------------------------
+		void PaintMovement(FSlateWindowElementList& Out, int32 Base, const FGeometry& Geo, const FExoStructure& S) const
+		{
+			const FBPLayout& L = Layout;
+			const float Sc = L.S;
+			const int32 L0 = Base;
+			const FBPRect& C = L.Content;
+			const FExoVehicleState& Veh = S.Vehicle;
+			const bool bPilot = IsPilotMode();
+
+			auto FmtPower = [&](float W) -> FString
+			{
+				if (FMath::Abs(W) >= 1000.f)
+				{
+					return FString::Printf(TEXT("%s %s"), *FmtNum(W / 1000.f, 2), *EXOLOC("кВт", "kW"));
+				}
+				return FString::Printf(TEXT("%s %s"), *FmtNum(W, 0), *EXOLOC("Вт", "W"));
+			};
+
+			// ---- empty state: no complete wheel / track blocks ----
+			if (!L.bMoveHasUnits)
+			{
+				DrawCard(Out, L0 + 1, Geo, Sc, C, FLinearColor(0.066f, 0.074f, 0.090f, 0.88f));
+				const float CX = C.X + C.W * 0.5f;
+				const float CY = C.Y + C.H * 0.42f;
+				ExoUI::DrawRounded(Out, L0 + 2, Geo, FVector2D(CX - 34.f * Sc, CY - 44.f * Sc), FVector2D(68.f * Sc, 68.f * Sc), 16.f * Sc,
+					FLinearColor(0.14f, 0.105f, 0.07f, 0.95f), ExoUI::ColAccentLine, 1.2f * Sc);
+				ExoUI::DrawIcon(Out, L0 + 3, Geo, FVector2D(CX, CY - 10.f * Sc), 38.f * Sc, FName(TEXT("vehicle")), ExoUI::ColAccent, 2.0f * Sc);
+				DrawTextC(Out, L0 + 3, Geo, CX, CY + 52.f * Sc, EXOLOC("Установите колёса или гусеницы под корпусом постройки", "Attach wheels or tracks underneath the structure"), 15.f * Sc, ExoUI::ColText, true, 0.5f);
+				DrawTextC(Out, L0 + 3, Geo, CX, CY + 76.f * Sc, EXOLOC("Блоки «Колесо» и «Гусеница» находятся в категории строительства «Движение».", "Wheel and Track blocks live in the build menu category «Movement»."), 11.5f * Sc, ExoUI::ColTextDim, false, 0.5f);
+				return;
+			}
+
+			// ============================================================ summary strip
+			{
+				const FBPRect& R = L.MoveSum;
+				DrawCard(Out, L0 + 1, Geo, Sc, R, FLinearColor(0.076f, 0.084f, 0.101f, 0.90f));
+				const float PadX = 18.f * Sc;
+				const float TopCap = R.Y + 10.f * Sc;
+
+				// --- speed column
+				const float SpeedW = 172.f * Sc;
+				ExoUI::DrawText(Out, L0 + 2, Geo, FVector2D(R.X + PadX, TopCap), EXOLOC("СКОРОСТЬ", "SPEED"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				{
+					const FString SpdTxt = FString::Printf(TEXT("%d"), FMath::RoundToInt(Veh.SpeedKmh));
+					const bool bMoving = FMath::Abs(Veh.SpeedKmh) > 0.5f;
+					const float SpdW = DrawTextC(Out, L0 + 2, Geo, R.X + PadX, R.Y + 47.f * Sc, SpdTxt, 30.f * Sc, bMoving ? ExoUI::ColText : ExoUI::ColTextFaint, true);
+					DrawTextC(Out, L0 + 2, Geo, R.X + PadX + SpdW + 8.f * Sc, R.Y + 55.f * Sc, EXOLOC("км/ч", "km/h"), 12.f * Sc, ExoUI::ColTextDim, true);
+					const bool bAct = Veh.bVehicleActive;
+					ExoUI::DrawCircle(Out, L0 + 2, Geo, FVector2D(R.X + PadX + 5.f * Sc, R.Y + 74.f * Sc), 4.f * Sc, bAct ? ExoUI::ColGreen : ExoUI::ColTextFaint);
+					DrawTextC(Out, L0 + 2, Geo, R.X + PadX + 15.f * Sc, R.Y + 74.f * Sc, bAct ? EXOLOC("Движители активны", "Vehicle active") : EXOLOC("Движители не активны", "Vehicle inactive"), 10.5f * Sc, bAct ? ExoUI::ColGreen : ExoUI::ColTextFaint, true);
+				}
+				float DX = R.X + PadX + SpeedW;
+				ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(DX, R.Y + 14.f * Sc), FVector2D(1.f * Sc, R.H - 28.f * Sc), WithA(ExoUI::ColBorder, 0.9f));
+				DX += 16.f * Sc;
+				// --- input bars: throttle (signed), steer (signed), brake (0..1)
+				const float BarW = FMath::Clamp((R.W - PadX * 2.f - SpeedW - 34.f * Sc - 330.f * Sc - 32.f * Sc) / 3.f, 52.f * Sc, 104.f * Sc);
+				const float BarGap = 14.f * Sc;
+				const float TrackH = 9.f * Sc;
+				auto PaintInputBar = [&](float X, const FString& Cap, const FString& ValTxt, float Frac01, bool bBipolar, const FLinearColor& Fill)
+				{
+					ExoUI::DrawText(Out, L0 + 2, Geo, FVector2D(X, TopCap + 4.f * Sc), Cap, 10.f * Sc, ExoUI::ColTextDim, true);
+					DrawTextC(Out, L0 + 2, Geo, X + BarW, TopCap + 10.f * Sc, ValTxt, 10.f * Sc, ExoUI::ColText, true, 1.0f);
+					const FBPRect Bar(X, R.Y + 44.f * Sc, BarW, TrackH);
+					ExoUI::DrawRounded(Out, L0 + 2, Geo, FVector2D(Bar.X, Bar.Y), FVector2D(Bar.W, Bar.H), TrackH * 0.5f, FLinearColor(0.03f, 0.035f, 0.045f, 0.9f), WithA(ExoUI::ColBorder, 0.9f), 1.f * Sc);
+					const float Inner = Bar.W - 2.f * Sc;
+					if (bBipolar)
+					{
+						const float Mid = Bar.X + Bar.W * 0.5f;
+						ExoUI::DrawRect(Out, L0 + 3, Geo, FVector2D(Mid - 0.5f * Sc, Bar.Y - 2.f * Sc), FVector2D(1.f * Sc, Bar.H + 4.f * Sc), ExoUI::ColBorderHi);
+						const float Fv = FMath::Clamp(Frac01, -1.f, 1.f);
+						const float FW = FMath::Abs(Fv) * Inner * 0.5f;
+						if (FW > 0.5f)
+						{
+							const float FX = Fv >= 0.f ? Mid : Mid - FW;
+							ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(FX, Bar.Y + 1.f * Sc), FVector2D(FMath::Max(FW, TrackH), Bar.H - 2.f * Sc), TrackH * 0.4f, Fill);
+						}
+					}
+					else
+					{
+						const float FW = FMath::Clamp(Frac01, 0.f, 1.f) * Inner;
+						if (FW > 0.5f)
+						{
+							ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(Bar.X + 1.f * Sc, Bar.Y + 1.f * Sc), FVector2D(FMath::Max(FW, TrackH), Bar.H - 2.f * Sc), TrackH * 0.4f, Fill);
+						}
+					}
+				};
+				PaintInputBar(DX, EXOLOC("ГАЗ", "THROTTLE"), FString::Printf(TEXT("%+d%%"), FMath::RoundToInt(FMath::Clamp(Veh.Throttle, -1.f, 1.f) * 100.f)), Veh.Throttle, true, ExoUI::ColAccent);
+				DX += BarW + BarGap;
+				PaintInputBar(DX, EXOLOC("РУЛЬ", "STEER"), FString::Printf(TEXT("%+d%%"), FMath::RoundToInt(FMath::Clamp(Veh.Steer, -1.f, 1.f) * 100.f)), Veh.Steer, true, ExoUI::ColCyan);
+				DX += BarW + BarGap;
+				PaintInputBar(DX, EXOLOC("ТОРМОЗ", "BRAKE"), FString::Printf(TEXT("%d%%"), FMath::RoundToInt(FMath::Clamp(Veh.Brake, 0.f, 1.f) * 100.f)), Veh.Brake, false, ExoUI::ColRed);
+				DX += BarW + 18.f * Sc;
+				ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(DX, R.Y + 14.f * Sc), FVector2D(1.f * Sc, R.H - 28.f * Sc), WithA(ExoUI::ColBorder, 0.9f));
+				DX += 16.f * Sc;
+
+				// --- power column
+				ExoUI::DrawText(Out, L0 + 2, Geo, FVector2D(DX, TopCap), EXOLOC("ЭНЕРГИЯ", "POWER"), 9.5f * Sc, ExoUI::ColTextFaint, true);
+				{
+					const FString StatTxt = FString::Printf(TEXT("%s: %d"), *EXOLOC("Движителей", "Units"), L.MoveUnits.Num());
+					DrawTextC(Out, L0 + 2, Geo, R.R() - PadX, TopCap + 6.f * Sc, StatTxt, 10.5f * Sc, ExoUI::ColTextDim, true, 1.0f);
+				}
+				{
+					const float AvailW = FMath::Max(120.f * Sc, (R.R() - PadX) - DX);
+					const float CellW = AvailW / 4.f;
+					struct FStat { const TCHAR* Ru; const TCHAR* En; FString Val; FLinearColor Col; };
+					const FStat Stats[4] = {
+						{ TEXT("Сейчас"), TEXT("Now"), FmtPower(Veh.PowerW), ExoUI::ColAccentHi },
+						{ TEXT("Средняя"), TEXT("Average"), FmtPower(Veh.AvgPowerW), ExoUI::ColText },
+						{ TEXT("Пик"), TEXT("Peak"), FmtPower(Veh.PeakPowerW), ExoUI::ColStatOrange },
+						{ TEXT("Макс. оценка"), TEXT("Est. max"), FmtPower(Veh.EstMaxPowerW), ExoUI::ColCyan },
+					};
+					for (int32 i = 0; i < 4; ++i)
+					{
+						const float X = DX + static_cast<float>(i) * CellW;
+						if (i > 0)
+						{
+							ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(X - 6.f * Sc, R.Y + 40.f * Sc), FVector2D(1.f * Sc, 34.f * Sc), WithA(ExoUI::ColBorder, 0.7f));
+						}
+						ExoUI::DrawText(Out, L0 + 2, Geo, FVector2D(X, R.Y + 36.f * Sc), ExoLoc::Tr(Stats[i].Ru, Stats[i].En), 9.5f * Sc, ExoUI::ColTextFaint, true);
+						DrawTextC(Out, L0 + 2, Geo, X, R.Y + 60.f * Sc, Stats[i].Val, 15.f * Sc, Stats[i].Col, true);
+					}
+				}
+			}
+
+			// ============================================================ left column: unit list
+			{
+				const FBPRect& Card = L.MoveListCard;
+				DrawCard(Out, L0 + 1, Geo, Sc, Card, FLinearColor(0.064f, 0.071f, 0.086f, 0.88f));
+				ExoUI::DrawText(Out, L0 + 2, Geo, FVector2D(Card.X + 14.f * Sc, Card.Y + 11.f * Sc), EXOLOC("ДВИЖИТЕЛИ", "VEHICLE UNITS"), 10.f * Sc, ExoUI::ColTextFaint, true);
+				DrawTextC(Out, L0 + 2, Geo, Card.R() - 14.f * Sc, Card.Y + 18.f * Sc, FString::Printf(TEXT("%d"), L.MoveUnits.Num()), 10.5f * Sc, ExoUI::ColTextDim, true, 1.0f);
+				ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(Card.X + 12.f * Sc, Card.Y + 31.f * Sc), FVector2D(Card.W - 24.f * Sc, 1.f * Sc), WithA(ExoUI::ColBorder, 0.8f));
+
+				const FBPRect& V = L.MoveListView;
+				Out.PushClip(FSlateClippingZone(Geo.ToPaintGeometry(FVector2D(V.W + 1.f * Sc, V.H + 1.f * Sc), FSlateLayoutTransform(FVector2D(V.X, V.Y)))));
+				for (const FMoveUnitRowVis& Row : L.MoveRows)
+				{
+					if (!S.Blocks.IsValidIndex(Row.Block))
+					{
+						continue;
+					}
+					const FExoBlockInstance& B = S.Blocks[Row.Block];
+					const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+					if (!Def)
+					{
+						continue;
+					}
+					const FBPRect& RR = Row.Rect;
+					const bool bSel = (Row.Block == L.MoveSelBlock);
+					const bool bHover = bMouseInside && RR.Contains(LastMousePos) && V.Contains(LastMousePos);
+					const FLinearColor Fill = bSel ? FLinearColor(0.175f, 0.118f, 0.072f, 0.95f)
+						: (bHover ? FLinearColor(0.115f, 0.125f, 0.145f, 0.92f) : FLinearColor(0.080f, 0.087f, 0.102f, 0.82f));
+					ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(RR.X, RR.Y), FVector2D(RR.W, RR.H), 10.f * Sc, Fill,
+						bSel ? ExoUI::ColAccent : (bHover ? ExoUI::ColBorderHi : ExoUI::ColBorder), bSel ? 1.6f * Sc : 1.f * Sc);
+					if (bSel)
+					{
+						ExoUI::DrawRounded(Out, L0 + 4, Geo, FVector2D(RR.X + 0.5f * Sc, RR.Y + 9.f * Sc), FVector2D(3.f * Sc, RR.H - 18.f * Sc), 1.5f * Sc, ExoUI::ColAccent);
+					}
+					ExoUI::DrawItemIcon(Out, L0 + 5, Geo, FVector2D(RR.X + 25.f * Sc, RR.Y + 24.f * Sc), 31.f * Sc, Def->IconId, Def->Tint, 1.f);
+					const float TextX = RR.X + 46.f * Sc;
+					const float RightX = RR.R() - 10.f * Sc;
+					// line 1: name + #index
+					const FString IdxTxt = FString::Printf(TEXT("#%d"), Row.UnitIdx + 1);
+					const float IdxW = static_cast<float>(ExoUI::MeasureText(IdxTxt, 10.5f * Sc, true).X);
+					DrawTextC(Out, L0 + 5, Geo, RightX, RR.Y + 15.f * Sc, IdxTxt, 10.5f * Sc, bSel ? ExoUI::ColAccentHi : ExoUI::ColTextFaint, true, 1.0f);
+					const float NameMaxW = FMath::Max(20.f * Sc, RightX - IdxW - 6.f * Sc - TextX);
+					ExoUI::DrawText(Out, L0 + 5, Geo, FVector2D(TextX, RR.Y + 7.f * Sc), ExoUI::Ellipsize(ExoBlocks::DisplayName(Def->Id), 12.f * Sc, bSel, NameMaxW), 12.f * Sc,
+						bSel ? ExoUI::ColText : FLinearColor(0.92f, 0.93f, 0.95f, 1.f), bSel);
+					// line 2: contact / airborne · load kg · current power W
+					const FExoVehicleBlockState& VS = B.VehicleState;
+					const bool bContact = VS.bContact != 0;
+					float LX = TextX;
+					ExoUI::DrawCircle(Out, L0 + 5, Geo, FVector2D(LX + 3.f * Sc, RR.Y + 29.f * Sc), 3.f * Sc, bContact ? ExoUI::ColGreen : ExoUI::ColTextFaint);
+					LX += 10.f * Sc;
+					const FString ContactTxt = bContact ? EXOLOC("Контакт", "Contact") : EXOLOC("В воздухе", "Airborne");
+					LX += DrawTextC(Out, L0 + 5, Geo, LX, RR.Y + 29.f * Sc, ContactTxt, 10.f * Sc, bContact ? ExoUI::ColGreen : ExoUI::ColTextFaint, false);
+					LX += 6.f * Sc;
+					LX += DrawTextC(Out, L0 + 5, Geo, LX, RR.Y + 29.f * Sc, FString::Printf(TEXT("· %s %s"), *FmtNum(VS.LoadN / 9.81f, 0), *EXOLOC("кг", "kg")), 10.f * Sc, ExoUI::ColTextDim, false) + 6.f * Sc;
+					DrawTextC(Out, L0 + 5, Geo, LX, RR.Y + 29.f * Sc, FString::Printf(TEXT("· %s"), *FmtPower(VS.PowerW)), 10.f * Sc, VS.PowerW > 0.5f ? ExoUI::ColAccentHi : ExoUI::ColTextDim, false);
+					// line 3: average + estimated max power of this block
+					const float* AvgP = Veh.AvgPowerByBlock.Find(Row.Block);
+					const float* EstP = Veh.EstMaxPowerByBlock.Find(Row.Block);
+					const FString StatLine = FString::Printf(TEXT("%s: %s %s · %s: %s %s"),
+						*EXOLOC("Средняя", "Avg"), *FmtNum(AvgP ? *AvgP : 0.f, 0), *EXOLOC("Вт", "W"),
+						*EXOLOC("Макс. оценка", "Est. max"), *FmtNum(EstP ? *EstP : 0.f, 0), *EXOLOC("Вт", "W"));
+					DrawTextC(Out, L0 + 5, Geo, TextX, RR.Y + 45.f * Sc, ExoUI::Ellipsize(StatLine, 9.5f * Sc, false, FMath::Max(20.f * Sc, RightX - TextX)), 9.5f * Sc, ExoUI::ColTextFaint, false);
+				}
+				Out.PopClip();
+				if (L.MoveMaxScroll > 0.5f)
+				{
+					const float TrackX = V.R() - 1.f * Sc;
+					const float ContentH = V.H + L.MoveMaxScroll;
+					const float ThumbH = FMath::Clamp(V.H * V.H / FMath::Max(ContentH, 1.f), 24.f * Sc, V.H);
+					const float ThumbY = V.Y + (V.H - ThumbH) * (L.MoveScroll / FMath::Max(L.MoveMaxScroll, 1.f));
+					ExoUI::DrawRounded(Out, L0 + 6, Geo, FVector2D(TrackX, V.Y), FVector2D(2.5f * Sc, V.H), 1.2f * Sc, FLinearColor(1.f, 1.f, 1.f, 0.06f));
+					ExoUI::DrawRounded(Out, L0 + 7, Geo, FVector2D(TrackX, ThumbY), FVector2D(2.5f * Sc, ThumbH), 1.2f * Sc, FLinearColor(1.f, 1.f, 1.f, 0.26f));
+				}
+			}
+
+			// ============================================================ right column: selected unit settings
+			if (S.Blocks.IsValidIndex(L.MoveSelBlock))
+			{
+				const FExoBlockInstance& SelB = S.Blocks[L.MoveSelBlock];
+				const FExoBlockDef* Def = ExoBlocks::Find(SelB.DefId);
+				const FBPRect& Card = L.MoveSetCard;
+				DrawCard(Out, L0 + 1, Geo, Sc, Card, FLinearColor(0.066f, 0.074f, 0.090f, 0.90f));
+				const int32 UnitIdx = L.MoveUnits.Find(L.MoveSelBlock);
+				if (Def)
+				{
+					// header: icon badge + name + footprint subtitle + block index pill
+					ExoUI::DrawRounded(Out, L0 + 2, Geo, FVector2D(Card.X + 16.f * Sc, Card.Y + 12.f * Sc), FVector2D(38.f * Sc, 38.f * Sc), 10.f * Sc,
+						FLinearColor(0.14f, 0.105f, 0.07f, 0.95f), ExoUI::ColAccentLine, 1.f * Sc);
+					ExoUI::DrawItemIcon(Out, L0 + 3, Geo, FVector2D(Card.X + 35.f * Sc, Card.Y + 31.f * Sc), 29.f * Sc, Def->IconId, Def->Tint, 1.f);
+					const FString PartName = ExoBlocks::DisplayName(Def->Id);
+					DrawTextC(Out, L0 + 3, Geo, Card.X + 64.f * Sc, Card.Y + 22.f * Sc, FString::Printf(TEXT("%s  #%d"), *PartName, UnitIdx + 1), 14.5f * Sc, ExoUI::ColText, true);
+					FString SubTxt;
+					if (Def->VehiclePart == EExoVehiclePart::Wheel)
+					{
+						SubTxt = FString::Printf(TEXT("%s · %s %d %s"), *EXOLOC("Колесо", "Wheel"), *EXOLOC("диаметр", "diameter"), FMath::Max(1, Def->VehicleSizeBlocks), *EXOLOC("бл.", "blk"));
+					}
+					else
+					{
+						SubTxt = FString::Printf(TEXT("%s · %d×%d %s"), *EXOLOC("Гусеница", "Track"), FMath::Max(1, Def->VehicleWidthBlocks), FMath::Max(1, Def->VehicleSizeBlocks), *EXOLOC("бл.", "blk"));
+					}
+					DrawTextC(Out, L0 + 3, Geo, Card.X + 64.f * Sc, Card.Y + 42.f * Sc, SubTxt, 10.5f * Sc, ExoUI::ColTextDim, false);
+					const FString PillTxt = FString::Printf(TEXT("%s #%d"), *EXOLOC("Блок", "Block"), L.MoveSelBlock);
+					const float PillW = static_cast<float>(ExoUI::MeasureText(PillTxt, 10.5f * Sc, true).X) + 20.f * Sc;
+					DrawPill(Out, L0 + 2, Geo, Card.R() - 16.f * Sc - PillW, Card.Y + 22.f * Sc, PillTxt, 10.5f * Sc, FLinearColor(0.075f, 0.085f, 0.102f, 0.92f), ExoUI::ColBorder, ExoUI::ColTextDim, 10.f * Sc);
+					const float* AvgP = Veh.AvgPowerByBlock.Find(L.MoveSelBlock);
+					const float* PeakP = Veh.PeakPowerByBlock.Find(L.MoveSelBlock);
+					const float* EstP = Veh.EstMaxPowerByBlock.Find(L.MoveSelBlock);
+					const FString PowLine = FString::Printf(TEXT("%s %s · %s %s · %s %s · %s %s"),
+						*FmtPower(SelB.VehicleState.PowerW), *EXOLOC("сейчас", "now"),
+						*FmtPower(AvgP ? *AvgP : 0.f), *EXOLOC("средн.", "avg"),
+						*FmtPower(PeakP ? *PeakP : 0.f), *EXOLOC("пик", "peak"),
+						*FmtPower(EstP ? *EstP : 0.f), *EXOLOC("оценка", "est."));
+					DrawTextC(Out, L0 + 3, Geo, Card.R() - 16.f * Sc, Card.Y + 42.f * Sc, PowLine, 10.f * Sc, ExoUI::ColTextFaint, false, 1.0f);
+					ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(Card.X + 14.f * Sc, Card.Y + 56.f * Sc), FVector2D(Card.W - 28.f * Sc, 1.f * Sc), WithA(ExoUI::ColBorder, 0.8f));
+				}
+
+				// ---- clipped settings rows ----
+				const FBPRect& V = L.MoveSetView;
+				Out.PushClip(FSlateClippingZone(Geo.ToPaintGeometry(FVector2D(V.W + 1.f * Sc, V.H + 1.f * Sc), FSlateLayoutTransform(FVector2D(V.X, V.Y)))));
+				const bool bCanDragHere = bMoveDragActive && MoveDragBlock == L.MoveSelBlock;
+
+				// sliders
+				for (const FMoveSliderVis& Sl : L.MoveSliders)
+				{
+					const FBPRect& Row = Sl.Row;
+					if (Row.B() < V.Y - 2.f * Sc || Row.Y > V.B() + 2.f * Sc)
+					{
+						continue;
+					}
+					const bool bDraggingThis = bCanDragHere && MoveDragField == Sl.Field;
+					float Val = SelB.Vehicle.Get(Sl.Field);
+					if (bDraggingThis)
+					{
+						Val = MoveDragValue; // smooth local preview while dragging (remote clients receive StructureSync late)
+					}
+					const float Frac = FMath::Clamp((Val - Sl.Min) / FMath::Max(0.0001f, Sl.Max - Sl.Min), 0.f, 1.f);
+					const float RowHover = bMouseInside && Row.Contains(LastMousePos) && V.Contains(LastMousePos);
+					const float LabelY = Row.Y + 13.f * Sc;
+					DrawTextC(Out, L0 + 3, Geo, Row.X, LabelY, VehFieldLabelDisp(Sl.Field), 12.f * Sc, bDraggingThis ? ExoUI::ColAccentHi : ExoUI::ColText, bDraggingThis);
+					FExoVehicleSettings Preview = SelB.Vehicle;
+					if (bDraggingThis)
+					{
+						Preview.Set(Sl.Field, Val);
+					}
+					DrawTextC(Out, L0 + 4, Geo, Row.R(), LabelY, VehFormatValueDisp(Sl.Field, Preview), 12.f * Sc, bDraggingThis ? ExoUI::ColAccentHi : ExoUI::ColText, true, 1.0f);
+
+					// stepper buttons
+					auto PaintStep = [&](const FBPRect& BR, bool bPlus)
+					{
+						const bool bHover = bMouseInside && BR.Contains(LastMousePos) && V.Contains(LastMousePos);
+						ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(BR.X, BR.Y), FVector2D(BR.W, BR.H), 6.f * Sc,
+							bHover ? ExoUI::ColSlotHi : ExoUI::ColSlot, bHover ? ExoUI::ColBorderHi : ExoUI::ColBorder, 1.f * Sc);
+						ExoUI::DrawIcon(Out, L0 + 4, Geo, BR.Center(), 10.f * Sc, FName(bPlus ? TEXT("plus") : TEXT("minus")), bHover ? ExoUI::ColText : ExoUI::ColTextDim, 1.9f * Sc);
+					};
+					PaintStep(Sl.Minus, false);
+					PaintStep(Sl.Plus, true);
+
+					// track bar
+					const FBPRect& Tr = Sl.Track;
+					ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(Tr.X, Tr.Y), FVector2D(Tr.W, Tr.H), Tr.H * 0.5f,
+						FLinearColor(0.03f, 0.035f, 0.045f, 0.92f), RowHover || bDraggingThis ? WithA(ExoUI::ColAccent, 0.75f) : WithA(ExoUI::ColBorderHi, 0.9f), 1.f * Sc);
+					const float InnerW = Tr.W - 2.f * Sc;
+					const float FW = Frac * InnerW;
+					if (FW > 0.5f)
+					{
+						ExoUI::DrawRounded(Out, L0 + 4, Geo, FVector2D(Tr.X + 1.f * Sc, Tr.Y + 1.f * Sc), FVector2D(FMath::Max(FW, Tr.H - 2.f * Sc), Tr.H - 2.f * Sc), FMath::Max(1.f, Tr.H * 0.5f - 1.f * Sc),
+							bDraggingThis ? ExoUI::ColAccentHi : ExoUI::ColAccent);
+					}
+					const float HX = Tr.X + 1.f * Sc + FW;
+					const float HY = Tr.Y + Tr.H * 0.5f;
+					if (bDraggingThis || RowHover)
+					{
+						ExoUI::DrawCircle(Out, L0 + 4, Geo, FVector2D(HX, HY), 10.f * Sc, WithA(ExoUI::ColAccent, 0.28f));
+					}
+					ExoUI::DrawCircle(Out, L0 + 5, Geo, FVector2D(HX, HY), 7.f * Sc, bDraggingThis ? FLinearColor(1.f, 0.86f, 0.72f, 1.f) : FLinearColor(0.96f, 0.96f, 0.97f, 1.f), ExoUI::ColAccent, 2.f * Sc);
+				}
+
+				// discrete chips
+				for (const FMoveChipVis& Chip : L.MoveChips)
+				{
+					const float ChipCY = Chip.Rect.Y + Chip.Rect.H * 0.5f;
+					if (ChipCY < V.Y - 4.f * Sc || ChipCY > V.B() + 4.f * Sc)
+					{
+						continue;
+					}
+					if (Chip.Value == 0)
+					{
+						DrawTextC(Out, L0 + 3, Geo, Chip.Rect.X - 10.f * Sc, ChipCY, VehFieldLabelDisp(Chip.Field) + TEXT(":"), 12.f * Sc, ExoUI::ColText, false, 1.0f);
+					}
+					const int32 CurVal = FMath::RoundToInt(SelB.Vehicle.Get(Chip.Field));
+					const bool bActive = (CurVal == Chip.Value);
+					const bool bHover = bMouseInside && Chip.Rect.Contains(LastMousePos) && V.Contains(LastMousePos);
+					const FLinearColor Fill = bActive ? ExoUI::ColAccent : (bHover ? ExoUI::ColSlotHi : ExoUI::ColSlot);
+					const FLinearColor Border = bActive ? ExoUI::ColAccentHi : (bHover ? ExoUI::ColBorderHi : ExoUI::ColBorder);
+					const FLinearColor TxtCol = bActive ? FLinearColor(0.07f, 0.07f, 0.08f, 1.f) : (bHover ? ExoUI::ColText : ExoUI::ColTextDim);
+					ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(Chip.Rect.X, Chip.Rect.Y), FVector2D(Chip.Rect.W, Chip.Rect.H), Chip.Rect.H * 0.5f, Fill, Border, bActive ? 1.3f * Sc : 1.f * Sc);
+					DrawTextC(Out, L0 + 4, Geo, Chip.Rect.Center().X, ChipCY, VehChipLabelDisp(Chip.Field, Chip.Value), 11.5f * Sc, TxtCol, true, 0.5f);
+				}
+				Out.PopClip();
+
+				// ---- bottom note (pilot driving hints + power note) ----
+				{
+					const float NoteY = L.MoveNoteTop;
+					ExoUI::DrawRect(Out, L0 + 2, Geo, FVector2D(Card.X + 14.f * Sc, NoteY), FVector2D(Card.W - 28.f * Sc, 1.f * Sc), WithA(ExoUI::ColBorder, 0.8f));
+					if (bPilot)
+					{
+						float HX = Card.X + 18.f * Sc;
+						const float HY = L.MovePilotHintY + 9.f * Sc;
+						auto DrawKeyBox = [&](const FString& Key)
+						{
+							const float KW = FMath::Max(24.f * Sc, static_cast<float>(ExoUI::MeasureText(Key, 10.f * Sc, true).X) + 12.f * Sc);
+							ExoUI::DrawRounded(Out, L0 + 3, Geo, FVector2D(HX, HY - 9.f * Sc), FVector2D(KW, 18.f * Sc), 4.5f * Sc, ExoUI::ColSlotHi, ExoUI::ColAccentLine, 1.f * Sc);
+							DrawTextC(Out, L0 + 4, Geo, HX + KW * 0.5f, HY, Key, 10.f * Sc, ExoUI::ColText, true, 0.5f);
+							HX += KW + 5.f * Sc;
+						};
+						DrawKeyBox(TEXT("W/S"));
+						HX += DrawTextC(Out, L0 + 4, Geo, HX, HY, EXOLOC("газ", "throttle"), 10.5f * Sc, ExoUI::ColTextDim, false) + 12.f * Sc;
+						DrawKeyBox(TEXT("A/D"));
+						HX += DrawTextC(Out, L0 + 4, Geo, HX, HY, EXOLOC("руль", "steer"), 10.5f * Sc, ExoUI::ColTextDim, false) + 12.f * Sc;
+						DrawKeyBox(EXOLOC("Пробел", "Space"));
+						HX += 4.f * Sc;
+						const float RemW = FMath::Max(20.f * Sc, Card.R() - 16.f * Sc - HX);
+						DrawTextC(Out, L0 + 4, Geo, HX, HY, ExoUI::Ellipsize(EXOLOC("тормоз", "brake"), 10.5f * Sc, false, RemW), 10.5f * Sc, ExoUI::ColTextDim, false);
+					}
+					const float NoteTextY = bPilot ? L.MovePilotHintY + 32.f * Sc : NoteY + 12.f * Sc;
+					const FString NoteTxt = EXOLOC("Питание: колёса и гусеницы потребляют энергию от батарей/генераторов постройки; без энергии тяга пропадает.",
+						"Power: wheels and tracks draw energy from the structure's batteries/generators; without power there is no traction.");
+					const float NoteMaxW = FMath::Max(40.f * Sc, Card.W - 36.f * Sc);
+					const FString NoteDisp = ExoUI::MeasureText(NoteTxt, 9.5f * Sc, false).X <= NoteMaxW ? NoteTxt : ExoUI::Ellipsize(NoteTxt, 9.5f * Sc, false, NoteMaxW);
+					ExoUI::DrawText(Out, L0 + 3, Geo, FVector2D(Card.X + 18.f * Sc, NoteTextY), NoteDisp, 9.5f * Sc, ExoUI::ColTextFaint, false, 0.0f, false);
+				}
+			}
+		}
+
+		// ------------------------------------------------------------------------------------------------------------
 		// Item tooltip (name / count / category / weight / description)
 		// ------------------------------------------------------------------------------------------------------------
 		void PaintTooltip(FSlateWindowElementList& Out, int32 Layer, const FGeometry& Geo) const
@@ -3547,6 +4393,23 @@ namespace ExoBasePanelPrivate
 		mutable float MachineScroll = 0.f;
 		mutable float CraftScroll = 0.f;
 		mutable float PlayerScroll = 0.f;
+
+		// ---- Stage 5.6 Movement tab state ----
+		mutable int32 MoveSelBlock = INDEX_NONE; // selected vehicle unit (block index); validated in ComputeLayout
+		mutable float MoveScroll = 0.f;
+		bool bMoveDragActive = false;
+		int32 MoveDragBlock = INDEX_NONE;
+		EExoVehicleField MoveDragField = EExoVehicleField::Stiffness;
+		float MoveDragTrackX = 0.f, MoveDragTrackW = 1.f, MoveDragMin = 0.f, MoveDragMax = 1.f, MoveDragValue = 0.f;
+		// last request sent (duplicate suppression) + trailing value skipped by the 10 Hz drag throttle
+		int32 MoveLastSentBlock = INDEX_NONE;
+		EExoVehicleField MoveLastSentField = EExoVehicleField::Stiffness;
+		float MoveLastSentValue = 0.f;
+		double MoveLastSendTime = -100.0;
+		bool bMovePending = false;
+		int32 MovePendingBlock = INDEX_NONE;
+		EExoVehicleField MovePendingField = EExoVehicleField::Stiffness;
+		float MovePendingValue = 0.f;
 
 		// ---- open / access-tab bookkeeping ----
 		bool bWasOpen = false;

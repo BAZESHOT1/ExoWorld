@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generated_by": "Scripts/water/synthesize_water_audio.py",
-  "stage": "Stage 3 water engine - Agent A9 (water audio, ear pressure, underwater/waterfall QA)",
+  "stage": "Stage 5.5 (Agent AUDIO): softer/warmer water loops with lower RMS; originally Stage 3 water engine - Agent A9",
   "origin": "Original procedural synthesis with numpy (no third-party samples: only filtered noise, sines and sine chirps). Owned by ExoWorld, released CC0 1.0.",
   "license": "CC0 1.0 Universal (Public Domain Dedication)",
   "format": {
@@ -23,23 +23,25 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Babbling stream / small waves: 250-3500 Hz band-limited noise layers with slow AM, bubbly resonant chirp blips, gentle hiss; 7 s seamless loop.",
+      "description": "Stage 5.5 gentle river/stream: soft filtered pink-ish noise bed (170-2500 Hz, dark tilt, top rolled off at 3.6 kHz), low-mid body, round low-passed bubbly chirp blips; no harsh hiss; -23 dBFS RMS; 7 s seamless loop.",
       "bytes": 617444,
-      "peak_dbfs": -4.01,
-      "rms_dbfs": -20.0,
+      "peak_dbfs": -8.2,
+      "rms_dbfs": -23.0,
       "spectrum": {
-        "20-120Hz": 0.002,
-        "120-400Hz": 0.164,
-        "400-1500Hz": 0.588,
-        "1500-4000Hz": 0.22,
-        "4000-9000Hz": 0.025,
-        "9000-20000Hz": 0.001
+        "20-120Hz": 0.025,
+        "120-400Hz": 0.428,
+        "400-1500Hz": 0.504,
+        "1500-4000Hz": 0.043,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 561.9,
+        "rolloff95_hz": 1431.7
       },
       "loop_health": {
-        "seam_step": 0.041978,
-        "median_step": 0.014452,
-        "p99_step": 0.062359,
-        "seam_rms_delta_db": -0.25,
+        "seam_step": 0.010702,
+        "median_step": 0.004632,
+        "p99_step": 0.01968,
+        "seam_rms_delta_db": -1.09,
         "seam_ok": true
       }
     },
@@ -52,23 +54,25 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Soft lapping lake waves: low-passed noise with 0.25/0.375 Hz swell envelope, low whump and 3 occasional gentle splashes; 8 s seamless loop.",
+      "description": "Stage 5.5 soft lapping lake hush: dark 55-820 Hz water body with shallow 0.25/0.375 Hz swell envelope, low whump, faint crest wash and 3 quiet low lapping wavelets; top rolled off at 2.5 kHz; -27.5 dBFS RMS; 8 s seamless loop.",
       "bytes": 705644,
-      "peak_dbfs": -10.17,
-      "rms_dbfs": -25.0,
+      "peak_dbfs": -13.36,
+      "rms_dbfs": -27.5,
       "spectrum": {
-        "20-120Hz": 0.262,
-        "120-400Hz": 0.399,
-        "400-1500Hz": 0.313,
-        "1500-4000Hz": 0.025,
-        "4000-9000Hz": 0.001,
-        "9000-20000Hz": 0.0
+        "20-120Hz": 0.385,
+        "120-400Hz": 0.41,
+        "400-1500Hz": 0.201,
+        "1500-4000Hz": 0.004,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 259.0,
+        "rolloff95_hz": 779.1
       },
       "loop_health": {
-        "seam_step": 0.001276,
-        "median_step": 0.002767,
-        "p99_step": 0.013936,
-        "seam_rms_delta_db": 0.09,
+        "seam_step": 0.001148,
+        "median_step": 0.00136,
+        "p99_step": 0.00633,
+        "seam_rms_delta_db": 0.88,
         "seam_ok": true
       }
     },
@@ -91,7 +95,9 @@
         "400-1500Hz": 0.964,
         "1500-4000Hz": 0.035,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 767.3,
+        "rolloff95_hz": 1241.9
       }
     },
     {
@@ -113,7 +119,9 @@
         "400-1500Hz": 0.84,
         "1500-4000Hz": 0.159,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 986.8,
+        "rolloff95_hz": 1725.0
       }
     },
     {
@@ -135,7 +143,9 @@
         "400-1500Hz": 0.913,
         "1500-4000Hz": 0.087,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 885.5,
+        "rolloff95_hz": 1549.0
       }
     },
     {
@@ -157,7 +167,9 @@
         "400-1500Hz": 0.787,
         "1500-4000Hz": 0.063,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 718.2,
+        "rolloff95_hz": 1579.3
       },
       "loop_health": {
         "seam_step": 0.002046,
@@ -176,23 +188,25 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Waterfall roar: 80-5000 Hz broad noise in 5 overlapping bands with slow turbulence modulation, 38-90 Hz surge and soft low gulps; 6 s seamless loop.",
+      "description": "Stage 5.5 soft waterfall roar: 70-3000 Hz low-mid bands with dark tilt (high spray reduced to a whisper), slow turbulence modulation, 32-85 Hz surge and soft low gulps; top rolled off at 3.8 kHz; -18 dBFS RMS; 6 s seamless loop.",
       "bytes": 529244,
-      "peak_dbfs": -1.5,
-      "rms_dbfs": -15.8,
+      "peak_dbfs": -5.0,
+      "rms_dbfs": -18.39,
       "spectrum": {
-        "20-120Hz": 0.129,
-        "120-400Hz": 0.373,
-        "400-1500Hz": 0.332,
-        "1500-4000Hz": 0.135,
-        "4000-9000Hz": 0.031,
-        "9000-20000Hz": 0.001
+        "20-120Hz": 0.22,
+        "120-400Hz": 0.479,
+        "400-1500Hz": 0.276,
+        "1500-4000Hz": 0.025,
+        "4000-9000Hz": 0.0,
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 375.3,
+        "rolloff95_hz": 1151.7
       },
       "loop_health": {
-        "seam_step": 0.039977,
-        "median_step": 0.02098,
-        "p99_step": 0.091839,
-        "seam_rms_delta_db": -2.13,
+        "seam_step": 0.01032,
+        "median_step": 0.00616,
+        "p99_step": 0.025316,
+        "seam_rms_delta_db": -2.94,
         "seam_ok": true
       }
     },
@@ -205,23 +219,25 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Muffled underwater ambience: 40-300 Hz pressure rumble, dark 300-950 Hz body, faint muffled wash and soft low-passed bubble blips; 8 s seamless loop.",
+      "description": "Stage 5.5 muffled underwater ambience: 40-300 Hz pressure rumble, dark 300-950 Hz body, faint muffled wash, soft low-passed bubble blips; rolled off at 1.7 kHz; -22 dBFS RMS; 8 s seamless loop.",
       "bytes": 705644,
-      "peak_dbfs": -5.76,
-      "rms_dbfs": -20.0,
+      "peak_dbfs": -7.77,
+      "rms_dbfs": -22.0,
       "spectrum": {
-        "20-120Hz": 0.491,
-        "120-400Hz": 0.437,
-        "400-1500Hz": 0.07,
+        "20-120Hz": 0.493,
+        "120-400Hz": 0.439,
+        "400-1500Hz": 0.067,
         "1500-4000Hz": 0.001,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 170.1,
+        "rolloff95_hz": 459.6
       },
       "loop_health": {
-        "seam_step": 0.003925,
-        "median_step": 0.002274,
-        "p99_step": 0.00919,
-        "seam_rms_delta_db": 0.08,
+        "seam_step": 0.002589,
+        "median_step": 0.001728,
+        "p99_step": 0.0069,
+        "seam_rms_delta_db": 0.07,
         "seam_ok": true
       }
     },
@@ -234,17 +250,19 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Splash entry one-shot (1.32 s): 40-120 Hz thump, broadband splash burst with flam, spray hiss, 43 rising bubble chirps in a decaying tail.",
+      "description": "Stage 5.5 splash entry one-shot (1.32 s): soft 40-120 Hz thump, darker splash burst with flam, quiet spray, rising bubble chirps in a decaying tail; rolled off at 6.5 kHz; -16.5 dBFS RMS.",
       "bytes": 116468,
-      "peak_dbfs": -1.0,
-      "rms_dbfs": -21.94,
+      "peak_dbfs": -3.0,
+      "rms_dbfs": -23.6,
       "spectrum": {
-        "20-120Hz": 0.16,
-        "120-400Hz": 0.1,
-        "400-1500Hz": 0.418,
-        "1500-4000Hz": 0.221,
-        "4000-9000Hz": 0.095,
-        "9000-20000Hz": 0.005
+        "20-120Hz": 0.163,
+        "120-400Hz": 0.13,
+        "400-1500Hz": 0.467,
+        "1500-4000Hz": 0.199,
+        "4000-9000Hz": 0.041,
+        "9000-20000Hz": 0.001,
+        "centroid_hz": 1162.7,
+        "rolloff95_hz": 3806.1
       }
     },
     {
@@ -256,22 +274,24 @@
       "channels": 1,
       "sample_rate": 44100,
       "bit_depth": 16,
-      "description": "Ear-pressure layer: gentle 0.33/0.5 Hz pulsed 35-110 Hz rumble + 48/60/84/96 Hz sine throb, muffled 110-230 Hz body and barely audible 3.3-4.6 kHz tinnitus ringing; 6 s seamless loop.",
+      "description": "Stage 5.5 ear-pressure layer: gentle 0.33/0.5 Hz pulsed 35-110 Hz rumble + 48/60/84/96 Hz sine throb, muffled 110-230 Hz body and barely audible 3.3-4.6 kHz tinnitus ringing (softer); -22 dBFS RMS; 6 s seamless loop.",
       "bytes": 529244,
-      "peak_dbfs": -4.0,
-      "rms_dbfs": -20.7,
+      "peak_dbfs": -6.0,
+      "rms_dbfs": -22.71,
       "spectrum": {
         "20-120Hz": 0.817,
         "120-400Hz": 0.176,
         "400-1500Hz": 0.004,
         "1500-4000Hz": 0.0,
         "4000-9000Hz": 0.0,
-        "9000-20000Hz": 0.0
+        "9000-20000Hz": 0.0,
+        "centroid_hz": 88.9,
+        "rolloff95_hz": 189.5
       },
       "loop_health": {
-        "seam_step": 0.002752,
-        "median_step": 0.001136,
-        "p99_step": 0.005406,
+        "seam_step": 0.001904,
+        "median_step": 0.000782,
+        "p99_step": 0.003949,
         "seam_rms_delta_db": 1.73,
         "seam_ok": true
       }

@@ -105,6 +105,12 @@ public:
 	/** Server-side pickup validation + grant (destroys the pickup on success). */
 	bool Pickup_Server(AExoItemPickupActor* Pickup);
 
+	// ------------------------------------------------------------------ Stage 5.5 pickup feed (Agent PICKUPS)
+	/** Server: notifies the owning player's UI that Count x ItemId were picked up (host pushes directly, remote clients via Client_ReceivePickupFeed). */
+	void NotifyOwnerPickup(FName ItemId, int32 Count);
+	/** Server: batched variant (one RPC / feed update for several item stacks). */
+	void NotifyOwnerPickupBatch(const TArray<FExoItemStack>& Items);
+
 	// ------------------------------------------------------------------ Stage 5 slot helpers (Agent MP: used by construction MoveItem / build costs)
 	/** Removes up to Count items from a single slot (atomic). OutTaken = removed stack; false when empty/invalid/Count <= 0. */
 	bool ServerTakeFromSlot(int32 Slot, int32 Count, FExoItemStack& OutTaken);

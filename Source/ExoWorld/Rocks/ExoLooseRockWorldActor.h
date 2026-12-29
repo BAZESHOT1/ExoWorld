@@ -45,6 +45,17 @@ public:
 
 	UInstancedStaticMeshComponent* GetVariantComponent(int32 Variant) const;
 
+	// ------------------------------------------------------------------ Stage 5.5 spawn-in growth
+	/** Enables / disables the small scale-in animation of rocks streamed near the player (cvar Exo.Rock.SpawnAnim). */
+	void SetSpawnAnimationEnabled(bool bEnable) { bSpawnAnimEnabled = bEnable; }
+	void SetGrowthFocus(const FVector& InFocusCm) { GrowthFocusCm = InFocusCm; }
+	/** Advances the scale-in animation (0.22 -> 1.0 over 0.35-0.6 s); no cost once every rock is grown. */
+	void AdvanceSpawnAnimation(float DeltaSeconds);
+	int32 GetGrowingInstanceCount() const { return Growing.Num(); }
+	double GetLastAnimMs() const { return LastAnimMs; }
+	/** Rocks added within this distance of the view focus grow in; farther ones are added at full size. */
+	static constexpr float GrowthNearRadiusCm = 3500.0f;
+
 	/** Loads /Game/Rocks/Meshes/SM_LooseRock_<Variant+1> (cached; may return nullptr if the asset is missing). */
 	static UStaticMesh* LoadVariantMesh(int32 Variant);
 	static UMaterialInterface* LoadHighlightMaterial();
@@ -73,4 +84,25 @@ private:
 	/** RockId -> (Variant, instance index). */
 	TMap<int32, TPair<int32, int32>> RockToInstance;
 	int32 HighlightRockId = 0;
+
+	/** Stage 5.5 spawn-in growth entry of one rock instance. */
+	struct FGrowthInstance
+	{
+		int32 Variant = 0;
+		int32 InstanceIndex = INDEX_NONE;
+		int32 RockId = 0;
+		FTransform FullTransform = FTransform::Identity;
+		float StartClock = 0.0f;
+		float Delay = 0.0f;
+		float Duration = 0.45f;
+		float StartScale = 0.22f;
+		bool bFinished = false;
+	};
+	TArray<FGrowthInstance> Growing;
+	float GrowthClock = 0.0f;
+	FVector GrowthFocusCm = FVector::ZeroVector;
+	bool bSpawnAnimEnabled = true;
+	int32 SpawnAnimatedTotal = 0;
+	double LastAnimMs = 0.0;
+	void PatchGrowthOnRemove(int32 Variant, int32 RemovedIndex, int32 LastIndex);
 };

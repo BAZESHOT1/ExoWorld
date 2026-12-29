@@ -210,6 +210,11 @@ def synth_spectrum_summary(x: np.ndarray) -> dict:
     for lo, hi in bands:
         m = (f >= lo) & (f < hi)
         out[f"{lo}-{hi}Hz"] = round(float(np.sum(X[m]) / tot), 3)
+    # Stage 5.5: spectral centroid + 95% roll-off ("brightness" metrics for before/after QA).
+    centroid = float(np.sum(f * X) / (np.sum(X) + 1e-12))
+    cum = np.cumsum(X) / (np.sum(X) + 1e-12)
+    out["centroid_hz"] = round(centroid, 1)
+    out["rolloff95_hz"] = round(float(f[int(np.searchsorted(cum, 0.95))]) if len(f) else 0.0, 1)
     return out
 
 
@@ -218,66 +223,67 @@ def synth_spectrum_summary(x: np.ndarray) -> dict:
 # ---------------------------------------------------------------------------
 
 def gen_stream_loop(seed: int = 901) -> np.ndarray:
+    """Stage 5.5: gentle river / stream - soft filtered pink-ish bed + warm burble, no harsh hiss,
+    lower RMS (-23 dBFS vs -20) and a rolled-off top (3.6 kHz vs 6.8 kHz in Stage 3)."""
     rng = np.random.default_rng(seed)
     dur = 7.0
     n = n_samples(dur)
-    t = np.arange(n, dtype=np.float64) / SR
     out = np.zeros(n)
 
-    # --- Babbling water bed: three overlapping band-limited noise layers, each with its own slow AM.
+    # --- Soft babbling bed: pink-ish layers, darker tilt and reduced upper-mid energy.
     layers = [
         # lo,   hi,   tilt,  rms,  AM cycles (per 7 s),  AM depth
-        (250.0, 900.0, -1.5, 1.00, (3, 5, 8), 0.22),
-        (700.0, 2200.0, -2.5, 0.80, (4, 7, 11), 0.26),
-        (1800.0, 3500.0, -3.0, 0.42, (6, 10, 15), 0.30),
+        (170.0, 620.0, -2.2, 1.00, (3, 5, 8), 0.20),
+        (480.0, 1400.0, -3.2, 0.62, (4, 7, 11), 0.24),
+        (1100.0, 2500.0, -4.5, 0.20, (6, 10, 15), 0.26),
     ]
     for lo, hi, tilt, rms, cycles, depth in layers:
         band = band_noise(n, rng, lo, hi, order=2.0, tilt_db_oct=tilt, rms=rms)
         am = np.ones(n)
         for c in cycles:
             am *= 1.0 + depth * periodic_osc(n, c, rng.random() * 2.0 * np.pi)
-        am *= np.clip(periodic_env(n, rng, 0.25, 1.2, order=1.5, depth=0.18), 0.45, 1.6)
+        am *= np.clip(periodic_env(n, rng, 0.25, 1.2, order=1.5, depth=0.16), 0.50, 1.5)
         out += band * am
 
-    # --- Gentle hiss: airy high band, low level, slow shimmer.
-    hiss = band_noise(n, rng, 3200.0, 6800.0, order=2.0, tilt_db_oct=-4.0, rms=0.11)
+    # --- Airy shimmer: much quieter and darker than the old 3.2-6.8 kHz hiss.
+    hiss = band_noise(n, rng, 2300.0, 4400.0, order=2.0, tilt_db_oct=-6.5, rms=0.03)
     hiss *= 0.75 + 0.25 * periodic_osc(n, 5, rng.random() * 6.28) * periodic_osc(n, 2, rng.random() * 6.28)
     out += hiss
 
     # --- Low-mid gurgle body (water mass under the babble).
-    body = band_noise(n, rng, 140.0, 320.0, order=2.0, tilt_db_oct=-2.0, rms=0.30)
+    body = band_noise(n, rng, 95.0, 260.0, order=2.0, tilt_db_oct=-2.0, rms=0.40)
     body *= 0.7 + 0.3 * periodic_osc(n, 2, 0.4) * periodic_osc(n, 3, 1.1)
     out += body
 
-    # --- Bubbly resonant blips: short decaying sine chirps 350-1800 Hz, in small gurgle clusters.
+    # --- Bubbly resonant blips: rounder and lower (280-900 Hz), low-passed, fewer + quieter.
     blips = np.zeros(n)
-    n_clusters = 26
+    n_clusters = 22
     for _ in range(n_clusters):
         c_start = rng.random() * dur
-        cluster_n = int(rng.integers(2, 6))
+        cluster_n = int(rng.integers(2, 5))
         for k in range(cluster_n):
-            start = (c_start + 0.028 * k + rng.random() * 0.02) % dur
-            f0 = float(rng.uniform(350.0, 1400.0))
+            start = (c_start + 0.032 * k + rng.random() * 0.024) % dur
+            f0 = float(rng.uniform(280.0, 900.0))
             up = rng.random() < 0.72
-            ratio = float(rng.uniform(1.08, 1.55)) if up else float(rng.uniform(0.72, 0.94))
-            bdur = float(rng.uniform(0.035, 0.11))
-            tau = float(rng.uniform(0.010, 0.030))
-            blip = chirp_blip(bdur, f0, f0 * ratio, tau, attack=float(rng.uniform(0.0008, 0.0025)),
-                              harm2=float(rng.uniform(0.05, 0.22)), lp=4200.0)
-            gain = float(rng.uniform(0.20, 0.55)) * (1.0 - 0.12 * k) * (0.65 + 0.35 * (f0 / 1400.0))
+            ratio = float(rng.uniform(1.06, 1.42)) if up else float(rng.uniform(0.76, 0.94))
+            bdur = float(rng.uniform(0.045, 0.12))
+            tau = float(rng.uniform(0.014, 0.034))
+            blip = chirp_blip(bdur, f0, f0 * ratio, tau, attack=float(rng.uniform(0.002, 0.005)),
+                              harm2=float(rng.uniform(0.04, 0.14)), lp=2000.0)
+            gain = float(rng.uniform(0.20, 0.50)) * (1.0 - 0.12 * k) * (0.65 + 0.35 * (f0 / 900.0))
             add_wrapped(blips, blip, start, gain)
     # A handful of isolated larger "plop" drops (lower, rounder).
-    for _ in range(9):
+    for _ in range(7):
         start = rng.random() * dur
-        f0 = float(rng.uniform(350.0, 760.0))
-        blip = chirp_blip(float(rng.uniform(0.09, 0.16)), f0, f0 * float(rng.uniform(1.25, 1.7)),
-                          float(rng.uniform(0.022, 0.042)), attack=0.002, harm2=0.15, lp=3000.0)
-        add_wrapped(blips, blip, start, float(rng.uniform(0.35, 0.65)))
-    out += 0.85 * blips
+        f0 = float(rng.uniform(260.0, 560.0))
+        blip = chirp_blip(float(rng.uniform(0.10, 0.17)), f0, f0 * float(rng.uniform(1.2, 1.55)),
+                          float(rng.uniform(0.026, 0.048)), attack=0.004, harm2=0.10, lp=1600.0)
+        add_wrapped(blips, blip, start, float(rng.uniform(0.30, 0.55)))
+    out += 0.62 * blips
 
-    # Keep the very low end clean (wind / rumble would muddy the stream).
-    out = fft_filter(out, lo=110.0, hi=None, order=2.0)
-    return finalize(out, target_rms_db=-20.0, peak_ceiling_db=-3.0)
+    # Warm band-limit: cut sub rumble and roll off the highs smoothly.
+    out = fft_filter(out, lo=70.0, hi=3600.0, order=2.0)
+    return finalize(out, target_rms_db=-23.0, peak_ceiling_db=-6.0)
 
 
 # ---------------------------------------------------------------------------
@@ -285,53 +291,56 @@ def gen_stream_loop(seed: int = 901) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 def gen_lake_waves_loop(seed: int = 902) -> np.ndarray:
+    """Stage 5.5: very soft lapping lake hush - slower/softer swells, darker water body, quiet
+    rounded lapping (no bright fizz), lower RMS (-27.5 dBFS vs -25) and top rolled off at 2.5 kHz."""
     rng = np.random.default_rng(seed)
     dur = 8.0
     n = n_samples(dur)
     out = np.zeros(n)
 
-    # Swell envelope: slow lapping waves ~0.25 Hz (2 swells) + a softer 0.375 Hz (3) component -> 0.2..1.0.
+    # Swell envelope: slow gentle lapping ~0.25 Hz + softer 0.375 Hz + faint ripple; shallower dips (0.22..1.0).
     swell = 0.5 + 0.5 * periodic_osc(n, 2, 0.35)           # 0.25 Hz, 2 big waves per loop
     swell2 = 0.5 + 0.5 * periodic_osc(n, 3, 2.1)           # 0.375 Hz
     swell3 = 0.5 + 0.5 * periodic_osc(n, 5, 4.0)           # 0.625 Hz, small ripple
-    env = 0.22 + 0.78 * (0.72 * swell ** 1.6 + 0.28 * swell2 ** 2.0 + 0.10 * swell3 ** 2.0)
+    env = 0.26 + 0.74 * (0.76 * swell ** 1.8 + 0.24 * swell2 ** 2.2 + 0.06 * swell3 ** 2.0)
     env = env / float(np.max(env))
-    env = 0.18 + 0.82 * env
+    env = 0.22 + 0.78 * env
 
-    # Soft low-passed wave body: 70 Hz .. 1.1 kHz, dark-ish tilt.
-    body = band_noise(n, rng, 70.0, 1100.0, order=2.0, tilt_db_oct=-3.0, rms=1.0)
-    body *= periodic_env(n, rng, 0.15, 0.9, order=1.5, depth=0.16)
+    # Soft low-passed wave body: 55 Hz .. 820 Hz, dark tilt.
+    body = band_noise(n, rng, 55.0, 820.0, order=2.0, tilt_db_oct=-3.6, rms=1.0)
+    body *= periodic_env(n, rng, 0.15, 0.9, order=1.5, depth=0.14)
     out += body * env
 
-    # Brighter fizz/ripple that peaks on the crest of each swell (water washing over sand).
-    ripple = band_noise(n, rng, 900.0, 3400.0, order=2.0, tilt_db_oct=-4.0, rms=0.24)
-    ripple *= 0.45 * env ** 2.2 * (0.7 + 0.3 * periodic_osc(n, 7, 1.2))
+    # Faint wash/ripple on the crest of each swell (water washing over sand) - much darker than Stage 3.
+    ripple = band_noise(n, rng, 750.0, 2200.0, order=2.0, tilt_db_oct=-5.5, rms=0.11)
+    ripple *= 0.40 * env ** 2.4 * (0.7 + 0.3 * periodic_osc(n, 7, 1.2))
     out += ripple
 
     # Very low soft "whump" of large slow water movement.
-    low = band_noise(n, rng, 35.0, 110.0, order=2.0, rms=0.36)
+    low = band_noise(n, rng, 30.0, 90.0, order=2.0, rms=0.30)
     out += low * (0.35 + 0.65 * env)
 
-    # Occasional gentle splashes (lapping wavelets breaking) - 3 per loop, wrapped.
+    # Occasional gentle lapping wavelets - 3 per loop, wrapped, soft and low.
     splashes = np.zeros(n)
-    for start, gain, peak_at, dur_s in ((1.35, 1.0, 0.16, 0.95), (4.95, 0.9, 0.20, 1.10), (6.75, 0.6, 0.12, 0.70)):
+    for start, gain, peak_at, dur_s in ((1.35, 1.0, 0.18, 0.95), (4.95, 0.9, 0.22, 1.10), (6.75, 0.6, 0.14, 0.70)):
         st = t_axis(dur_s)
         e = env_swell(st, peak_at, peak_at, dur_s - peak_at)
-        e2 = env_exp(st, 0.22, 0.02)
-        s = band_noise(len(st), rng, 650.0, 3600.0, order=2.0, tilt_db_oct=-3.0, rms=1.0) * (0.55 * e + 0.45 * e2)
-        s += 0.5 * band_noise(len(st), rng, 260.0, 900.0, order=2.0, rms=1.0) * e
-        s = fade(s, 0.004, 0.12)
-        # a few tiny bubbles in the splash tail
-        for _ in range(4):
-            ts = float(rng.uniform(0.04, dur_s * 0.55))
-            f0 = float(rng.uniform(500.0, 1200.0))
-            b = chirp_blip(float(rng.uniform(0.04, 0.08)), f0, f0 * float(rng.uniform(1.1, 1.4)), 0.016, lp=3500.0)
-            add_at(s, b, ts, 0.35)
-        add_wrapped(splashes, s, start - 0.16, 0.36 * gain)
+        e2 = env_exp(st, 0.24, 0.03)
+        s = band_noise(len(st), rng, 420.0, 2000.0, order=2.0, tilt_db_oct=-4.5, rms=1.0) * (0.60 * e + 0.40 * e2)
+        s += 0.55 * band_noise(len(st), rng, 200.0, 700.0, order=2.0, rms=1.0) * e
+        s = fade(s, 0.01, 0.14)
+        # a few soft bubbles in the lapping tail
+        for _ in range(3):
+            ts = float(rng.uniform(0.05, dur_s * 0.55))
+            f0 = float(rng.uniform(400.0, 900.0))
+            b = chirp_blip(float(rng.uniform(0.05, 0.09)), f0, f0 * float(rng.uniform(1.08, 1.35)), 0.018,
+                           attack=0.003, lp=2000.0)
+            add_at(s, b, ts, 0.22)
+        add_wrapped(splashes, s, start - 0.18, 0.22 * gain)
     out += splashes
 
-    out = fft_filter(out, lo=30.0, hi=5200.0, order=2.0)
-    return finalize(out, target_rms_db=-25.0, peak_ceiling_db=-5.0)
+    out = fft_filter(out, lo=28.0, hi=2500.0, order=2.0)
+    return finalize(out, target_rms_db=-27.5, peak_ceiling_db=-8.0)
 
 
 # ---------------------------------------------------------------------------
@@ -505,15 +514,15 @@ def gen_fall_loop(seed: int = 904) -> np.ndarray:
     n = n_samples(dur)
     out = np.zeros(n)
 
-    # Broad low-mid roar 80-5000 Hz built from overlapping bands (pink-ish tilt, a little brighter at the top
-    # for spray hiss).
+    # Stage 5.5: soft roar built from low-mid bands (70-5200 Hz, pink-ish/dark tilt); the 3-8 kHz spray hiss
+    # of Stage 3 is reduced to a whisper and the whole loop is low-passed at 3.8 kHz.
     bands = [
         # lo,     hi,     tilt,  rms,  AM cycle list (per 6 s),       AM depth
-        (80.0, 260.0, -1.5, 1.00, (2, 3, 5), 0.26),
-        (220.0, 800.0, -2.0, 0.95, (3, 5, 8), 0.24),
-        (700.0, 2000.0, -2.5, 0.72, (4, 7, 11, 14), 0.22),
-        (1800.0, 5000.0, -3.0, 0.50, (6, 9, 13, 19), 0.24),
-        (4200.0, 8000.0, -4.5, 0.16, (8, 15), 0.30),
+        (70.0, 240.0, -1.8, 1.00, (2, 3, 5), 0.24),
+        (200.0, 700.0, -2.5, 0.88, (3, 5, 8), 0.22),
+        (600.0, 1500.0, -3.6, 0.46, (4, 7, 11, 14), 0.20),
+        (1350.0, 3000.0, -5.2, 0.16, (6, 9, 13, 19), 0.22),
+        (2800.0, 5200.0, -7.5, 0.035, (8, 15), 0.26),
     ]
     for lo, hi, tilt, rms, cycles, depth in bands:
         band = band_noise(n, rng, lo, hi, order=2.0, tilt_db_oct=tilt, rms=rms)
@@ -521,13 +530,13 @@ def gen_fall_loop(seed: int = 904) -> np.ndarray:
         for c in cycles:
             am *= 1.0 + depth * periodic_osc(n, c, rng.random() * 6.28)
         # slow turbulence: periodic low-passed noise envelope (0.3-3 Hz), mostly > 0.75, occasional surges.
-        turb = periodic_env(n, rng, 0.3, 3.2, order=1.5, depth=0.30, mean=1.0)
-        turb = np.clip(turb, 0.55, 1.5)
+        turb = periodic_env(n, rng, 0.3, 3.2, order=1.5, depth=0.26, mean=1.0)
+        turb = np.clip(turb, 0.58, 1.42)
         out += band * am * turb
 
     # Slow heavy surge in the low rumble (water mass tumbling), 0.33 Hz and 0.5 Hz components.
     surge = 0.72 + 0.20 * periodic_osc(n, 2, 0.9) + 0.12 * periodic_osc(n, 3, 3.3) + 0.06 * periodic_osc(n, 5, 0.2)
-    low = band_noise(n, rng, 38.0, 90.0, order=2.0, tilt_db_oct=-1.0, rms=0.55)
+    low = band_noise(n, rng, 32.0, 85.0, order=2.0, tilt_db_oct=-1.0, rms=0.60)
     out += low * np.clip(surge, 0.3, 1.3)
 
     # Low "gulps" / tumbling pockets: soft low bubbles inside the roar (barely distinct, adds life).
@@ -538,11 +547,11 @@ def gen_fall_loop(seed: int = 904) -> np.ndarray:
         b = chirp_blip(float(rng.uniform(0.07, 0.16)), f0, f0 * float(rng.uniform(1.15, 1.6)),
                        float(rng.uniform(0.03, 0.06)), attack=0.006, harm2=0.2, lp=900.0)
         add_wrapped(gulps, b, start, float(rng.uniform(0.35, 0.8)))
-    out += 0.55 * gulps
+    out += 0.42 * gulps
 
-    # Slight high-pass to avoid DC/sub rumble leaking.
-    out = fft_filter(out, lo=32.0, hi=9000.0, order=2.0)
-    return finalize(out, target_rms_db=-14.0, peak_ceiling_db=-1.5)
+    # Warm band-limit: no DC/sub rumble leak and a soft top roll-off (3.8 kHz).
+    out = fft_filter(out, lo=30.0, hi=3800.0, order=2.0)
+    return finalize(out, target_rms_db=-18.0, peak_ceiling_db=-5.0)
 
 
 # ---------------------------------------------------------------------------
@@ -570,7 +579,7 @@ def gen_underwater_loop(seed: int = 905) -> np.ndarray:
     out += mid
 
     # High-ish muffled wash (1-2.2 kHz) at very low level so it does not sound like pure sub-bass.
-    wash = band_noise(n, rng, 950.0, 2400.0, order=2.0, tilt_db_oct=-5.0, rms=0.09)
+    wash = band_noise(n, rng, 900.0, 2000.0, order=2.0, tilt_db_oct=-5.5, rms=0.05)
     out += wash * (0.7 + 0.3 * periodic_osc(n, 3, 0.8))
 
     # Occasional soft bubble blips: low-mid sine chirps, muffled, wrapped around the loop.
@@ -589,11 +598,11 @@ def gen_underwater_loop(seed: int = 905) -> np.ndarray:
             b = chirp_blip(float(rng.uniform(0.05, 0.10)), f0, f0 * float(rng.uniform(1.3, 1.8)),
                            float(rng.uniform(0.018, 0.04)), attack=0.004, harm2=0.06, lp=1500.0)
             add_wrapped(bubbles, b, (c_start + 0.07 * k + rng.random() * 0.03) % dur, float(rng.uniform(0.30, 0.55)))
-    out += 0.80 * bubbles
+    out += 0.68 * bubbles
 
-    # Dark low-pass overall to keep everything "underwater".
-    out = fft_filter(out, lo=28.0, hi=2200.0, order=2.0)
-    return finalize(out, target_rms_db=-20.0, peak_ceiling_db=-3.0)
+    # Dark low-pass overall to keep everything "underwater" (Stage 5.5: darker 1.7 kHz top, lower RMS).
+    out = fft_filter(out, lo=28.0, hi=1700.0, order=2.0)
+    return finalize(out, target_rms_db=-22.0, peak_ceiling_db=-6.0)
 
 
 # ---------------------------------------------------------------------------
@@ -615,8 +624,8 @@ def gen_dive_splash(seed: int = 906) -> np.ndarray:
     thud = band_noise(n, rng, 55.0, 320.0, order=2.0, tilt_db_oct=-2.0, rms=1.0) * env_exp(t, 0.075, 0.002)
     out += 0.55 * thud
 
-    # 2) Splash burst: bright broadband noise splashing up, fast attack, ~0.25 s decay.
-    burst = band_noise(n, rng, 280.0, 6500.0, order=2.0, tilt_db_oct=-2.5, rms=1.0)
+    # 2) Splash burst: soft broadband noise splashing up, fast attack, ~0.25 s decay (Stage 5.5: darker tilt).
+    burst = band_noise(n, rng, 260.0, 4800.0, order=2.0, tilt_db_oct=-3.2, rms=1.0)
     e_burst = env_exp(t, 0.16, 0.004) * (0.75 + 0.25 * np.exp(-t / 0.02))
     burst *= e_burst
     # add a short flam: second burst 25 ms later (water sheet collapsing)
@@ -625,8 +634,8 @@ def gen_dive_splash(seed: int = 906) -> np.ndarray:
     out += 0.95 * burst
 
     # 3) Spray hiss tail: high band dissolving over ~0.6 s.
-    spray = band_noise(n, rng, 2600.0, 8000.0, order=2.0, tilt_db_oct=-3.0, rms=1.0) * env_exp(t, 0.24, 0.02)
-    out += 0.22 * spray
+    spray = band_noise(n, rng, 2200.0, 5600.0, order=2.0, tilt_db_oct=-4.5, rms=1.0) * env_exp(t, 0.24, 0.03)
+    out += 0.14 * spray
 
     # 4) Bubbly tail: many rising sine chirps over 0.08-1.05 s, density and gain decaying with time.
     bubbles = np.zeros(n)
@@ -653,9 +662,9 @@ def gen_dive_splash(seed: int = 906) -> np.ndarray:
     gurgle *= 0.75 + 0.25 * np.sin(2.0 * np.pi * 11.0 * t + 0.5)
     out += 0.26 * gurgle
 
-    out = fft_filter(out, lo=30.0, hi=9000.0, order=2.0)
-    out = fade(out, 0.002, 0.18)
-    return finalize(out, target_rms_db=-15.0, peak_ceiling_db=-1.0)
+    out = fft_filter(out, lo=30.0, hi=6500.0, order=2.0)
+    out = fade(out, 0.003, 0.20)
+    return finalize(out, target_rms_db=-16.5, peak_ceiling_db=-3.0)
 
 
 # ---------------------------------------------------------------------------
@@ -697,14 +706,14 @@ def gen_ear_pressure_loop(seed: int = 907) -> np.ndarray:
     ring = 0.62 * (ring / 1.55) + 0.38 * ring_noise
     ring_env = 0.45 + 0.30 * periodic_osc(n, 3, 2.6) + 0.25 * periodic_osc(n, 2, 0.2)
     ring = ring * np.clip(ring_env, 0.05, 1.2)
-    out += 0.055 * ring        # ~25 dB below the rumble: present, never piercing
+    out += 0.040 * ring        # ~28 dB below the rumble: present, never piercing (Stage 5.5: softer)
 
     # Very low airy sub tail (25-40 Hz) for weight, plus slight overall shaping.
     sub = band_noise(n, rng, 24.0, 40.0, order=2.0, rms=0.22)
     out += sub * (0.6 + 0.4 * periodic_osc(n, 3, 1.1))
 
-    out = fft_filter(out, lo=22.0, hi=7000.0, order=2.0)
-    return finalize(out, target_rms_db=-20.0, peak_ceiling_db=-4.0)
+    out = fft_filter(out, lo=22.0, hi=6500.0, order=2.0)
+    return finalize(out, target_rms_db=-22.0, peak_ceiling_db=-6.0)
 
 
 # ---------------------------------------------------------------------------
@@ -714,9 +723,9 @@ def gen_ear_pressure_loop(seed: int = 907) -> np.ndarray:
 SOUNDS = [
     # (name, generator, loop, target description)
     ("S_Water_Stream_Loop", lambda: gen_stream_loop(901), True,
-     "Babbling stream / small waves: 250-3500 Hz band-limited noise layers with slow AM, bubbly resonant chirp blips, gentle hiss; 7 s seamless loop."),
+     "Stage 5.5 gentle river/stream: soft filtered pink-ish noise bed (170-2500 Hz, dark tilt, top rolled off at 3.6 kHz), low-mid body, round low-passed bubbly chirp blips; no harsh hiss; -23 dBFS RMS; 7 s seamless loop."),
     ("S_Water_LakeWaves_Loop", lambda: gen_lake_waves_loop(902), True,
-     "Soft lapping lake waves: low-passed noise with 0.25/0.375 Hz swell envelope, low whump and 3 occasional gentle splashes; 8 s seamless loop."),
+     "Stage 5.5 soft lapping lake hush: dark 55-820 Hz water body with shallow 0.25/0.375 Hz swell envelope, low whump, faint crest wash and 3 quiet low lapping wavelets; top rolled off at 2.5 kHz; -27.5 dBFS RMS; 8 s seamless loop."),
     ("S_Frog_Croak_1", lambda: gen_frog_croak(911, 0), False,
      "Frog croak 1: single low 'crooak' (33 Hz pulse train gated onto a 560 Hz carrier, formants 690/1240/2180 Hz, rising-falling pitch)."),
     ("S_Frog_Croak_2", lambda: gen_frog_croak(912, 1), False,
@@ -726,13 +735,13 @@ SOUNDS = [
     ("S_Water_Frogs", lambda: gen_frogs_loop(903), True,
      "Quiet 12 s ambient frog chorus bed: nine distant pulse-train croaks at 430-820 Hz with short diffuse echo over a faint lapping-water bed; seamless loop."),
     ("S_Water_Fall_Loop", lambda: gen_fall_loop(904), True,
-     "Waterfall roar: 80-5000 Hz broad noise in 5 overlapping bands with slow turbulence modulation, 38-90 Hz surge and soft low gulps; 6 s seamless loop."),
+     "Stage 5.5 soft waterfall roar: 70-3000 Hz low-mid bands with dark tilt (high spray reduced to a whisper), slow turbulence modulation, 32-85 Hz surge and soft low gulps; top rolled off at 3.8 kHz; -18 dBFS RMS; 6 s seamless loop."),
     ("S_Water_Underwater_Loop", lambda: gen_underwater_loop(905), True,
-     "Muffled underwater ambience: 40-300 Hz pressure rumble, dark 300-950 Hz body, faint muffled wash and soft low-passed bubble blips; 8 s seamless loop."),
+     "Stage 5.5 muffled underwater ambience: 40-300 Hz pressure rumble, dark 300-950 Hz body, faint muffled wash, soft low-passed bubble blips; rolled off at 1.7 kHz; -22 dBFS RMS; 8 s seamless loop."),
     ("S_Water_Dive_Splash", lambda: gen_dive_splash(906), False,
-     "Splash entry one-shot (1.32 s): 40-120 Hz thump, broadband splash burst with flam, spray hiss, 43 rising bubble chirps in a decaying tail."),
+     "Stage 5.5 splash entry one-shot (1.32 s): soft 40-120 Hz thump, darker splash burst with flam, quiet spray, rising bubble chirps in a decaying tail; rolled off at 6.5 kHz; -16.5 dBFS RMS."),
     ("S_Water_EarPressure_Loop", lambda: gen_ear_pressure_loop(907), True,
-     "Ear-pressure layer: gentle 0.33/0.5 Hz pulsed 35-110 Hz rumble + 48/60/84/96 Hz sine throb, muffled 110-230 Hz body and barely audible 3.3-4.6 kHz tinnitus ringing; 6 s seamless loop."),
+     "Stage 5.5 ear-pressure layer: gentle 0.33/0.5 Hz pulsed 35-110 Hz rumble + 48/60/84/96 Hz sine throb, muffled 110-230 Hz body and barely audible 3.3-4.6 kHz tinnitus ringing (softer); -22 dBFS RMS; 6 s seamless loop."),
 ]
 
 
@@ -800,7 +809,7 @@ def main() -> int:
     manifest = {
         "schema": 1,
         "generated_by": "Scripts/water/synthesize_water_audio.py",
-        "stage": "Stage 3 water engine - Agent A9 (water audio, ear pressure, underwater/waterfall QA)",
+        "stage": "Stage 5.5 (Agent AUDIO): softer/warmer water loops with lower RMS; originally Stage 3 water engine - Agent A9",
         "origin": "Original procedural synthesis with numpy (no third-party samples: only filtered noise, sines and sine chirps). Owned by ExoWorld, released CC0 1.0.",
         "license": "CC0 1.0 Universal (Public Domain Dedication)",
         "format": {"sample_rate": SR, "bit_depth": 16, "channels": 1, "container": "WAV (PCM)", "dither": "deterministic 1 LSB triangular"},

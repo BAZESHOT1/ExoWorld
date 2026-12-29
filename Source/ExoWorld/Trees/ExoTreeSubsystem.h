@@ -57,6 +57,12 @@ public:
 	bool FindNearestTree(const FVector& PositionCm, float MaxDistanceCm, FExoAxeTarget& OutTarget) const;
 	bool GetTreeInfo(uint64 TreeId, FExoTreeInfo& OutInfo) const;
 	int32 NumLoadedTrees() const { return LoadedTrees.Num(); }
+	/** Stage 5.5 QA: number of tree instances still in their spawn-in growth phase. */
+	int32 GetGrowingInstanceCount() const;
+	/** Stage 5.5 QA: unloads and reloads the tree chunks within RadiusChunks of the local focus (observe/capture spawn-in growth). */
+	void DebugRegrowNearFocus(int32 RadiusChunks);
+	/** Stage 5.5 QA: number of streamed chunks currently pending build. */
+	int32 GetPendingChunkCount() const { return PendingChunks.Num(); }
 	FExoTreeStats GetStats() const;
 	bool IsActorFalling(uint64 TreeId) const;
 
@@ -78,6 +84,8 @@ public:
 	void RequestHarvestLog(AExoPlayerController* PC, uint64 TreeId);
 	/** Server: validates reach / cooldown / inventory, grants wood_log x1 + stick x1..2, removes the trunk after the last log and leaves a stick pile. */
 	bool ServerHarvestLog(AExoPlayerController* PC, uint64 TreeId);
+	/** Stage 5.5 (Agent PICKUPS): server take-all — grants ALL remaining logs (+ sticks) in one press (partial take when the inventory fills up), removes the trunk after the last log and leaves the stick pile. */
+	bool ServerHarvestLogsAll(AExoPlayerController* PC, uint64 TreeId);
 	/** Client entry point: picks up the stick pile left by a fully harvested tree. */
 	void RequestPickupStickPile(AExoPlayerController* PC, uint64 TreeId);
 	/** Server: grants `stick` x StickCount, marks the pile looted, destroys the pile actor. */

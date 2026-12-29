@@ -830,6 +830,10 @@ namespace ExoBase
 				continue;
 			}
 			const int32 Leftover = Inv ? Inv->GrantItem(Entry.ItemId, Entry.Count) : Entry.Count;
+			if (Inv && Entry.Count - FMath::Max(0, Leftover) > 0)
+			{
+				Inv->NotifyOwnerPickup(Entry.ItemId, Entry.Count - FMath::Max(0, Leftover)); // Stage 5.5: pickup feed line for dismantle refunds
+			}
 			if (Leftover > 0)
 			{
 				TotalLeftover += Leftover;

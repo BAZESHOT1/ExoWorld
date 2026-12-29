@@ -10,21 +10,41 @@
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
 #include "Water/ExoWaterSimulation.h"
+#include "HAL/IConsoleManager.h"
+#include "Trees/ExoTreeSubsystem.h"
+#include "Rocks/ExoLooseRockSubsystem.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Stats/Stats.h"
 
 namespace
 {
+	// Stage 5.5 spawn-in growth A/B switch: 1 = grass/shrub instances grow in smoothly when streamed in near
+	// the player, 0 = legacy instant full-size insertion.
+	TAutoConsoleVariable<int32> CVarExoVegSpawnAnim(
+		TEXT("Exo.Veg.SpawnAnim"),
+		1,
+		TEXT("Stage 5.5: 1 = grass/shrub spawn-in growth animation when a chunk streams in near the player (default); 0 = legacy instant full-size insertion (A/B QA)."),
+		ECVF_Default);
+
 	constexpr float TreeFellSupportThreshold = 4.0f;      // <=4 of 9 ground samples: falls
 	constexpr float TreeUnstableSupportThreshold = 6.0f;  // <=6 of 9: unstable
 	constexpr int32 TreeSupportPoints = 9;
 
-	// Stage 3 flooding sweep: every 0.25 s, bounded work per tick (game thread).
-	constexpr float FloodUpdateIntervalSeconds = 0.25f;
-	constexpr int32 FloodPlantBudgetPerTick = 400;    // grass/shrub/tree evaluations per sweep tick
-	constexpr int32 FloodMaxWetChunksPerTick = 2;     // chunks that need per-plant water queries per tick
-	constexpr int32 FloodMaxCheapProbesPerTick = 64;  // chunks probed and skipped as dry per tick
+	// Stage 5.5 flooding sweep: refills every 50 ms with a tiny budget instead of every 250 ms with a big one.
+	// (Water column queries cost ~15-25 us each; the old budgets produced a 3-6 ms frame spike 4 times a second
+	// while walking. Spreading the same work over 20 Hz ticks keeps each tick around 0.3-0.8 ms.)
+	// Only chunks within FloodMaxChunksFromFocus of the local focus are evaluated: beyond that distance plants
+	// are outside the shrub/grass cull range (and live water only exists in the radius-2 active columns anyway).
+	constexpr float FloodUpdateIntervalSeconds = 0.05f;
+	constexpr int32 FloodPlantBudgetPerTick = 24;     // grass/shrub/tree evaluations per sweep tick
+	constexpr int32 FloodMaxWetChunksPerTick = 1;     // chunks that need per-plant water queries per tick
+	constexpr int32 FloodMaxCheapProbesPerTick = 1;   // chunks probed and skipped as dry per tick
+	constexpr int32 FloodMaxChunksFromFocus = 4;      // Chebyshev chunk radius around the local focus
 	/** Water surface above the plant base by more than this hides grass / shrubs (cm). */
 	constexpr float GrassFloodHideAboveBaseCm = 15.0f;
 	constexpr float ShrubFloodHideAboveBaseCm = 25.0f;
@@ -261,6 +281,9 @@ void UVegetationSubsystem::InitializeWorld(uint32 InSeed, bool bInAuthoritative)
 	TotalVegGenMs = 0.0;
 	VegGenSamples = 0;
 	LastAxeHitSeedCounter = 0;
+	GrowTestDelay = -1.0f;
+	GrowTestStartTime = -1.0;
+	FParse::Value(FCommandLine::Get(), TEXT("ExoGrowTest="), GrowTestDelay);
 	bWorldInitialized = true;
 
 	EnsureWorldActor();
@@ -337,6 +360,7 @@ void UVegetationSubsystem::Tick(float DeltaSeconds)
 	{
 		return;
 	}
+	const double TickStart = FPlatformTime::Seconds();
 	// Prune stale entries for destroyed actors (e.g. world teardown).
 	for (auto It = FallingActors.CreateIterator(); It; ++It)
 	{
@@ -347,8 +371,81 @@ void UVegetationSubsystem::Tick(float DeltaSeconds)
 	}
 	// Stage 3: periodic budgeted vegetation <-> water flood update.
 	TickFloodUpdate(DeltaSeconds);
+	const double AfterFlood = FPlatformTime::Seconds();
 	// Stage 3.2: budgeted grass regeneration for terrain edits (dig / collapse / fill).
 	ProcessPendingGrassRegen();
+	const double TickEndBeforeAnim = FPlatformTime::Seconds();
+	// Stage 5.5 QA (-ExoGrowTest=<seconds>): one-shot rebuild of the visuals around the player so the spawn-in
+	// growth animation can be captured in a scripted run (same code path as Exo.Veg.Regrow / Exo.Tree.Regrow).
+	if (GrowTestDelay >= 0.0f)
+	{
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		if (GrowTestStartTime < 0.0)
+		{
+			GrowTestStartTime = Now;
+		}
+		if (Now - GrowTestStartTime >= static_cast<double>(GrowTestDelay))
+		{
+			GrowTestDelay = -1.0f;
+			UE_LOG(LogExoWorld, Log, TEXT("ExoGrowTest: triggering regrow at t=%.2f (veg growing=%d)"), Now, GetGrowingInstanceCount());
+			if (UExoTreeSubsystem* Trees = UExoTreeSubsystem::Get(this))
+			{
+				Trees->DebugRegrowNearFocus(1);
+			}
+			if (UExoLooseRockSubsystem* Rocks = UExoLooseRockSubsystem::Get(this))
+			{
+				Rocks->DebugRegrowNearFocus(1);
+			}
+			DebugRebuildVisualsNearFocus(1);
+		}
+	}
+	// Stage 5.5: spawn-in growth animation for newly streamed grass/shrub instances (budgeted, no cost once grown).
+	if (WorldActor)
+	{
+		WorldActor->SetSpawnAnimationEnabled(CVarExoVegSpawnAnim.GetValueOnGameThread() != 0);
+		WorldActor->SetGrowthFocus(ComputeViewFocusCm());
+		WorldActor->AdvanceSpawnAnimation(DeltaSeconds);
+	}
+	const double TickEnd = FPlatformTime::Seconds();
+	if (ExoStreamLogEnabled())
+	{
+		const double TotalMs = (TickEnd - TickStart) * 1000.0;
+		if (TotalMs >= 3.0)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("ExoStreamVeg: t=%.3f tick=%.2fms (flood=%.2f regen=%.2f anim=%.2f) chunks=%d growing=%d"),
+				GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, TotalMs, (AfterFlood - TickStart) * 1000.0, (TickEndBeforeAnim - AfterFlood) * 1000.0,
+				(TickEnd - TickEndBeforeAnim) * 1000.0, Chunks.Num(), WorldActor ? WorldActor->GetGrowingInstanceCount() : 0);
+		}
+	}
+}
+
+FVector UVegetationSubsystem::ComputeViewFocusCm() const
+{
+	if (const UWorld* World = GetWorld())
+	{
+		if (const APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (PC->IsLocalController())
+			{
+				if (const APawn* Pawn = PC->GetPawn())
+				{
+					return Pawn->GetActorLocation();
+				}
+				if (PC->PlayerCameraManager)
+				{
+					return PC->PlayerCameraManager->GetCameraLocation();
+				}
+			}
+		}
+		if (const UExoChunkSubsystem* ChunksSub = World->GetSubsystem<UExoChunkSubsystem>())
+		{
+			if (ChunksSub->IsWorldInitialized())
+			{
+				return ChunksSub->GetStreamFocusCm();
+			}
+		}
+	}
+	return FVector::ZeroVector;
 }
 
 // ============================================================================
@@ -428,6 +525,12 @@ void UVegetationSubsystem::OnChunkReady(const FIntVector& Coord, const TSharedPt
 	}
 
 	UVegetationSubsystem::FChunkVegetationRuntime& Stored = Chunks.Add(Key, MoveTemp(Runtime));
+	if (WorldActor)
+	{
+		// Stage 5.5: decide near (grow in) vs far (added at full size, invisible beyond cull) against the current view focus.
+		WorldActor->SetSpawnAnimationEnabled(CVarExoVegSpawnAnim.GetValueOnGameThread() != 0);
+		WorldActor->SetGrowthFocus(ComputeViewFocusCm());
+	}
 	BuildChunkVisuals(Stored);
 	FloodChunkOrder.Add(Key);
 }
@@ -620,6 +723,9 @@ void UVegetationSubsystem::RefreshFloodedChunkVisuals(FChunkVegetationRuntime& C
 	}
 	// Only shrubs and grass are flooded visually; tree visuals and damaged/felled tree actors are
 	// left untouched (trees only record root-zone flood depth).
+	const double RefreshStart = FPlatformTime::Seconds();
+	const int32 OldShrubCount = Chunk.VisualShrubCount;
+	const int32 OldGrassCount = Chunk.VisualGrassCount;
 	for (auto& Pair : Chunk.ShrubHandlesById)
 	{
 		WorldActor->RemoveVisuals(Pair.Value);
@@ -631,6 +737,213 @@ void UVegetationSubsystem::RefreshFloodedChunkVisuals(FChunkVegetationRuntime& C
 	Chunk.VisualShrubCount = 0;
 	Chunk.VisualGrassCount = 0;
 	BuildShrubAndGrassVisuals(Chunk);
+	if (ExoStreamLogEnabled())
+	{
+		const double Ms = (FPlatformTime::Seconds() - RefreshStart) * 1000.0;
+		if (Ms >= 1.0)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("ExoStreamVegFloodRefresh: t=%.3f coord=(%d,%d,%d) removed=(shrubs %d, grass %d) added=(shrubs %d, grass %d) ms=%.2f floodedIds=%d"),
+				GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Chunk.Coord.X, Chunk.Coord.Y, Chunk.Coord.Z, OldShrubCount, OldGrassCount,
+				Chunk.VisualShrubCount, Chunk.VisualGrassCount, Ms, Chunk.FloodedIds.Num());
+		}
+	}
+}
+
+void UVegetationSubsystem::ApplyFloodVisualChanges(FChunkVegetationRuntime& Chunk, const TArray<int32>& GrassHide, const TArray<int32>& GrassShow, const TArray<int32>& ShrubHide, const TArray<int32>& ShrubShow)
+{
+	if (!WorldActor || !Chunk.Data.IsValid() || !Chunk.bHasVisuals)
+	{
+		return;
+	}
+	const double StartSeconds = FPlatformTime::Seconds();
+	// Defensive: per-tuft handle list must stay 1:1 with the spawn list; otherwise fall back to a full rebuild.
+	if (Chunk.GrassRefs.Num() != Chunk.Data->Grass.Num())
+	{
+		RefreshFloodedChunkVisuals(Chunk);
+		return;
+	}
+
+	// ---- grass: hide flooded tufts (remove their HISM instances)
+	if (GrassHide.Num() > 0)
+	{
+		TArray<uint64> RemoveHandles;
+		RemoveHandles.Reserve(GrassHide.Num() * 2);
+		for (const int32 Index : GrassHide)
+		{
+			if (!Chunk.GrassRefs.IsValidIndex(Index))
+			{
+				continue;
+			}
+			FGrassVisualRef& Ref = Chunk.GrassRefs[Index];
+			if (Ref.Detailed != 0)
+			{
+				RemoveHandles.Add(Ref.Detailed);
+			}
+			if (Ref.Low != 0)
+			{
+				RemoveHandles.Add(Ref.Low);
+			}
+			if (Ref.Detailed != 0 || Ref.Low != 0)
+			{
+				Chunk.VisualGrassCount = FMath::Max(0, Chunk.VisualGrassCount - 1);
+			}
+			Ref = FGrassVisualRef();
+		}
+		if (RemoveHandles.Num() > 0)
+		{
+			WorldActor->RemoveVisuals(RemoveHandles);
+			Chunk.GrassVisualHandles.RemoveAll([&RemoveHandles](uint64 H) { return RemoveHandles.Contains(H); });
+		}
+	}
+
+	// ---- grass: re-show tufts that left the water (one batched HISM add for the whole tick)
+	if (GrassShow.Num() > 0)
+	{
+		TArray<FExoVegetationVisualItem> Items;
+		TArray<int32> ItemToSpawn;
+		Items.Reserve(GrassShow.Num());
+		ItemToSpawn.Reserve(GrassShow.Num());
+		for (const int32 Index : GrassShow)
+		{
+			if (!Chunk.Data->Grass.IsValidIndex(Index))
+			{
+				continue;
+			}
+			const FGrassVisualRef& Ref = Chunk.GrassRefs[Index];
+			if (Ref.Detailed != 0 || Ref.Low != 0)
+			{
+				continue; // already visible
+			}
+			const FExoGrassSpawn& Spawn = Chunk.Data->Grass[Index];
+			if (Chunk.FloodedIds.Contains(Spawn.Id) || !PassesDensityFilter(Spawn.Id, EVegetationKind::Grass))
+			{
+				continue;
+			}
+			FExoVegetationVisualItem Item;
+			Item.PlantId = Spawn.Id;
+			Item.Species = Spawn.Species;
+			Item.Variant = Spawn.Variant;
+			Item.Transform = MakeGrassTransform(Spawn);
+			Items.Add(Item);
+			ItemToSpawn.Add(Index);
+		}
+		if (Items.Num() > 0)
+		{
+			TArray<uint64> DetailedHandles;
+			TArray<uint64> LowHandles;
+			WorldActor->AddGrassBatch(Items, DetailedHandles, LowHandles);
+			for (int32 i = 0; i < Items.Num(); ++i)
+			{
+				FGrassVisualRef Ref;
+				if (DetailedHandles.IsValidIndex(i))
+				{
+					Ref.Detailed = DetailedHandles[i];
+				}
+				if (LowHandles.IsValidIndex(i))
+				{
+					Ref.Low = LowHandles[i];
+				}
+				if (Ref.Detailed != 0 || Ref.Low != 0)
+				{
+					Chunk.GrassRefs[ItemToSpawn[i]] = Ref;
+					if (Ref.Detailed != 0)
+					{
+						Chunk.GrassVisualHandles.Add(Ref.Detailed);
+					}
+					if (Ref.Low != 0)
+					{
+						Chunk.GrassVisualHandles.Add(Ref.Low);
+					}
+					++Chunk.VisualGrassCount;
+				}
+			}
+		}
+	}
+
+	// ---- shrubs: hide submerged shrubs
+	if (ShrubHide.Num() > 0 && Chunk.Data->Shrubs.Num() > 0)
+	{
+		TArray<uint64> RemoveHandles;
+		for (const int32 Index : ShrubHide)
+		{
+			if (!Chunk.Data->Shrubs.IsValidIndex(Index))
+			{
+				continue;
+			}
+			const uint64 ShrubId = Chunk.Data->Shrubs[Index].Id;
+			if (TArray<uint64>* Handles = Chunk.ShrubHandlesById.Find(ShrubId))
+			{
+				RemoveHandles.Append(*Handles);
+				Chunk.ShrubHandlesById.Remove(ShrubId);
+				Chunk.VisualShrubCount = FMath::Max(0, Chunk.VisualShrubCount - 1);
+			}
+		}
+		if (RemoveHandles.Num() > 0)
+		{
+			WorldActor->RemoveVisuals(RemoveHandles);
+			Chunk.ShrubVisualHandles.RemoveAll([&RemoveHandles](uint64 H) { return RemoveHandles.Contains(H); });
+		}
+	}
+
+	// ---- shrubs: re-show shrubs that left the water (batched)
+	if (ShrubShow.Num() > 0 && Chunk.Data->Shrubs.Num() > 0)
+	{
+		TArray<FExoVegetationVisualItem> Items;
+		Items.Reserve(ShrubShow.Num());
+		for (const int32 Index : ShrubShow)
+		{
+			if (!Chunk.Data->Shrubs.IsValidIndex(Index))
+			{
+				continue;
+			}
+			const FExoShrubSpawn& Spawn = Chunk.Data->Shrubs[Index];
+			if (Chunk.ShrubHandlesById.Contains(Spawn.Id) || Chunk.FloodedIds.Contains(Spawn.Id) || !PassesDensityFilter(Spawn.Id, EVegetationKind::Shrub))
+			{
+				continue;
+			}
+			const FLoadedPlant* Plant = LoadedPlants.Find(Spawn.Id);
+			if (!Plant)
+			{
+				continue;
+			}
+			const FPlantMod* Mod = Mods.Find(Spawn.Id);
+			if (ResolveState(*Plant, Mod) == EVegetationState::Removed)
+			{
+				continue;
+			}
+			FExoVegetationVisualItem Item;
+			Item.PlantId = Spawn.Id;
+			Item.Species = Spawn.Species;
+			Item.Variant = Spawn.Variant;
+			Item.Transform = FTransform(FRotator(0.0f, Spawn.YawDegrees, 0.0f), Spawn.PosCm, FVector(Spawn.Scale));
+			Items.Add(Item);
+		}
+		if (Items.Num() > 0)
+		{
+			TArray<TArray<uint64>> HandlesPerShrub;
+			WorldActor->AddShrubBatch(Items, HandlesPerShrub);
+			for (int32 i = 0; i < Items.Num() && i < HandlesPerShrub.Num(); ++i)
+			{
+				if (HandlesPerShrub[i].Num() > 0)
+				{
+					Chunk.ShrubHandlesById.Add(Items[i].PlantId, HandlesPerShrub[i]);
+					Chunk.ShrubVisualHandles.Append(HandlesPerShrub[i]);
+					++Chunk.VisualShrubCount;
+				}
+			}
+		}
+	}
+
+	if (ExoStreamLogEnabled())
+	{
+		const double Ms = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+		if (Ms >= 0.5)
+		{
+			UE_LOG(LogExoWorld, Log, TEXT("ExoStreamVegFloodUpdate: t=%.3f coord=(%d,%d,%d) grassHide=%d grassShow=%d shrubHide=%d shrubShow=%d ms=%.2f"),
+				GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Chunk.Coord.X, Chunk.Coord.Y, Chunk.Coord.Z,
+				GrassHide.Num(), GrassShow.Num(), ShrubHide.Num(), ShrubShow.Num(), Ms);
+		}
+	}
 }
 
 void UVegetationSubsystem::RefreshAllChunkVisuals()
@@ -654,6 +967,8 @@ void UVegetationSubsystem::ResetFloodState()
 	FloodPlantCursor = 0;
 	FloodUpdateAccumulator = 0.0f;
 	TreeFloodDepthCm.Reset();
+	FloodWaterStatsAge = 0.0f;
+	CachedFloodWaterCells = -1;
 }
 
 void UVegetationSubsystem::AdvanceFloodChunkCursor()
@@ -750,8 +1065,17 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 	{
 		return;
 	}
+	// Stage 5.5: Water->GetStats() runs Sim.ComputeCounts() whenever the water sim mutated (flowing rivers mutate
+	// every tick), which measured 3-5 ms per call and was paid on every flood tick. Sample it at most once per
+	// second and cache the water cell count.
+	FloodWaterStatsAge += FloodUpdateIntervalSeconds;
+	if (CachedFloodWaterCells < 0 || FloodWaterStatsAge >= 1.0f)
+	{
+		FloodWaterStatsAge = 0.0f;
+		CachedFloodWaterCells = Water->GetStats().WaterCells;
+	}
 	// Skip entirely while there is no live water and no plant is still marked flooded (restore pass).
-	if (Water->GetStats().WaterCells <= 0)
+	if (CachedFloodWaterCells <= 0)
 	{
 		int32 NumFlooded = TreeFloodDepthCm.Num();
 		if (NumFlooded == 0)
@@ -776,6 +1100,18 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 	int32 CheapProbeBudget = FloodMaxCheapProbesPerTick;
 	const int32 MaxSteps = FloodChunkOrder.Num() * 2 + 8;
 	int32 Steps = 0;
+	// Stage 5.5: only chunks near the local focus need flood evaluation (see FloodMaxChunksFromFocus).
+	FIntVector FocusChunk(INT32_MAX, INT32_MAX, INT32_MAX);
+	if (const UExoChunkSubsystem* ChunksSub = GetWorld() ? GetWorld()->GetSubsystem<UExoChunkSubsystem>() : nullptr)
+	{
+		if (ChunksSub->IsWorldInitialized())
+		{
+			const FVector FocusCm = ComputeViewFocusCm();
+			const float Extent = static_cast<float>(FMath::Max(1, UExoWorldSettings::Get() ? UExoWorldSettings::Get()->ChunkCells : 32))
+				* (UExoWorldSettings::Get() ? UExoWorldSettings::Get()->VoxelSizeCm : 100.0f);
+			FocusChunk = FIntVector(FMath::FloorToInt(FocusCm.X / static_cast<double>(Extent)), FMath::FloorToInt(FocusCm.Y / static_cast<double>(Extent)), 0);
+		}
+	}
 	while (PlantBudget > 0 && WetChunkBudget > 0 && CheapProbeBudget > 0 && Steps < MaxSteps)
 	{
 		++Steps;
@@ -793,6 +1129,12 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 		if (!Chunk || !Chunk->Data.IsValid())
 		{
 			AdvanceFloodChunkCursor();
+			continue;
+		}
+		if (FloodPlantCursor == 0 && FocusChunk.X != INT32_MAX
+			&& (FMath::Abs(Chunk->Coord.X - FocusChunk.X) > FloodMaxChunksFromFocus || FMath::Abs(Chunk->Coord.Y - FocusChunk.Y) > FloodMaxChunksFromFocus))
+		{
+			AdvanceFloodChunkCursor(); // far from the player: skip without spending water-query budget
 			continue;
 		}
 		const TArray<FExoGrassSpawn>& Grass = Chunk->Data->Grass;
@@ -833,7 +1175,28 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 		}
 		--WetChunkBudget;
 
-		bool bChunkFloodChanged = false;
+		struct FFloodChunkChange
+		{
+			int64 ChunkKey = 0;
+			TArray<int32> GrassHide;
+			TArray<int32> GrassShow;
+			TArray<int32> ShrubHide;
+			TArray<int32> ShrubShow;
+		};
+		TArray<FFloodChunkChange> Changes;
+		auto GetChange = [&Changes](int64 InKey) -> FFloodChunkChange&
+		{
+			for (FFloodChunkChange& C : Changes)
+			{
+				if (C.ChunkKey == InKey)
+				{
+					return C;
+				}
+			}
+			FFloodChunkChange& C = Changes.AddDefaulted_GetRef();
+			C.ChunkKey = InKey;
+			return C;
+		};
 		int32 P = FloodPlantCursor;
 		for (; P < NTotal && PlantBudget > 0; ++P, --PlantBudget)
 		{
@@ -879,7 +1242,16 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 					{
 						Chunk->FloodedIds.Remove(Id);
 					}
-					bChunkFloodChanged = true;
+					// Stage 5.5: remember the exact plant so only this tuft/shrub is hidden or re-shown.
+					FFloodChunkChange& Change = GetChange(Key);
+					if (bIsGrass)
+					{
+						(bFlooded ? Change.GrassHide : Change.GrassShow).Add(P);
+					}
+					else
+					{
+						(bFlooded ? Change.ShrubHide : Change.ShrubShow).Add(P - NGrass);
+					}
 				}
 			}
 			else
@@ -907,14 +1279,28 @@ void UVegetationSubsystem::TickFloodUpdate(float DeltaSeconds)
 			}
 		}
 		FloodPlantCursor = P;
-		if (bChunkFloodChanged)
-		{
-			RefreshFloodedChunkVisuals(*Chunk);
-		}
 		if (P >= NTotal)
 		{
 			AdvanceFloodChunkCursor();
 		}
+		// Stage 5.5: apply the visual hide/show of this chunk's changed plants now (batched, incremental).
+		for (const FFloodChunkChange& Change : Changes)
+		{
+			if (Change.ChunkKey != Key)
+			{
+				continue;
+			}
+			if (!Change.GrassHide.Num() && !Change.GrassShow.Num() && !Change.ShrubHide.Num() && !Change.ShrubShow.Num())
+			{
+				continue;
+			}
+			FChunkVegetationRuntime* ChangeChunk = Chunks.Find(Key);
+			if (ChangeChunk)
+			{
+				ApplyFloodVisualChanges(*ChangeChunk, Change.GrassHide, Change.GrassShow, Change.ShrubHide, Change.ShrubShow);
+			}
+		}
+		Changes.Reset();
 	}
 }
 
@@ -2524,6 +2910,59 @@ void UVegetationSubsystem::GetDensityScales(float& OutTree, float& OutShrub, flo
 	OutShrub = ShrubDensityScale;
 	OutGrass = GrassDensityScale;
 }
+
+int32 UVegetationSubsystem::GetGrowingInstanceCount() const
+{
+	return WorldActor ? WorldActor->GetGrowingInstanceCount() : 0;
+}
+
+void UVegetationSubsystem::DebugRebuildVisualsNearFocus(int32 RadiusChunks)
+{
+	if (!bWorldInitialized || !WorldActor)
+	{
+		return;
+	}
+	const FVector FocusCm = ComputeViewFocusCm();
+	const UExoWorldSettings* Settings = UExoWorldSettings::Get();
+	const float Extent = static_cast<float>(FMath::Max(1, Settings ? Settings->ChunkCells : 32)) * (Settings ? Settings->VoxelSizeCm : 100.0f);
+	const FIntVector FocusChunk(FMath::FloorToInt(FocusCm.X / static_cast<double>(Extent)), FMath::FloorToInt(FocusCm.Y / static_cast<double>(Extent)), 0);
+	WorldActor->SetSpawnAnimationEnabled(CVarExoVegSpawnAnim.GetValueOnGameThread() != 0);
+	WorldActor->SetGrowthFocus(FocusCm);
+	int32 Rebuilt = 0;
+	for (auto& Pair : Chunks)
+	{
+		FChunkVegetationRuntime& Chunk = Pair.Value;
+		if (FMath::Abs(Chunk.Coord.X - FocusChunk.X) > RadiusChunks || FMath::Abs(Chunk.Coord.Y - FocusChunk.Y) > RadiusChunks)
+		{
+			continue;
+		}
+		if (!Chunk.bHasVisuals)
+		{
+			continue;
+		}
+		ClearChunkVisuals(Chunk);
+		BuildChunkVisuals(Chunk);
+		++Rebuilt;
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Exo.Veg.Regrow: rebuilt visuals of %d chunk(s) around focus (%.0f,%.0f) radius=%d: growing=%d addedTotal=%d (Exo.Veg.SpawnAnim=%d)"),
+		Rebuilt, FocusCm.X, FocusCm.Y, RadiusChunks, WorldActor->GetGrowingInstanceCount(), WorldActor->GetSpawnAnimatedTotal(), CVarExoVegSpawnAnim.GetValueOnGameThread());
+}
+
+static void ExoVegRegrowCommand(const TArray<FString>& Args, UWorld* World)
+{
+	UVegetationSubsystem* Veg = World ? World->GetSubsystem<UVegetationSubsystem>() : nullptr;
+	if (!Veg || !Veg->IsWorldInitialized())
+	{
+		return;
+	}
+	const int32 Radius = Args.Num() > 0 ? FMath::Clamp(FCString::Atoi(*Args[0]), 0, 6) : 1;
+	Veg->DebugRebuildVisualsNearFocus(Radius);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GExoVegRegrowCmd(
+	TEXT("Exo.Veg.Regrow"),
+	TEXT("Stage 5.5 QA: Exo.Veg.Regrow [radiusChunks=1] - clears and rebuilds grass/shrub visuals around the local player so the spawn-in growth animation can be observed / captured."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVegRegrowCommand));
 
 FExoVegetationStats UVegetationSubsystem::GetStats() const
 {

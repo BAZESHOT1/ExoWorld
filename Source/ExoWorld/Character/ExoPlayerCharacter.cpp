@@ -1,7 +1,9 @@
 ﻿#include "Character/ExoPlayerCharacter.h"
 
+#include "Character/ExoCharacterMovement.h"
 #include "Character/ExoCharacterVisuals.h"
 #include "Character/ExoPlayerController.h"
+#include "Construction/ExoConstructionSubsystem.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
 #include "Geology/ExoMaterialRegistry.h"
@@ -29,12 +31,14 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/PhysicsVolume.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameUserSettings.h"
 #include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ConfigCacheIni.h"
+#include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
@@ -121,7 +125,8 @@ namespace
 	}
 }
 
-AExoPlayerCharacter::AExoPlayerCharacter()
+AExoPlayerCharacter::AExoPlayerCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UExoCharacterMovementComponent>(ACharacter::CharacterMovementComponentName))
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = true;
@@ -134,13 +139,17 @@ AExoPlayerCharacter::AExoPlayerCharacter()
 	UCapsuleComponent* Capsule = GetCapsuleComponent();
 	Capsule->InitCapsuleSize(GCapsuleRadius, GStandingHalfHeight);
 
-	UCharacterMovementComponent* Move = GetCharacterMovement();
+	// Stage 5.5: UExoCharacterMovementComponent (coyote time / jump buffer / variable jump height + telemetry).
+	UExoCharacterMovementComponent* Move = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	checkf(Move, TEXT("ExoPlayerCharacter requires the UExoCharacterMovementComponent default subobject."));
 	Move->MaxWalkSpeed = WalkSpeed;
 	Move->MaxWalkSpeedCrouched = CrouchSpeed;
 	Move->JumpZVelocity = JumpVelocity;
 	Move->AirControl = AirControl;
 	Move->MaxStepHeight = MaxStepHeightCm;
 	Move->SetWalkableFloorAngle(MaxWalkableFloorAngle);
+	// Real-world gravity: 9.81 m/s^2 (UE default -980 cm/s^2) at GravityScale 1.0; terminal velocity stays the physics
+	// volume default (4000 cm/s) and no artificial downward force / ground snap is added anywhere.
 	Move->GravityScale = 1.0f;
 	Move->SetCrouchedHalfHeight(CrouchedHalfHeight);
 	Move->GetNavAgentPropertiesRef().bCanCrouch = true;
@@ -148,10 +157,19 @@ AExoPlayerCharacter::AExoPlayerCharacter()
 	Move->bUseControllerDesiredRotation = false;
 	Move->bCanWalkOffLedges = true;
 	Move->bCanWalkOffLedgesWhenCrouching = true;
-	Move->MaxAcceleration = 2400.0f;
-	Move->BrakingDecelerationWalking = 2048.0f;
-	Move->GroundFriction = 8.0f;
-	Move->BrakingDecelerationFalling = 300.0f;
+	// Stage 5.5: natural momentum. Softer ground friction / braking than the Stage 1 arcade values (8 / 2048 / 2400),
+	// almost no air braking (horizontal speed carries across jumps / falls) and a small perch margin: the capsule no
+	// longer hangs on / snaps down to ledges up to ~90 cm (was MaxStepHeight 48 + PerchAdditionalHeight 40).
+	Move->MaxAcceleration = ExoMovement::Defaults::MaxAcceleration;                    // 2200 cm/s^2
+	Move->BrakingDecelerationWalking = ExoMovement::Defaults::BrakingDecelerationWalking; // 1600 cm/s^2
+	Move->GroundFriction = ExoMovement::Defaults::GroundFriction;                      // 6.0
+	Move->BrakingDecelerationFalling = ExoMovement::Defaults::BrakingDecelerationFalling; // 60 cm/s^2
+	Move->PerchAdditionalHeight = ExoMovement::Defaults::PerchAdditionalHeight;        // 12 cm
+	Move->PerchRadiusThreshold = 0.0f;
+	Move->bApplyGravityWhileJumping = true;
+	Move->JumpCoyoteSeconds = ExoMovement::Defaults::CoyoteTimeSeconds;
+	Move->JumpBufferSeconds = ExoMovement::Defaults::JumpBufferSeconds;
+	Move->JumpCutScale = ExoMovement::Defaults::VariableJumpCutScale;
 
 	// Stage 3: remember the land movement tuning so wading/swimming can restore it exactly.
 	BaseGroundFriction = Move->GroundFriction;
@@ -435,8 +453,14 @@ void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 		ResetMiningState(false);
 		ResetAxeState();
 		ResetWaterState(false);
+		ResetMantleState(); // Stage 5.5: a mantle in progress is dropped when sitting down
+		PendingMoveInput = FVector::ZeroVector;
 		if (Move)
 		{
+			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+			{
+				ExoMove->ResetJumpAssist();
+			}
 			Move->StopMovementImmediately();
 			Move->DisableMovement(); // MOVE_None + zero velocity (no gravity while sitting)
 		}
@@ -445,9 +469,16 @@ void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 	{
 		bRespawnPending = false;
 		ResetWaterState(true);
-		if (Move && !bMovementFrozen && !bDeadState)
+		if (Move)
 		{
-			Move->SetMovementMode(MOVE_Falling); // walks on the next ground contact
+			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+			{
+				ExoMove->ResetJumpAssist();
+			}
+			if (!bMovementFrozen && !bDeadState)
+			{
+				Move->SetMovementMode(MOVE_Falling); // walks on the next ground contact
+			}
 		}
 	}
 }
@@ -476,8 +507,14 @@ void AExoPlayerCharacter::SetDeadState(bool bInDead)
 		ResetMiningState(false);
 		ResetAxeState();
 		ResetWaterState(false);
+		ResetMantleState(); // Stage 5.5: drop any mantle in progress
+		PendingMoveInput = FVector::ZeroVector;
 		if (Move)
 		{
+			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+			{
+				ExoMove->ResetJumpAssist();
+			}
 			Move->StopMovementImmediately();
 			Move->DisableMovement(); // MOVE_None + zero velocity
 		}
@@ -486,10 +523,17 @@ void AExoPlayerCharacter::SetDeadState(bool bInDead)
 	{
 		bRespawnPending = false;
 		ResetWaterState(true);
-		if (Move && !bMovementFrozen)
+		if (Move)
 		{
-			// Resume in Falling: CharacterMovement switches to Walking on the first ground contact (same as unfreeze).
-			Move->SetMovementMode(MOVE_Falling);
+			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+			{
+				ExoMove->ResetJumpAssist();
+			}
+			if (!bMovementFrozen)
+			{
+				// Resume in Falling: CharacterMovement switches to Walking on the first ground contact (same as unfreeze).
+				Move->SetMovementMode(MOVE_Falling);
+			}
 		}
 	}
 }
@@ -542,6 +586,8 @@ void AExoPlayerCharacter::MoveForward(float Value)
 	const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
 	const FVector Direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
 	AddMovementInput(Direction, Value);
+	// Stage 5.5: world-space wish direction this frame (drives the ledge mantle probe + QA logs).
+	PendingMoveInput += Direction * Value;
 }
 
 void AExoPlayerCharacter::MoveRight(float Value)
@@ -562,6 +608,8 @@ void AExoPlayerCharacter::MoveRight(float Value)
 	const FRotator YawRotation(0.0f, GetControlRotation().Yaw, 0.0f);
 	const FVector Direction = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
 	AddMovementInput(Direction, Value);
+	// Stage 5.5: world-space wish direction this frame (drives the ledge mantle probe + QA logs).
+	PendingMoveInput += Direction * Value;
 }
 
 void AExoPlayerCharacter::JumpPressed()
@@ -581,13 +629,27 @@ void AExoPlayerCharacter::JumpPressed()
 		// Too deep to jump: the water absorbs the push-off.
 		return;
 	}
-	Jump();
+	// Stage 5.5 jump feel: the press is buffered by the movement component (fires immediately on the ground / inside the
+	// coyote window, or on touchdown when pressed shortly before landing). Deep wading / swimming never reach here.
+	UExoCharacterMovementComponent* Move = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	if (Move && !bMantling)
+	{
+		Move->RequestJump();
+	}
 }
 
 void AExoPlayerCharacter::JumpReleased()
 {
 	bJumpHeld = false;
-	StopJumping();
+	// Stage 5.5 variable jump height: releasing Space while still rising cuts the upward velocity once (~50 %).
+	if (UExoCharacterMovementComponent* Move = Cast<UExoCharacterMovementComponent>(GetCharacterMovement()))
+	{
+		Move->ReleaseJump();
+	}
+	else
+	{
+		StopJumping();
+	}
 }
 
 void AExoPlayerCharacter::SprintPressed()
@@ -611,6 +673,10 @@ void AExoPlayerCharacter::CrouchPressed()
 	if (!CanProcessInput() || bMovementFrozen)
 	{
 		return;
+	}
+	if (bMantling)
+	{
+		return; // Stage 5.5: the capsule shape is locked during a mantle
 	}
 	bCrouchHold = true;
 	if (WaterState == EExoPlayerWaterState::Swimming)
@@ -648,6 +714,10 @@ void AExoPlayerCharacter::CrouchTogglePressed()
 	if (!CanProcessInput() || bMovementFrozen)
 	{
 		return;
+	}
+	if (bMantling)
+	{
+		return; // Stage 5.5: the capsule shape is locked during a mantle
 	}
 	if (WaterState == EExoPlayerWaterState::Swimming)
 	{
@@ -1407,10 +1477,18 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	// Stage 5.5: world-space move input collected by MoveForward/MoveRight since the last Tick (mantle probe / QA).
+	const FVector FrameMoveInput = PendingMoveInput;
+	PendingMoveInput = FVector::ZeroVector;
+
 	// Stage 5.2/5.4: dead or seated (pilot seat) state - no input, no movement, no mining/axe/mallet updates; only the
 	// camera settles (seated: down to the crouched eye height at the seat).
 	if (bDeadState || bSeatedState)
 	{
+		if (bMantling)
+		{
+			ResetMantleState();
+		}
 		if (UCharacterMovementComponent* Move = GetCharacterMovement())
 		{
 			Move->StopMovementImmediately();
@@ -1426,6 +1504,12 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 
 	// Stage 3: water state + forces first, then speed limits from the new state.
 	UpdateWaterMovement(DeltaSeconds);
+	// Stage 5.5: ledge mantle / vault (skipped while swimming; UpdateWaterMovement above early-outs during a mantle
+	// because the movement mode is MOVE_None while the procedural arc owns the capsule).
+	if (IsLocallyControlled())
+	{
+		UpdateMantle(DeltaSeconds, FrameMoveInput);
+	}
 	UpdateMovementSpeed();
 
 	if (IsLocallyControlled() || HasAuthority())
@@ -1526,8 +1610,14 @@ void AExoPlayerCharacter::UpdateCameraHeight(float DeltaSeconds)
 	}
 	const float TargetZ = bIsCrouched ? CrouchedCameraZ : StandingCameraZ;
 	CurrentCameraZ = FMath::FInterpTo(CurrentCameraZ, TargetZ, DeltaSeconds, 14.0f);
-	// Subtle swim bob (0 on land); purely visual.
-	const float DesiredZ = CurrentCameraZ + SwimBobOffsetCm;
+	// Stage 5.5: landing dip (hard landings briefly lower the view, then it springs back), purely visual.
+	LandingDipCm = FMath::FInterpTo(LandingDipCm, 0.0f, FMath::Max(DeltaSeconds, 0.0f), 11.0f);
+	if (LandingDipCm < 0.01f)
+	{
+		LandingDipCm = 0.0f;
+	}
+	// Subtle swim bob (0 on land) + landing dip; purely visual.
+	const float DesiredZ = CurrentCameraZ + SwimBobOffsetCm - LandingDipCm;
 	FVector Relative = Camera->GetRelativeLocation();
 	if (!FMath::IsNearlyEqual(Relative.Z, DesiredZ, 0.01f) || !FMath::IsNearlyEqual(Relative.X, 0.0f, 0.001f) || !FMath::IsNearlyEqual(Relative.Y, 0.0f, 0.001f))
 	{
@@ -1536,6 +1626,321 @@ void AExoPlayerCharacter::UpdateCameraHeight(float DeltaSeconds)
 		Relative.Z = DesiredZ;
 		Camera->SetRelativeLocation(Relative);
 	}
+}
+
+// ============================================================================ Stage 5.5 land movement: jump feel + ledge mantle
+
+bool AExoPlayerCharacter::CanJumpWhileFalling() const
+{
+	// Coyote time: the movement component keeps a short window open after the feet leave a ledge. Only that window
+	// (never a second jump) lets the first jump start while falling; the jump itself consumes the window.
+	const UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	return ExoMove && ExoMove->CanCoyoteJump() && !bMantling && !bIsCrouched && WaterState != EExoPlayerWaterState::Swimming;
+}
+
+void AExoPlayerCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	const UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	const float ImpactSpeed = ExoMove ? ExoMove->GetFallSpeedPeakCmS() : 0.0f;
+	const float AirTime = ExoMove ? ExoMove->GetCurrentAirTimeSeconds() : 0.0f;
+	// Hard landing -> short camera dip (purely visual; horizontal momentum is kept by CharacterMovement).
+	if (IsLocallyControlled() && ImpactSpeed > 300.0f && WaterState != EExoPlayerWaterState::Swimming && !bMantling)
+	{
+		const float Dip = FMath::Clamp((ImpactSpeed - 300.0f) * 0.011f, 0.0f, LandingDipMaxCm);
+		LandingDipCm = FMath::Max(LandingDipCm, Dip);
+	}
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	const float FeetZ = static_cast<float>(GetActorLocation().Z) - (Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 90.0f);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: land t=%.3f feetZ=%.1f impactVz=%.0f cm/s airTime=%.2fs dip=%.1f cm mode=%d"),
+		GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, FeetZ, ImpactSpeed, AirTime, LandingDipCm,
+		ExoMove ? static_cast<int32>(ExoMove->MovementMode) : -1);
+}
+
+void AExoPlayerCharacter::ResetMantleState()
+{
+	bMantling = false;
+	MantleElapsed = 0.0f;
+	MantleDuration = 0.0f;
+	MantleCooldownRemaining = 0.0f;
+	MantleHeightCm = 0.0f;
+	MantleForwardCm = 0.0f;
+	MantleStartFeet = FVector::ZeroVector;
+	MantleStageFeet = FVector::ZeroVector;
+	MantleEndFeet = FVector::ZeroVector;
+}
+
+void AExoPlayerCharacter::UpdateMantle(float DeltaSeconds, const FVector& WishDir)
+{
+	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+	if (MantleCooldownRemaining > 0.0f)
+	{
+		MantleCooldownRemaining = FMath::Max(0.0f, MantleCooldownRemaining - Dt);
+	}
+
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	if (!ExoMove || bDeadState || bSeatedState || bMovementFrozen)
+	{
+		if (bMantling)
+		{
+			ResetMantleState(); // frozen / dead / seated: drop the arc without touching the movement mode
+		}
+		return;
+	}
+
+	if (bMantling)
+	{
+		AdvanceMantle(Dt);
+		return;
+	}
+
+	// ---- detection (only while actively pushing into something; never in deep water, while crouched or frozen)
+	if (!bMantleEnabled || MantleCooldownRemaining > 0.0f || WaterState == EExoPlayerWaterState::Swimming)
+	{
+		return;
+	}
+	if (bIsCrouched || ExoMove->IsFlying() || ExoMove->MovementMode == MOVE_None)
+	{
+		return;
+	}
+	const FVector Dir = FVector(WishDir.X, WishDir.Y, 0.0).GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		return;
+	}
+
+	// Grounded (blocked while walking): automatic low mantle up to MantleReachGroundCm.
+	// Airborne (jumping against the wall): the feet are higher, so the remaining reach to the ledge is measured from
+	// the current feet position up to MantleReachAirCm -> a jump reaches ledges up to ~2.1 m above the take-off ground.
+	const bool bFromAir = ExoMove->IsFalling();
+	const float MaxReachCm = bFromAir ? MantleReachAirCm : MantleReachGroundCm;
+
+	FExoMantleTarget Target;
+	if (FindMantleTarget(Dir, MaxReachCm, MantleMinHeightCm, Target))
+	{
+		StartMantle(Target, bFromAir);
+	}
+}
+
+bool AExoPlayerCharacter::FindMantleTarget(const FVector& Dir, float MaxReachCm, float MinHeightCm, FExoMantleTarget& OutTarget) const
+{
+	const UWorld* World = GetWorld();
+	const UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	const UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	if (!World || !CapsuleComp || !ExoMove)
+	{
+		return false;
+	}
+
+	const FVector Loc = GetActorLocation();
+	const float R = CapsuleComp->GetScaledCapsuleRadius();      // 36 cm
+	const float HH = CapsuleComp->GetScaledCapsuleHalfHeight(); // 90 cm standing (crouched never calls this)
+	const float FeetZ = static_cast<float>(Loc.Z) - HH;
+	const float WalkableZ = ExoMove->GetWalkableFloorZ();       // cos(MaxWalkableFloorAngle): 0.616 at 52 degrees
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(ExoMantle), /*bTraceComplex*/ false, this);
+	const FCollisionObjectQueryParams ObjParams(ECC_WorldStatic);
+
+	// ---------------------------------------------------------------- 1) blocking wall right in front of the capsule
+	// Horizontal line probes at several body heights. A flat wall hits at every height; a rounded boulder only near
+	// the height where the capsule touches it -> keep the probe with the smallest surface gap.
+	const float ProbeHeights[] = { 18.0f, 46.0f, 76.0f, 106.0f, 136.0f };
+	const float MaxWallGapCm = 12.0f;
+	const float ProbeReachCm = R + 28.0f;
+	float BestGapCm = TNumericLimits<float>::Max();
+	float WallDistCm = 0.0f;
+	bool bFoundWall = false;
+	FVector WallNormal = FVector::ZeroVector;
+	for (const float H : ProbeHeights)
+	{
+		if (H > 2.0f * HH - 12.0f)
+		{
+			continue; // stay inside the capsule body
+		}
+		const FVector Start(Loc.X, Loc.Y, FeetZ + H);
+		const FVector End = Start + Dir * ProbeReachCm;
+		FHitResult Hit;
+		if (!World->LineTraceSingleByObjectType(Hit, Start, End, ObjParams, Params))
+		{
+			continue;
+		}
+		if (Hit.bStartPenetrating || Hit.ImpactNormal.Z > WalkableZ - 0.02f)
+		{
+			continue; // inside geometry, or a walkable ramp at this height -> not a wall
+		}
+		const FVector HitNormal2D = FVector(Hit.ImpactNormal.X, Hit.ImpactNormal.Y, 0.0).GetSafeNormal();
+		if (HitNormal2D.IsNearlyZero())
+		{
+			continue; // horizontal surface (ceiling-like)
+		}
+		// Perpendicular gap between the capsule surface and the wall plane through the hit, and the distance along Dir.
+		const float GapCm = static_cast<float>(FVector::DotProduct(Hit.Location - Loc, HitNormal2D)) - R;
+		const float AlongCm = static_cast<float>(FVector::DotProduct(Hit.Location - Loc, Dir));
+		if (GapCm > MaxWallGapCm || AlongCm < 1.0f || AlongCm > ProbeReachCm + 0.5f)
+		{
+			continue;
+		}
+		if (GapCm < BestGapCm)
+		{
+			BestGapCm = GapCm;
+			WallDistCm = AlongCm;
+			WallNormal = HitNormal2D;
+			bFoundWall = true;
+		}
+	}
+	if (!bFoundWall)
+	{
+		return false;
+	}
+
+	// ---------------------------------------------------------------- 2)+3) standable top within reach + free capsule
+	const float MaxTopZ = FeetZ + MaxReachCm;
+	const float MinTopZ = FeetZ + MinHeightCm;
+	const float SweepHalfHeight = FMath::Max(HH - 2.5f, 8.0f);
+	const float SweepRadius = FMath::Max(R - 1.5f, 8.0f);
+	const FCollisionShape ProbeShape = FCollisionShape::MakeCapsule(SweepRadius, SweepHalfHeight);
+	// Landing capsule centre offsets measured inward from the wall face: fully on top first, then narrower tops / corners.
+	const float InwardOffsets[] = { R + 8.0f, R, R - 10.0f };
+	for (const float Inward : InwardOffsets)
+	{
+		const float ForwardCm = WallDistCm + Inward;
+		const float XYx = static_cast<float>(Loc.X) + static_cast<float>(Dir.X) * ForwardCm;
+		const float XYy = static_cast<float>(Loc.Y) + static_cast<float>(Dir.Y) * ForwardCm;
+
+		// Drop the landing capsule onto the top surface. The sweep starts above the reach limit, so a wall taller than
+		// the reach starts penetrating (rejected below) instead of producing a false ledge.
+		const FVector DropStart(XYx, XYy, MaxTopZ + 30.0f + HH);
+		const FVector DropEnd(XYx, XYy, MinTopZ + HH - 6.0f);
+		FHitResult DropHit;
+		if (!World->SweepSingleByObjectType(DropHit, DropStart, DropEnd, FQuat::Identity, ObjParams, ProbeShape, Params))
+		{
+			continue;
+		}
+		if (DropHit.bStartPenetrating || !DropHit.bBlockingHit)
+		{
+			continue;
+		}
+		// The first surface met from above must be a walkable top (flat-enough block / rock top / terrain shelf).
+		if (DropHit.ImpactNormal.Z < WalkableZ - 0.01f)
+		{
+			continue;
+		}
+		// Capsule feet when resting on that surface (the swept shape is slightly shrunk: HH - 2.5).
+		const float TopZ = static_cast<float>(DropHit.Location.Z) - SweepHalfHeight;
+		const float HeightCm = TopZ - FeetZ;
+		if (HeightCm < MinHeightCm || HeightCm > MaxReachCm)
+		{
+			continue;
+		}
+
+		// Pull-up column: the capsule rises straight above its current feet, so that space must be free up to the top.
+		const float StageFeetZ = TopZ + 3.0f;
+		const FVector StageCenter(Loc.X, Loc.Y, StageFeetZ + HH);
+		if (World->OverlapAnyTestByObjectType(StageCenter, FQuat::Identity, ObjParams, ProbeShape, Params))
+		{
+			continue;
+		}
+
+		// Landing spot: the capsule must fit on the top surface (no wall / overhang / low ceiling in the way).
+		const FVector EndFeet(XYx, XYy, TopZ + 0.8f);
+		const FVector EndCenter(EndFeet.X, EndFeet.Y, EndFeet.Z + HH);
+		if (World->OverlapAnyTestByObjectType(EndCenter, FQuat::Identity, ObjParams, ProbeShape, Params))
+		{
+			continue;
+		}
+
+		OutTarget.EndFeet = EndFeet;
+		OutTarget.TopZ = TopZ;
+		OutTarget.HeightCm = HeightCm;
+		OutTarget.ForwardCm = ForwardCm;
+		OutTarget.WallDistCm = WallDistCm;
+		OutTarget.WallNormal = WallNormal;
+		return true;
+	}
+	return false;
+}
+
+void AExoPlayerCharacter::StartMantle(const FExoMantleTarget& Target, bool bFromAir)
+{
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	if (!ExoMove || !CapsuleComp)
+	{
+		return;
+	}
+	const float HH = CapsuleComp->GetScaledCapsuleHalfHeight();
+	const FVector Loc = GetActorLocation();
+	MantleStartFeet = FVector(Loc.X, Loc.Y, Loc.Z - HH);
+	MantleStageFeet = FVector(MantleStartFeet.X, MantleStartFeet.Y, Target.TopZ + 3.0f);
+	MantleEndFeet = Target.EndFeet;
+	MantleHeightCm = Target.HeightCm;
+	MantleForwardCm = Target.ForwardCm;
+	MantleDuration = ExoMovement::ComputeMantleDurationSeconds(Target.HeightCm);
+	MantleElapsed = 0.0f;
+	MantleCooldownRemaining = 0.0f;
+	bMantling = true;
+
+	// Lock normal falling / walking for the duration of the arc: MOVE_None clears the velocity and gravity, Tick moves
+	// the capsule along EvaluateMantleFeet(). GravityScale is left to the water logic (MOVE_None ignores it anyway).
+	ExoMove->ResetJumpAssist();
+	ExoMove->StopMovementImmediately();
+	ExoMove->SetMovementMode(MOVE_None);
+	LandingDipCm = 0.0f;
+
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle start t=%.3f height=%.0f cm air=%d dur=%.3fs forward=%.0f cm wallDist=%.0f water=%d fromFeet=(%.0f,%.0f,%.0f) topZ=%.1f endFeet=(%.0f,%.0f,%.0f)"),
+		GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, MantleHeightCm, bFromAir ? 1 : 0, MantleDuration, MantleForwardCm, Target.WallDistCm,
+		static_cast<int32>(WaterState), MantleStartFeet.X, MantleStartFeet.Y, MantleStartFeet.Z, Target.TopZ, MantleEndFeet.X, MantleEndFeet.Y, MantleEndFeet.Z);
+}
+
+void AExoPlayerCharacter::AdvanceMantle(float DeltaSeconds)
+{
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	if (!ExoMove || !CapsuleComp)
+	{
+		ResetMantleState();
+		return;
+	}
+	MantleElapsed += DeltaSeconds;
+	const float Alpha = FMath::Clamp(MantleElapsed / FMath::Max(MantleDuration, 0.01f), 0.0f, 1.0f);
+	const FVector NewFeet = ExoMovement::EvaluateMantleFeet(Alpha, MantleStartFeet, MantleStageFeet, MantleEndFeet, MantleArcHeightCm);
+	const float HH = CapsuleComp->GetScaledCapsuleHalfHeight();
+	const FVector TargetCenter(NewFeet.X, NewFeet.Y, NewFeet.Z + HH);
+	// The arc is pre-validated (free pull-up column + free landing capsule): move without sweep so a grazing contact
+	// can never derail it. Rotation is untouched: the player keeps facing the wall / ledge.
+	ExoMove->MoveUpdatedComponent(TargetCenter - GetActorLocation(), GetActorQuat(), /*bSweep*/ false, nullptr, ETeleportType::None);
+	if (Alpha >= 1.0f)
+	{
+		FinishMantle();
+	}
+}
+
+void AExoPlayerCharacter::FinishMantle()
+{
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	const float HH = CapsuleComp ? CapsuleComp->GetScaledCapsuleHalfHeight() : 90.0f;
+	const float Elapsed = MantleElapsed;
+	const float Height = MantleHeightCm;
+	const float Forward = MantleForwardCm;
+	bMantling = false;
+	MantleElapsed = 0.0f;
+	MantleCooldownRemaining = MantleCooldownSeconds;
+	if (CapsuleComp && ExoMove)
+	{
+		// Final exact placement on the validated top surface (feet 0.8 cm above it), then hand back to normal physics:
+		// zero velocity in Falling -> the stock floor check switches to Walking on the next frame(s).
+		const FVector TargetCenter(MantleEndFeet.X, MantleEndFeet.Y, MantleEndFeet.Z + HH);
+		ExoMove->MoveUpdatedComponent(TargetCenter - GetActorLocation(), GetActorQuat(), false, nullptr, ETeleportType::None);
+		ExoMove->Velocity = FVector::ZeroVector;
+		ExoMove->ResetJumpAssist();
+		if (!bMovementFrozen && !bDeadState && !bSeatedState && WaterState != EExoPlayerWaterState::Swimming)
+		{
+			ExoMove->SetMovementMode(MOVE_Falling);
+		}
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle done t=%.3f height=%.0f cm dur=%.3fs forward=%.0f cm feetZ=%.1f cooldown=%.2fs"),
+		GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, Height, Elapsed, Forward, static_cast<float>(GetActorLocation().Z) - HH, MantleCooldownRemaining);
 }
 
 // ============================================================================ World readiness gate
@@ -1574,6 +1979,12 @@ void AExoPlayerCharacter::UpdateWorldReadiness()
 		if (!bMovementFrozen)
 		{
 			bMovementFrozen = true;
+			// Stage 5.5: freezing cancels an active mantle and any buffered jump / coyote window.
+			ResetMantleState();
+			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+			{
+				ExoMove->ResetJumpAssist();
+			}
 			Move->StopMovementImmediately();
 			// Stage 3: leave the water state cleanly before freezing in MOVE_None.
 			ResetWaterState(false);
@@ -2048,6 +2459,10 @@ void AExoPlayerCharacter::PerformRespawn()
 
 	if (UCharacterMovementComponent* Move = GetCharacterMovement())
 	{
+		if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+		{
+			ExoMove->ResetJumpAssist();
+		}
 		Move->StopMovementImmediately();
 	}
 	// Stage 5.2: the kill-plane respawn clears a pending death state as well (otherwise the pawn would stay frozen).
@@ -2057,6 +2472,10 @@ void AExoPlayerCharacter::PerformRespawn()
 	ResetMiningState(false);
 	bMiningHeld = false;
 	ResetAxeState();
+	// Stage 5.5: a respawn never resumes a mantle / landing dip / stale move input.
+	ResetMantleState();
+	PendingMoveInput = FVector::ZeroVector;
+	LandingDipCm = 0.0f;
 	bRespawnPending = false;
 
 	SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
@@ -2080,12 +2499,20 @@ void AExoPlayerCharacter::NotifyTeleported()
 {
 	if (UCharacterMovementComponent* Move = GetCharacterMovement())
 	{
+		if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
+		{
+			ExoMove->ResetJumpAssist();
+		}
 		Move->StopMovementImmediately();
 	}
 	ResetWaterState(true);
 	ResetMiningState(false);
 	bMiningHeld = false;
 	ResetAxeState();
+	// Stage 5.5: teleports never resume a mantle / landing dip / stale move input.
+	ResetMantleState();
+	PendingMoveInput = FVector::ZeroVector;
+	LandingDipCm = 0.0f;
 	bRespawnPending = false;
 }
 
@@ -2485,3 +2912,566 @@ void AExoPlayerCharacter::UpdateToolVisual(float DeltaSeconds)
 		CharacterVisuals->UpdateHeldVisual(DeltaSeconds);
 	}
 }
+
+// ============================================================================ Stage 5.5 QA hooks (movement)
+// Console commands used by Scripts/movement/qa_movement.py (harmless in normal play):
+//   ExoMove.Trace [0|1]     per-frame telemetry: "ExoMove: T t=.. feetZ=.. Vz=.. Vxy=.. mode=.. mantle=.."
+//   ExoMove.Info            one-shot dump of the movement state + final tuning parameters
+//   ExoMove.Mantle [0|1]    enable / disable the automatic ledge mantle
+//   ExoMove.QAPad <kind>    build a flat 7x7 block test platform near the player (once) with a 1x1 column on its +X
+//                           edge and teleport the player: flat | block1 | stack2 | stack3 (walk into the column) /
+//                           tower4 | fall1 | fall2 | fall3 (on top of the column, facing -X -> walk off and fall).
+
+void AExoPlayerCharacter::QATeleportToFeet(const FVector& Feet, float Yaw)
+{
+	UCapsuleComponent* CapsuleComp = GetCapsuleComponent();
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	const float HH = CapsuleComp ? CapsuleComp->GetScaledCapsuleHalfHeight() : 90.0f;
+	ResetMantleState();
+	PendingMoveInput = FVector::ZeroVector;
+	LandingDipCm = 0.0f;
+	bJumpHeld = false;
+	if (ExoMove)
+	{
+		ExoMove->ResetJumpAssist();
+		ExoMove->StopMovementImmediately();
+	}
+	SetActorLocation(FVector(Feet.X, Feet.Y, Feet.Z + HH), false, nullptr, ETeleportType::TeleportPhysics);
+	SetActorRotation(FRotator(0.0f, Yaw, 0.0f));
+	if (AController* C = GetController())
+	{
+		C->SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
+	}
+	if (ExoMove)
+	{
+		ExoMove->Velocity = FVector::ZeroVector;
+		if (!bMovementFrozen && !bDeadState && !bSeatedState)
+		{
+			ExoMove->SetMovementMode(MOVE_Falling);
+		}
+	}
+}
+
+void AExoPlayerCharacter::QASetLegacyMovementTuning(bool bLegacy)
+{
+	UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(GetCharacterMovement());
+	if (!ExoMove)
+	{
+		return;
+	}
+	if (bLegacy)
+	{
+		// Original Stage 1-5.4 values (before the Stage 5.5 movement rework).
+		JumpVelocity = 470.0f;
+		AirControl = 0.28f;
+		MaxWalkableFloorAngle = 48.0f;
+		MaxStepHeightCm = 48.0f;
+		bMantleEnabled = false;
+		ExoMove->JumpZVelocity = 470.0f;
+		ExoMove->AirControl = 0.28f;
+		ExoMove->MaxStepHeight = 48.0f;
+		ExoMove->SetWalkableFloorAngle(48.0f);
+		ExoMove->MaxAcceleration = 2400.0f;
+		ExoMove->BrakingDecelerationWalking = 2048.0f;
+		ExoMove->GroundFriction = 8.0f;
+		ExoMove->BrakingDecelerationFalling = 300.0f;
+		ExoMove->PerchAdditionalHeight = 40.0f;
+		ExoMove->JumpCoyoteSeconds = 0.0f;
+		ExoMove->JumpBufferSeconds = 0.0f;
+		ExoMove->JumpCutScale = 0.98f; // effectively no variable jump height
+	}
+	else
+	{
+		// Stage 5.5 real-feel values.
+		JumpVelocity = 430.0f;
+		AirControl = 0.36f;
+		MaxWalkableFloorAngle = 52.0f;
+		MaxStepHeightCm = 52.0f;
+		bMantleEnabled = true;
+		ExoMove->JumpZVelocity = JumpVelocity;
+		ExoMove->AirControl = AirControl;
+		ExoMove->MaxStepHeight = MaxStepHeightCm;
+		ExoMove->SetWalkableFloorAngle(MaxWalkableFloorAngle);
+		ExoMove->MaxAcceleration = ExoMovement::Defaults::MaxAcceleration;
+		ExoMove->BrakingDecelerationWalking = ExoMovement::Defaults::BrakingDecelerationWalking;
+		ExoMove->GroundFriction = ExoMovement::Defaults::GroundFriction;
+		ExoMove->BrakingDecelerationFalling = ExoMovement::Defaults::BrakingDecelerationFalling;
+		ExoMove->PerchAdditionalHeight = ExoMovement::Defaults::PerchAdditionalHeight;
+		ExoMove->JumpCoyoteSeconds = ExoMovement::Defaults::CoyoteTimeSeconds;
+		ExoMove->JumpBufferSeconds = ExoMovement::Defaults::JumpBufferSeconds;
+		ExoMove->JumpCutScale = ExoMovement::Defaults::VariableJumpCutScale;
+	}
+	BaseGroundFriction = ExoMove->GroundFriction;
+	BaseBrakingDecelerationWalking = ExoMove->BrakingDecelerationWalking;
+	BaseMaxAcceleration = ExoMove->MaxAcceleration;
+	UpdateMovementSpeed();
+	UE_LOG(LogExoWorld, Log, TEXT("ExoMove: legacy=%d jumpZ=%.0f airControl=%.2f step=%.0f floor=%.0f maxAccel=%.0f friction=%.1f brakingWalk=%.0f brakingFalling=%.0f perchAdd=%.0f coyote=%.2f buffer=%.2f cut=%.2f mantle=%d"),
+		bLegacy ? 1 : 0, ExoMove->JumpZVelocity, ExoMove->AirControl, ExoMove->MaxStepHeight, ExoMove->GetWalkableFloorAngle(), ExoMove->MaxAcceleration,
+		ExoMove->GroundFriction, ExoMove->BrakingDecelerationWalking, ExoMove->BrakingDecelerationFalling, ExoMove->PerchAdditionalHeight,
+		ExoMove->JumpCoyoteSeconds, ExoMove->JumpBufferSeconds, ExoMove->JumpCutScale, bMantleEnabled ? 1 : 0);
+}
+
+namespace ExoMoveQA
+{
+	AExoPlayerCharacter* FindExoCharacter(UWorld* World)
+	{
+		AExoPlayerCharacter* Found = nullptr;
+		auto FromWorld = [&Found](UWorld* W)
+		{
+			if (W)
+			{
+				if (APlayerController* PC = W->GetFirstPlayerController())
+				{
+					Found = Cast<AExoPlayerCharacter>(PC->GetPawn());
+				}
+			}
+			return Found != nullptr;
+		};
+		if (FromWorld(World))
+		{
+			return Found;
+		}
+		if (GEngine)
+		{
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+			{
+				if ((Ctx.WorldType == EWorldType::Game || Ctx.WorldType == EWorldType::PIE) && FromWorld(Ctx.World()))
+				{
+					return Found;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	bool TraceGround(UWorld* World, float X, float Y, float FromZ, float ToZ, float& OutZ, float& OutNormalZ, const AActor* Ignore)
+	{
+		FHitResult Hit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ExoMoveQAPad), false, Ignore);
+		if (World->LineTraceSingleByObjectType(Hit, FVector(X, Y, FromZ), FVector(X, Y, ToZ), FCollisionObjectQueryParams(ECC_WorldStatic), Params))
+		{
+			OutZ = static_cast<float>(Hit.Location.Z);
+			OutNormalZ = static_cast<float>(Hit.ImpactNormal.Z);
+			return true;
+		}
+		return false;
+	}
+
+	bool IsSphereClear(UWorld* World, const FVector& Center, float Radius, const AActor* Ignore)
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(ExoMoveQAPad), false, Ignore);
+		return !World->OverlapAnyTestByObjectType(Center, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeSphere(Radius), Params);
+	}
+
+	/** Flat 9x9 m wood-block test platform (top = ground + 100 cm) with a 1x1 block column on its +X edge. */
+	struct FPadState
+	{
+		TWeakObjectPtr<UWorld> World;
+		int32 Sid = INDEX_NONE;
+		/** Pad centre XY; Z = ground height under the centre. */
+		FVector Center = FVector::ZeroVector;
+		float GroundZ = 0.0f;
+		float PadTopZ = 0.0f;
+		int32 ColumnBlocks = 0;
+	};
+	FPadState GPad;
+
+	/** Pad spans Center.XY +/- 450 cm; its bottom layer is cells 0..8 x 0..8 at cell z = 0. */
+	FVector PadOrigin(const FPadState& P) { return FVector(P.Center.X - 450.0, P.Center.Y - 450.0, P.GroundZ); }
+
+	bool EnsurePad(UWorld* World, AExoPlayerCharacter* Char, FString& OutError)
+	{
+		UExoConstructionSubsystem* Con = World ? World->GetSubsystem<UExoConstructionSubsystem>() : nullptr;
+		if (!Con)
+		{
+			OutError = TEXT("no construction subsystem");
+			return false;
+		}
+		if (GPad.World.Get() == World && Con->FindStructure(GPad.Sid).IsValid())
+		{
+			return true;
+		}
+
+		// ---- find a flat, obstacle-free spot near the player: 9 ground samples over a 5x5 m square per candidate.
+		const UCapsuleComponent* Capsule = Char->GetCapsuleComponent();
+		const float HH = Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 90.0f;
+		const FVector P0 = Char->GetActorLocation();
+		const float Feet0 = static_cast<float>(P0.Z) - HH;
+		const float FromZ = Feet0 + 1500.0f;
+		const float ToZ = Feet0 - 4000.0f;
+
+		float BestScore = 1.0e9f;
+		float BestSpread = 0.0f;
+		FVector BestCenter(P0.X, P0.Y, Feet0);
+		bool bFound = false;
+		const float Rings[] = { 0.0f, 300.0f, 550.0f, 850.0f, 1200.0f };
+		for (const float Ring : Rings)
+		{
+			const int32 Steps = (Ring <= 0.0f) ? 1 : 12;
+			for (int32 s = 0; s < Steps; ++s)
+			{
+				const float Ang = 2.0f * PI * static_cast<float>(s) / static_cast<float>(Steps);
+				const float CX = static_cast<float>(P0.X) + Ring * FMath::Cos(Ang);
+				const float CY = static_cast<float>(P0.Y) + Ring * FMath::Sin(Ang);
+				float MinZ = 1.0e9f;
+				float MaxZ = -1.0e9f;
+				float CenterZ = 0.0f;
+				bool bOk = true;
+				for (int32 gy = -1; gy <= 1 && bOk; ++gy)
+				{
+					for (int32 gx = -1; gx <= 1 && bOk; ++gx)
+					{
+						float GZ = 0.0f;
+						float NZ = 0.0f;
+						if (!TraceGround(World, CX + gx * 380.0f, CY + gy * 380.0f, FromZ, ToZ, GZ, NZ, Char) || NZ < 0.75f)
+						{
+							bOk = false;
+							break;
+						}
+						MinZ = FMath::Min(MinZ, GZ);
+						MaxZ = FMath::Max(MaxZ, GZ);
+						if (gx == 0 && gy == 0)
+						{
+							CenterZ = GZ;
+						}
+					}
+				}
+				if (!bOk)
+				{
+					continue;
+				}
+				const float Spread = MaxZ - MinZ;
+				// The prospective pad volume (top surface + standing height) must be free of trees / rocks / structures.
+				bool bClear = true;
+				const float Offsets[9][2] = { {0.0f, 0.0f}, {-380.0f, 0.0f}, {380.0f, 0.0f}, {0.0f, -380.0f}, {0.0f, 380.0f},
+					{-330.0f, -330.0f}, {330.0f, -330.0f}, {-330.0f, 330.0f}, {330.0f, 330.0f} };
+				for (int32 i = 0; i < 9 && bClear; ++i)
+				{
+					bClear = IsSphereClear(World, FVector(CX + Offsets[i][0], CY + Offsets[i][1], CenterZ + 190.0f), 45.0f, Char);
+				}
+				if (!bClear)
+				{
+					continue;
+				}
+				const float Score = Spread + Ring * 0.004f; // flattest first, then nearest
+				if (!bFound || Score < BestScore)
+				{
+					bFound = true;
+					BestScore = Score;
+					BestSpread = Spread;
+					BestCenter = FVector(CX, CY, CenterZ);
+				}
+			}
+		}
+		if (!bFound)
+		{
+			OutError = TEXT("no flat obstacle-free pad spot found within 12 m");
+			return false;
+		}
+
+		GPad = FPadState();
+		GPad.World = World;
+		GPad.Center = BestCenter;
+		GPad.GroundZ = static_cast<float>(BestCenter.Z);
+		GPad.PadTopZ = GPad.GroundZ + 100.0f;
+		GPad.ColumnBlocks = 0;
+
+		const FVector Origin = PadOrigin(GPad);
+		TSharedPtr<FExoStructure> S = Con->CreateStructureAuthoritative(Origin, FQuat::Identity, 0, 0);
+		if (!S.IsValid())
+		{
+			OutError = TEXT("CreateStructureAuthoritative failed");
+			return false;
+		}
+		int32 Added = 0;
+		for (int32 ix = 0; ix < 9; ++ix)
+		{
+			for (int32 iy = 0; iy < 9; ++iy)
+			{
+				if (Con->AddBlockAuthoritative(*S, FName(TEXT("wood_block")), Origin + FVector(ix * 100.0, iy * 100.0, 0.0), FQuat::Identity, 100) != INDEX_NONE)
+				{
+					++Added;
+				}
+			}
+		}
+		GPad.Sid = S->Id;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: QAPad built sid=%d blocks=%d center=(%.1f,%.1f,%.1f) spread=%.1f cm origin=(%.1f,%.1f,%.1f)"),
+			GPad.Sid, Added, GPad.Center.X, GPad.Center.Y, GPad.Center.Z, BestSpread, Origin.X, Origin.Y, Origin.Z);
+		return true;
+	}
+
+	/** Makes the 1x1 column on the platform exactly Count blocks tall (cells (8,4,1..Count)); false if a block fails. */
+	bool SetColumnBlocks(UWorld* World, int32 Count)
+	{
+		UExoConstructionSubsystem* Con = World ? World->GetSubsystem<UExoConstructionSubsystem>() : nullptr;
+		TSharedPtr<FExoStructure> S = Con ? Con->FindStructure(GPad.Sid) : nullptr;
+		if (!Con || !S.IsValid())
+		{
+			return false;
+		}
+		// Remove column blocks above the requested height, highest index first so the remaining indices stay valid.
+		for (int32 Index = S->Blocks.Num() - 1; Index >= 0; --Index)
+		{
+			const FExoBlockInstance& B = S->Blocks[Index];
+			if (B.Cell.X == 8 && B.Cell.Y == 4 && B.Cell.Z > Count)
+			{
+				Con->RemoveBlockAuthoritative(GPad.Sid, Index, nullptr);
+			}
+		}
+		GPad.ColumnBlocks = FMath::Min(GPad.ColumnBlocks, Count);
+		const FVector Origin = PadOrigin(GPad);
+		while (GPad.ColumnBlocks < Count)
+		{
+			const int32 Iz = 1 + GPad.ColumnBlocks;
+			// Cell (8,4): X in [Center.X + 350, Center.X + 450], Y in [Center.Y - 50, Center.Y + 50].
+			const FVector CellLoc = Origin + FVector(8 * 100.0, 4 * 100.0, Iz * 100.0);
+			if (Con->AddBlockAuthoritative(*S, FName(TEXT("wood_block")), CellLoc, FQuat::Identity, 100) == INDEX_NONE)
+			{
+				return false;
+			}
+			++GPad.ColumnBlocks;
+		}
+		return true;
+	}
+
+	void QAPadCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		World = Char ? Char->GetWorld() : World;
+		const FString Kind = Args.Num() > 0 ? Args[0].ToLower() : TEXT("flat");
+		if (!Char || !World)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QAPad: no local player character."));
+			return;
+		}
+		FString Err;
+		if (!EnsurePad(World, Char, Err))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QAPad failed: %s"), *Err);
+			return;
+		}
+		int32 NeedBlocks = 0;
+		bool bOnTop = false;
+		float Yaw = 0.0f;
+		if (Kind == TEXT("flat") || Kind == TEXT("back") || Kind == TEXT("block1") || Kind == TEXT("stack2") || Kind == TEXT("stack3"))
+		{
+			NeedBlocks = (Kind == TEXT("block1")) ? 1 : (Kind == TEXT("stack2")) ? 2 : (Kind == TEXT("stack3")) ? 3 : 0;
+		}
+		else if (Kind == TEXT("tower4") || Kind == TEXT("fall1") || Kind == TEXT("fall2") || Kind == TEXT("fall3"))
+		{
+			NeedBlocks = (Kind == TEXT("tower4")) ? 4 : (Kind == TEXT("fall1")) ? 1 : (Kind == TEXT("fall2")) ? 2 : 3;
+			bOnTop = true;
+			Yaw = 180.0f;
+		}
+		else
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QAPad: unknown kind '%s' (flat|block1|stack2|stack3|tower4|fall1|fall2|fall3)."), *Kind);
+			return;
+		}
+		if (!SetColumnBlocks(World, NeedBlocks))
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QAPad: could not add column blocks (sid=%d)."), GPad.Sid);
+			return;
+		}
+
+		const float ColTopZ = GPad.PadTopZ + GPad.ColumnBlocks * 100.0f;
+		// Walking kinds start on the platform, 400 cm in front of the column wall face (column spans X +350..+450;
+		// the wall face is at Center.X + 350).
+		// "back" starts at X +150 facing -X (600 cm clear runway towards the -X pad edge) for sprint / walk tests.
+		// Fall kinds start on top of the column (centre X +400) facing -X: walking forward runs off the edge (X +350)
+		// back onto the 9 m platform top, which leaves room for the horizontal momentum of a 4 m fall.
+		FVector StartFeet;
+		if (bOnTop)
+		{
+			StartFeet = FVector(GPad.Center.X + 400.0, GPad.Center.Y, ColTopZ + 3.0);
+		}
+		else if (Kind == TEXT("back"))
+		{
+			StartFeet = FVector(GPad.Center.X + 150.0, GPad.Center.Y, GPad.PadTopZ + 3.0);
+			Yaw = 180.0f;
+		}
+		else
+		{
+			StartFeet = FVector(GPad.Center.X - 50.0, GPad.Center.Y, GPad.PadTopZ + 3.0);
+		}
+
+		// The construction actor syncs its collision on the next subsystem tick: teleport a moment later so the pad
+		// (and freshly added column blocks for tower/fall kinds) are solid before the capsule is placed.
+		TWeakObjectPtr<AExoPlayerCharacter> WeakChar = Char;
+		const FString KindCopy = Kind;
+		const FVector CenterCopy = GPad.Center;
+		const float PadTopCopy = GPad.PadTopZ;
+		const float ColTopCopy = ColTopZ;
+		const int32 ColBlocksCopy = GPad.ColumnBlocks;
+		const int32 SidCopy = GPad.Sid;
+		const FVector StartCopy = StartFeet;
+		const float YawCopy = Yaw;
+		FTimerHandle Handle;
+		World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateLambda([WeakChar, KindCopy, CenterCopy, PadTopCopy, ColTopCopy, ColBlocksCopy, SidCopy, StartCopy, YawCopy]()
+		{
+			AExoPlayerCharacter* C = WeakChar.Get();
+			if (!C)
+			{
+				return;
+			}
+			C->QATeleportToFeet(StartCopy, YawCopy);
+			UE_LOG(LogExoWorld, Log, TEXT("ExoMove: QAPad kind=%s sid=%d padCenter=(%.1f,%.1f,%.1f) padTopZ=%.1f colTopZ=%.1f colCenter=(%.1f,%.1f) colBlocks=%d startFeet=(%.1f,%.1f,%.1f) yaw=%.0f"),
+				*KindCopy, SidCopy, CenterCopy.X, CenterCopy.Y, CenterCopy.Z, PadTopCopy, ColTopCopy, CenterCopy.X + 400.0, CenterCopy.Y, ColBlocksCopy,
+				StartCopy.X, StartCopy.Y, StartCopy.Z, YawCopy);
+		}), 0.25f, false);
+	}
+
+	void TraceCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		UExoCharacterMovementComponent* Move = Char ? Cast<UExoCharacterMovementComponent>(Char->GetCharacterMovement()) : nullptr;
+		if (!Move)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: Trace: no local player character."));
+			return;
+		}
+		const bool bEnable = Args.Num() > 0 ? (FCString::Atoi(*Args[0]) != 0) : !Move->IsTraceEnabled();
+		Move->SetTraceEnabled(bEnable);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: trace=%d t=%.3f"), bEnable ? 1 : 0, World ? World->GetTimeSeconds() : 0.0);
+	}
+
+	void MantleCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		if (!Char)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: Mantle: no local player character."));
+			return;
+		}
+		const bool bEnable = Args.Num() > 0 ? (FCString::Atoi(*Args[0]) != 0) : !Char->IsMantleEnabled();
+		Char->SetMantleEnabled(bEnable);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mantle=%d t=%.3f"), bEnable ? 1 : 0, World ? World->GetTimeSeconds() : 0.0);
+	}
+
+	void InfoCommand(UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		UExoCharacterMovementComponent* Move = Char ? Cast<UExoCharacterMovementComponent>(Char->GetCharacterMovement()) : nullptr;
+		if (!Char || !Move)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: Info: no local player character."));
+			return;
+		}
+		const UCapsuleComponent* Capsule = Char->GetCapsuleComponent();
+		const float HH = Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 90.0f;
+		const FVector Loc = Char->GetActorLocation();
+		const UWorld* W = Char->GetWorld();
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: info t=%.3f mode=%d loc=(%.1f,%.1f,%.1f) feetZ=%.1f vel=(%.0f,%.0f,%.0f) speed2d=%.0f grounded=%d coyote=%.3f buffer=%.3f cutPending=%d lastJump=%s lastBufAge=%.3f lastCoyAge=%.3f lastLandVz=%.0f mantle=%d enabled=%d water=%d crouch=%d frozen=%d dead=%d seated=%d sprint=%d"),
+			W ? W->GetTimeSeconds() : 0.0, static_cast<int32>(Move->MovementMode), Loc.X, Loc.Y, Loc.Z, static_cast<float>(Loc.Z) - HH,
+			Move->Velocity.X, Move->Velocity.Y, Move->Velocity.Z, static_cast<float>(Move->Velocity.Size2D()), Move->IsMovingOnGround() ? 1 : 0,
+			Move->GetCoyoteRemainingSeconds(), Move->GetJumpBufferRemainingSeconds(), Move->IsJumpCutAvailable() ? 1 : 0, *Move->GetLastJumpKind(),
+			Move->GetLastJumpBufferAgeSeconds(), Move->GetLastCoyoteAgeSeconds(), Move->GetLastLandingSpeedCmS(), Char->IsMantling() ? 1 : 0,
+			Char->IsMantleEnabled() ? 1 : 0, static_cast<int32>(Char->GetWaterState()), Char->bIsCrouched ? 1 : 0, Char->IsMovementFrozen() ? 1 : 0,
+			Char->IsDeadState() ? 1 : 0, Char->IsSeatedState() ? 1 : 0, Char->IsSprinting() ? 1 : 0);
+		const float TerminalVel = Move->GetPhysicsVolume() ? Move->GetPhysicsVolume()->TerminalVelocity : 0.0f;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: params gravityZ=%.0f gravityScale=%.2f jumpZ=%.0f coyote=%.3f buffer=%.3f cutScale=%.2f airControl=%.2f brakingFalling=%.0f maxAccel=%.0f groundFriction=%.1f brakingWalk=%.0f walkCur=%.0f crouch=%.0f stepHeight=%.0f floorAngle=%.1f perchAdd=%.0f terminalVel=%.0f reachGround=%.0f reachAir=%.0f minLedge=%.0f mantleCd=%.2f"),
+			Move->GetGravityZ(), Move->GravityScale, Move->JumpZVelocity, Move->JumpCoyoteSeconds, Move->JumpBufferSeconds, Move->JumpCutScale, Move->AirControl,
+			Move->BrakingDecelerationFalling, Move->MaxAcceleration, Move->GroundFriction, Move->BrakingDecelerationWalking, Move->MaxWalkSpeed,
+			Move->MaxWalkSpeedCrouched, Move->MaxStepHeight, Move->GetWalkableFloorAngle(), Move->PerchAdditionalHeight, TerminalVel,
+			Char->GetMantleReachGroundCm(), Char->GetMantleReachAirCm(), Char->GetMantleMinHeightCm(), Char->GetMantleCooldownSeconds());
+	}
+
+	void LegacyCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		if (!Char)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: Legacy: no local player character."));
+			return;
+		}
+		const bool bLegacy = Args.Num() > 0 ? (FCString::Atoi(*Args[0]) != 0) : false;
+		Char->QASetLegacyMovementTuning(bLegacy);
+	}
+
+	void MarkCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		World = Char ? Char->GetWorld() : World;
+		const FString Tag = Args.Num() > 0 ? Args[0] : TEXT("mark");
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: mark %s t=%.3f"), *Tag, World ? World->GetTimeSeconds() : 0.0);
+	}
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GExoMoveLegacyCmd(
+	TEXT("ExoMove.Legacy"),
+	TEXT("Stage 5.5 QA: ExoMove.Legacy 0|1 - switch between the Stage 5.5 movement tuning and the original Stage 1-5.4 tuning (A/B baseline)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoMoveQA::LegacyCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoMoveMarkCmd(
+	TEXT("ExoMove.Mark"),
+	TEXT("Stage 5.5 QA: ExoMove.Mark <tag> - writes 'ExoMove: mark <tag> t=..' to the log (trace segment delimiter)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoMoveQA::MarkCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoMoveTraceCmd(
+	TEXT("ExoMove.Trace"),
+	TEXT("Stage 5.5 QA: ExoMove.Trace [0|1] - toggle per-frame movement telemetry ('ExoMove: T ...' log lines)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoMoveQA::TraceCommand));
+static FAutoConsoleCommandWithWorld GExoMoveInfoCmd(
+	TEXT("ExoMove.Info"),
+	TEXT("Stage 5.5 QA: log the local player's movement state and final tuning parameters."),
+	FConsoleCommandWithWorldDelegate::CreateStatic(&ExoMoveQA::InfoCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoMoveMantleCmd(
+	TEXT("ExoMove.Mantle"),
+	TEXT("Stage 5.5 QA: ExoMove.Mantle [0|1] - enable / disable the automatic ledge mantle."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoMoveQA::MantleCommand));
+static FAutoConsoleCommandWithWorldAndArgs GExoMoveQAPadCmd(
+	TEXT("ExoMove.QAPad"),
+	TEXT("Stage 5.5 QA: ExoMove.QAPad <flat|back|block1|stack2|stack3|tower4|fall1|fall2|fall3> - build the flat block test pad (once) and teleport the player."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoMoveQA::QAPadCommand));
+
+namespace ExoMoveQA
+{
+	void QASwimCommand(UWorld* World)
+	{
+		AExoPlayerCharacter* Char = FindExoCharacter(World);
+		World = Char ? Char->GetWorld() : World;
+		UExoWaterSubsystem* Water = World ? World->GetSubsystem<UExoWaterSubsystem>() : nullptr;
+		if (!Char || !Water || !Water->IsWorldInitialized())
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QASwim: water subsystem not ready."));
+			return;
+		}
+		const FVector P0 = Char->GetActorLocation();
+		bool bFound = false;
+		FVector BestPos = FVector::ZeroVector;
+		float BestSurfaceZ = 0.0f;
+		float BestDepth = 0.0f;
+		for (int32 Ring = 1; Ring <= 160 && !bFound; ++Ring)
+		{
+			const float Radius = Ring * 400.0f; // 4 m steps, up to 64 m
+			const int32 Steps = FMath::Clamp(Ring * 6, 12, 96);
+			for (int32 s = 0; s < Steps; ++s)
+			{
+				const float Ang = 2.0f * PI * static_cast<float>(s) / static_cast<float>(Steps);
+				const float X = static_cast<float>(P0.X) + Radius * FMath::Cos(Ang);
+				const float Y = static_cast<float>(P0.Y) + Radius * FMath::Sin(Ang);
+				const FExoWaterQueryResult Q = Water->QueryWaterAt(FVector(X, Y, P0.Z));
+				if (Q.ColumnDepthCm >= 180.0f && Q.ColumnDepthCm < 6000.0f && FMath::IsFinite(Q.WaterSurfaceZcm))
+				{
+					bFound = true;
+					BestPos = FVector(X, Y, 0.0);
+					BestSurfaceZ = Q.WaterSurfaceZcm;
+					BestDepth = Q.ColumnDepthCm;
+					break;
+				}
+			}
+		}
+		if (!bFound)
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoMove: QASwim: no deep water column (>= 180 cm) within 64 m."));
+			return;
+		}
+		// Feet 30 cm above the surface: the pawn drops in and enters Swimming.
+		const FVector Feet(BestPos.X, BestPos.Y, BestSurfaceZ + 30.0f);
+		Char->QATeleportToFeet(Feet, 0.0f);
+		UE_LOG(LogExoWorld, Log, TEXT("ExoMove: QASwim teleport=(%.1f,%.1f) surfaceZ=%.1f depth=%.0f startFeetZ=%.1f"), BestPos.X, BestPos.Y, BestSurfaceZ, BestDepth, Feet.Z);
+	}
+}
+
+static FAutoConsoleCommandWithWorld GExoMoveQASwimCmd(
+	TEXT("ExoMove.QASwim"),
+	TEXT("Stage 5.5 QA: teleport the player above the nearest deep water column (swim regression test)."),
+	FConsoleCommandWithWorldDelegate::CreateStatic(&ExoMoveQA::QASwimCommand));

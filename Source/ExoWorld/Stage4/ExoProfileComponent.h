@@ -80,6 +80,16 @@ public:
 	void Server_RequestKill();
 	/** Server: revive after choosing a respawn point: Health = 100, Water/Energy at least 60, bDead cleared. */
 	void ReviveAfterRespawn();
+	/**
+	 * Stage 5.5 (Agent COMMANDS): /heal — restores Health/Water/Energy to 100 on the server. Returns false while dead
+	 * (the dead player has to respawn first). Works in every gamemode.
+	 */
+	bool Server_Heal();
+	/**
+	 * Stage 5.5: true when the owning player's gamemode is immune to survival drain and damage (Creative / Spectator).
+	 * Creative and Spectator never lose Health/Water/Energy and Server_TakeDamage is ignored for them.
+	 */
+	bool IsDrainImmune() const;
 
 	// ------------------------------------------------------------------ eating (edible food items: berries, mushroom)
 	/**

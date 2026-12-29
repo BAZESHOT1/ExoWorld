@@ -1,6 +1,7 @@
-// ExoWorld Stage 5 — per-player construction build mode (ghost preview, lattice snapping, placement/mallet requests) (Agent GRID).
+﻿// ExoWorld Stage 5 вЂ” per-player construction build mode (ghost preview, lattice snapping, placement/mallet requests) (Agent GRID).
 #include "Stage4/ExoBuildComponent.h"
 #include "Stage4/ExoInventoryComponent.h"
+#include "Audio/ExoGameAudioSubsystem.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoConVisuals.h"
 #include "Construction/ExoConstructionSubsystem.h"
@@ -38,7 +39,7 @@ namespace
 			+ static_cast<double>(GServerReachSlackCm);
 	}
 
-	FIntVector SafeSize(const FIntVector& Size)
+	FIntVector BuildSafeSize(const FIntVector& Size)
 	{
 		return FIntVector(FMath::Max(1, Size.X), FMath::Max(1, Size.Y), FMath::Max(1, Size.Z));
 	}
@@ -357,7 +358,7 @@ void UExoBuildComponent::UpdateGhostTransform()
 
 	if (bGhostUsingFallback)
 	{
-		const FIntVector Size = SafeSize(ExoBlocks::SizeCellsFor(*Def, PreviewGridKind));
+		const FIntVector Size = BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, PreviewGridKind));
 		const double Cell = ExoGrid::CellCm(PreviewGridKind);
 		const FVector Center = PreviewLocation + PreviewRotation.RotateVector(FVector(Size.X, Size.Y, Size.Z) * (Cell * 0.5));
 		GhostMesh->SetWorldLocationAndRotation(Center, PreviewRotation, false, nullptr, ETeleportType::TeleportPhysics);
@@ -674,7 +675,7 @@ void UExoBuildComponent::RefreshPreview()
 	const FExoBlockDef* Def = ExoBlocks::Find(SelectedBlockId);
 	if (!Def)
 	{
-		InvalidReason = EXOLOC("Неизвестный блок", "Unknown block");
+		InvalidReason = EXOLOC("РќРµРёР·РІРµСЃС‚РЅС‹Р№ Р±Р»РѕРє", "Unknown block");
 		Finish();
 		return;
 	}
@@ -686,7 +687,7 @@ void UExoBuildComponent::RefreshPreview()
 	FVector Dir = FVector::ForwardVector;
 	if (!Sub || !World || !Pawn || !ViewFromController(PC, ViewLoc, Dir))
 	{
-		InvalidReason = EXOLOC("Нет игрока", "No player");
+		InvalidReason = EXOLOC("РќРµС‚ РёРіСЂРѕРєР°", "No player");
 		Finish();
 		return;
 	}
@@ -754,7 +755,7 @@ void UExoBuildComponent::RefreshPreview()
 		const int32 TSid = TargetStructure->Id;
 		PreviewGridKind = TargetStructure->GridKind;
 		const FExoBlockDef* AimedDef = ExoBlocks::Find(TargetBlock->DefId);
-		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(SafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind)), UserRot);
+		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, TargetStructure->GridKind)), UserRot);
 		const double CellCm = ExoGrid::CellCm(TargetStructure->GridKind);
 
 		FIntVector SnapCell = FIntVector::ZeroValue;
@@ -795,15 +796,15 @@ void UExoBuildComponent::RefreshPreview()
 		// Server enforces access; the local preview only warns when the PlayerState is already known.
 		if (PC->PlayerState && !Sub->IsStructureAccessAllowed(*TargetStructure, PC, true))
 		{
-			SetInvalidReasonIfEmpty(EXOLOC("Нет доступа", "Access denied"));
+			SetInvalidReasonIfEmpty(EXOLOC("РќРµС‚ РґРѕСЃС‚СѓРїР°", "Access denied"));
 		}
 		if (CenterDist > ReachLimit)
 		{
-			SetInvalidReasonIfEmpty(EXOLOC("Слишком далеко", "Too far"));
+			SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
 		}
 		if (!TargetStructure->IsCellFree(SnapCell, SizeCells))
 		{
-			SetInvalidReasonIfEmpty(EXOLOC("Занято", "Occupied"));
+			SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
 		}
 	}
 	else
@@ -827,7 +828,7 @@ void UExoBuildComponent::RefreshPreview()
 		const bool bGroundWithinProjection = bWorldHit && Hit.bBlockingHit && TerrainDist <= ProjDist + 0.5;
 		const bool bUseAir = ExoGrid::ShouldUseAirProjection(ViewPitchDeg, TerrainDist, ProjectionDistanceCm, bGroundWithinProjection);
 
-		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(SafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind)), UserRot);
+		const FIntVector SizeCells = ExoGrid::RotatedFootprintSize(BuildSafeSize(ExoBlocks::SizeCellsFor(*Def, GridKind)), UserRot);
 		const double CellCm = ExoGrid::CellCm(GridKind);
 
 		ExoGrid::FBasis Basis;
@@ -860,11 +861,11 @@ void UExoBuildComponent::RefreshPreview()
 
 		if (CenterDist > ReachLimit)
 		{
-			SetInvalidReasonIfEmpty(EXOLOC("Слишком далеко", "Too far"));
+			SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
 		}
 		if (!ExoStructureOps::IsWorldBoxFreeOfStructures(Sub->GetStructures(), BlockBox, 0, 1.0f))
 		{
-			SetInvalidReasonIfEmpty(EXOLOC("Занято", "Occupied"));
+			SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
 		}
 		if (bUseAir)
 		{
@@ -872,7 +873,7 @@ void UExoBuildComponent::RefreshPreview()
 			// bottom has to stay above the terrain height field.
 			if (bWorldHit && Hit.bBlockingHit && TerrainDist <= ProjDist + 1.0)
 			{
-				SetInvalidReasonIfEmpty(EXOLOC("Мешает рельеф", "Terrain in the way"));
+				SetInvalidReasonIfEmpty(EXOLOC("РњРµС€Р°РµС‚ СЂРµР»СЊРµС„", "Terrain in the way"));
 			}
 			else if (const UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
 			{
@@ -882,7 +883,7 @@ void UExoBuildComponent::RefreshPreview()
 					const double GroundZ = static_cast<double>(Chunks->GetTerrainHeightCm(static_cast<float>(BoxCenter.X), static_cast<float>(BoxCenter.Y)));
 					if (BlockBox.Min.Z < GroundZ + 2.0)
 					{
-						SetInvalidReasonIfEmpty(EXOLOC("Мешает рельеф", "Terrain in the way"));
+						SetInvalidReasonIfEmpty(EXOLOC("РњРµС€Р°РµС‚ СЂРµР»СЊРµС„", "Terrain in the way"));
 					}
 				}
 			}
@@ -899,7 +900,7 @@ void UExoBuildComponent::RefreshPreview()
 			const UExoInventoryComponent* Inventory = PC->GetInventory();
 			if (!Inventory || Inventory->CountItem(Cost[FrameIdx].ItemId) < 1)
 			{
-				SetInvalidReasonIfEmpty(EXOLOC("Нет материалов", "Not enough materials"));
+				SetInvalidReasonIfEmpty(EXOLOC("РќРµС‚ РјР°С‚РµСЂРёР°Р»РѕРІ", "Not enough materials"));
 			}
 		}
 	}
@@ -955,6 +956,14 @@ void UExoBuildComponent::ConfirmPlacement()
 		*SelectedBlockId.ToString(), TargetStructureId, PreviewCell.X, PreviewCell.Y, PreviewCell.Z, PreviewGridKind,
 		PreviewLocation.X, PreviewLocation.Y, PreviewLocation.Z);
 
+	// Stage 5.5 (AUDIO): soft frame set-down sound at the placed block centre (local player only, cosmetic).
+	if (const FExoBlockDef* SfxDef = ExoBlocks::Find(SelectedBlockId))
+	{
+		const FIntVector SfxSize = BuildSafeSize(ExoBlocks::SizeCellsFor(*SfxDef, PreviewGridKind));
+		const FVector SfxLoc = PreviewLocation + PreviewRotation.RotateVector(FVector(SfxSize.X, SfxSize.Y, SfxSize.Z) * (ExoGrid::CellCm(PreviewGridKind) * 0.5));
+		ExoAudio::PlayConstructionEvent(PC, FName(TEXT("Place")), SfxLoc, SelectedBlockId);
+	}
+
 	// Stay in build mode: on the authority the new block is already registered, on clients the sync follows.
 	RefreshPreview();
 	BroadcastStateChanged();
@@ -999,7 +1008,7 @@ bool UExoBuildComponent::TryMalletHit(AExoPlayerController* PC)
 	{
 		return false;
 	}
-	// Stage 5.2: placed blocks are built only with the mallet actually in hand — the selected hotbar stack must be
+	// Stage 5.2: placed blocks are built only with the mallet actually in hand вЂ” the selected hotbar stack must be
 	// tool_mallet. Merely owning a mallet in the inventory (while the axe / pickaxe / drill / hands are in hand) is
 	// not enough, so LMB with any other tool never upgrades blocks.
 	const FExoItemStack HeldStack = Inventory->GetSelectedHotbarStack();
@@ -1007,11 +1016,19 @@ bool UExoBuildComponent::TryMalletHit(AExoPlayerController* PC)
 	{
 		return false;
 	}
+	// Stage 5.5 (AUDIO): quiet mallet swing whoosh for every valid swing (before the request: never affects hit logic).
+	ExoAudio::PlayConstructionEvent(PC, FName(TEXT("Swing")), ViewLoc + Dir * 90.0, NAME_None);
+	// Copy id/progress BEFORE SendRequest: on standalone/listen authority the request may be applied inline and
+	// invalidate the block pointer.
+	const int32 ProgressBefore = static_cast<int32>(Block->Progress);
+	const FName SfxBlockId = Def->Id;
 	FExoConRequest Req;
 	Req.Type = static_cast<uint8>(EExoConRequestType::UpgradeBlock);
 	Req.A = Sid;
 	Req.B = Bid;
 	Sub->SendRequest(PC, Req);
+	// Stage 5.5 (AUDIO): material + progress-stage mallet hit at the trace hit point (local player only, cosmetic).
+	ExoAudio::PlayConstructionEvent(PC, FName(TEXT("Hit")), HitCm, SfxBlockId, ProgressBefore);
 	return true;
 }
 
@@ -1045,7 +1062,7 @@ bool UExoBuildComponent::TryMalletDismantle(AExoPlayerController* PC)
 	{
 		return false;
 	}
-	// Stage 5.2: dismantling works on ANY build progress (frame 0%, partial, complete 100%) — no progress check here.
+	// Stage 5.2: dismantling works on ANY build progress (frame 0%, partial, complete 100%) вЂ” no progress check here.
 	const UExoInventoryComponent* Inventory = PC->GetInventory();
 	if (!Inventory || Inventory->CountItem(FName(TEXT("tool_mallet"))) <= 0)
 	{
@@ -1057,13 +1074,18 @@ bool UExoBuildComponent::TryMalletDismantle(AExoPlayerController* PC)
 	{
 		return false;
 	}
+	// Copy id/progress BEFORE SendRequest (inline authority handling may remove the block -> pointer would dangle).
+	const int32 ProgressBefore = static_cast<int32>(Block->Progress);
+	const FName SfxBlockId = Def->Id;
 	FExoConRequest Req;
 	Req.Type = static_cast<uint8>(EExoConRequestType::RemoveBlock);
 	Req.A = Sid;
 	Req.B = Bid;
 	Sub->SendRequest(PC, Req);
 	UE_LOG(LogExoWorld, Log, TEXT("Mallet dismantle request: structure %d block %d '%s' progress=%d (player %s)."),
-		Sid, Bid, *Def->Id.ToString(), static_cast<int32>(Block->Progress), *PC->GetName());
+		Sid, Bid, *SfxBlockId.ToString(), ProgressBefore, *PC->GetName());
+	// Stage 5.5 (AUDIO): material break/dismantle sound at the hit point (local player only, cosmetic).
+	ExoAudio::PlayConstructionEvent(PC, FName(TEXT("Break")), HitCm, SfxBlockId, ProgressBefore);
 	return true;
 }
 
@@ -1157,7 +1179,7 @@ namespace
 
 static FAutoConsoleCommandWithWorldAndArgs GExoBuildDistCmd(
 	TEXT("ExoBuildDist"),
-	TEXT("Stage 5.4 QA: ExoBuildDist [cm] — query or set the build projection distance (clamped 150..3000 cm)."),
+	TEXT("Stage 5.4 QA: ExoBuildDist [cm] вЂ” query or set the build projection distance (clamped 150..3000 cm)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoBuildDistCommand));
 static FAutoConsoleCommandWithWorldAndArgs GExoBuildSnapInfoCmd(
 	TEXT("ExoBuildSnapInfo"),

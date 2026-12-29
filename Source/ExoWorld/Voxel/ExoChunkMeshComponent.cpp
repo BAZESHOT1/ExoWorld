@@ -2,6 +2,8 @@
 
 #include "Core/ExoLog.h"
 #include "Materials/MaterialInterface.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "Engine/World.h"
 
 namespace
 {
@@ -31,6 +33,11 @@ UExoChunkMeshComponent::UExoChunkMeshComponent(const FObjectInitializer& ObjectI
 
 void UExoChunkMeshComponent::ApplyMesh(const FExoMeshBuffers& InMesh, const TArray<UMaterialInterface*>& SectionMaterials, bool bCreateCollision)
 {
+	// Stage 5.5: any previous async cook is superseded by this apply. Keep bUseAsyncCooking off while the
+	// sections are (re)created so the intermediate UpdateCollision() calls stay trivial; it is switched on only
+	// for the single final collision cook below (done off-thread in a begun game world).
+	bAsyncCollisionPending = false;
+	bUseAsyncCooking = false;
 	// Drop previous geometry. ClearAllMeshSections also refreshes bounds/collision/render state.
 	ClearAllMeshSections();
 	// Disable collision while the new sections are being created so the intermediate
@@ -110,6 +117,19 @@ void UExoChunkMeshComponent::ApplyMesh(const FExoMeshBuffers& InMesh, const TArr
 		// ... make sure collision is enabled before the cook ...
 		SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 
+		// Stage 5.5: cook the complex collision asynchronously in a begun game world. The 2-6 ms synchronous Chaos
+		// trimesh cook was one of the stutter sources at chunk borders; with async cooking the game thread only
+		// dispatches the cook and PollAsyncCollision() reports when the body is ready (the pawn gate waits for it).
+		const UWorld* World = GetWorld();
+		const bool bCanAsync = World != nullptr && World->IsGameWorld() && World->HasBegunPlay();
+		if (bCanAsync)
+		{
+			bUseAsyncCooking = true;
+			CollisionBodyBeforeAsync = ProcMeshBodySetup.Get();
+			AsyncCollisionStartReal = FPlatformTime::Seconds();
+			bAsyncCollisionPending = true;
+		}
+
 		// ... then re-apply the last section: SetProcMeshSection triggers a single UpdateCollision()
 		// pass, which cooks one triangle-mesh BodySetup for the whole component (all sections).
 		if (const FProcMeshSection* LastSection = GetProcMeshSection(LastCreatedSection))
@@ -117,8 +137,8 @@ void UExoChunkMeshComponent::ApplyMesh(const FExoMeshBuffers& InMesh, const TArr
 			const FProcMeshSection Copy = *LastSection;
 			SetProcMeshSection(LastCreatedSection, Copy);
 		}
-
-		bMeshHasCollision = true;
+		bUseAsyncCooking = false;
+		bMeshHasCollision = !bAsyncCollisionPending;
 	}
 	else
 	{
@@ -131,6 +151,10 @@ void UExoChunkMeshComponent::ApplyMesh(const FExoMeshBuffers& InMesh, const TArr
 
 void UExoChunkMeshComponent::ClearMesh()
 {
+	bAsyncCollisionPending = false;
+	bUseAsyncCooking = false;
+	bCollisionRequested = false;
+	LastCollisionSection = INDEX_NONE;
 	ClearAllMeshSections();
 	SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	NumVertices = 0;
@@ -152,6 +176,8 @@ void UExoChunkMeshComponent::RefreshCollision()
 	{
 		return; // physics scene not ready yet; the world manager retries on its first tick
 	}
+	bAsyncCollisionPending = false;
+	bUseAsyncCooking = false; // always synchronous here (initial physics scene attach / fallback)
 
 	const int32 NumSections = GetNumSections();
 	for (int32 Index = 0; Index < NumSections; ++Index)
@@ -171,4 +197,76 @@ void UExoChunkMeshComponent::RefreshCollision()
 	}
 	RecreatePhysicsState();
 	bMeshHasCollision = true;
+}
+
+// ============================================================================ Stage 5.5 async collision / fast paths
+
+bool UExoChunkMeshComponent::PollAsyncCollision(bool& bOutTimedOut)
+{
+	bOutTimedOut = false;
+	if (!bAsyncCollisionPending)
+	{
+		return true;
+	}
+	// UProceduralMeshComponent::FinishPhysicsAsyncCook() swaps ProcMeshBodySetup to the freshly cooked body setup
+	// on the game thread and calls RecreatePhysicsState(). Until then the old body setup (if any) stays in place.
+	if (ProcMeshBodySetup != nullptr && ProcMeshBodySetup != CollisionBodyBeforeAsync.Get())
+	{
+		bAsyncCollisionPending = false;
+		bMeshHasCollision = true;
+		return true;
+	}
+	if (FPlatformTime::Seconds() - AsyncCollisionStartReal > 3.0)
+	{
+		// Cook failed / was cancelled: resolve with one synchronous cook so the chunk is never left without collision.
+		bOutTimedOut = true;
+		bAsyncCollisionPending = false;
+		bUseAsyncCooking = false;
+		RefreshCollision();
+		bMeshHasCollision = true;
+		return true;
+	}
+	return false;
+}
+
+void UExoChunkMeshComponent::EnableCollisionOnly()
+{
+	if (NumTriangles <= 0 || LastCollisionSection == INDEX_NONE || LastCollisionSection >= GetNumSections())
+	{
+		return;
+	}
+	bCollisionRequested = true;
+	const int32 NumSections = GetNumSections();
+	for (int32 Index = 0; Index < NumSections; ++Index)
+	{
+		if (FProcMeshSection* ProcSection = GetProcMeshSection(Index))
+		{
+			ProcSection->bEnableCollision = true;
+		}
+	}
+	SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+
+	const UWorld* World = GetWorld();
+	const bool bCanAsync = World != nullptr && World->IsGameWorld() && World->HasBegunPlay();
+	if (bCanAsync)
+	{
+		bUseAsyncCooking = true;
+		CollisionBodyBeforeAsync = ProcMeshBodySetup.Get();
+		AsyncCollisionStartReal = FPlatformTime::Seconds();
+		bAsyncCollisionPending = true;
+	}
+	else
+	{
+		bAsyncCollisionPending = false;
+		bUseAsyncCooking = false;
+	}
+	// Re-applying the last section triggers exactly one UpdateCollision() pass for the whole component.
+	// Render sections are left untouched (only the collision flag changes).
+	if (const FProcMeshSection* LastSection = GetProcMeshSection(LastCollisionSection))
+	{
+		const FProcMeshSection Copy = *LastSection;
+		SetProcMeshSection(LastCollisionSection, Copy);
+	}
+	bUseAsyncCooking = false;
+	bMeshHasCollision = !bAsyncCollisionPending;
 }

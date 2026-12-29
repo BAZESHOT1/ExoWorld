@@ -1035,7 +1035,7 @@ using namespace ExoUIFilePrivate;
 // ============================================================================ Stage 5.2 QA console commands
 // Harmless QA hooks (console commands, also runnable through -ExecCmds / Exo.UI.QAScript "exec <cmd>"):
 //   ExoBasePanel [StructureId] [BlockIndex]  — open the base control panel (auto: first structure / BasePanel block)
-//   ExoBasePanelTab <0..3>                   — 0 Overview, 1 Component crafting, 2 Inventories, 3 Access
+//   ExoBasePanelTab <0..4>                   — 0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement (Stage 5.6)
 static FAutoConsoleCommandWithWorldAndArgs GExoBasePanelCmd(
 	TEXT("ExoBasePanel"),
 	TEXT("QA: ExoBasePanel [StructureId] [BlockIndex] - open the base control panel (auto: first structure / BasePanel block)."),
@@ -1049,7 +1049,7 @@ static FAutoConsoleCommandWithWorldAndArgs GExoBasePanelCmd(
 
 static FAutoConsoleCommandWithWorldAndArgs GExoBasePanelTabCmd(
 	TEXT("ExoBasePanelTab"),
-	TEXT("QA: ExoBasePanelTab <0..3> - base panel tab (0 Overview, 1 Component crafting, 2 Inventories, 3 Access)."),
+	TEXT("QA: ExoBasePanelTab <0..4> - base/pilot panel tab (0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		UExoUISubsystem* UI = World ? UExoUISubsystem::Get(World) : FindUIAnyWorld();
@@ -1272,6 +1272,9 @@ void UExoUISubsystem::Tick(float DeltaTime)
 	}
 	AExoPlayerController* PC = GetExoPC();
 	AExoWorldManager* Manager = GetWorldManager();
+
+	// Stage 5.5: drop expired pickup-feed lines.
+	PrunePickupFeed();
 
 	if (State == EExoUIState::Boot)
 	{
@@ -2227,7 +2230,7 @@ void UExoUISubsystem::ClosePilotPanel()
 
 void UExoUISubsystem::SetBasePanelTab(int32 Tab)
 {
-	BasePanelTab = FMath::Clamp(Tab, 0, 3);
+	BasePanelTab = FMath::Clamp(Tab, 0, 4);
 }
 
 void UExoUISubsystem::SetBasePanelQATab(int32 Tab)
@@ -3468,6 +3471,80 @@ void UExoUISubsystem::DestroyMenuCamera()
 		MenuCamera = nullptr;
 	}
 	bMenuCameraActive = false;
+}
+
+// ============================================================================ Stage 5.5 pickup feed (Agent PICKUPS)
+namespace ExoPickupFeedPrivate
+{
+	/** Duplicates of the same item added within this window accumulate into one line. */
+	constexpr double GMergeWindowSeconds = 1.2;
+	/** A line stays fully visible this long after its last addition, then fades out. */
+	constexpr double GHoldSeconds = 2.6;
+	constexpr double GFadeSeconds = 0.35;
+	constexpr int32 GMaxLines = 4;
+}
+
+void UExoUISubsystem::PrunePickupFeed()
+{
+	const double Now = FPlatformTime::Seconds();
+	const double Lifetime = ExoPickupFeedPrivate::GHoldSeconds + ExoPickupFeedPrivate::GFadeSeconds;
+	PickupFeed.RemoveAll([Now, Lifetime](const FExoPickupFeedEntry& E)
+	{
+		return (Now - E.LastAddedTime) > Lifetime;
+	});
+}
+
+bool UExoUISubsystem::HasActivePickupFeed() const
+{
+	const double Now = FPlatformTime::Seconds();
+	const double Lifetime = ExoPickupFeedPrivate::GHoldSeconds + ExoPickupFeedPrivate::GFadeSeconds;
+	for (const FExoPickupFeedEntry& E : PickupFeed)
+	{
+		if ((Now - E.LastAddedTime) <= Lifetime)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void UExoUISubsystem::PushPickupFeed(FName ItemId, int32 Count)
+{
+	if (ItemId.IsNone() || Count <= 0)
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	PrunePickupFeed();
+	for (FExoPickupFeedEntry& E : PickupFeed)
+	{
+		if (E.ItemId == ItemId && (Now - E.LastAddedTime) <= ExoPickupFeedPrivate::GMergeWindowSeconds)
+		{
+			E.Count += Count;
+			E.LastAddedTime = Now;
+			UE_LOG(LogExoWorld, Log, TEXT("Pickup feed: +%d %s (line total %d, lines=%d)"), Count, *ItemId.ToString(), E.Count, PickupFeed.Num());
+			return;
+		}
+	}
+	FExoPickupFeedEntry Entry;
+	Entry.ItemId = ItemId;
+	Entry.Count = Count;
+	Entry.FirstAddedTime = Now;
+	Entry.LastAddedTime = Now;
+	PickupFeed.Add(Entry);
+	while (PickupFeed.Num() > ExoPickupFeedPrivate::GMaxLines)
+	{
+		PickupFeed.RemoveAt(0);
+	}
+	UE_LOG(LogExoWorld, Log, TEXT("Pickup feed: +%d %s (new line, lines=%d)"), Count, *ItemId.ToString(), PickupFeed.Num());
+}
+
+void UExoUISubsystem::PushPickupFeedBatch(const TArray<FExoItemStack>& Items)
+{
+	for (const FExoItemStack& Entry : Items)
+	{
+		PushPickupFeed(Entry.ItemId, Entry.Count);
+	}
 }
 
 // ============================================================================ QA deferred script (Stage 5: control panel / build HUD / inventory)

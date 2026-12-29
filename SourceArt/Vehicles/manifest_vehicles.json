@@ -1,0 +1,992 @@
+{
+ "generator": "gen_vehicle_assets.py",
+ "stage": "5.6",
+ "units": "glTF metres, +Y up (authoring cm: +X forward / rolling direction, +Y right, +Z up); wheel/track dynamic parts centred at origin with axle along Y, cell meshes pivot at cell min corner",
+ "meshes": [
+  {
+   "asset": "SM_Con_wheel_1",
+   "file": "SM_Con_wheel_1.gltf",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 1x1 (diameter 100 cm, width 55 cm): rubber tire with 24 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 6 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 4248,
+   "triangles_by_slot": {
+    "Rubber": 1952,
+    "MetalOrange": 1064,
+    "MetalPanel": 632,
+    "DeviceMetal": 224,
+    "MetalDark": 64,
+    "MetalLight": 312
+   },
+   "slots": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -50.0,
+     -27.5,
+     -50.0
+    ],
+    "max": [
+     50.0,
+     27.5,
+     50.0
+    ],
+    "size": [
+     100.0,
+     55.0,
+     100.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 100.0,
+    "radius_cm": 50.0,
+    "width_cm": 55.00000000000001,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 429862
+  },
+  {
+   "asset": "SM_Con_wheel_3",
+   "file": "SM_Con_wheel_3.gltf",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 3x3 (diameter 300 cm, width 165 cm): rubber tire with 40 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 8 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 5416,
+   "triangles_by_slot": {
+    "Rubber": 2768,
+    "MetalOrange": 1112,
+    "MetalPanel": 872,
+    "DeviceMetal": 240,
+    "MetalDark": 64,
+    "MetalLight": 360
+   },
+   "slots": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -150.0,
+     -82.5,
+     -150.0
+    ],
+    "max": [
+     150.0,
+     82.5,
+     150.0
+    ],
+    "size": [
+     300.0,
+     165.0,
+     300.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 300.0,
+    "radius_cm": 150.0,
+    "width_cm": 165.0,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 547059
+  },
+  {
+   "asset": "SM_Con_wheel_5",
+   "file": "SM_Con_wheel_5.gltf",
+   "family": "wheel",
+   "kind": "wheel_dynamic",
+   "desc": "Dynamic wheel 5x5 (diameter 500 cm, width 275 cm): rubber tire with 48 chunky tread lugs in two staggered rows, rounded shoulders, orange sidewall rings, recessed steel rim with 8 spokes, hub, lug nuts, brake disc. Origin at wheel centre, axle along Y, spins around Y.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 5592,
+   "triangles_by_slot": {
+    "Rubber": 3120,
+    "MetalOrange": 968,
+    "MetalPanel": 840,
+    "DeviceMetal": 240,
+    "MetalDark": 64,
+    "MetalLight": 360
+   },
+   "slots": [
+    "Rubber",
+    "MetalOrange",
+    "MetalPanel",
+    "DeviceMetal",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -250.0,
+     -137.5,
+     -250.0
+    ],
+    "max": [
+     250.0,
+     137.5,
+     250.0
+    ],
+    "size": [
+     500.0,
+     275.0,
+     500.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "wheel_dynamic",
+    "diameter_cm": 500.0,
+    "radius_cm": 250.0,
+    "width_cm": 275.0,
+    "origin": "wheel_centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 566195
+  },
+  {
+   "asset": "SM_Con_wheelsusp_1",
+   "file": "SM_Con_wheelsusp_1.gltf",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 1x1 in cell space (0..100 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (9 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    100.0,
+    100.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 3314,
+   "triangles_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1064,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     4.3,
+     0.5,
+     15.3
+    ],
+    "max": [
+     95.7,
+     97.0,
+     100.0
+    ],
+    "size": [
+     91.4,
+     96.5,
+     84.7
+    ],
+    "centre": [
+     50.0,
+     48.75,
+     57.65
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 100.0,
+    "wheel_centre_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "gltf_bytes": 347349
+  },
+  {
+   "asset": "SM_Con_wheelsusp_3",
+   "file": "SM_Con_wheelsusp_3.gltf",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 3x3 in cell space (0..300 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (10 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    300.0,
+    300.0,
+    300.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 3734,
+   "triangles_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1484,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     12.9,
+     1.5,
+     45.9
+    ],
+    "max": [
+     287.1,
+     291.0,
+     300.0
+    ],
+    "size": [
+     274.2,
+     289.5,
+     254.1
+    ],
+    "centre": [
+     150.0,
+     146.25,
+     172.95
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 300.0,
+    "wheel_centre_cm": [
+     150.0,
+     150.0,
+     150.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "gltf_bytes": 386708
+  },
+  {
+   "asset": "SM_Con_wheelsusp_5",
+   "file": "SM_Con_wheelsusp_5.gltf",
+   "family": "wheel_suspension",
+   "kind": "wheel_suspension",
+   "desc": "Static wheel suspension mount 5x5 in cell space (0..500 cm): ceiling subframe with two side rails and two end cross beams, rear drop strut, upper A-arm + lower trailing wishbone, steering knuckle/hub carrier at the cell centre (beside the tire), hub flange + CV axle with rubber boot and inner joint, orange coil-over spring (11 coils) with dark damper and piston rod. Clear of the dynamic wheel volume.",
+   "cell_cm": [
+    500.0,
+    500.0,
+    500.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 4214,
+   "triangles_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 736,
+    "MetalOrange": 1964,
+    "MetalLight": 960,
+    "DeviceMetal": 424,
+    "Rubber": 42
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     21.5,
+     2.5,
+     76.5
+    ],
+    "max": [
+     478.5,
+     485.0,
+     500.0
+    ],
+    "size": [
+     457.0,
+     482.5,
+     423.5
+    ],
+    "centre": [
+     250.0,
+     243.75,
+     288.25
+    ]
+   },
+   "checks": {
+    "kind": "wheel_suspension",
+    "cell_cm": 500.0,
+    "wheel_centre_cm": [
+     250.0,
+     250.0,
+     250.0
+    ],
+    "origin": "cell_min_corner"
+   },
+   "gltf_bytes": 431427
+  },
+  {
+   "asset": "SM_Con_track_1x5",
+   "file": "SM_Con_track_1x5.gltf",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 1x5 (500x100x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 3 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_1x5 + dynamic parts).",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 9476,
+   "triangles_by_slot": {
+    "MetalPanel": 204,
+    "MetalOrange": 1128,
+    "MetalLight": 744,
+    "MetalDark": 4112,
+    "DeviceMetal": 656,
+    "Rubber": 2632
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     99.98
+    ],
+    "centre": [
+     250.0,
+     50.0,
+     50.01
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 500.0,
+    "W_cm": 100.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 38,
+    "loop_lift_cm": 0.105,
+    "belt_bounds_x_cm": [
+     37.98,
+     462.02
+    ],
+    "belt_max_z_cm": 84.06
+   },
+   "gltf_bytes": 979938
+  },
+  {
+   "asset": "SM_Con_track_2x9",
+   "file": "SM_Con_track_2x9.gltf",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 2x9 (900x200x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 5 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_2x9 + dynamic parts).",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 19104,
+   "triangles_by_slot": {
+    "MetalPanel": 364,
+    "MetalOrange": 1700,
+    "MetalLight": 1592,
+    "MetalDark": 7496,
+    "DeviceMetal": 1628,
+    "Rubber": 6324
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     -0.0,
+     0.11
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     99.89
+    ],
+    "centre": [
+     450.0,
+     100.0,
+     50.06
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 900.0,
+    "W_cm": 200.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 71,
+    "loop_lift_cm": 0.11,
+    "belt_bounds_x_cm": [
+     37.96,
+     862.24
+    ],
+    "belt_max_z_cm": 84.06
+   },
+   "gltf_bytes": 1969732
+  },
+  {
+   "asset": "SM_Con_track_3x16",
+   "file": "SM_Con_track_3x16.gltf",
+   "family": "track_preview",
+   "kind": "track_preview",
+   "desc": "Full caterpillar track preview assembly 3x16 (1600x300x100 cm) in cell space: housing frame (deck + end hulls), closed rubber belt with steel grousers and guide horns, 8 road wheels, drive sprocket (r=34), idler (r=28). Preview / icon mesh only (the structure actor uses SM_Con_trackframe_3x16 + dynamic parts).",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": true,
+   "triangles": 36372,
+   "triangles_by_slot": {
+    "MetalPanel": 524,
+    "MetalOrange": 2696,
+    "MetalLight": 3112,
+    "MetalDark": 13168,
+    "DeviceMetal": 3472,
+    "Rubber": 13400
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.02
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     99.98
+    ],
+    "centre": [
+     800.0,
+     150.0,
+     50.01
+    ]
+   },
+   "checks": {
+    "kind": "track_preview",
+    "L_cm": 1600.0,
+    "W_cm": 300.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "pads": 130,
+    "loop_lift_cm": 0.108,
+    "belt_bounds_x_cm": [
+     37.99,
+     1562.01
+    ],
+    "belt_max_z_cm": 84.05
+   },
+   "gltf_bytes": 3738771
+  },
+  {
+   "asset": "SM_Con_trackframe_1x5",
+   "file": "SM_Con_trackframe_1x5.gltf",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 1x5 (500x100x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..465, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    500.0,
+    100.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1580,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 792,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 176
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     500.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     500.0,
+     100.0,
+     92.0
+    ],
+    "centre": [
+     250.0,
+     50.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 500.0,
+    "W_cm": 100.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     465.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "gltf_bytes": 168329
+  },
+  {
+   "asset": "SM_Con_trackframe_2x9",
+   "file": "SM_Con_trackframe_2x9.gltf",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 2x9 (900x200x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..865, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    900.0,
+    200.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1668,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 836,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 220
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     900.0,
+     200.0,
+     100.0
+    ],
+    "size": [
+     900.0,
+     200.0,
+     92.0
+    ],
+    "centre": [
+     450.0,
+     100.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 900.0,
+    "W_cm": 200.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     865.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "gltf_bytes": 177225
+  },
+  {
+   "asset": "SM_Con_trackframe_3x16",
+   "file": "SM_Con_trackframe_3x16.gltf",
+   "family": "track_frame",
+   "kind": "track_frame",
+   "desc": "Static caterpillar housing 3x16 (1600x300x100 cm) in cell space: top deck (z 91.5..100) with mounting plates, flush bolts and transverse cross members, end hulls with orange hazard plates and stripes. Belt loop silhouette (x 35..1565, z 0..90) left free for the dynamic belt/rollers/sprocket/idler.",
+   "cell_cm": [
+    1600.0,
+    300.0,
+    100.0
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1932,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalOrange": 968,
+    "MetalLight": 280,
+    "MetalDark": 288,
+    "DeviceMetal": 352
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalLight",
+    "MetalDark",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     8.0
+    ],
+    "max": [
+     1600.0,
+     300.0,
+     100.0
+    ],
+    "size": [
+     1600.0,
+     300.0,
+     92.0
+    ],
+    "centre": [
+     800.0,
+     150.0,
+     54.0
+    ]
+   },
+   "checks": {
+    "kind": "track_frame",
+    "L_cm": 1600.0,
+    "W_cm": 300.0,
+    "H_cm": 100.0,
+    "origin": "cell_min_corner",
+    "belt_free_x": [
+     35.0,
+     1565.0
+    ],
+    "belt_free_z": [
+     0.0,
+     90.0
+    ]
+   },
+   "gltf_bytes": 203926
+  },
+  {
+   "asset": "SM_Con_trackpad",
+   "file": "SM_Con_trackpad.gltf",
+   "family": "track_pad",
+   "kind": "track_pad",
+   "desc": "Belt link centred at origin: 24 cm pitch (X) x 100 cm (Y, scaled by the actor to the track width) x 8 cm (Z); rubber pad body, steel grouser bar on +Z (outer ground face), guide horn on -Z (inner face).",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 132,
+   "triangles_by_slot": {
+    "Rubber": 44,
+    "MetalDark": 88
+   },
+   "slots": [
+    "Rubber",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     -12.0,
+     -50.0,
+     -4.0
+    ],
+    "max": [
+     12.0,
+     50.0,
+     4.0
+    ],
+    "size": [
+     24.0,
+     100.0,
+     8.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_pad",
+    "size_cm": [
+     24.0,
+     100.0,
+     8.0
+    ],
+    "origin": "centre",
+    "outer_face": "+Z"
+   },
+   "gltf_bytes": 15776
+  },
+  {
+   "asset": "SM_Con_trackroller",
+   "file": "SM_Con_trackroller.gltf",
+   "family": "track_roller",
+   "kind": "track_roller",
+   "desc": "Road wheel radius 24 cm, axis Y, width 100 cm centred origin: two rubber tire halves with a centre groove for the belt guide horn, steel webs, hub caps and orange centre drum.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 576,
+   "triangles_by_slot": {
+    "Rubber": 320,
+    "DeviceMetal": 112,
+    "MetalLight": 96,
+    "MetalOrange": 48
+   },
+   "slots": [
+    "Rubber",
+    "DeviceMetal",
+    "MetalLight",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -24.0,
+     -50.0,
+     -24.0
+    ],
+    "max": [
+     24.0,
+     50.0,
+     24.0
+    ],
+    "size": [
+     48.0,
+     100.0,
+     48.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_roller",
+    "radius_cm": 24.0,
+    "width_cm": 100.0,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 63522
+  },
+  {
+   "asset": "SM_Con_tracksprocket",
+   "file": "SM_Con_tracksprocket.gltf",
+   "family": "track_sprocket",
+   "kind": "track_sprocket",
+   "desc": "Drive sprocket radius 34 cm, axis Y, width 100 cm centred origin: steel drum, two toothed rings with 12 teeth each, hub with orange caps.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 672,
+   "triangles_by_slot": {
+    "DeviceMetal": 80,
+    "MetalPanel": 160,
+    "MetalDark": 288,
+    "MetalOrange": 96,
+    "MetalLight": 48
+   },
+   "slots": [
+    "DeviceMetal",
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -34.0,
+     -50.0,
+     -34.0
+    ],
+    "max": [
+     34.0,
+     50.0,
+     34.0
+    ],
+    "size": [
+     68.0,
+     100.0,
+     68.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_sprocket",
+    "radius_cm": 34.0,
+    "width_cm": 100.0,
+    "teeth": 12,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 76113
+  },
+  {
+   "asset": "SM_Con_trackidler",
+   "file": "SM_Con_trackidler.gltf",
+   "family": "track_idler",
+   "kind": "track_idler",
+   "desc": "Idler wheel radius 28 cm, axis Y, width 100 cm centred origin: twin steel discs, central drum, hub bosses with orange caps.",
+   "cell_cm": null,
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 480,
+   "triangles_by_slot": {
+    "MetalDark": 192,
+    "MetalLight": 128,
+    "MetalOrange": 96,
+    "DeviceMetal": 64
+   },
+   "slots": [
+    "MetalDark",
+    "MetalLight",
+    "MetalOrange",
+    "DeviceMetal"
+   ],
+   "bounds_cm": {
+    "min": [
+     -28.0,
+     -50.0,
+     -28.0
+    ],
+    "max": [
+     28.0,
+     50.0,
+     28.0
+    ],
+    "size": [
+     56.0,
+     100.0,
+     56.0
+    ],
+    "centre": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "checks": {
+    "kind": "track_idler",
+    "radius_cm": 28.0,
+    "width_cm": 100.0,
+    "origin": "centre",
+    "axis": "Y"
+   },
+   "gltf_bytes": 59281
+  }
+ ]
+}

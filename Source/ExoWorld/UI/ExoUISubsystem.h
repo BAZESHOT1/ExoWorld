@@ -20,6 +20,7 @@
 #include "Widgets/SWidget.h"
 #include "Rendering/ExoQualitySubsystem.h"
 #include "Construction/ExoBaseSummary.h"
+#include "Stage4/ExoStage4Types.h"
 #include "ExoUISubsystem.generated.h"
 
 class AExoPlayerController;
@@ -63,6 +64,17 @@ struct FExoSaveInfo
 	int64 SizeBytes = 0;
 	uint32 Seed = 0;
 	int32 Version = 0;
+};
+
+/** Stage 5.5 (Agent PICKUPS): one line of the top-of-screen "picked up" feed. */
+struct FExoPickupFeedEntry
+{
+	FName ItemId;
+	int32 Count = 0;
+	/** FPlatformTime::Seconds() when the line first appeared (fade/slide-in reference). */
+	double FirstAddedTime = 0.0;
+	/** FPlatformTime::Seconds() of the last added batch (duplicates within the merge window accumulate here). */
+	double LastAddedTime = 0.0;
 };
 
 UCLASS()
@@ -137,10 +149,10 @@ public:
 	bool IsBasePanelOpen() const { return bBasePanelOpen; }
 	int32 GetBasePanelStructureId() const { return BasePanelStructureId; }
 	int32 GetBasePanelBlockIndex() const { return BasePanelBlockIndex; }
-	/** Active tab of the base panel: 0 Overview, 1 Component crafting, 2 Inventories, 3 Access. */
+	/** Active tab of the base panel: 0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement (Stage 5.6). */
 	int32 GetBasePanelTab() const { return BasePanelTab; }
 	void SetBasePanelTab(int32 Tab);
-	/** QA debug hook: jumps the base panel to a tab (0..3); also stores the tab for the next open. */
+	/** QA debug hook: jumps the base panel to a tab (0..4); also stores the tab for the next open. */
 	void SetBasePanelQATab(int32 Tab);
 	/**
 	 * Sidebar selection of the base panel. SelA / SelB are block indices (INDEX_NONE = none) and InvA / InvB the
@@ -220,6 +232,22 @@ public:
 	void QuitToDesktop();
 	/** Play sound/UI feedback? (no-op hook; optional). */
 	void PlayUISound(FName SoundId) {}
+
+	// ------------------------------------------------------------------ Stage 5.5 pickup feed (Agent PICKUPS)
+	/**
+	 * Adds Count x ItemId to the top-of-screen pickup feed. Duplicates of the same item within ~1.2 s of the last
+	 * addition accumulate into the same line (count sums, display timer refreshes); at most 4 lines stay visible,
+	 * older entries are dropped. Safe to call from anywhere (host / standalone / Client_ReceivePickupFeed).
+	 */
+	void PushPickupFeed(FName ItemId, int32 Count);
+	/** Batched variant: every stack becomes (or merges into) a feed line in the same frame. */
+	void PushPickupFeedBatch(const TArray<FExoItemStack>& Items);
+	/** Oldest first; entries older than the hold+fade lifetime are still returned until pruned by PrunePickupFeed. */
+	const TArray<FExoPickupFeedEntry>& GetPickupFeed() const { return PickupFeed; }
+	/** Drops expired lines (called from Tick and by the HUD before painting). */
+	void PrunePickupFeed();
+	/** True while at least one feed line is still animating (the HUD keeps repainting anyway, QA hook). */
+	bool HasActivePickupFeed() const;
 
 	// ------------------------------------------------------------------ settings (persisted in GameUserSettings.ini [ExoWorld.Settings])
 	void ApplyQualityPreset(EExoQualityPreset Preset);
@@ -307,4 +335,7 @@ private:
 	// Double right-click tracking for the HUD hotbar (HandleHotbarRightClick).
 	int32 LastHotbarRClickSlot = INDEX_NONE;
 	double LastHotbarRClickTime = -100.0;
+
+	// Stage 5.5 pickup feed (oldest first, max 4 lines).
+	TArray<FExoPickupFeedEntry> PickupFeed;
 };
