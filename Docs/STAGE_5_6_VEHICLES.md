@@ -206,3 +206,27 @@ Z — вверх. Блоки функциональные, проводящие,
 - Тесты/QA: `Tests/ExoSelfTestCommandlet.cpp` (+`ExoVeh::SelfTests`, +6 блоков в таблицах), `Scripts/qa_stage56_vehicle.py`.
 - Документы: `STAGE_5_6_VEHICLE_ASSETS.md`, `STAGE_5_6_VEHICLE_PHYSICS.md`, `STAGE_5_6_VEHICLE_ACTOR.md`,
   `STAGE_5_6_VEHICLE_UI.md`, `STAGE_5_6_VEHICLE_DRIVE.md`, `STAGE_5_6_LIGHTING.md`, этот файл.
+
+## 10. Лаунчер, GitHub Release и хотфикс 0.10.1
+
+- **Лаунчер** (`Launcher/ExoWorldLauncher.cs`, `Launcher/ExoWorldLauncher.exe`, `Launcher/build_launcher.ps1`, `Launcher/README.md`):
+  WinForms .NET Framework 4.8 (собирается встроенным `csc.exe`, ~48 КБ): тёмное стекло + оранжевый; при открытии читает
+  `https://github.com/BAZESHOT1/ExoWorld/releases/latest/download/latest.json`, показывает установленную и последнюю версию;
+  кнопки «Установить игру · vX» / «Обновить до vX» / «Играть», «Проверить обновления», «Выбрать папку…» (по умолчанию
+  `%LOCALAPPDATA%\ExoWorld`), чекбокс «Запустить игру после установки». Установка: докачка частей (HTTP Range) в
+  `%TEMP%\ExoWorldSetup-<версия>-<pid>` (у каждого процесса своя папка), проверка SHA-256 частей и собранного архива,
+  распаковка в `<папка>.staging`, замена старой установки, запись `ExoWorld.version` и `Play_ExoWorld.bat`. При 404/сетевой
+  ошибке — понятное сообщение и автоповтор каждые 5 с (до 10 мин). CLI: `--check-only <файл>`, `--selftest-update <папка> <лог>`,
+  `--install-dir <папка>`.
+- **Публикация**: `Scripts/release/make_release.ps1 -Version X.Y.Z` (копия `Packaging\Development\Windows` без `*.pdb` →
+  `Release\vX.Y.Z\ExoWorld-PC-X.Y.Z.zip` → части по 1.5 ГБ `.001/.002` + SHA-256 + `latest.json` + `ExoWorldLauncher.exe`);
+  `Scripts/release/publish_release.ps1 -Version X.Y.Z` (создаёт **черновик** релиза, загружает `latest.json` первым, затем
+  лаунчер и части, и только после этого публикует релиз; токен — из Git Credential Manager). `Scripts/release/test_launcher_ui.py`
+  снимает окно лаунчера в состояниях «не установлено» / «последняя версия» / «доступно обновление».
+- **Хотфикс 0.10.1**: первая ПК-сборка 0.10.0 падала при запуске с кодом **777006 (`CrashDuringStaticInit`)** без записи
+  лога. Причина найдена мини-отладчиком (`Scripts/release/minidbg.cs` + `dbghelp`): в `World/ExoChunkSubsystem.cpp` на
+  уровне файла было `static const bool GExoStreamLogCmdLine = FParse::Param(FCommandLine::Get(), TEXT("ExoStreamLog"));` —
+  в монолитной game-сборке `FCommandLine::Get()` вызывается до инициализации движка (в Editor-DLL модуль грузится после
+  старта движка, поэтому там всё работало). Исправлено: проверка `-ExoStreamLog` перенесена в function-local static внутри
+  `ExoStreamLogEnabled()`. Версия поднята до **0.10.1** (`Config/DefaultGame.ini`, `SExoMainMenu.cpp`), Editor + Game
+  пересобраны, `ExoSelfTest` — 566/0, релиз `v0.10.1` опубликован (0.10.0 удалён).

@@ -35,11 +35,12 @@ static TAutoConsoleVariable<int32> CVarExoStreamLog(
 	TEXT("slow streaming frames (LogExoWorld). Also enabled by -ExoStreamLog on the command line."),
 	ECVF_Default);
 
-static const bool GExoStreamLogCmdLine = FParse::Param(FCommandLine::Get(), TEXT("ExoStreamLog"));
-
 bool ExoStreamLogEnabled()
 {
-	return GExoStreamLogCmdLine || CVarExoStreamLog.GetValueOnGameThread() != 0;
+	// NOTE: function-local static on purpose. Evaluating FCommandLine::Get() at namespace scope runs before the engine
+	// initializes the command line in a monolithic game build -> CrashDuringStaticInit (exit code 777006, no log).
+	static const bool bCmdLineFlag = FParse::Param(FCommandLine::Get(), TEXT("ExoStreamLog"));
+	return bCmdLineFlag || CVarExoStreamLog.GetValueOnGameThread() != 0;
 }
 
 // ============================================================================
