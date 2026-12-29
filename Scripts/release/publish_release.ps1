@@ -6,13 +6,14 @@ param(
     [switch]$DryRun
 )
 # Publishes the prepared release folder (latest.json + ExoWorldLauncher.exe + archive parts) to GitHub Releases.
-# Uses the token cached by Git Credential Manager for github.com (git credential fill) — nothing is stored in the repo.
+# Uses the token cached by Git Credential Manager for github.com (git credential fill) - nothing is stored in the repo.
+# NOTE: keep this file pure ASCII (Windows PowerShell 5.1 reads BOM-less .ps1 as ANSI).
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $ReleaseDir) { $ReleaseDir = Join-Path $root ("Release\v" + $Version) }
 $repo = "BAZESHOT1/ExoWorld"
 $tag = "v" + $Version
-if (-not $Title) { $Title = "ExoWorld $Version beta — PC build + Launcher" }
+if (-not $Title) { $Title = "ExoWorld $Version beta - PC build + Launcher" }
 if (-not (Test-Path (Join-Path $ReleaseDir "latest.json"))) { throw "latest.json missing in $ReleaseDir" }
 $curl = Join-Path $env:WINDIR "System32\curl.exe"
 
@@ -27,19 +28,20 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $hdrFile = Join-Path $tmp "hdr.txt"
 [System.IO.File]::WriteAllText($hdrFile, "Authorization: Bearer $token`r`nUser-Agent: ExoWorldRelease`r`nAccept: application/vnd.github+json`r`n")
 function Api([string]$method, [string]$url, [string]$bodyFile = "") {
-    $args = @("-s", "-S", "-X", $method, "-H", "@$hdrFile", "-H", "Content-Type: application/json; charset=utf-8")
-    if ($bodyFile) { $args += @("--data-binary", "@$bodyFile") }
-    $args += $url
-    $out = & $curl @args
+    $a = @("-s", "-S", "-X", $method, "-H", "@$hdrFile", "-H", "Content-Type: application/json; charset=utf-8")
+    if ($bodyFile) { $a += @("--data-binary", "@$bodyFile") }
+    $a += $url
+    $out = & $curl @a
     return ($out -join "`n")
 }
 
 $apiBase = "https://api.github.com/repos/$repo"
 
-# ---- release body
 if (-not $BodyFile) {
     $BodyFile = Join-Path $ReleaseDir "release_body.md"
-    if (-not (Test-Path $BodyFile)) { [System.IO.File]::WriteAllText($BodyFile, "ExoWorld $Version PC build. Download **ExoWorldLauncher.exe** and run it: the launcher downloads and installs the game to a folder of your choice (and updates it when a newer release appears).", (New-Object System.Text.UTF8Encoding($false))) }
+    if (-not (Test-Path $BodyFile)) {
+        [System.IO.File]::WriteAllText($BodyFile, "ExoWorld $Version PC build. Download ExoWorldLauncher.exe and run it: the launcher downloads and installs the game to a folder of your choice (and offers an Update button when a newer release appears).", (New-Object System.Text.UTF8Encoding($false)))
+    }
 }
 $bodyText = [System.IO.File]::ReadAllText($BodyFile, [System.Text.Encoding]::UTF8)
 $payloadFile = Join-Path $tmp "release.json"
@@ -56,7 +58,7 @@ if ($relId -gt 0) {
     $updFile = Join-Path $tmp "update.json"
     [System.IO.File]::WriteAllText($updFile, $upd, (New-Object System.Text.UTF8Encoding($false)))
     $r = Api "PATCH" "$apiBase/releases/$relId" $updFile
-    # remove existing assets with the same names
+    try { $relObj = $r | ConvertFrom-Json } catch { }
     $assetsJson = Api "GET" "$apiBase/releases/$relId/assets"
     try {
         $assets = $assetsJson | ConvertFrom-Json
@@ -73,7 +75,6 @@ Write-Output "Release page: $htmlUrl"
 
 if ($DryRun) { Write-Output "DRY_RUN done"; exit 0 }
 
-# ---- upload assets
 $files = Get-ChildItem -Path $ReleaseDir -File | Where-Object { $_.Name -match '^(latest\.json|ExoWorldLauncher\.exe|ExoWorld-PC-.*\.zip\.\d{3})$' } | Sort-Object Name
 foreach ($f in $files) {
     Write-Output ("Uploading {0} ({1:N0} MB)..." -f $f.Name, ($f.Length / 1MB))
