@@ -89,6 +89,14 @@ struct FExoWaterCellView
 	bool bBarrier = false;
 	bool bWaterfall = false;
 	bool bBaseline = false;
+	/** Stage 5.9: foam / aeration / turbulence 0..1 (derived from slope, speed, plunge pools, waterfalls). */
+	float Aeration01 = 0.0f;
+	/** Stage 5.9: waterfall / plunge impact speed cm/s (free-fall sqrt(2 g dh), decays after the fall). */
+	float ImpactSpeedCmS = 0.0f;
+	/** Stage 5.9: rapids flag (Aeration01 >= threshold). */
+	bool bRapids = false;
+	/** Stage 5.9: local lake wave energy 0..1 (wind-driven, depth faded; 0 in rivers / calm air). */
+	float WaveEnergy01 = 0.0f;
 };
 
 /** Result of a point water query. */
@@ -106,6 +114,45 @@ struct FExoWaterQueryResult
 	uint8 BodyType = 0;
 	uint16 RegionId = 0;
 	bool bWaterfall = false;
+	/** Stage 5.9: foam / aeration / turbulence 0..1 at the queried cell. */
+	float Aeration01 = 0.0f;
+	/** Stage 5.9: waterfall / plunge impact speed cm/s (0 when none). */
+	float ImpactSpeedCmS = 0.0f;
+	/** Stage 5.9: rapids flag (high aeration / slope). */
+	bool bRapids = false;
+};
+
+/**
+ * Stage 5.9: flow sample at a world point (currents, aeration, turbulence) for vehicles / dynamic
+ * structures. VelocityCmS is the smoothed simulated flow velocity (horizontal + vertical), SpeedCmS
+ * its magnitude; Aeration01 / ImpactSpeedCmS describe rapids, waterfalls and plunge pools.
+ */
+struct FExoWaterFlowSample
+{
+	bool bInWater = false;
+	bool bWaterfall = false;
+	bool bRapids = false;
+	FVector VelocityCmS = FVector::ZeroVector;
+	float SpeedCmS = 0.0f;
+	float Aeration01 = 0.0f;
+	float ImpactSpeedCmS = 0.0f;
+	float SurfaceZcm = -1.0e9f;
+	float DepthCm = 0.0f;
+	uint8 BodyType = 0;
+	uint16 RegionId = 0;
+};
+
+/** Stage 5.9: analytic surface-wave sample (lake waves + impact ripples) for renderer WPO / buoyancy opt-in. */
+struct FExoWaterWaveSample
+{
+	bool bValid = false;
+	bool bRipple = false;
+	float HeightCm = 0.0f;
+	float SlopeX = 0.0f;
+	float SlopeY = 0.0f;
+	float Foam01 = 0.0f;
+	float Energy01 = 0.0f;
+	float SurfaceZcm = 0.0f;
 };
 
 /** Water barrier / dam cell (placed by player building in Stage 4 or debug now). */
@@ -319,4 +366,19 @@ struct FExoWaterStats
 	int32 ConstructionSolidCells = 0;
 	uint32 ConstructionSerial = 0;
 	FExoWaterMassLedger Mass;
+	// ---- Stage 5.9 simulation performance / physics telemetry
+	int32 FluentCells = 0;            // fluent working set size (last stats refresh)
+	int32 PendingFluentCells = 0;
+	int32 PendingColumns = 0;
+	uint64 SimStepsTotal = 0;         // fixed sim steps executed since world init
+	double PeakSimMs = 0.0;           // worst single Tick simulation block since world init
+	double AvgStepMs = 0.0;           // average wall time of one Step() while active (running EMA)
+	double LastActivationMs = 0.0;    // last Tick: pending-column activation
+	double LastRiverTickMs = 0.0;     // last Tick: ExoRiver::OnWaterTick
+	double LastEventFlushMs = 0.0;    // last Tick: FlushCellEvents
+	double LastRegionMs = 0.0;        // last Tick: focus / region update
+	int32 EventsEmitted = 0;          // WaterCellsDelta events emitted (cumulative)
+	int32 DirtyRenderChunks = 0;      // chunks currently queued for the renderer
+	float WaveEnergy01 = 0.0f;        // global wind wave energy 0..1
+	int32 ActiveRipples = 0;          // live impact ripple rings
 };

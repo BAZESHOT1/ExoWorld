@@ -36,6 +36,8 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Stats/Stats.h"
 
 namespace
@@ -436,6 +438,8 @@ void UExoConstructionSubsystem::Tick(float DeltaTime)
 	{
 		TickClient(DeltaTime, Manager);
 	}
+	// Stage 5.9: per-frame QA vehicle trace (sim / actor / camera), local player or the traced structure actor.
+	TickVehicleTrace(DeltaTime);
 
 	// Stage 5.3: once the water world is initialized, push every existing structure into its solid occupancy exactly once
 	// (covers load ordering: saved buildings installed before the water world came up, and late-arriving client syncs).
@@ -890,6 +894,11 @@ void UExoConstructionSubsystem::HandleEvent(const FExoConEvent& Event)
 			{
 				if (IsValid(Actor))
 				{
+					// Stage 5.9: extended VehicleSync carries transform + velocities -> dead-reckoned, smoothly damped target.
+					if (ExoVeh::HasExtendedVehicleSync(Event))
+					{
+						Actor->SetExtrapolatedMotionTarget(S.OriginCm, S.Rotation, S.LinearVelocity, S.AngularVelocity);
+					}
 					Actor->ApplyVehicleRuntime(S);
 				}
 			}
@@ -1505,6 +1514,9 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 		bool bMounted = false;
 		if (bUpright)
 		{
+			// Stage 5.9: side mounting is cell-exact but wheels/tracks may sit centred on or one cell below the aimed block
+			// (tracks: below the aimed block bottom; 3x3/5x5 wheels: centred one/two cells lower), so the mount test accepts a
+			// non-vehicle block in the 26-cell neighbourhood of any footprint cell (face, edge or corner contact).
 			static const FIntVector SideOffsets[4] = { FIntVector(1, 0, 0), FIntVector(-1, 0, 0), FIntVector(0, 1, 0), FIntVector(0, -1, 0) };
 			for (int32 dz = 0; dz < SizeCells.Z && !bMounted; ++dz)
 			{
@@ -1513,9 +1525,11 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 					for (int32 dx = 0; dx < SizeCells.X && !bMounted; ++dx)
 					{
 						const FIntVector CellP(Cell.X + dx, Cell.Y + dy, Cell.Z + dz);
-						for (int32 k = 0; k < 4; ++k)
+						for (int32 k = 0; k < 16 && !bMounted; ++k)
 						{
-							const int32 NIdx = S->FindBlockAtCell(CellP + SideOffsets[k]);
+							// 4 horizontal neighbours x 3 vertical layers (below / same / above) + directly above & below
+							const FIntVector Off = (k < 12) ? (SideOffsets[k % 4] + FIntVector(0, 0, k / 4 - 1)) : FIntVector(0, 0, (k == 12) ? 1 : -1);
+							const int32 NIdx = S->FindBlockAtCell(CellP + Off);
 							if (NIdx != INDEX_NONE && S->Blocks.IsValidIndex(NIdx))
 							{
 								const FExoBlockDef* NDef = ExoBlocks::Find(S->Blocks[NIdx].DefId);
@@ -2438,21 +2452,121 @@ int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
 		ExoBase::GetWorldSpawnLocation(World, PlayerLoc);
 	}
 	// QA helper: spawn 2.8 m ahead of the player so the demo vehicle is visible and its seat is within the 5 m SitSeat reach.
-	const double OriginX = FMath::FloorToDouble((PlayerLoc.X + 280.0) / 100.0) * 100.0;
-	const double OriginY = FMath::FloorToDouble(PlayerLoc.Y / 100.0) * 100.0;
+	double OriginX = FMath::FloorToDouble((PlayerLoc.X + 280.0) / 100.0) * 100.0;
+	double OriginY = FMath::FloorToDouble(PlayerLoc.Y / 100.0) * 100.0;
 	double OriginZ = PlayerLoc.Z - 80.0;
 	UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
-	if (Chunks && Chunks->IsWorldInitialized())
+	const bool bTerrainReady = Chunks && Chunks->IsWorldInitialized();
+	auto TerrainZAt = [Chunks, bTerrainReady](double X, double Y, double& OutZ) -> bool
 	{
-		const float H = Chunks->GetTerrainHeightCm(static_cast<float>(OriginX + 250.0), static_cast<float>(OriginY + 150.0));
-		if (FMath::IsFinite(H))
+		if (!bTerrainReady)
 		{
-			OriginZ = static_cast<double>(H);
+			return false;
+		}
+		const float H = Chunks->GetTerrainHeightCm(static_cast<float>(X), static_cast<float>(Y));
+		if (!FMath::IsFinite(H))
+		{
+			return false;
+		}
+		OutZ = static_cast<double>(H);
+		return true;
+	};
+	// Stage 5.9.1 spawn height: wheel contact plane on the terrain (tracks: cell bottom; 1x1 wheels in cell z=1 with ride height
+	// 0.45 -> contact plane 55 cm below the cell bottom; legacy under-block wheels in cell z=0: 45 cm below).
+	const double SpawnOffsetZ = (Mode == TEXT("hauler")) ? 45.0 : ((Mode == TEXT("tracked")) ? 0.0 : -55.0);
+	if (Mode == TEXT("slope") || Mode == TEXT("bumpy") || Mode == TEXT("water") || Mode == TEXT("stone"))
+	{
+		if (TerrainZAt(OriginX + 250.0, OriginY + 150.0, OriginZ))
+		{
+			OriginZ += SpawnOffsetZ;
+		}
+	}
+	else if (TerrainZAt(OriginX + 250.0, OriginY + 150.0, OriginZ))
+	{
+		OriginZ += SpawnOffsetZ;
+	}
+	if (Mode == TEXT("slope"))
+	{
+		// Stage 5.9 QA: nearest reasonably steep hillside around the player (slope 7..20 deg).
+		double BestScore = -1.0, BestX = OriginX, BestY = OriginY, BestZ = OriginZ;
+		for (int32 r = 8; r <= 90; r += 6)
+		{
+			for (int32 a = 0; a < 16; ++a)
+			{
+				const double Ang = (a / 16.0) * 2.0 * PI;
+				const double X = FMath::RoundToDouble((PlayerLoc.X + FMath::Cos(Ang) * r * 100.0) / 100.0) * 100.0;
+				const double Y = FMath::RoundToDouble((PlayerLoc.Y + FMath::Sin(Ang) * r * 100.0) / 100.0) * 100.0;
+				double H0 = 0, Hx = 0, Hy = 0;
+				if (!TerrainZAt(X, Y, H0) || !TerrainZAt(X + 100.0, Y, Hx) || !TerrainZAt(X, Y + 100.0, Hy))
+				{
+					continue;
+				}
+				const double Grad = FVector2D(Hx - H0, Hy - H0).Size() / 100.0;
+				if (Grad >= 0.12 && Grad <= 0.36)
+				{
+					const double Score = Grad - r * 0.001;
+					if (Score > BestScore)
+					{
+						BestScore = Score;
+						BestX = X; BestY = Y; BestZ = H0 + SpawnOffsetZ;
+					}
+				}
+			}
+		}
+		OriginX = BestX; OriginY = BestY; OriginZ = BestZ;
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVehBuildTest: slope scenario at (%.0f, %.0f, %.0f) score=%.3f."), OriginX, OriginY, OriginZ, BestScore);
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	if ((Mode == TEXT("water") || Mode == TEXT("stone")) && Water && Water->IsWorldInitialized())
+	{
+		// Stage 5.9 QA: nearest water body deep enough to float / sink (depth >= 2 m) within ~250 m.
+		double BestDist = 1.0e18, BestX = OriginX, BestY = OriginY, BestZ = OriginZ;
+		bool bFound = false;
+		for (int32 r = 6; r <= 240 && !bFound; r += 6)
+		{
+			for (int32 a = 0; a < 16; ++a)
+			{
+				const double Ang = (a / 16.0) * 2.0 * PI;
+				const double X = FMath::RoundToDouble((PlayerLoc.X + FMath::Cos(Ang) * r * 100.0) / 100.0) * 100.0;
+				const double Y = FMath::RoundToDouble((PlayerLoc.Y + FMath::Sin(Ang) * r * 100.0) / 100.0) * 100.0;
+				uint8 BodyType = 0;
+				float SpeedCmS = 0.0f, SurfZ = 0.0f, BedZ = 0.0f;
+				if (!Water->GetColumnSurface(static_cast<float>(X), static_cast<float>(Y), SurfZ, BodyType, SpeedCmS) || !FMath::IsFinite(SurfZ))
+				{
+					continue;
+				}
+				if (!Chunks || !Chunks->IsWorldInitialized())
+				{
+					continue;
+				}
+				const float H = Chunks->GetTerrainHeightCm(static_cast<float>(X), static_cast<float>(Y));
+				if (!FMath::IsFinite(H) || (SurfZ - H) < 200.0f)
+				{
+					continue;
+				}
+				const double Dist = FVector2D(X - PlayerLoc.X, Y - PlayerLoc.Y).Size();
+				if (Dist < BestDist)
+				{
+					BestDist = Dist;
+					BestX = X; BestY = Y; BestZ = static_cast<double>(SurfZ) + 100.0;
+					bFound = true;
+				}
+			}
+		}
+		if (bFound)
+		{
+			OriginX = BestX; OriginY = BestY; OriginZ = BestZ;
+			UE_LOG(LogExoWorld, Log, TEXT("ExoVehBuildTest: %s scenario in water at (%.0f, %.0f, surface+100 = %.0f)."), *Mode, OriginX, OriginY, OriginZ);
+		}
+		else
+		{
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: no water body (depth >= 2 m) found within 240 m; spawning '%s' near the player on land."), *Mode);
 		}
 	}
 	const FVector Origin(OriginX, OriginY, OriginZ);
 	const double CellCm = static_cast<double>(ExoGrid::CellCm(0));
-	const FExoBlockDef* FloorDef = (Mode == TEXT("hauler") && Iron) ? Iron : Wood;
+	const FExoBlockDef* StoneDef = ExoBlocks::Find(FName(TEXT("stone_block")));
+	const FExoBlockDef* FloorDef = (Mode == TEXT("hauler") && Iron) ? Iron : ((Mode == TEXT("stone") && StoneDef) ? StoneDef : Wood);
 
 	struct FVehPart { const FExoBlockDef* Def; int32 X; int32 Y; int32 Z; };
 	TArray<FVehPart> Parts;
@@ -2469,8 +2583,11 @@ int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
 			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: track 1x5 footprint is %dx%dx%d cells (expected 5x1x1)."), TS.X, TS.Y, TS.Z);
 			return 0;
 		}
-		Parts.Add(FVehPart{ TrackDef, 0, 0, 0 }); // left track
-		Parts.Add(FVehPart{ TrackDef, 0, 2, 0 }); // right track
+		// Stage 5.9.1: tracks centred under the hull (cell x=2 = hull centre): the 5 m belt (contact span x 63..437) then sits
+		// around the CoM (x ~ 220) instead of hanging behind it (an aligned belt does not yaw the tank on side slopes and the
+		// differential steering / pivot authority is not wasted fighting a large lever arm).
+		Parts.Add(FVehPart{ TrackDef, 2, 0, 0 }); // left track
+		Parts.Add(FVehPart{ TrackDef, 2, 2, 0 }); // right track
 		for (int32 x = 0; x < 5; ++x)
 		{
 			for (int32 y = 0; y < 3; ++y)
@@ -2531,6 +2648,17 @@ int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
 			UE_LOG(LogExoWorld, Warning, TEXT("ExoVehBuildTest: no wheel_1x1 block def registered."));
 			return 0;
 		}
+		// Stage 5.9.1 QA rover layout (view + stability):
+		//  * 4 x 1x1 wheels side-mounted on the four faces of the 3x3 floor at hull level: cells (-1,1,1)/(3,1,1)/(1,-1,1)/(1,3,1)
+		//    (wheelbase 4 m, track 4 m -> wide stable stance, wheels flush with the hull sides);
+		//  * seat at block index 13 (4 wheels + 9 floor + seat);
+		//  * 16 batteries BEHIND the seat / beside it (rear row x=0 z=2..5 = 12, side cells (1,0)/(1,2) z=2..3 = 4) -> nothing
+		//    in front of the pilot (x=2 column is empty), 8 kW bank kept; low+rearward enough for stable braking/climbing.
+		// "stone": 3x3x7 stone monolith on the same wheels + 8 batteries around the seat on top (buoyancy < weight -> sinks).
+		Parts.Add(FVehPart{ WheelDef, -1, 1, 1 });
+		Parts.Add(FVehPart{ WheelDef, 3, 1, 1 });
+		Parts.Add(FVehPart{ WheelDef, 1, -1, 1 });
+		Parts.Add(FVehPart{ WheelDef, 1, 3, 1 });
 		for (int32 x = 0; x < 3; ++x)
 		{
 			for (int32 y = 0; y < 3; ++y)
@@ -2538,22 +2666,46 @@ int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
 				Parts.Add(FVehPart{ FloorDef, x, y, 1 });
 			}
 		}
-		Parts.Add(FVehPart{ WheelDef, 0, 0, 0 });
-		Parts.Add(FVehPart{ WheelDef, 0, 2, 0 });
-		Parts.Add(FVehPart{ WheelDef, 2, 0, 0 });
-		Parts.Add(FVehPart{ WheelDef, 2, 2, 0 });
-		Parts.Add(FVehPart{ Seat, 1, 1, 2 });
+		const int32 RoverTopZ = (Mode == TEXT("stone")) ? 8 : 2;
+		if (Mode == TEXT("stone"))
+		{
+			for (int32 z = 2; z <= 7; ++z)
+			{
+				for (int32 x = 0; x < 3; ++x)
+				{
+					for (int32 y = 0; y < 3; ++y)
+					{
+						Parts.Add(FVehPart{ FloorDef, x, y, z });
+					}
+				}
+			}
+		}
+		Parts.Add(FVehPart{ Seat, 1, 1, RoverTopZ });
 		if (Battery)
 		{
-			// 8 x battery_large on top of the 3x3 floor around the seat (4 kW discharge -> 4 x 600 W wheels + idle)
-			Parts.Add(FVehPart{ Battery, 0, 0, 2 });
-			Parts.Add(FVehPart{ Battery, 2, 0, 2 });
-			Parts.Add(FVehPart{ Battery, 0, 2, 2 });
-			Parts.Add(FVehPart{ Battery, 2, 2, 2 });
-			Parts.Add(FVehPart{ Battery, 0, 0, 3 });
-			Parts.Add(FVehPart{ Battery, 2, 0, 3 });
-			Parts.Add(FVehPart{ Battery, 0, 2, 3 });
-			Parts.Add(FVehPart{ Battery, 2, 2, 3 });
+			if (Mode == TEXT("stone"))
+			{
+				for (const FIntVector& C : { FIntVector(0, 0, 0), FIntVector(1, 0, 0), FIntVector(2, 0, 0), FIntVector(0, 1, 0), FIntVector(2, 1, 0), FIntVector(0, 2, 0), FIntVector(1, 2, 0), FIntVector(2, 2, 0) })
+				{
+					Parts.Add(FVehPart{ Battery, C.X, C.Y, RoverTopZ });
+				}
+			}
+			else
+			{
+				// rear battery tower (3 columns x 4 layers = 12) + two side columns x 2 layers = 4 -> 16 batteries (8 kW)
+				for (int32 y = 0; y < 3; ++y)
+				{
+					for (int32 z = 0; z < 4; ++z)
+					{
+						Parts.Add(FVehPart{ Battery, 0, y, RoverTopZ + z });
+					}
+				}
+				for (int32 z = 0; z < 2; ++z)
+				{
+					Parts.Add(FVehPart{ Battery, 1, 0, RoverTopZ + z });
+					Parts.Add(FVehPart{ Battery, 1, 2, RoverTopZ + z });
+				}
+			}
 		}
 	}
 
@@ -2608,7 +2760,19 @@ void UExoConstructionSubsystem::StandUpFromSeat(AExoPlayerController* PC)
 		const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
 		// Standing capsule half height (~90 cm) + margin; the seat side offset is 90 cm in structure-local +Y.
 		const float HalfHeight = 90.0f + 4.0f;
-		const FVector FlatStand = ExoDyn::ComputeSeatStandWorld(*S, Block, Def, 0.0f, HalfHeight);
+		// Stage 5.9: use the same smoothed actor frame as the seat camera so standing up does not pop sideways.
+		FVector FrameOrigin = S->OriginCm;
+		FQuat FrameRot = S->Rotation;
+		if (const AExoStructureActor* Actor = StructureActors.FindRef(Sid).Get())
+		{
+			if (IsValid(Actor) && Actor->HasSmoothedTransform())
+			{
+				FrameOrigin = Actor->GetSmoothedOriginCm();
+				FrameRot = Actor->GetSmoothedRotation();
+			}
+		}
+		const FVector StandXY = ExoVeh::ComputeSeatStandXYFromFrame(*S, Block, Def, FrameOrigin, FrameRot);
+		const FVector FlatStand(StandXY.X, StandXY.Y, 0.0);
 		float GroundZ = static_cast<float>(S->OriginCm.Z);
 		bool bTerrain = false;
 		if (UExoChunkSubsystem* Chunks = World ? World->GetSubsystem<UExoChunkSubsystem>() : nullptr)
@@ -2623,7 +2787,7 @@ void UExoConstructionSubsystem::StandUpFromSeat(AExoPlayerController* PC)
 				}
 			}
 		}
-		StandPos = bTerrain ? ExoDyn::ComputeSeatStandWorld(*S, Block, Def, GroundZ, HalfHeight)
+		StandPos = bTerrain ? FVector(FlatStand.X, FlatStand.Y, static_cast<double>(GroundZ) + static_cast<double>(HalfHeight) + 2.0)
 			: FVector(FlatStand.X, FlatStand.Y, FMath::Max(static_cast<double>(GroundZ), S->OriginCm.Z + 100.0));
 	}
 	if (Char)
@@ -2704,9 +2868,364 @@ void UExoConstructionSubsystem::UpdateSeatedRiders(const FExoStructure& S)
 			continue;
 		}
 		const FExoBlockDef* Def = ExoBlocks::Find(S.Blocks[Bidx].DefId);
-		const FVector SeatEye = ExoDyn::ComputeSeatEyeWorld(S, S.Blocks[Bidx], Def);
+		// Stage 5.9: riders follow the actor's smoothed presentation frame (same frame as the local seat camera), not the raw 10 Hz state.
+		FVector FrameOrigin = S.OriginCm;
+		FQuat FrameRot = S.Rotation;
+		if (const AExoStructureActor* Actor = StructureActors.FindRef(S.Id).Get())
+		{
+			if (IsValid(Actor) && Actor->HasSmoothedTransform())
+			{
+				FrameOrigin = Actor->GetSmoothedOriginCm();
+				FrameRot = Actor->GetSmoothedRotation();
+			}
+		}
+		const FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(S, S.Blocks[Bidx], Def, FrameOrigin, FrameRot);
 		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
-		Char->SetActorLocation(FVector(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ), false, nullptr, ETeleportType::TeleportPhysics);
+		const FVector Target(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ);
+		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.0004) // > 0.02 cm (avoid redundant teleports while still tracking smoothly)
+		{
+			Char->SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+}
+
+// ============================================================================ Stage 5.9 high-rate vehicle loop + QA helpers
+AExoStructureActor* UExoConstructionSubsystem::FindStructureActor(int32 StructureId) const
+{
+	return StructureActors.FindRef(StructureId).Get();
+}
+
+void UExoConstructionSubsystem::ResetVehicleLoopCaches()
+{
+	VehicleStepAccumulator.Reset();
+	VehicleRuntimePushTime.Reset();
+}
+
+void UExoConstructionSubsystem::TickVehicles(float DeltaTime)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>();
+	const bool bTerrainReady = Chunks != nullptr && Chunks->IsWorldInitialized();
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	const bool bWaterReady = Water != nullptr && Water->IsWorldInitialized();
+	auto TerrainAt = [Chunks, bTerrainReady](float XCm, float YCm, float& OutHeightCm) -> bool
+	{
+		if (!bTerrainReady)
+		{
+			return false;
+		}
+		const float H = Chunks->GetTerrainHeightCm(XCm, YCm);
+		if (!FMath::IsFinite(H))
+		{
+			return false;
+		}
+		OutHeightCm = H;
+		return true;
+	};
+	auto WaterAt = [Water, bWaterReady](float XCm, float YCm, float& OutSurfaceZcm) -> bool
+	{
+		if (!bWaterReady)
+		{
+			return false;
+		}
+		uint8 BodyType = 0;
+		float SpeedCmS = 0.0f;
+		return Water->GetColumnSurface(XCm, YCm, OutSurfaceZcm, BodyType, SpeedCmS) && FMath::IsFinite(OutSurfaceZcm);
+	};
+
+	const double FrameDt = FMath::Clamp(static_cast<double>(DeltaTime), 0.0, 0.1);
+	if (FrameDt <= 0.0)
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	const double FixedStep = static_cast<double>(ExoVeh::VehicleFixedStepSec);
+
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		FExoStructure* S = Pair.Value.Get();
+		if (!S || S->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		bool bHasDriver = false;
+		int32 SeatedSeatIndex = INDEX_NONE;
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			const AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+			if (PC && PC->IsSeated() && PC->GetSeatedStructureId() == Pair.Key && S->Blocks.IsValidIndex(PC->GetSeatedBlockIndex()))
+			{
+				bHasDriver = true;
+				SeatedSeatIndex = PC->GetSeatedBlockIndex();
+				break;
+			}
+		}
+		const int32 VehUnits = ExoVeh::RefreshVehicleBasics(*S, SeatedSeatIndex);
+		if (VehUnits <= 0)
+		{
+			VehicleStepAccumulator.Remove(Pair.Key);
+			VehicleRuntimePushTime.Remove(Pair.Key);
+			LastVehicleSyncTime.Remove(Pair.Key);
+			VehicleWasSyncing.Remove(Pair.Key);
+			VehicleSyncDirtyStructures.Remove(Pair.Key);
+			QaVehicleInputUntil.Remove(Pair.Key);
+			continue;
+		}
+		S->bDynamic = true;
+		S->bGrounded = false;
+		const bool bTimedOut = (Now - S->Vehicle.LastInputTimeSec) > ExoVeh::InputTimeoutSec;
+		const bool bQaOverride = QaVehicleInputUntil.Contains(Pair.Key) && Now <= QaVehicleInputUntil.FindRef(Pair.Key);
+		if (bTimedOut || (!bHasDriver && !bQaOverride))
+		{
+			// No fresh input (or nobody seated): controls neutral, parking brake on (unmanned vehicles never roll away).
+			S->Vehicle.Throttle = 0.0f;
+			S->Vehicle.Steer = 0.0f;
+			S->Vehicle.Brake = 1.0f;
+		}
+
+		double& Acc = VehicleStepAccumulator.FindOrAdd(Pair.Key);
+		Acc += FrameDt;
+		const FBox OldBounds = S->GetBoundsWorld();
+		const FVector OldOrigin = S->OriginCm;
+		const FQuat OldRotation = S->Rotation;
+		int32 Steps = 0;
+		while (Acc >= FixedStep && Steps < ExoVeh::VehicleMaxCatchupSteps)
+		{
+			Acc -= FixedStep;
+			++Steps;
+			ExoVeh::StepVehiclePhysics(*S, static_cast<float>(FixedStep), TerrainAt, SeatedSeatIndex, WaterAt);
+		}
+		if (Steps >= ExoVeh::VehicleMaxCatchupSteps)
+		{
+			Acc = 0.0; // drop backlog instead of spiralling (low FPS)
+		}
+		Acc = FMath::Min(Acc, FixedStep);
+		const bool bMoved = !S->OriginCm.Equals(OldOrigin, 0.02) || !S->Rotation.Equals(OldRotation, 1.0e-5f);
+
+		// Local presentation actor follows the 60 Hz simulation state; telemetry pushed at ~30 Hz.
+		if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
+		{
+			if (IsValid(LocalActor))
+			{
+				if (bMoved || Steps > 0)
+				{
+					LocalActor->SetMotionTarget(S->OriginCm, S->Rotation, static_cast<float>(S->LinearVelocity.Size()), static_cast<float>(S->AngularVelocity.Size()));
+				}
+				// Stage 5.9 smoothness: telemetry is pushed every rendered frame (120 Hz sim state) so wheel spin / steer / travel
+				// and the actor transform update every frame, never in 10-25 Hz steps.
+				const double LastPush = VehicleRuntimePushTime.FindRef(Pair.Key);
+				if (Steps > 0 || LastPush <= 0.0)
+				{
+					VehicleRuntimePushTime.Add(Pair.Key, Now);
+					LocalActor->ApplyVehicleRuntime(*S);
+				}
+			}
+		}
+
+		if (Steps > 0)
+		{
+			// Seated riders (server proxies + host) follow the smoothed actor frame.
+			UpdateSeatedRiders(*S);
+			if (bMoved)
+			{
+				const FVector LastNotify = LastDynamicWaterNotifyOrigin.FindRef(Pair.Key);
+				if ((S->OriginCm - LastNotify).SizeSquared() > FMath::Square(25.0))
+				{
+					LastDynamicWaterNotifyOrigin.Add(Pair.Key, S->OriginCm);
+					FBox Affected = OldBounds;
+					Affected += S->GetBoundsWorld();
+					NotifyWaterConstructionChanged(Affected);
+				}
+			}
+		}
+
+		// VehicleSync at 25 Hz real time (transform + velocities + unit telemetry); one initial / dirty sync and one final sync on stop.
+		const bool bInputsActive = FMath::Abs(S->Vehicle.Throttle) > 0.02f || FMath::Abs(S->Vehicle.Steer) > 0.02f || FMath::Abs(S->Vehicle.Brake) > 0.02f;
+		const bool bSyncing = FMath::Abs(S->Vehicle.SpeedKmh) > 0.5f || S->LinearVelocity.Size() > 2.0f || S->AngularVelocity.Size() > 1.0f || bInputsActive || bMoved;
+		const bool bDirtySync = VehicleSyncDirtyStructures.Contains(Pair.Key);
+		const bool bEverSynced = LastVehicleSyncTime.Contains(Pair.Key);
+		const double LastSync = LastVehicleSyncTime.FindRef(Pair.Key);
+		const bool bWasSyncing = VehicleWasSyncing.FindRef(Pair.Key);
+		const double SyncInterval = 1.0 / FMath::Max(1.0f, ExoVeh::SyncHz);
+		bool bEmitSync = false;
+		if (!bEverSynced || bDirtySync)
+		{
+			bEmitSync = true;
+		}
+		else if (bSyncing)
+		{
+			bEmitSync = (Now - LastSync) >= SyncInterval;
+		}
+		else if (bWasSyncing)
+		{
+			bEmitSync = true; // final sync when the vehicle comes to rest
+		}
+		if (bEmitSync)
+		{
+			LastVehicleSyncTime.Add(Pair.Key, Now);
+			VehicleWasSyncing.Add(Pair.Key, bSyncing);
+			VehicleSyncDirtyStructures.Remove(Pair.Key);
+			EmitEvent(ExoVeh::MakeVehicleSyncEvent(*S));
+		}
+		else if (bSyncing)
+		{
+			VehicleWasSyncing.Add(Pair.Key, true);
+		}
+	}
+}
+
+void UExoConstructionSubsystem::QaVehicleTeleport(int32 StructureId, float Dx, float Dy, float Dz)
+{
+	if (!IsAuthority())
+	{
+		return;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid())
+	{
+		return;
+	}
+	S->OriginCm += FVector(Dx, Dy, Dz);
+	S->LinearVelocity = FVector::ZeroVector;
+	S->AngularVelocity = FVector::ZeroVector;
+	S->Vehicle.AppliedThrottle = 0.0f;
+	S->Vehicle.AppliedSteer = 0.0f;
+	S->Vehicle.AppliedBrake = 1.0f;
+	S->Vehicle.SpeedKmh = 0.0f;
+	MarkDynamicsDirty(StructureId);
+	MarkDirty();
+	VehicleSyncDirtyStructures.Add(StructureId);
+	if (AExoStructureActor* Actor = StructureActors.FindRef(StructureId).Get())
+	{
+		if (IsValid(Actor) && Actor->HasSmoothedTransform())
+		{
+			Actor->SnapActorToTransform(S->OriginCm, S->Rotation);
+		}
+	}
+	EmitEvent(ExoVeh::MakeVehicleSyncEvent(*S));
+	UE_LOG(LogExoWorld, Log, TEXT("ExoVehTeleport: structure %d -> (%.1f, %.1f, %.1f)."), StructureId, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z);
+}
+
+void UExoConstructionSubsystem::QaVehicleTrace(int32 StructureId, float Seconds)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	if (QaVehTraceSid != 0 && (StructureId == QaVehTraceSid || Seconds <= 0.0f))
+	{
+		if (QaVehTraceBuffer.Len() > 0)
+		{
+			FFileHelper::SaveStringToFile(QaVehTraceBuffer, *QaVehTracePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		}
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVehTrace: stopped structure %d (%d frames, file %s)."), QaVehTraceSid, QaVehTraceBuffer.Len() > 0 ? 1 : 0, *QaVehTracePath);
+		QaVehTraceSid = 0;
+		QaVehTraceUntil = -1.0;
+		QaVehTraceBuffer.Reset();
+		if (Seconds <= 0.0f || StructureId == 0)
+		{
+			return;
+		}
+	}
+	if (StructureId == 0 || Seconds <= 0.0f)
+	{
+		return;
+	}
+	QaVehTraceSid = StructureId;
+	QaVehTraceStart = Now;
+	QaVehTraceUntil = Now + static_cast<double>(Seconds);
+	QaVehTracePath = FPaths::ProjectSavedDir() / TEXT("QA") / FString::Printf(TEXT("veh_trace_%d.csv"), StructureId);
+	QaVehTraceBuffer = TEXT("t,sim_x,sim_y,sim_z,sim_yaw,sim_pitch,sim_roll,pred_x,pred_y,pred_z,pred_yaw,pred_pitch,pred_roll,actor_x,actor_y,actor_z,actor_yaw,actor_pitch,actor_roll,cam_x,cam_y,cam_z,cam_yaw,cam_pitch,vel_x,vel_y,vel_z,omega_x,omega_y,omega_z,in_seat\n");
+	UE_LOG(LogExoWorld, Log, TEXT("ExoVehTrace: started structure %d for %.1f s -> %s (log lines 'ExoVehTrace: ...')."), StructureId, Seconds, *QaVehTracePath);
+}
+
+void UExoConstructionSubsystem::TickVehicleTrace(float DeltaTime)
+{
+	if (QaVehTraceSid == 0)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	const float T = static_cast<float>(Now - QaVehTraceStart);
+	const TSharedPtr<FExoStructure> S = FindStructure(QaVehTraceSid);
+	if (S.IsValid())
+	{
+		const FRotator SimR = S->Rotation.Rotator();
+		FVector ActorLoc = S->OriginCm;
+		FQuat ActorRot = S->Rotation;
+		FVector PredLoc = S->OriginCm;
+		FQuat PredRot = S->Rotation;
+		if (const AExoStructureActor* Actor = StructureActors.FindRef(QaVehTraceSid).Get())
+		{
+			if (IsValid(Actor) && Actor->HasSmoothedTransform())
+			{
+				ActorLoc = Actor->GetSmoothedOriginCm();
+				ActorRot = Actor->GetSmoothedRotation();
+				PredLoc = Actor->GetMotionTargetOriginCm();
+				PredRot = Actor->GetMotionTargetRotation();
+			}
+		}
+		const FRotator ActorR = ActorRot.Rotator();
+		const FRotator PredR = PredRot.Rotator();
+		// Local camera: local player when seated in this structure (or controlling the actor's view), otherwise the pawn.
+		FVector CamLoc = ActorLoc;
+		FRotator CamR = ActorR;
+		bool bSeatedHere = false;
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+			if (!PC || !PC->IsLocalController())
+			{
+				continue;
+			}
+			bSeatedHere = PC->IsSeated() && PC->GetSeatedStructureId() == QaVehTraceSid;
+			CamR = PC->GetControlRotation();
+			if (const APawn* Pawn = PC->GetPawn())
+			{
+				CamLoc = Pawn->GetActorLocation();
+			}
+			break;
+		}
+		QaVehTraceBuffer += FString::Printf(TEXT("%.4f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d\n"),
+			T, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z, SimR.Yaw, SimR.Pitch, SimR.Roll,
+			PredLoc.X, PredLoc.Y, PredLoc.Z, PredR.Yaw, PredR.Pitch, PredR.Roll,
+			ActorLoc.X, ActorLoc.Y, ActorLoc.Z, ActorR.Yaw, ActorR.Pitch, ActorR.Roll,
+			CamLoc.X, CamLoc.Y, CamLoc.Z, CamR.Yaw, CamR.Pitch,
+			S->LinearVelocity.X, S->LinearVelocity.Y, S->LinearVelocity.Z, S->AngularVelocity.X, S->AngularVelocity.Y, S->AngularVelocity.Z,
+			bSeatedHere ? 1 : 0);
+		UE_LOG(LogExoWorld, Display, TEXT("ExoVehTrace: t=%.4f sim=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f) pred=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f) actor=(%.2f,%.2f,%.2f,%.2f,%.2f,%.2f) cam=(%.2f,%.2f,%.2f,%.2f,%.2f) simv=(%.2f,%.2f,%.2f) angv=(%.2f,%.2f,%.2f) seat=%d"),
+			T, S->OriginCm.X, S->OriginCm.Y, S->OriginCm.Z, SimR.Yaw, SimR.Pitch, SimR.Roll,
+			PredLoc.X, PredLoc.Y, PredLoc.Z, PredR.Yaw, PredR.Pitch, PredR.Roll,
+			ActorLoc.X, ActorLoc.Y, ActorLoc.Z, ActorR.Yaw, ActorR.Pitch, ActorR.Roll,
+			CamLoc.X, CamLoc.Y, CamLoc.Z, CamR.Yaw, CamR.Pitch,
+			S->LinearVelocity.X, S->LinearVelocity.Y, S->LinearVelocity.Z, S->AngularVelocity.X, S->AngularVelocity.Y, S->AngularVelocity.Z,
+			bSeatedHere ? 1 : 0);
+	}
+	if (Now >= QaVehTraceUntil)
+	{
+		if (QaVehTraceBuffer.Len() > 0)
+		{
+			FFileHelper::SaveStringToFile(QaVehTraceBuffer, *QaVehTracePath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		}
+		UE_LOG(LogExoWorld, Log, TEXT("ExoVehTrace: finished structure %d -> %s."), QaVehTraceSid, *QaVehTracePath);
+		QaVehTraceSid = 0;
+		QaVehTraceUntil = -1.0;
+		QaVehTraceBuffer.Reset();
 	}
 }
 
@@ -2776,9 +3295,10 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 			ExoDyn::RecomputeMassProperties(*S);
 		}
 
-		// ================================================================ Stage 5.6: vehicle structures (wheels / tracks)
+		// ================================================================ Stage 5.6/5.9: vehicle structures (wheels / tracks)
+		// 10 Hz bookkeeping only: RefreshVehicleBasics + seated-driver input decay / parking brake. Physics, riders, actor
+		// follow and VehicleSync are driven by UExoConstructionSubsystem::TickVehicles (60 Hz fixed step, 25 Hz sync).
 		{
-			// Seated driver of this structure (if any): its seat defines forward/left and keeps the inputs alive.
 			bool bHasDriver = false;
 			int32 SeatedSeatIndex = INDEX_NONE;
 			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
@@ -2791,11 +3311,9 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 					break;
 				}
 			}
-			// Refreshes bHasVehicleParts / UnitCount / seat frame and applies default settings to new vehicle blocks.
 			const int32 VehUnits = ExoVeh::RefreshVehicleBasics(*S, SeatedSeatIndex);
 			if (VehUnits > 0)
 			{
-				// Vehicles are always simulated as dynamic bodies supported by their wheels/tracks (bGrounded stays false).
 				S->bDynamic = true;
 				S->bGrounded = false;
 				const double Now = World->GetTimeSeconds();
@@ -2803,93 +3321,12 @@ void UExoConstructionSubsystem::TickDynamics(float Dt)
 				const bool bQaOverride = QaVehicleInputUntil.Contains(Pair.Key) && Now <= QaVehicleInputUntil.FindRef(Pair.Key);
 				if (bTimedOut || (!bHasDriver && !bQaOverride))
 				{
-					// No fresh VehicleInput (or nobody seated): throttle/steer drop to neutral and the parking brake engages,
-					// so an unmanned vehicle holds its position on slopes instead of rolling away.
 					S->Vehicle.Throttle = 0.0f;
 					S->Vehicle.Steer = 0.0f;
 					S->Vehicle.Brake = 1.0f;
 				}
-				const FBox OldBounds = S->GetBoundsWorld();
-				const FVector OldOrigin = S->OriginCm;
-				const FQuat OldRotation = S->Rotation;
-				ExoVeh::StepVehiclePhysics(*S, Dt, TerrainAt, SeatedSeatIndex);
-				const bool bMoved = !S->OriginCm.Equals(OldOrigin, 0.02) || !S->Rotation.Equals(OldRotation, 1.0e-5f);
-				if (bMoved)
-				{
-					UpdateSeatedRiders(*S);
-					if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
-					{
-						if (IsValid(LocalActor))
-						{
-							LocalActor->SetMotionTarget(S->OriginCm, S->Rotation, static_cast<float>(S->LinearVelocity.Size()), static_cast<float>(S->AngularVelocity.Size()));
-						}
-					}
-				}
-				// Telemetry (wheel spin / steer / travel / track rollers) goes to the local actor every vehicle tick.
-				if (AExoStructureActor* LocalActor = StructureActors.FindRef(Pair.Key).Get())
-				{
-					if (IsValid(LocalActor))
-					{
-						LocalActor->ApplyVehicleRuntime(*S);
-					}
-				}
-				// Motion sync (~10 Hz) only when the transform changed or the body is still visibly moving (as in Stage 5.4).
-				const FVector LastOrigin = LastMotionSyncOrigin.FindRef(Pair.Key);
-				const FQuat LastRotation = LastMotionSyncRotation.FindRef(Pair.Key);
-				const bool bChangedEnough = !S->OriginCm.Equals(LastOrigin, 0.15) || !S->Rotation.Equals(LastRotation, 2.0e-4f) || S->LinearVelocity.Size() > 2.0f;
-				if (bChangedEnough)
-				{
-					LastMotionSyncOrigin.Add(Pair.Key, S->OriginCm);
-					LastMotionSyncRotation.Add(Pair.Key, S->Rotation);
-					EmitEvent(ExoDyn::MakeMotionSyncEvent(*S));
-				}
-				if (bMoved)
-				{
-					const FVector LastNotify = LastDynamicWaterNotifyOrigin.FindRef(Pair.Key);
-					if ((S->OriginCm - LastNotify).SizeSquared() > FMath::Square(25.0))
-					{
-						LastDynamicWaterNotifyOrigin.Add(Pair.Key, S->OriginCm);
-						FBox Affected = OldBounds;
-						Affected += S->GetBoundsWorld();
-						NotifyWaterConstructionChanged(Affected);
-					}
-				}
-				// VehicleSync (~15 Hz) while moving / inputs active / settings dirty; one initial sync and one final sync on stop.
-				const bool bInputsActive = FMath::Abs(S->Vehicle.Throttle) > 0.02f || FMath::Abs(S->Vehicle.Steer) > 0.02f || FMath::Abs(S->Vehicle.Brake) > 0.02f;
-				const bool bSyncing = FMath::Abs(S->Vehicle.SpeedKmh) > 0.5f || S->LinearVelocity.Size() > 2.0f || S->AngularVelocity.Size() > 1.0f || bInputsActive || bMoved;
-				const bool bDirtySync = VehicleSyncDirtyStructures.Contains(Pair.Key);
-				const bool bEverSynced = LastVehicleSyncTime.Contains(Pair.Key);
-				const double LastSync = LastVehicleSyncTime.FindRef(Pair.Key);
-				const bool bWasSyncing = VehicleWasSyncing.FindRef(Pair.Key);
-				const double SyncInterval = 1.0 / FMath::Max(1.0f, ExoVeh::SyncHz);
-				bool bEmitSync = false;
-				if (!bEverSynced || bDirtySync)
-				{
-					bEmitSync = true;
-				}
-				else if (bSyncing)
-				{
-					bEmitSync = (Now - LastSync) >= SyncInterval;
-				}
-				else if (bWasSyncing)
-				{
-					bEmitSync = true; // final sync when the vehicle comes to rest
-				}
-				if (bEmitSync)
-				{
-					LastVehicleSyncTime.Add(Pair.Key, Now);
-					VehicleWasSyncing.Add(Pair.Key, bSyncing);
-					VehicleSyncDirtyStructures.Remove(Pair.Key);
-					EmitEvent(ExoVeh::MakeVehicleSyncEvent(*S));
-				}
-				else if (bSyncing)
-				{
-					VehicleWasSyncing.Add(Pair.Key, true);
-				}
 				continue;
 			}
-			// No complete vehicle units: forget vehicle tick caches (RefreshVehicleBasics already reset S->Vehicle) and
-			// fall through to the classic grounding / buoyancy path (a vehicle that lost its last wheel is classified normally).
 			LastVehicleSyncTime.Remove(Pair.Key);
 			VehicleWasSyncing.Remove(Pair.Key);
 			VehicleSyncDirtyStructures.Remove(Pair.Key);
@@ -3330,6 +3767,7 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 		VehicleWasSyncing.Reset();
 		VehicleSyncDirtyStructures.Reset();
 		QaVehicleInputUntil.Reset();
+		ResetVehicleLoopCaches();
 		bDynamicsClassifyAll = true;
 		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
 		LoadFromDisk();
@@ -3348,6 +3786,9 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 	{
 		SimAccumulator = 0.0; // drop backlog instead of spiralling
 	}
+
+	// ---- Stage 5.9: high-rate fixed-step (1/60 s) vehicle simulation every frame with the real frame DeltaTime
+	TickVehicles(static_cast<float>(DeltaTime));
 
 	// ---- 2 Hz state sync for structures with functional blocks (power / machine / inventory snapshots)
 	const double Now = FPlatformTime::Seconds();
@@ -3447,6 +3888,7 @@ void UExoConstructionSubsystem::TickClient(float DeltaTime, AExoWorldManager* Ma
 			LastMotionSyncOrigin.Reset();
 			LastMotionSyncRotation.Reset();
 			LastDynamicWaterNotifyOrigin.Reset();
+			ResetVehicleLoopCaches();
 			bDynamicsClassifyAll = true;
 		}
 	}

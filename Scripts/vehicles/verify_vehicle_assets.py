@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""ExoWorld Stage 5.6 (Agent VEH-ASSETS) - independent verification of the 16 imported vehicle meshes (UE 5.9).
+"""ExoWorld Stage 5.9 (Agent VEH-MODELS) - independent verification of the 16 imported vehicle meshes (UE 5.9).
 
 Run in a fresh headless editor commandlet (reads the persisted .uasset packages from disk):
-    powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\\vegetation\\run_ue_python.ps1 -Script Scripts\\vehicles\\verify_vehicle_assets.py -LogName stage56_vehicles_verify
+    powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\\vegetation\\run_ue_python.ps1 -Script Scripts\\vehicles\\verify_vehicle_assets.py -LogName stage59_vehicles_verify
 
 Checks every mesh listed in SourceArt/Vehicles/manifest_vehicles.json against the generator manifest:
+  * manifest geometry guarantees recorded by the generator (checked on the source triangles BEFORE import):
+    0 degenerate triangles, 0 flipped faces (winding vs normal), 0 non-unit normals, 0 suspension points inside
+    the rotating tire cylinder (except the concentric axle stub), 0 frame points inside the belt loop silhouette
   * asset exists at /Game/Construction/Meshes/<name>, is a StaticMesh, triangle count == source (fallback or Nanite),
     Nanite flag == requested, bounds == manifest bounds within 0.35 cm
   * every material slot maps to an existing /Game/Construction/Materials/MI_Con_* instance (exact expected MI per slot)
@@ -178,13 +181,28 @@ def check_mesh(spec: dict) -> dict:
             probs.append(f"track preview min corner {[round(v, 2) for v in mn]} != (0,0,~0)")
     else:
         probs.append(f"unknown mesh kind in manifest: {kind}")
+    # ---- manifest geometry guarantees (validated on the source triangles by gen_vehicle_assets.py)
+    for key in ("degenerate_tris", "flipped_tris", "bad_normals"):
+        if key not in chk:
+            probs.append(f"manifest checks missing '{key}'")
+        elif int(chk[key]) != 0:
+            probs.append(f"source geometry: {key}={chk[key]} (must be 0)")
+    if kind == "wheel_suspension" and int(chk.get("tire_intrusion_points", -1)) != 0:
+        probs.append(f"source geometry: tire_intrusion_points={chk.get('tire_intrusion_points')} (must be 0)")
+    if kind == "track_frame" and int(chk.get("belt_loop_points_inside", -1)) != 0:
+        probs.append(f"source geometry: belt_loop_points_inside={chk.get('belt_loop_points_inside')} (must be 0)")
+    out["geometry_guarantees"] = {
+        "degenerate_tris": chk.get("degenerate_tris"), "flipped_tris": chk.get("flipped_tris"),
+        "bad_normals": chk.get("bad_normals"), "tire_intrusion_points": chk.get("tire_intrusion_points"),
+        "belt_loop_points_inside": chk.get("belt_loop_points_inside"),
+    }
     out["ok"] = not probs
     return out
 
 
 def main():
     t0 = time.time()
-    report = {"stage": "5.6", "meshes": {}, "problems": [], "errors": []}
+    report = {"stage": "5.9", "meshes": {}, "problems": [], "errors": []}
     try:
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         specs = manifest["meshes"]

@@ -1,5 +1,5 @@
 {
- "stage": "5.6",
+ "stage": "5.9",
  "meshes": {
   "SM_Con_wheel_1": {
    "asset": "SM_Con_wheel_1",
@@ -28,24 +28,24 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 4248,
-   "tris": 4248,
-   "source_tris": 4248,
+   "tris_fallback": 8160,
+   "tris": 8160,
+   "source_tris": 8160,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark",
-    "/Game/Construction/Materials/MI_Con_MetalLight"
+    "/Game/Construction/Materials/MI_Con_MetalDark"
    ],
    "slot_names": [
     "Rubber",
     "MetalOrange",
     "MetalPanel",
+    "MetalLight",
     "DeviceMetal",
-    "MetalDark",
-    "MetalLight"
+    "MetalDark"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -60,6 +60,13 @@
     100.0
    ],
    "width_cm": 55.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_wheel_3": {
@@ -89,24 +96,24 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 5416,
-   "tris": 5416,
-   "source_tris": 5416,
+   "tris_fallback": 10168,
+   "tris": 10168,
+   "source_tris": 10168,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark",
-    "/Game/Construction/Materials/MI_Con_MetalLight"
+    "/Game/Construction/Materials/MI_Con_MetalDark"
    ],
    "slot_names": [
     "Rubber",
     "MetalOrange",
     "MetalPanel",
+    "MetalLight",
     "DeviceMetal",
-    "MetalDark",
-    "MetalLight"
+    "MetalDark"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -121,6 +128,13 @@
     300.0
    ],
    "width_cm": 165.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_wheel_5": {
@@ -150,24 +164,24 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 5592,
-   "tris": 5592,
-   "source_tris": 5592,
+   "tris_fallback": 11408,
+   "tris": 11408,
+   "source_tris": 11408,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark",
-    "/Game/Construction/Materials/MI_Con_MetalLight"
+    "/Game/Construction/Materials/MI_Con_MetalDark"
    ],
    "slot_names": [
     "Rubber",
     "MetalOrange",
     "MetalPanel",
+    "MetalLight",
     "DeviceMetal",
-    "MetalDark",
-    "MetalLight"
+    "MetalDark"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -182,6 +196,13 @@
     500.0
    ],
    "width_cm": 275.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_wheelsusp_1": {
@@ -190,54 +211,61 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_1.SM_Con_wheelsusp_1",
    "problems": [],
    "bounds_min_cm": [
-    4.3,
+    0.61,
     0.5,
-    15.3
+    12.8
    ],
    "bounds_max_cm": [
-    95.7,
     97.0,
+    96.14,
     100.0
    ],
    "size_cm": [
-    91.4,
-    96.5,
-    84.7
+    96.39,
+    95.64,
+    87.2
    ],
    "centre_cm": [
-    50.0,
-    48.75,
-    57.65
+    48.8,
+    48.32,
+    56.4
    ],
-   "bounds_dev_cm": 0.0,
+   "bounds_dev_cm": 0.004,
    "nanite_enabled": false,
-   "tris_fallback": 3314,
-   "tris": 3314,
-   "source_tris": 3314,
+   "tris_fallback": 7655,
+   "tris": 7655,
+   "source_tris": 7655,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
+    "MetalLight",
     "MetalDark",
     "MetalOrange",
-    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
    "collision_box_cm": [
-    91.4,
-    96.5,
-    84.7
+    96.39,
+    95.64,
+    87.2
    ],
    "pivot": "cell min corner (0,0,0), geometry 0..D cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": 0,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_wheelsusp_3": {
@@ -246,54 +274,61 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_3.SM_Con_wheelsusp_3",
    "problems": [],
    "bounds_min_cm": [
-    12.9,
+    1.82,
     1.5,
-    45.9
+    38.4
    ],
    "bounds_max_cm": [
-    287.1,
     291.0,
+    288.35,
     300.0
    ],
    "size_cm": [
-    274.2,
-    289.5,
-    254.1
+    289.18,
+    286.85,
+    261.6
    ],
    "centre_cm": [
-    150.0,
-    146.25,
-    172.95
+    146.41,
+    144.92,
+    169.2
    ],
-   "bounds_dev_cm": 0.0,
+   "bounds_dev_cm": 0.002,
    "nanite_enabled": false,
-   "tris_fallback": 3734,
-   "tris": 3734,
-   "source_tris": 3734,
+   "tris_fallback": 7751,
+   "tris": 7751,
+   "source_tris": 7751,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
+    "MetalLight",
     "MetalDark",
     "MetalOrange",
-    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
    "collision_box_cm": [
-    274.2,
-    289.5,
-    254.1
+    289.18,
+    286.85,
+    261.6
    ],
    "pivot": "cell min corner (0,0,0), geometry 0..D cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": 0,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_wheelsusp_5": {
@@ -302,54 +337,61 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_5.SM_Con_wheelsusp_5",
    "problems": [],
    "bounds_min_cm": [
-    21.5,
+    3.03,
     2.5,
-    76.5
+    64.0
    ],
    "bounds_max_cm": [
-    478.5,
     485.0,
+    480.58,
     500.0
    ],
    "size_cm": [
-    457.0,
-    482.5,
-    423.5
+    481.97,
+    478.08,
+    436.0
    ],
    "centre_cm": [
-    250.0,
-    243.75,
-    288.25
+    244.02,
+    241.54,
+    282.0
    ],
-   "bounds_dev_cm": 0.0,
+   "bounds_dev_cm": 0.001,
    "nanite_enabled": false,
-   "tris_fallback": 4214,
-   "tris": 4214,
-   "source_tris": 4214,
+   "tris_fallback": 7847,
+   "tris": 7847,
+   "source_tris": 7847,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
+    "MetalLight",
     "MetalDark",
     "MetalOrange",
-    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
    "collision_box_cm": [
-    457.0,
-    482.5,
-    423.5
+    481.97,
+    478.08,
+    436.0
    ],
    "pivot": "cell min corner (0,0,0), geometry 0..D cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": 0,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_track_1x5": {
@@ -360,7 +402,7 @@
    "bounds_min_cm": [
     0.0,
     0.0,
-    0.02
+    0.01
    ],
    "bounds_max_cm": [
     500.0,
@@ -370,33 +412,33 @@
    "size_cm": [
     500.0,
     100.0,
-    99.98
+    99.99
    ],
    "centre_cm": [
     250.0,
     50.0,
-    50.01
+    50.0
    ],
-   "bounds_dev_cm": 0.002,
+   "bounds_dev_cm": 0.0,
    "nanite_enabled": true,
-   "tris_fallback": 4358,
-   "nanite_tris": 9476,
+   "tris_fallback": 8990,
+   "nanite_tris": 17082,
    "nanite_valid_data": true,
-   "tris": 9476,
-   "source_tris": 9476,
+   "tris": 17082,
+   "source_tris": 17082,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
@@ -405,9 +447,16 @@
    "collision_box_cm": [
     500.0,
     100.0,
-    99.98
+    99.99
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_track_2x9": {
@@ -418,7 +467,7 @@
    "bounds_min_cm": [
     0.0,
     -0.0,
-    0.11
+    0.01
    ],
    "bounds_max_cm": [
     900.0,
@@ -428,33 +477,33 @@
    "size_cm": [
     900.0,
     200.0,
-    99.89
+    99.99
    ],
    "centre_cm": [
     450.0,
     100.0,
-    50.06
+    50.0
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": true,
-   "tris_fallback": 7772,
-   "nanite_tris": 19104,
+   "tris_fallback": 16410,
+   "nanite_tris": 29128,
    "nanite_valid_data": true,
-   "tris": 19104,
-   "source_tris": 19104,
+   "tris": 29128,
+   "source_tris": 29128,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
@@ -463,9 +512,16 @@
    "collision_box_cm": [
     900.0,
     200.0,
-    99.89
+    99.99
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_track_3x16": {
@@ -476,7 +532,7 @@
    "bounds_min_cm": [
     0.0,
     0.0,
-    0.02
+    0.01
    ],
    "bounds_max_cm": [
     1600.0,
@@ -486,33 +542,33 @@
    "size_cm": [
     1600.0,
     300.0,
-    99.98
+    99.99
    ],
    "centre_cm": [
     800.0,
     150.0,
-    50.01
+    50.0
    ],
-   "bounds_dev_cm": 0.005,
+   "bounds_dev_cm": 0.0,
    "nanite_enabled": true,
-   "tris_fallback": 12884,
-   "nanite_tris": 36372,
+   "tris_fallback": 26522,
+   "nanite_tris": 50422,
    "nanite_valid_data": true,
-   "tris": 36372,
-   "source_tris": 36372,
+   "tris": 50422,
+   "source_tris": 50422,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_Rubber"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal",
     "Rubber"
    ],
@@ -521,9 +577,16 @@
    "collision_box_cm": [
     1600.0,
     300.0,
-    99.98
+    99.99
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_trackframe_1x5": {
@@ -553,21 +616,21 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 1580,
-   "tris": 1580,
-   "source_tris": 1580,
+   "tris_fallback": 7440,
+   "tris": 7440,
+   "source_tris": 7440,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal"
    ],
    "collision_boxes": 1,
@@ -578,6 +641,13 @@
     92.0
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": 0
+   },
    "ok": true
   },
   "SM_Con_trackframe_2x9": {
@@ -607,21 +677,21 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 1668,
-   "tris": 1668,
-   "source_tris": 1668,
+   "tris_fallback": 7588,
+   "tris": 7588,
+   "source_tris": 7588,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal"
    ],
    "collision_boxes": 1,
@@ -632,6 +702,13 @@
     92.0
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": 0
+   },
    "ok": true
   },
   "SM_Con_trackframe_3x16": {
@@ -661,21 +738,21 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 1932,
-   "tris": 1932,
-   "source_tris": 1932,
+   "tris_fallback": 8032,
+   "tris": 8032,
+   "source_tris": 8032,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal"
    ],
    "slot_names": [
     "MetalPanel",
     "MetalOrange",
-    "MetalLight",
     "MetalDark",
+    "MetalLight",
     "DeviceMetal"
    ],
    "collision_boxes": 1,
@@ -686,6 +763,13 @@
     92.0
    ],
    "pivot": "cell min corner (0,0,0), geometry L x W x 100 cm",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": 0
+   },
    "ok": true
   },
   "SM_Con_trackpad": {
@@ -715,16 +799,18 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 132,
-   "tris": 132,
-   "source_tris": 132,
+   "tris_fallback": 144,
+   "tris": 144,
+   "source_tris": 144,
    "materials": [
+    "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_Rubber",
-    "/Game/Construction/Materials/MI_Con_MetalDark"
+    "/Game/Construction/Materials/MI_Con_DeviceMetal"
    ],
    "slot_names": [
+    "MetalDark",
     "Rubber",
-    "MetalDark"
+    "DeviceMetal"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -734,6 +820,13 @@
     8.0
    ],
    "pivot": "origin at mesh centre, axle Y",
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_trackroller": {
@@ -763,19 +856,19 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 576,
-   "tris": 576,
-   "source_tris": 576,
+   "tris_fallback": 744,
+   "tris": 744,
+   "source_tris": 744,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_MetalOrange"
    ],
    "slot_names": [
     "Rubber",
     "DeviceMetal",
-    "MetalLight",
+    "MetalDark",
     "MetalOrange"
    ],
    "collision_boxes": 1,
@@ -787,6 +880,13 @@
    ],
    "pivot": "origin at mesh centre, axle Y",
    "radius_cm": 24.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_tracksprocket": {
@@ -816,22 +916,22 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 672,
-   "tris": 672,
-   "source_tris": 672,
+   "tris_fallback": 1176,
+   "tris": 1176,
+   "source_tris": 1176,
    "materials": [
-    "/Game/Construction/Materials/MI_Con_DeviceMetal",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
-    "/Game/Construction/Materials/MI_Con_MetalDark",
+    "/Game/Construction/Materials/MI_Con_DeviceMetal",
+    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_MetalLight"
+    "/Game/Construction/Materials/MI_Con_MetalDark"
    ],
    "slot_names": [
-    "DeviceMetal",
     "MetalPanel",
-    "MetalDark",
+    "DeviceMetal",
+    "MetalLight",
     "MetalOrange",
-    "MetalLight"
+    "MetalDark"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -842,6 +942,13 @@
    ],
    "pivot": "origin at mesh centre, axle Y",
    "radius_cm": 34.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   },
   "SM_Con_trackidler": {
@@ -871,20 +978,20 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 480,
-   "tris": 480,
-   "source_tris": 480,
+   "tris_fallback": 762,
+   "tris": 762,
+   "source_tris": 762,
    "materials": [
+    "/Game/Construction/Materials/MI_Con_Rubber",
     "/Game/Construction/Materials/MI_Con_MetalDark",
     "/Game/Construction/Materials/MI_Con_MetalLight",
-    "/Game/Construction/Materials/MI_Con_MetalOrange",
-    "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    "/Game/Construction/Materials/MI_Con_MetalOrange"
    ],
    "slot_names": [
+    "Rubber",
     "MetalDark",
     "MetalLight",
-    "MetalOrange",
-    "DeviceMetal"
+    "MetalOrange"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -895,18 +1002,25 @@
    ],
    "pivot": "origin at mesh centre, axle Y",
    "radius_cm": 28.0,
+   "geometry_guarantees": {
+    "degenerate_tris": 0,
+    "flipped_tris": 0,
+    "bad_normals": 0,
+    "tire_intrusion_points": null,
+    "belt_loop_points_inside": null
+   },
    "ok": true
   }
  },
  "problems": [],
  "errors": [],
  "ok": true,
- "seconds": 0.2,
+ "seconds": 0.1,
  "summary": {
   "meshes_checked": 16,
   "meshes_ok": 16,
   "meshes_failed": [],
-  "tris_total": 98510,
+  "tris_total": 175507,
   "nanite_meshes": [
    "SM_Con_track_1x5",
    "SM_Con_track_2x9",

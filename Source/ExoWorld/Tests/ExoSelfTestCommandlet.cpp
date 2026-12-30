@@ -51,6 +51,7 @@
 #include "Water/ExoHydrology.h"
 #include "Water/ExoHydrologyInternal.h"
 #include "Water/ExoRiverSources.h"
+#include "Water/ExoWaterSimulation.h"
 #include "WorldGen/ExoWorldGenerator.h"
 #include "WorldGen/ExoTurfField.h"
 #include "Misc/Paths.h"
@@ -3999,6 +4000,26 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		if (RiverPass.Num() + RiverFail.Num() == 0)
 		{
 			Check(false, TEXT("Stage 5.2 rivers: ExoRiver::SelfTests produced no checks"));
+		}
+	}
+
+	// ================================================================ Stage 5.9: water simulation (physics / waves / perf)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.9: water simulation (slope flow, rapids, waterfalls, plunge aeration, waves, determinism) ---"));
+		TArray<FString> WaterSimPass;
+		TArray<FString> WaterSimFail;
+		ExoWaterSim::SelfTests(WaterSimPass, WaterSimFail);
+		for (const FString& Label : WaterSimPass)
+		{
+			Check(true, Label);
+		}
+		for (const FString& Label : WaterSimFail)
+		{
+			Check(false, Label);
+		}
+		if (WaterSimPass.Num() + WaterSimFail.Num() == 0)
+		{
+			Check(false, TEXT("Stage 5.9 water sim: ExoWaterSim::SelfTests produced no checks"));
 		}
 	}
 

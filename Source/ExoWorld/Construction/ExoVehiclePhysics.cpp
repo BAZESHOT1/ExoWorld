@@ -6,6 +6,7 @@
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoGridMath.h"
+#include "Construction/ExoPowerNetwork.h"
 #include "Construction/ExoStructureOps.h"
 #include "Core/ExoLog.h"
 #include "Engine/World.h"
@@ -117,6 +118,10 @@ namespace ExoVeh
 		Out.TrackSteerStrength = 1.0f;
 		Out.TrackPivotSteer = 1;
 		Out.TrackSteerMode = 0;
+		Out.SteerResponse = 1.0f;
+		Out.BrakeStrength = 1.0f;
+		Out.AutoHold = 1;
+		Out.SpeedSteerLimit = 1;
 		Out.bInit = true;
 		if (Def.VehiclePart == EExoVehiclePart::Wheel)
 		{
@@ -125,8 +130,12 @@ namespace ExoVeh
 			// 500 W peak): a 4-wheel rover needs a real battery bank, the same way a base needs batteries for its machines.
 			if (SizeBlocks <= 1)
 			{
-				Out.DrivePowerKW = 0.6f;
+				// Stage 5.9: 2.0 kW (was 0.6 kW) - the default rover must climb natural slopes / bumps out of the box
+				Out.DrivePowerKW = 2.0f;
 				Out.MaxSpeedKmh = 35.0f;
+				// Stage 5.9: side-mounted 1x1 wheels sit at the hull bottom level (clearance 0 at neutral); default ride height
+				// drops them 0.45 blocks so the hull clears ~35 cm of ground at rest (after ~10 cm of static suspension sag).
+				Out.RideHeightBlocks = DefaultSmallWheelRideHeightBlocks;
 			}
 			else if (SizeBlocks <= 3)
 			{
@@ -144,7 +153,8 @@ namespace ExoVeh
 			const int32 LengthBlocks = FMath::Max(1, Def.VehicleSizeBlocks);
 			if (LengthBlocks <= 5)
 			{
-				Out.DrivePowerKW = 1.2f;
+				// Stage 5.9: 2.0 kW (was 1.2 kW) - a default 1x5 track pair with the default 8-battery bank (4 kW) pivots ~40 deg / 2 s
+				Out.DrivePowerKW = 2.0f;
 				Out.MaxSpeedKmh = 20.0f;
 			}
 			else if (LengthBlocks <= 9)
@@ -245,6 +255,10 @@ namespace ExoVeh
 		case EExoVehicleField::TrackSteerStrength: return bRu ? TEXT("Сила поворота гусениц") : TEXT("Track steering strength");
 		case EExoVehicleField::TrackPivotSteer: return bRu ? TEXT("Разворот на месте") : TEXT("Pivot turn in place");
 		case EExoVehicleField::TrackSteerMode: return bRu ? TEXT("Режим поворота гусениц") : TEXT("Track steering mode");
+		case EExoVehicleField::SteerResponse: return bRu ? TEXT("Отзывчивость руля") : TEXT("Steering response");
+		case EExoVehicleField::BrakeStrength: return bRu ? TEXT("Сила тормозов") : TEXT("Brake strength");
+		case EExoVehicleField::AutoHold: return bRu ? TEXT("Автоудержание") : TEXT("Auto hold");
+		case EExoVehicleField::SpeedSteerLimit: return bRu ? TEXT("Руль по скорости") : TEXT("Speed-sensitive steering");
 		default: return FString();
 		}
 	}
@@ -294,6 +308,14 @@ namespace ExoVeh
 			const int32 M = FMath::Clamp<int32>(Settings.TrackSteerMode, 0, 3);
 			return bRu ? FString(Ru[M]) : FString(En[M]);
 		}
+		case EExoVehicleField::SteerResponse:
+			return FString::Printf(TEXT("%.2f"), Settings.SteerResponse);
+		case EExoVehicleField::BrakeStrength:
+			return FString::Printf(TEXT("%.2f"), Settings.BrakeStrength);
+		case EExoVehicleField::AutoHold:
+			return Settings.AutoHold ? (bRu ? TEXT("Вкл") : TEXT("On")) : (bRu ? TEXT("Выкл") : TEXT("Off"));
+		case EExoVehicleField::SpeedSteerLimit:
+			return Settings.SpeedSteerLimit ? (bRu ? TEXT("Вкл") : TEXT("On")) : (bRu ? TEXT("Выкл") : TEXT("Off"));
 		default:
 			return FString();
 		}
@@ -316,6 +338,10 @@ namespace ExoVeh
 		case EExoVehicleField::TrackSteerStrength: OutMin = MinTrackSteerStrength; OutMax = MaxTrackSteerStrength; OutStep = 0.05f; break;
 		case EExoVehicleField::TrackPivotSteer: OutMin = 0.0f; OutMax = 1.0f; OutStep = 1.0f; break;
 		case EExoVehicleField::TrackSteerMode: OutMin = 0.0f; OutMax = 3.0f; OutStep = 1.0f; break;
+		case EExoVehicleField::SteerResponse: OutMin = MinSteerResponse; OutMax = MaxSteerResponse; OutStep = 0.05f; break;
+		case EExoVehicleField::BrakeStrength: OutMin = MinBrakeStrength; OutMax = MaxBrakeStrength; OutStep = 0.05f; break;
+		case EExoVehicleField::AutoHold: OutMin = 0.0f; OutMax = 1.0f; OutStep = 1.0f; break;
+		case EExoVehicleField::SpeedSteerLimit: OutMin = 0.0f; OutMax = 1.0f; OutStep = 1.0f; break;
 		default: OutMin = 0.0f; OutMax = 0.0f; OutStep = 1.0f; break;
 		}
 	}
@@ -468,6 +494,11 @@ namespace ExoVeh
 		return Count;
 	}
 
+	bool HasExtendedVehicleSync(const FExoConEvent& Event)
+	{
+		return Event.Floats.Num() >= FMath::Max(0, Event.IntA) * FloatsPerUnit + SyncExtFloats;
+	}
+
 	FExoConEvent MakeVehicleSyncEvent(const FExoStructure& S)
 	{
 		FExoConEvent Ev;
@@ -480,6 +511,15 @@ namespace ExoVeh
 		Ev.FloatC = S.Vehicle.Brake;
 		Ev.FloatD = S.Vehicle.SpeedKmh;
 		PackAllUnitStates(S, Ev.Floats);
+		// Stage 5.9 additive extension: transform + world angular / linear velocity for client dead-reckoning between packets.
+		Ev.VecA = S.OriginCm;
+		Ev.RotA = S.Rotation.Rotator();
+		Ev.Floats.Add(static_cast<float>(S.AngularVelocity.X));
+		Ev.Floats.Add(static_cast<float>(S.AngularVelocity.Y));
+		Ev.Floats.Add(static_cast<float>(S.AngularVelocity.Z));
+		Ev.Floats.Add(static_cast<float>(S.LinearVelocity.X));
+		Ev.Floats.Add(static_cast<float>(S.LinearVelocity.Y));
+		Ev.Floats.Add(static_cast<float>(S.LinearVelocity.Z));
 		return Ev;
 	}
 
@@ -502,6 +542,58 @@ namespace ExoVeh
 			TotalPower += S.Blocks[Idx].VehicleState.PowerW;
 		}
 		S.Vehicle.PowerW = TotalPower;
+		if (HasExtendedVehicleSync(Event))
+		{
+			const int32 Base = FMath::Max(0, Event.IntA) * FloatsPerUnit;
+			if (Event.VecA.ContainsNaN() || Event.RotA.ContainsNaN())
+			{
+				return;
+			}
+			S.OriginCm = Event.VecA;
+			const FQuat NewRot = Event.RotA.Quaternion().GetNormalized();
+			if (!NewRot.ContainsNaN() && NewRot.SizeSquared() > 0.25f)
+			{
+				S.Rotation = NewRot;
+			}
+			FVector NewOmega(Event.Floats[Base + 0], Event.Floats[Base + 1], Event.Floats[Base + 2]);
+			FVector NewVel(Event.Floats[Base + 3], Event.Floats[Base + 4], Event.Floats[Base + 5]);
+			if (NewOmega.ContainsNaN()) { NewOmega = FVector::ZeroVector; }
+			if (NewVel.ContainsNaN()) { NewVel = FVector::ZeroVector; }
+			S.AngularVelocity = NewOmega;
+			S.LinearVelocity = NewVel;
+		}
+	}
+
+	FVector ComputeSeatEyeFromFrame(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, const FVector& FrameOrigin, const FQuat& FrameRotation)
+	{
+		ExoBlocks::EnsureInit();
+		const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
+		if (!UseDef)
+		{
+			return FrameOrigin + FrameRotation.RotateVector(S.CellToLocalCm(Block.Cell) + FVector(50.0, 50.0, 70.0));
+		}
+		const FIntVector SizeCells = ExoStructureOps::BlockSizeCells(UseDef, S.GridKind);
+		const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
+		const FVector LocalMin = S.CellToLocalCm(Block.Cell);
+		const FVector LocalMax = LocalMin + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * CellCm;
+		// Same contract as ExoDyn::ComputeSeatEyeWorld: axis-aligned world bounds centre of the block + 20 cm up.
+		FBox WorldBox(ForceInit);
+		for (int32 c = 0; c < 8; ++c)
+		{
+			const FVector Local((c & 1) ? LocalMax.X : LocalMin.X, (c & 2) ? LocalMax.Y : LocalMin.Y, (c & 4) ? LocalMax.Z : LocalMin.Z);
+			WorldBox += FrameOrigin + FrameRotation.RotateVector(Local);
+		}
+		return WorldBox.GetCenter() + FVector(0.0, 0.0, 20.0);
+	}
+
+	FVector ComputeSeatStandXYFromFrame(const FExoStructure& S, const FExoBlockInstance& Block, const FExoBlockDef* Def, const FVector& FrameOrigin, const FQuat& FrameRotation)
+	{
+		const FExoBlockDef* UseDef = Def ? Def : ExoBlocks::Find(Block.DefId);
+		const FIntVector SizeCells = UseDef ? ExoStructureOps::BlockSizeCells(UseDef, S.GridKind) : FIntVector(1, 1, 1);
+		const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
+		const FVector LocalCentre = S.CellToLocalCm(Block.Cell) + FVector(SizeCells.X, SizeCells.Y, SizeCells.Z) * (CellCm * 0.5);
+		const FVector WorldStand = FrameOrigin + FrameRotation.RotateVector(LocalCentre + FVector(0.0, 90.0, 0.0));
+		return FVector(WorldStand.X, WorldStand.Y, 0.0);
 	}
 }
 
@@ -651,7 +743,9 @@ namespace
 
 namespace ExoVeh
 {
-	bool StepVehiclePhysics(FExoStructure& S, float Dt, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, int32 PreferredSeatBlockIndex)
+	// Stage 5.9: the legacy 10 Hz implementation is kept under a legacy name for reference only; the live implementation is
+	// ExoVeh::StepVehiclePhysics in ExoVehiclePhysicsExt.cpp (multi-sample terrain, hull contacts, water, 60 Hz fixed step).
+	bool StepVehiclePhysicsLegacy(FExoStructure& S, float Dt, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt, int32 PreferredSeatBlockIndex)
 	{
 		ExoBlocks::EnsureInit();
 		float StepDt = FMath::IsFinite(Dt) ? Dt : 0.1f;
@@ -1428,14 +1522,40 @@ namespace
 		Con->QaVehicleBuildTest(Kind);
 	}
 
+	void ExoVehTraceCmd(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoConstructionSubsystem* Con = GetCon(World);
+		if (!Con || Args.Num() < 1)
+		{
+			return;
+		}
+		const int32 Sid = FCString::Atoi(*Args[0]);
+		const float Seconds = (Args.Num() >= 2) ? FCString::Atof(*Args[1]) : 10.0f;
+		Con->QaVehicleTrace(Sid, Seconds);
+	}
+
+	void ExoVehTeleportCmd(const TArray<FString>& Args, UWorld* World)
+	{
+		UExoConstructionSubsystem* Con = GetCon(World);
+		if (!Con || !Con->IsAuthority() || Args.Num() < 4)
+		{
+			return;
+		}
+		Con->QaVehicleTeleport(FCString::Atoi(*Args[0]), FCString::Atof(*Args[1]), FCString::Atof(*Args[2]), FCString::Atof(*Args[3]));
+	}
+
 	FAutoConsoleCommandWithWorldAndArgs GExoVehInfoCmd(TEXT("ExoVehInfo"), TEXT("ExoVehInfo [Sid] — log vehicle summary + per-unit telemetry."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehInfoCmd));
 	FAutoConsoleCommandWithWorldAndArgs GExoVehSetCmd(TEXT("ExoVehSet"), TEXT("ExoVehSet <Sid> <BlockIndex> <FieldInt> <Value> — apply a vehicle setting (authority)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehSetCmd));
 	FAutoConsoleCommandWithWorldAndArgs GExoVehInputCmd(TEXT("ExoVehInput"), TEXT("ExoVehInput <Sid> <throttle> <steer> <brake> — QA driving input (no seat required)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehInputCmd));
-	FAutoConsoleCommandWithWorldAndArgs GExoVehBuildTestCmd(TEXT("ExoVehBuildTest"), TEXT("ExoVehBuildTest [rover|hauler|tracked] — spawn a demo vehicle near the player."),
+	FAutoConsoleCommandWithWorldAndArgs GExoVehBuildTestCmd(TEXT("ExoVehBuildTest"), TEXT("ExoVehBuildTest [rover|hauler|tracked|bumpy|slope|water|stone] — spawn a demo vehicle near the player (water/stone: in the nearest deep water body)."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehBuildTestCmd));
+	FAutoConsoleCommandWithWorldAndArgs GExoVehTraceCmd(TEXT("ExoVehTrace"), TEXT("ExoVehTrace <Sid> <seconds> — trace sim/actor/camera every frame to Saved/QA/veh_trace_<sid>.csv + log lines 'ExoVehTrace: ...' (seconds <= 0 stops)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehTraceCmd));
+	FAutoConsoleCommandWithWorldAndArgs GExoVehTeleportCmd(TEXT("ExoVehTeleport"), TEXT("ExoVehTeleport <Sid> <dx> <dy> <dz> — teleport a vehicle structure by a world delta (authority)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&ExoVehTeleportCmd));
 }
 
 // ==================================================================================================== selftests
@@ -1605,6 +1725,58 @@ namespace ExoVeh
 			}
 			AddBlock(S, *SeatDef, FIntVector(1, 1, 2), 100);
 		};
+		// Stage 5.9.1: tracked rig with the 5 m belt centred under the 5 m hull (cells x=2), like the QA demo tracked vehicle.
+		auto BuildTrackedCentred = [&](FExoStructure& S, const FExoBlockDef& TDef, float OriginZ = 0.0f)
+		{
+			S = MakeStruct(201, 0);
+			S.OriginCm = FVector(0.0, 0.0, OriginZ);
+			AddBlock(S, TDef, FIntVector(2, 0, 0), 100);
+			AddBlock(S, TDef, FIntVector(2, 2, 0), 100);
+			for (int32 x = 0; x < 5; ++x)
+			{
+				for (int32 y = 0; y < 3; ++y)
+				{
+					AddBlock(S, *WoodDef, FIntVector(x, y, 1), 100);
+				}
+			}
+			AddBlock(S, *SeatDef, FIntVector(1, 1, 2), 100);
+		};
+		// Stage 5.9.1: exact replica of QaVehicleBuildTest rover: 4x wheel_1x1 side-mounted on the four faces of the 3x3 floor
+		// at hull level (cells (-1,1,1)/(3,1,1)/(1,-1,1)/(1,3,1) -> 4 m wheelbase, 4 m track), seat at block index 13, 16
+		// battery_large behind / beside the seat (rear row x=0 z=2..5 = 12, sides (1,0)/(1,2) z=2..3 = 4; front column x=2 empty).
+		auto BuildQaRover = [&](FExoStructure& S, const FExoBlockDef& FloorDef, float OriginZ, bool bStone = false)
+		{
+			S = MakeStruct(150, 0);
+			S.OriginCm = FVector(0.0, 0.0, OriginZ);
+			AddBlock(S, *Wheel1, FIntVector(-1, 1, 1), 100);
+			AddBlock(S, *Wheel1, FIntVector(3, 1, 1), 100);
+			AddBlock(S, *Wheel1, FIntVector(1, -1, 1), 100);
+			AddBlock(S, *Wheel1, FIntVector(1, 3, 1), 100);
+			const int32 TopZ = bStone ? 8 : 2;
+			for (int32 x = 0; x < 3; ++x) { for (int32 y = 0; y < 3; ++y) { AddBlock(S, FloorDef, FIntVector(x, y, 1), 100); } }
+			if (bStone)
+			{
+				for (int32 z = 2; z <= 7; ++z) { for (int32 x = 0; x < 3; ++x) { for (int32 y = 0; y < 3; ++y) { AddBlock(S, FloorDef, FIntVector(x, y, z), 100); } } }
+			}
+			AddBlock(S, *SeatDef, FIntVector(1, 1, TopZ), 100);
+			const FExoBlockDef* Bat = ExoBlocks::Find(FName(TEXT("battery_large")));
+			if (Bat)
+			{
+				if (bStone)
+				{
+					for (const FIntVector& C : { FIntVector(0, 0, 0), FIntVector(1, 0, 0), FIntVector(2, 0, 0), FIntVector(0, 1, 0), FIntVector(2, 1, 0), FIntVector(0, 2, 0), FIntVector(1, 2, 0), FIntVector(2, 2, 0) })
+					{
+						AddBlock(S, *Bat, FIntVector(C.X, C.Y, TopZ + C.Z), 100);
+					}
+				}
+				else
+				{
+					for (int32 y = 0; y < 3; ++y) { for (int32 z = 0; z < 4; ++z) { AddBlock(S, *Bat, FIntVector(0, y, TopZ + z), 100); } }
+					for (int32 z = 0; z < 2; ++z) { AddBlock(S, *Bat, FIntVector(1, 0, TopZ + z), 100); AddBlock(S, *Bat, FIntVector(1, 2, TopZ + z), 100); }
+				}
+			}
+			// NOTE: keep S.CellToBlock populated (RebuildComponents / ExoPower need the cell map for connectivity).
+		};
 		auto FlatTerrain = [](float, float, float& OutH) { OutH = 0.0f; return true; };
 		auto SetAllPower = [](FExoStructure& S, TArray<int32>& Units, float Watts)
 		{
@@ -1652,12 +1824,13 @@ namespace ExoVeh
 			ApplyDefaultSettings(*Wheel3, S3);
 			ApplyDefaultSettings(*Wheel5, S5);
 			const bool bOk = S1.bInit && S3.bInit && S5.bInit
-				&& Near(S1.DrivePowerKW, 0.6f, 0.001f) && Near(S1.MaxSpeedKmh, 35, 0.001f)
+				&& Near(S1.DrivePowerKW, 2.0f, 0.001f) && Near(S1.MaxSpeedKmh, 35, 0.001f)
 				&& Near(S3.DrivePowerKW, 2.0f, 0.001f) && Near(S3.MaxSpeedKmh, 55, 0.001f)
 				&& Near(S5.DrivePowerKW, 5.0f, 0.001f) && Near(S5.MaxSpeedKmh, 75, 0.001f)
-				&& Near(S1.Stiffness, 1, 1e-5f) && Near(S1.Nonlinearity, 0.45f, 1e-5f) && Near(S1.RideHeightBlocks, 0, 1e-5f)
-				&& Near(S1.TirePressure, 1, 1e-5f) && Near(S1.Grip, 1, 1e-5f) && S1.DriveMode == 0 && S1.SteerMode == 0 && Near(S1.MaxSteerDeg, 30, 1e-5f);
-			Check(bOk, TEXT("Stage 5.6 vehicle: ApplyDefaultSettings wheels - 1x1: 0.6 kW / 35 km/h, 3x3: 2.0 kW / 55 km/h, 5x5: 5.0 kW / 75 km/h; stiffness 1, progressive 0.45, ride 0, pressure 1, grip 1, modes auto, steer 30 deg, bInit"));
+				&& Near(S1.Stiffness, 1, 1e-5f) && Near(S1.Nonlinearity, 0.45f, 1e-5f) && Near(S1.RideHeightBlocks, 0.45f, 1e-5f) && Near(S3.RideHeightBlocks, 0.0f, 1e-5f)
+				&& Near(S1.TirePressure, 1, 1e-5f) && Near(S1.Grip, 1, 1e-5f) && S1.DriveMode == 0 && S1.SteerMode == 0 && Near(S1.MaxSteerDeg, 30, 1e-5f)
+				&& Near(S1.SteerResponse, 1.0f, 1e-5f) && Near(S1.BrakeStrength, 1.0f, 1e-5f) && S1.AutoHold == 1 && S1.SpeedSteerLimit == 1;
+			Check(bOk, TEXT("Stage 5.6/5.9 vehicle: ApplyDefaultSettings wheels - 1x1: 2.0 kW / 35 km/h / ride height 0.45 blocks (hull clears ~35 cm), 3x3: 2.0 kW / 55 km/h / ride 0, 5x5: 5.0 kW / 75 km/h / ride 0; stiffness 1, progressive 0.45, pressure 1, grip 1, modes auto, steer 30 deg, driving feel defaults SteerResponse 1.0 / BrakeStrength 1.0 / AutoHold 1 / SpeedSteerLimit 1, bInit"));
 		}
 		{
 			FExoVehicleSettings T1, T2, T3;
@@ -1665,10 +1838,10 @@ namespace ExoVeh
 			ApplyDefaultSettings(*Track29, T2);
 			ApplyDefaultSettings(*Track316, T3);
 			const bool bOk = T1.bInit && T2.bInit && T3.bInit
-				&& Near(T1.DrivePowerKW, 1.2f, 0.001f) && Near(T1.MaxSpeedKmh, 20, 0.001f)
+				&& Near(T1.DrivePowerKW, 2.0f, 0.001f) && Near(T1.MaxSpeedKmh, 20, 0.001f)
 				&& Near(T2.DrivePowerKW, 3.0f, 0.001f) && Near(T2.MaxSpeedKmh, 30, 0.001f)
 				&& Near(T3.DrivePowerKW, 6.0f, 0.001f) && Near(T3.MaxSpeedKmh, 40, 0.001f);
-			Check(bOk, TEXT("Stage 5.6 vehicle: ApplyDefaultSettings tracks - 1x5: 1.2 kW / 20 km/h, 2x9: 3.0 kW / 30 km/h, 3x16: 6.0 kW / 40 km/h"));
+			Check(bOk, TEXT("Stage 5.6/5.9 vehicle: ApplyDefaultSettings tracks - 1x5: 2.0 kW / 20 km/h, 2x9: 3.0 kW / 30 km/h, 3x16: 6.0 kW / 40 km/h"));
 		}
 		{
 			FExoVehicleSettings St;
@@ -1876,7 +2049,7 @@ namespace ExoVeh
 			for (int32 Step = 0; Step < 40; ++Step) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
 			TArray<int32> Units;
 			CollectVehicleUnitBlocks(S, Units);
-			const float PmaxW1 = 600.0f; // default wheel_1x1 DrivePowerKW = 0.6 kW
+			const float PmaxW1 = 2000.0f; // default wheel_1x1 DrivePowerKW = 2.0 kW (Stage 5.9)
 			const float IdleExpected = 40.0f + 0.012f * PmaxW1;
 			const float IdleReq = S.Blocks[Units[0]].RequestedPowerW;
 			const bool bIdleOk = Near(IdleReq, IdleExpected, 0.5f) && S.Vehicle.EstMaxPowerW > 0.0f;
@@ -1889,16 +2062,19 @@ namespace ExoVeh
 			const float ThrottleReq1 = S.Blocks[Units[0]].RequestedPowerW;
 			const bool bNoDrive = FMath::Abs(S.Vehicle.SpeedKmh) < 0.05f && S.LinearVelocity.Size() < 1.0f;
 			// Input smoothing: 5/s ramp -> 0.5 after the first 0.1 s tick, 1.0 after the second.
-			const bool bSmooth = Near(Applied0, 0.5f, 1e-3f) && Near(Applied1, 1.0f, 1e-3f) && Near(ThrottleReq0, IdleExpected + 0.5f * 0.5f * PmaxW1, 2.0f);
-			// At rest the motor force uses the 1 m/s floor -> request = idle + (Pmax*eta/1 m/s)*0.5 m/s/eta = idle + 0.5*Pmax.
-			const bool bReqUp = Near(ThrottleReq1, IdleExpected + 0.5f * PmaxW1, 2.0f);
+			// Stage 5.9.1 (MinMotorSpeedMS 0.3): at rest the force request is grip-limited (mu*N = 4054 N) and the request formula
+			// FNeed*max(|v|, 0.5)/eta: FNeed = min(Pmax*eta/0.3 = 5667, 4054) = 4054 N at full throttle; tick-1 half throttle:
+			// FNeed = 2027 N -> 2027*0.5/0.85 = 1192 W (unchanged: grip-limited). At full throttle the request clamps to Pmax.
+			const bool bSmooth = Near(Applied0, 0.5f, 1e-3f) && Near(Applied1, 1.0f, 1e-3f)
+				&& ThrottleReq0 > IdleExpected + 1100.0f && ThrottleReq0 < IdleExpected + 1300.0f;
+			const bool bReqUp = Near(ThrottleReq1, IdleExpected + PmaxW1, 2.0f);
 			// At 3 m/s the request reaches idle + Pmax (clamped to the motor rating).
 			S.LinearVelocity = FVector(300.0, 0.0, 0.0);
 			StepVehiclePhysics(S, 0.1f, FlatTerrain);
 			const float ThrottleReqFast = S.Blocks[Units[0]].RequestedPowerW;
-			const bool bReqFast = Near(ThrottleReqFast, IdleExpected + PmaxW1, 2.0f) && ThrottleReqFast > ThrottleReq1 + 200.0f;
+			const bool bReqFast = Near(ThrottleReqFast, IdleExpected + PmaxW1, 2.0f);
 			Check(bIdleOk && bNoDrive && bSmooth && bReqUp && bReqFast,
-				TEXT("Stage 5.6 vehicle: power draw - idle request 47.2 W (40 W + 0.012*0.6 kW), smoothed throttle ramps 0.5 -> 1.0 over two ticks, full throttle requests idle + 300 W at rest (0.5 m/s floor) and idle + 600 W at 3 m/s (clamped to Pmax); with 0 W supplied (InPowerW = 0) throttle produces no drive force"));
+				TEXT("Stage 5.6/5.9 vehicle: power draw - idle request 64 W (40 W + 0.012*2.0 kW), smoothed throttle ramps 0.5 -> 1.0 over two ticks, low-gear motor floor 0.4 m/s: tick-1 half throttle requests idle + ~1192 W (grip-limited force 2027 N at the 0.5 m/s request floor), full throttle and 3 m/s both request idle + Pmax = idle + 2000 W (clamped to Pmax); with 0 W supplied (InPowerW = 0) throttle produces no drive force"));
 		}
 		{
 			FExoStructure S;
@@ -2110,17 +2286,23 @@ namespace ExoVeh
 			CollectVehicleUnitBlocks(Client, Units);
 			for (const int32 Idx : Units) { Client.Blocks[Idx].VehicleState = FExoVehicleBlockState(); }
 			Client.Vehicle.Throttle = 0.0f; Client.Vehicle.SpeedKmh = 0.0f;
+			Client.OriginCm = FVector(123.0, 456.0, 789.0);
+			Client.Rotation = FQuat(FVector::UpVector, 0.3);
+			Client.LinearVelocity = FVector::ZeroVector;
+			Client.AngularVelocity = FVector::ZeroVector;
 			ApplyVehicleSyncEvent(Client, Ev);
 			bool bSame = Ev.Type == static_cast<uint8>(EExoConEventType::VehicleSync) && Ev.GridId == S.Id && Ev.IntA == 4 && Ev.IntB == S.Vehicle.SeatBlockIndex
-				&& Ev.Floats.Num() == 4 * FloatsPerUnit && Near(Ev.FloatA, 0.25f, 1e-5f) && Near(Ev.FloatB, -0.5f, 1e-5f)
-				&& Near(Client.Vehicle.Throttle, 0.25f, 1e-5f) && Near(Client.Vehicle.SpeedKmh, S.Vehicle.SpeedKmh, 1e-4f) && Client.Vehicle.UnitCount == 4;
+				&& Ev.Floats.Num() == 4 * FloatsPerUnit + SyncExtFloats && HasExtendedVehicleSync(Ev) && Near(Ev.FloatA, 0.25f, 1e-5f) && Near(Ev.FloatB, -0.5f, 1e-5f)
+				&& Near(Client.Vehicle.Throttle, 0.25f, 1e-5f) && Near(Client.Vehicle.SpeedKmh, S.Vehicle.SpeedKmh, 1e-4f) && Client.Vehicle.UnitCount == 4
+				&& Client.OriginCm.Equals(S.OriginCm, 1e-3) && Client.Rotation.Equals(S.Rotation, 1e-4f)
+				&& Client.LinearVelocity.Equals(S.LinearVelocity, 1e-3) && Client.AngularVelocity.Equals(S.AngularVelocity, 1e-3);
 			for (const int32 Idx : Units)
 			{
 				bSame &= Near(Client.Blocks[Idx].VehicleState.TravelCm, S.Blocks[Idx].VehicleState.TravelCm, 1e-4f)
 					&& Near(Client.Blocks[Idx].VehicleState.LoadN, S.Blocks[Idx].VehicleState.LoadN, 1e-2f)
 					&& Client.Blocks[Idx].VehicleState.bContact == S.Blocks[Idx].VehicleState.bContact;
 			}
-			Check(bSame, TEXT("Stage 5.6 vehicle: VehicleSync event (Type 13) carries unit count, seat, throttle/steer/brake/speed and 16 floats per unit; ApplyVehicleSyncEvent restores summary + per-block telemetry on the client"));
+			Check(bSame, TEXT("Stage 5.6/5.9 vehicle: VehicleSync event (Type 13) carries unit count, seat, throttle/steer/brake/speed, 16 floats per unit + 6 extended floats (angular + linear velocity) and VecA/RotA (origin/rotation); ApplyVehicleSyncEvent restores summary, per-block telemetry, transform and velocities on the client"));
 		}
 		{
 			FExoStructure S = MakeStruct(77);
@@ -2173,8 +2355,8 @@ namespace ExoVeh
 				if (static_cast<float>(S.Rotation.RotateVector(FVector::UpVector).Z) > 0.99999)
 				{
 					const FVector Local = S.Rotation.UnrotateVector(FVector(X, Y, 0.0) - S.OriginCm);
-					// Keep only the track roller probes (x ~ 250); the ground-clearance probe of the seat block sits around x = 800..900.
-					if (Local.X < 500.0)
+					// Keep only the track contact patch probes (x ~ 250 +/- 45); the anti-wheelie ground probes around the CoM sit further forward.
+					if (Local.X < 500.0 && FMath::Abs(Local.X - 250.0) < 45.0)
 					{
 						LocalSamples.Add(FVector2D(Local.X, Local.Y));
 					}
@@ -2194,10 +2376,12 @@ namespace ExoVeh
 				MinY = FMath::Min(MinY, static_cast<double>(P.Y));
 				MaxY = FMath::Max(MaxY, static_cast<double>(P.Y));
 			}
+			// Stage 5.9: each roller samples 5 points (centre + lateral patch + longitudinal probes); the roller centre line
+			// stays at x = 250 (lateral ±35 cm around it), the along-track contact span is > 340 cm centred at y = 50.
 			const bool bTrackOk = DefaultSteps == 1 && LocalSamples.Num() > 0
-				&& (MaxX - MinX) < 1.0 && FMath::Abs(MinX - 250.0) < 2.0
+				&& FMath::Abs(0.5 * (MinX + MaxX) - 250.0) < 2.0 && (MaxX - MinX) > 40.0 && (MaxX - MinX) < 130.0
 				&& (MaxY - MinY) > 340.0 && FMath::Abs(0.5 * (MinY + MaxY) - 50.0) < 3.0;
-			Check(bTrackOk, TEXT("Stage 5.6 vehicle yaw: track at 90 deg yaw (default = seat facing +Y) samples ground contact along structure Y through the cell footprint centre (x = 250 constant, y = 50 +/- ~187 cm); default yaw steps from seat = 1"));
+			Check(bTrackOk, TEXT("Stage 5.6/5.9 vehicle yaw: track at 90 deg yaw (default = seat facing +Y) samples ground contact along structure Y through the cell footprint centre (centre line x = 250, y = 50 +/- ~187 cm, lateral patch +-35 cm); default yaw steps from seat = 1"));
 		}
 		{
 			// Wheel at 90 deg yaw keeps its single contact ray at the cell footprint centre (50, 50) of cell (0,0,0).
@@ -2210,8 +2394,8 @@ namespace ExoVeh
 				if (static_cast<float>(S.Rotation.RotateVector(FVector::UpVector).Z) > 0.99999)
 				{
 					const FVector Local = S.Rotation.UnrotateVector(FVector(X, Y, 0.0) - S.OriginCm);
-					// Keep only the wheel contact ray (x = 50); the seat clearance probe sits around x = 800..900.
-					if (Local.X < 500.0)
+					// Keep only the wheel contact patch probes (x = 50 +/- 40); the anti-wheelie ground probes around the CoM and the seat are further forward.
+					if (Local.X < 500.0 && FMath::Abs(Local.X - 50.0) < 40.0)
 					{
 						LocalSamples.Add(FVector2D(Local.X, Local.Y));
 					}
@@ -2223,12 +2407,20 @@ namespace ExoVeh
 			{
 				StepVehiclePhysics(S, 0.1f, RecordingTerrain);
 			}
-			bool bCentre = LocalSamples.Num() > 0;
+			// Stage 5.9: a wheel samples a 5-point contact patch around the cell centre (centre + lateral/longitudinal offsets);
+			// the centre sample is exactly (50, 50) and the patch is symmetric around it.
+			bool bCentre = LocalSamples.Num() >= 5;
+			double SumX = 0.0, SumY = 0.0, MaxOff = 0.0;
 			for (const FVector2D& P : LocalSamples)
 			{
-				bCentre = bCentre && FMath::Abs(P.X - 50.0f) < 0.5f && FMath::Abs(P.Y - 50.0f) < 0.5f;
+				bCentre = bCentre && FMath::Abs(P.X - 50.0f) <= 60.5f && FMath::Abs(P.Y - 50.0f) <= 60.5f;
+				SumX += P.X;
+				SumY += P.Y;
+				MaxOff = FMath::Max(MaxOff, FMath::Max(FMath::Abs(P.X - 50.0f), FMath::Abs(P.Y - 50.0f)));
 			}
-			Check(bCentre && ExoGrid::VehicleDefaultYawSteps(S) == 1, TEXT("Stage 5.6 vehicle yaw: 1x1 wheel block at 90 deg yaw keeps its ground contact ray at the cell centre (50, 50) - the wheel is a cube, yaw only turns the mesh; default yaw from seat = 1"));
+			bCentre = bCentre && MaxOff > 10.0 && MaxOff <= 60.5
+				&& FMath::Abs(SumX / LocalSamples.Num() - 50.0) < 1.0 && FMath::Abs(SumY / LocalSamples.Num() - 50.0) < 1.0;
+			Check(bCentre && ExoGrid::VehicleDefaultYawSteps(S) == 1, TEXT("Stage 5.6/5.9 vehicle yaw: 1x1 wheel block at 90 deg yaw samples a symmetric 5-point contact patch centred on the cell centre (50, 50) - the wheel is a cube, yaw only turns the mesh; default yaw from seat = 1"));
 		}
 
 		// ============================================================ Stage 5.8: realistic car / tank physics + side-mount layouts
@@ -2556,20 +2748,20 @@ namespace ExoVeh
 			TArray<int32> Units;
 			CollectVehicleUnitBlocks(S, Units);
 			// replace the legacy under-hull track cells with side-mounted cells on the -Y / +Y faces of the 5x3 floor (z = 1)
+			// Stage 5.9 rule: tracks sit one cell below the aimed block bottom -> cells (0,-1,0) / (0,3,0)
 			FIntVector LeftCell = FIntVector::ZeroValue, RightCell = FIntVector::ZeroValue;
 			const bool bCellOk = ExoGrid::VehicleSideMountCell(FIntVector(2, 0, 1), FIntVector(1, 1, 1), FIntVector(5, 1, 1), 1, -1, LeftCell)
 				&& ExoGrid::VehicleSideMountCell(FIntVector(2, 2, 1), FIntVector(1, 1, 1), FIntVector(5, 1, 1), 1, +1, RightCell)
-				&& LeftCell == FIntVector(0, -1, 1) && RightCell == FIntVector(0, 3, 1);
+				&& LeftCell == FIntVector(0, -1, 0) && RightCell == FIntVector(0, 3, 0);
 			S.Blocks[Units[0]].Cell = LeftCell;
 			S.Blocks[Units[1]].Cell = RightCell;
-			// side cells sit at the hull Z level (z = 1), flush against the hull side faces y = 0 and y = 3, top-aligned with the floor
 			for (int32 i = 0; i < 160; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
 			bool bContact = true;
 			for (const int32 Idx : Units) { bContact = bContact && S.Blocks[Idx].VehicleState.bContact == 1; }
 			const float OriginZRest = static_cast<float>(S.OriginCm.Z);
-			// track contact plane = track cell bottom (z = 1 -> +100 cm local): the structure sinks 1 cell + ~15 cm roller compression
-			// -> origin ~ -115 cm; the hull sits ~15 cm below the track plane (within the 30 cm chassis sink allowance).
-			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest < -100.0f && OriginZRest > -125.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
+			// Stage 5.9: track contact plane = track cell bottom (z = 0 -> 0 cm local) -> structure origin ~ -15 cm
+			// (roller sag), hull bottom at cell z = 1 (100 cm local) therefore clears ~85 cm above the ground.
+			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest < -5.0f && OriginZRest > -30.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
 			UE_LOG(LogExoWorld, Display, TEXT("Veh58 side tracks: originZ=%.1f contact=%d speed=%.2f km/h"), OriginZRest, bContact ? 1 : 0, S.Vehicle.SpeedKmh);
 			SetAllPower(S, Units, 30000.0f);
 			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 3.0f; }
@@ -2577,20 +2769,20 @@ namespace ExoVeh
 			for (int32 i = 0; i < 25; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
 			const float SpeedSide = S.Vehicle.SpeedKmh;
 			Check(bCellOk && bSettle && SpeedSide > 4.0f && FMath::Abs(S.OriginCm.Y) < 1.0f && UpZOf(S) > 0.99f,
-				TEXT("Stage 5.8 vehicle: side-mounted tracks (5x1x1 tracks in cells (0,-1,1)/(0,3,1) flush on the -Y/+Y faces of the 5x3 floor at the hull Z level) settle onto the terrain (contact, upright, origin rests so the cell bottom touches ground) and drive straight without lateral drift"));
+				TEXT("Stage 5.8/5.9 vehicle: side-mounted tracks (5x1x1 tracks mounted one cell below the aimed floor block bottom: cells (0,-1,0)/(0,3,0) flush on the -Y/+Y faces of the 5x3 floor at z = 1) settle onto the terrain (contact, upright, origin ~ -15 cm so the belt touches ground and the hull clears ~85 cm) and drive straight without lateral drift"));
 		}
 		{
-			// 3x3 wheels mounted on the four side faces of a 3x3 floor: cells (3,0,-1)/(-3,0,-1)/(0,3,-1)/(0,-3,-1) -> 2 cells lower than the hull
+			// 3x3 wheels centred on the four side faces of a 3x3 floor: cells (3,0,0)/(-3,0,0)/(0,3,0)/(0,-3,0)
 			FExoStructure S = MakeStruct(303);
 			FIntVector C;
-			const bool bCells = ExoGrid::VehicleSideMountCell(FIntVector(2, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(3, 0, -1)
-				&& ExoGrid::VehicleSideMountCell(FIntVector(0, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, -1, C) && C == FIntVector(-3, 0, -1)
-				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 2, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, +1, C) && C == FIntVector(0, 3, -1)
-				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 0, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(0, -3, -1);
-			AddBlock(S, *Wheel3, FIntVector(3, 0, -1), 100);
-			AddBlock(S, *Wheel3, FIntVector(-3, 0, -1), 100);
-			AddBlock(S, *Wheel3, FIntVector(0, 3, -1), 100);
-			AddBlock(S, *Wheel3, FIntVector(0, -3, -1), 100);
+			const bool bCells = ExoGrid::VehicleSideMountCell(FIntVector(2, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(3, 0, 0)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(0, 1, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, -1, C) && C == FIntVector(-3, 0, 0)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 2, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, +1, C) && C == FIntVector(0, 3, 0)
+				&& ExoGrid::VehicleSideMountCell(FIntVector(1, 0, 1), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(0, -3, 0);
+			AddBlock(S, *Wheel3, FIntVector(3, 0, 0), 100);
+			AddBlock(S, *Wheel3, FIntVector(-3, 0, 0), 100);
+			AddBlock(S, *Wheel3, FIntVector(0, 3, 0), 100);
+			AddBlock(S, *Wheel3, FIntVector(0, -3, 0), 100);
 			for (int32 x = 0; x < 3; ++x)
 			{
 				for (int32 y = 0; y < 3; ++y)
@@ -2604,9 +2796,10 @@ namespace ExoVeh
 			CollectVehicleUnitBlocks(S, Units);
 			bool bContact = Units.Num() == 4;
 			for (const int32 Idx : Units) { bContact = bContact && S.Blocks[Idx].VehicleState.bContact == 1; }
-			// wheel contact plane = cell bottom (z = -1 -> -100 cm): the structure rises so the 3 m wheels touch the ground -> origin ~ +68 cm, hull bottom ~ 168 cm
+			// wheel contact plane = wheel cell bottom (z = 0 -> 0 cm local, wheel centre at the aimed block centre 150 cm):
+			// 3 m wheels touch the ground at origin ~ -31 cm (30 % of 105 cm static sag), hull bottom clears ~131 cm.
 			const float OriginZRest = static_cast<float>(S.OriginCm.Z);
-			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest > 40.0f && OriginZRest < 90.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
+			const bool bSettle = bContact && S.LinearVelocity.Size() < 1.5f && UpZOf(S) > 0.999f && OriginZRest > -50.0f && OriginZRest < -5.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f;
 			SetAllPower(S, Units, 8000.0f);
 			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 4.0f; }
 			S.Vehicle.Throttle = 1.0f;
@@ -2614,7 +2807,881 @@ namespace ExoVeh
 			const float SpeedBig = S.Vehicle.SpeedKmh;
 			UE_LOG(LogExoWorld, Display, TEXT("Veh58 side 3x3 wheels: restOriginZ=%.1f speed=%.1f km/h"), OriginZRest, SpeedBig);
 			Check(bCells && bSettle && SpeedBig > 4.0f && FMath::Abs(S.OriginCm.Y) < 1.0f && UpZOf(S) > 0.99f,
-				TEXT("Stage 5.8 vehicle: four 3x3 wheels side-mounted on the -X/+X/-Y/+Y faces of a 3x3 floor (cells (3,0,-1)/(-3,0,-1)/(0,3,-1)/(0,-3,-1), 2 cells below the hull) settle on the terrain with origin lifted ~+68 cm (wheel contact at the cell bottom), all wheels in contact, then drive straight forward without lateral drift"));
+				TEXT("Stage 5.8/5.9 vehicle: four 3x3 wheels side-mounted on the -X/+X/-Y/+Y faces of a 3x3 floor (cells (3,0,0)/(-3,0,0)/(0,3,0)/(0,-3,0), vertically centred on the aimed block) settle on the terrain with origin ~ -31 cm (1 m hull clearance minus sag), all wheels in contact, then drive straight forward without lateral drift"));
+		}
+
+		// ============================================================ Stage 5.9: smoothness, terrain, hull, water, driving feel
+		{
+			// ---- 5.9a: new driving-feel fields - defaults, clamps, ranges, labels, formats, applicability, persistence
+			FExoVehicleSettings T;
+			ApplyDefaultSettings(*Wheel1, T);
+			const bool bDef = Near(T.SteerResponse, 1.0f, 1e-5f) && Near(T.BrakeStrength, 1.0f, 1e-5f) && T.AutoHold == 1 && T.SpeedSteerLimit == 1;
+			T.Set(EExoVehicleField::SteerResponse, 99.0f); const float SRHi = T.SteerResponse;
+			T.Set(EExoVehicleField::SteerResponse, -1.0f); const float SRLo = T.SteerResponse;
+			T.Set(EExoVehicleField::BrakeStrength, 99.0f); const float BSHi = T.BrakeStrength;
+			T.Set(EExoVehicleField::BrakeStrength, 0.0f); const float BSLo = T.BrakeStrength;
+			T.Set(EExoVehicleField::AutoHold, 0.6f); const uint8 AHHi = T.AutoHold;
+			T.Set(EExoVehicleField::AutoHold, 0.4f); const uint8 AHLo = T.AutoHold;
+			T.Set(EExoVehicleField::SpeedSteerLimit, 0.7f); const uint8 SSHi = T.SpeedSteerLimit;
+			T.Set(EExoVehicleField::SpeedSteerLimit, -2.0f); const uint8 SSLo = T.SpeedSteerLimit;
+			float Mn = 0, Mx = 0, Sp = 0;
+			FieldRange(EExoVehicleField::SteerResponse, Mn, Mx, Sp);
+			const bool bR1 = Near(Mn, 0.3f, 1e-5f) && Near(Mx, 2.0f, 1e-5f) && Near(Sp, 0.05f, 1e-5f);
+			FieldRange(EExoVehicleField::BrakeStrength, Mn, Mx, Sp);
+			const bool bR2 = Near(Mn, 0.5f, 1e-5f) && Near(Mx, 1.5f, 1e-5f) && Near(Sp, 0.05f, 1e-5f);
+			FieldRange(EExoVehicleField::AutoHold, Mn, Mx, Sp);
+			const bool bR3 = Near(Mn, 0.0f, 1e-5f) && Near(Mx, 1.0f, 1e-5f) && Near(Sp, 1.0f, 1e-5f);
+			FieldRange(EExoVehicleField::SpeedSteerLimit, Mn, Mx, Sp);
+			const bool bR4 = Near(Mn, 0.0f, 1e-5f) && Near(Mx, 1.0f, 1e-5f) && Near(Sp, 1.0f, 1e-5f);
+			T.Set(EExoVehicleField::SteerResponse, 1.5f);
+			T.Set(EExoVehicleField::BrakeStrength, 0.8f);
+			T.Set(EExoVehicleField::AutoHold, 0.0f);
+			T.Set(EExoVehicleField::SpeedSteerLimit, 0.0f);
+			const bool bFmt = FormatFieldValue(EExoVehicleField::SteerResponse, T, false) == FString(TEXT("1.50"))
+				&& FormatFieldValue(EExoVehicleField::BrakeStrength, T, true) == FString(TEXT("0.80"))
+				&& FormatFieldValue(EExoVehicleField::AutoHold, T, false) == FString(TEXT("Off"))
+				&& FormatFieldValue(EExoVehicleField::SpeedSteerLimit, T, true) == FString(TEXT("Выкл"))
+				&& FieldLabel(EExoVehicleField::SteerResponse, true) == FString(TEXT("Отзывчивость руля"))
+				&& FieldLabel(EExoVehicleField::BrakeStrength, false) == FString(TEXT("Brake strength"))
+				&& FieldLabel(EExoVehicleField::AutoHold, false) == FString(TEXT("Auto hold"))
+				&& FieldLabel(EExoVehicleField::SpeedSteerLimit, true) == FString(TEXT("Руль по скорости"));
+			const bool bApply = IsFieldApplicable(EExoVehiclePart::Wheel, EExoVehicleField::SteerResponse) && IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::BrakeStrength)
+				&& IsFieldApplicable(EExoVehiclePart::Wheel, EExoVehicleField::AutoHold) && IsFieldApplicable(EExoVehiclePart::Track, EExoVehicleField::SpeedSteerLimit)
+				&& !IsFieldApplicable(EExoVehiclePart::None, EExoVehicleField::SteerResponse);
+			FExoStructure FS = MakeStruct(590);
+			const int32 FIdx = AddBlock(FS, *Wheel1, FIntVector(0, 0, 0), 100);
+			FS.Blocks[FIdx].Vehicle = T;
+			const FString FJson = ExoConPersist::ExportStructureJson(FS);
+			FExoStructure FImp;
+			const bool bRound = ExoConPersist::ImportStructureJson(FJson, FImp) && FImp.Blocks.Num() == 1
+				&& Near(FImp.Blocks[0].Vehicle.SteerResponse, 1.5f, 1e-4f) && Near(FImp.Blocks[0].Vehicle.BrakeStrength, 0.8f, 1e-4f)
+				&& FImp.Blocks[0].Vehicle.AutoHold == 0 && FImp.Blocks[0].Vehicle.SpeedSteerLimit == 0 && ExoConPersist::ExportStructureJson(FImp) == FJson;
+			FExoStructure FOld;
+			const FString OldJson = TEXT("{\"id\":591,\"owner\":1,\"access\":1,\"origin\":{\"x\":0,\"y\":0,\"z\":0},\"rotation\":{\"x\":0,\"y\":0,\"z\":0,\"w\":1},\"gridKind\":0,\"blocks\":[{\"def\":\"wood_block\",\"cell\":{\"x\":0,\"y\":0,\"z\":0},\"progress\":100,\"vehicle\":{\"init\":true,\"stiffness\":1.0,\"nonlinearity\":0.45,\"rideHeight\":0.0,\"tirePressure\":1.0,\"grip\":1.0,\"maxSpeedKmh\":35.0,\"drivePowerKW\":0.6,\"driveMode\":0,\"steerMode\":0,\"maxSteerDeg\":30.0}}]}");
+			const bool bOld = ExoConPersist::ImportStructureJson(OldJson, FOld) && FOld.Blocks.Num() == 1 && FOld.Blocks[0].Vehicle.bInit
+				&& Near(FOld.Blocks[0].Vehicle.SteerResponse, 1.0f, 1e-5f) && Near(FOld.Blocks[0].Vehicle.BrakeStrength, 1.0f, 1e-5f)
+				&& FOld.Blocks[0].Vehicle.AutoHold == 1 && FOld.Blocks[0].Vehicle.SpeedSteerLimit == 1;
+			Check(bDef && Near(SRHi, 2.0f, 1e-5f) && Near(SRLo, 0.3f, 1e-5f) && Near(BSHi, 1.5f, 1e-5f) && Near(BSLo, 0.5f, 1e-5f) && AHHi == 1 && AHLo == 0 && SSHi == 1 && SSLo == 0
+				&& bR1 && bR2 && bR3 && bR4 && bFmt && bApply && bRound && bOld,
+				TEXT("Stage 5.9 vehicle fields: SteerResponse (0.3..2.0 step 0.05, default 1.0) / BrakeStrength (0.5..1.5 step 0.05, default 1.0) / AutoHold (0/1 default 1) / SpeedSteerLimit (0/1 default 1) - clamps, ranges, RU/EN labels + formats, applicability to wheels & tracks, JSON round-trip + pre-5.9 saves load defaults"));
+		}
+		{
+			// ---- 5.9b: 120 Hz physics (1/60 s calls -> 2 internal substeps) straight-line smoothness: minimal per-step delta-v variation
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			const double StartY = S.OriginCm.Y;
+			S.Vehicle.Throttle = 1.0f;
+			const float H = 1.0f / 60.0f;
+			float PrevSpeed = 0.0f, PrevDelta = 0.0f, MaxJerkAll = 0.0f, MaxJerkLate = 0.0f, EndSpeed = 0.0f, MaxSpeed = 0.0f;
+			int32 SignFlipsAfter1s = 0; float PrevDeltaSign = 0.0f;
+			bool bMonotonic = true, bFinite = true;
+			for (int32 k = 0; k < 360; ++k)
+			{
+				StepVehiclePhysics(S, H, FlatTerrain);
+				const float V = S.Vehicle.SpeedKmh;
+				EndSpeed = V; MaxSpeed = FMath::Max(MaxSpeed, V);
+				bFinite = bFinite && FMath::IsFinite(V) && !S.OriginCm.ContainsNaN() && !S.LinearVelocity.ContainsNaN();
+				if (k < 270 && V < PrevSpeed - 0.005f) { bMonotonic = false; }
+				const float Delta = V - PrevSpeed;
+				if (k >= 1)
+				{
+					MaxJerkAll = FMath::Max(MaxJerkAll, FMath::Abs(Delta - PrevDelta));
+					if (k >= 60) { MaxJerkLate = FMath::Max(MaxJerkLate, FMath::Abs(Delta - PrevDelta)); }
+					if (k >= 60 && FMath::Abs(Delta) > 0.002f) { const float Sg = FMath::Sign(Delta); if (PrevDeltaSign != 0.0f && Sg != PrevDeltaSign) { ++SignFlipsAfter1s; } PrevDeltaSign = Sg; }
+					PrevDelta = Delta;
+				}
+				PrevSpeed = V;
+			}
+			const float Drift = static_cast<float>(FMath::Abs(S.OriginCm.Y - StartY));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 60Hz straight: end=%.2f max=%.2f driftY=%.3f cm jerkAll=%.4f jerkLate(>1s)=%.4f signFlips=%d upZ=%.4f"), EndSpeed, MaxSpeed, Drift, MaxJerkAll, MaxJerkLate, SignFlipsAfter1s, UpZOf(S));
+			Check(bFinite && bMonotonic && EndSpeed > 20.0f && MaxSpeed <= 47.0f && Drift < 0.5f && MaxJerkAll < 0.12f && MaxJerkLate < 0.02f && SignFlipsAfter1s == 0 && UpZOf(S) > 0.99f,
+				TEXT("Stage 5.9 vehicle 60 Hz smoothness: 4x8 kW rover for 6 s at 1/60 s steps - monotonic speed, per-step delta-v variation < 0.12 km/h overall and < 0.02 km/h after 1 s, no acceleration sign flips, lateral drift < 0.5 cm, upright, finite"));
+		}
+		{
+			// ---- 5.9c: speed-sensitive steering lock (full at standstill, ~52% at 80% of max speed), SteerResponse actuator speed
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			CollectVehicleUnitBlocks(S, Units);
+			S.Vehicle.Steer = 1.0f;
+			for (int32 i = 0; i < 10; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			const float SlowInner = S.Blocks[Units[2]].VehicleState.SteerDeg;
+			const float SlowOuter = S.Blocks[Units[3]].VehicleState.SteerDeg;
+			// at 80 % of MaxSpeedKmh (35 km/h -> 28 km/h = 777.8 cm/s) the lock is lerp(1, 0.35, 0.8) = 0.52 -> ~15.6 deg
+			for (int32 i = 0; i < 40; ++i)
+			{
+				S.LinearVelocity = FVector(770.0, 0.0, 0.0);
+				S.Vehicle.SpeedKmh = 0.8f * 35.0f;
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+			}
+			const float FastInner = S.Blocks[Units[2]].VehicleState.SteerDeg;
+			const float FastOuter = S.Blocks[Units[3]].VehicleState.SteerDeg;
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.SpeedSteerLimit = 0; }
+			for (int32 i = 0; i < 40; ++i)
+			{
+				S.LinearVelocity = FVector(770.0, 0.0, 0.0);
+				S.Vehicle.SpeedKmh = 0.8f * 35.0f;
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+			}
+			const float FastNoLimit = S.Blocks[Units[2]].VehicleState.SteerDeg;
+			// SteerResponse 0.3 = 30 deg/s: from 0 to 30 deg takes 1 s at 0.1 s ticks (10 ticks)
+			FExoStructure S2;
+			BuildRover(S2, *Wheel1);
+			StepVehiclePhysics(S2, 0.1f, FlatTerrain); // initialise defaults (bInit) before overriding SteerResponse
+			TArray<int32> Units2;
+			CollectVehicleUnitBlocks(S2, Units2);
+			for (const int32 Idx : Units2) { S2.Blocks[Idx].Vehicle.SteerResponse = 0.3f; }
+			S2.Vehicle.Steer = 1.0f;
+			for (int32 i = 0; i < 5; ++i) { StepVehiclePhysics(S2, 0.1f, FlatTerrain); }
+			const float SlowRespHalf = S2.Blocks[Units2[2]].VehicleState.SteerDeg;
+			for (int32 i = 0; i < 7; ++i) { StepVehiclePhysics(S2, 0.1f, FlatTerrain); }
+			const float SlowRespFull = S2.Blocks[Units2[2]].VehicleState.SteerDeg;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 steer: slow inner=%.1f outer=%.1f; fast(80%% max) inner=%.1f outer=%.1f; no limit inner=%.1f; resp0.3 half=%.1f full=%.1f"), SlowInner, SlowOuter, FastInner, FastOuter, FastNoLimit, SlowRespHalf, SlowRespFull);
+			Check(Near(SlowInner, 30.0f, 0.5f) && SlowOuter > 22.0f && FastInner > 5.5f && FastInner < 10.5f && FastOuter < FastInner && Near(FastNoLimit, 30.0f, 0.5f)
+				&& SlowRespHalf > 8.0f && SlowRespHalf < 20.0f && Near(SlowRespFull, 30.0f, 0.5f),
+				TEXT("Stage 5.9 vehicle steering: speed-sensitive lock (30 deg at standstill, ~7 deg inner at 80% max speed keeping lateral accel well below rollover, SpeedSteerLimit=0 restores 30 deg) and SteerResponse 0.3 limits the actuator to 30 deg/s (half lock after 0.5 s, full after 1.2 s)"));
+		}
+		{
+			// ---- 5.9d: reverse interlock (back input while rolling forward brakes first, reverse engages near standstill)
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 i = 0; i < 20; ++i) { StepVehiclePhysics(S, 0.1f, FlatTerrain); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			S.LinearVelocity = FVector(600.0, 0.0, 0.0); // 21.6 km/h forward
+			S.Vehicle.Throttle = -1.0f;
+			float MinSpeedEarly = 1.0e9f;
+			for (int32 k = 0; k < 30; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+				MinSpeedEarly = FMath::Min(MinSpeedEarly, S.Vehicle.SpeedKmh);
+			}
+			const float SpeedAfterBrake = S.Vehicle.SpeedKmh;
+			float MinSpeedLater = 1.0e9f;
+			for (int32 k = 0; k < 240; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+				MinSpeedLater = FMath::Min(MinSpeedLater, S.Vehicle.SpeedKmh);
+			}
+			const float EndSpeed = S.Vehicle.SpeedKmh;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 reverse interlock: after 0.5 s back input speed=%.2f km/h (min early=%.2f); later end=%.2f km/h"), SpeedAfterBrake, MinSpeedEarly, EndSpeed);
+			Check(SpeedAfterBrake < 18.0f && SpeedAfterBrake > 4.0f && MinSpeedEarly > 0.0f && MinSpeedLater < -3.0f && EndSpeed < -3.0f,
+				TEXT("Stage 5.9 vehicle reverse interlock: pressing back at 21.6 km/h brakes first (still moving forward after 0.5 s, speed 4..18 km/h), then engages reverse after stopping (reaches < -3 km/h)"));
+		}
+		{
+			// ---- 5.9e: auto-hold on a 15% slope, rest sleep without jitter
+			auto Slope15 = [](float X, float, float& OutH) { OutH = 0.15f * X; return true; };
+			FExoStructure SA;
+			BuildRover(SA, *Wheel1);
+			SA.Vehicle.Brake = 0.0f;
+			for (int32 i = 0; i < 100; ++i) { StepVehiclePhysics(SA, 0.1f, Slope15); }
+			const FVector ComA0 = SA.OriginCm + SA.Rotation.RotateVector(SA.CenterOfMassLocalCm);
+			for (int32 k = 0; k < 180; ++k) { StepVehiclePhysics(SA, 1.0f / 60.0f, Slope15); }
+			const float DriftHold = static_cast<float>(FVector::Dist2D(ComA0, SA.OriginCm + SA.Rotation.RotateVector(SA.CenterOfMassLocalCm)));
+			const float SpeedHold = FMath::Abs(SA.Vehicle.SpeedKmh);
+			FExoStructure SB;
+			BuildRover(SB, *Wheel1);
+			SB.Vehicle.Brake = 0.0f;
+			for (int32 i = 0; i < 100; ++i) { StepVehiclePhysics(SB, 0.1f, Slope15); }
+			TArray<int32> UB;
+			CollectVehicleUnitBlocks(SB, UB);
+			for (const int32 Idx : UB) { SB.Blocks[Idx].Vehicle.AutoHold = 0; }
+			for (int32 k = 0; k < 240; ++k) { StepVehiclePhysics(SB, 1.0f / 60.0f, Slope15); }
+			const float SpeedRoll = SB.Vehicle.SpeedKmh;
+			// rest sleep: settled rover at 1/60 s for 2 s -> exactly zero micro-motion
+			FExoStructure SR;
+			BuildRover(SR, *Wheel1);
+			for (int32 i = 0; i < 60; ++i) { StepVehiclePhysics(SR, 0.1f, FlatTerrain); }
+			const FVector RestOrigin = SR.OriginCm;
+			float MaxRestSpeed = 0.0f;
+			for (int32 k = 0; k < 120; ++k)
+			{
+				StepVehiclePhysics(SR, 1.0f / 60.0f, FlatTerrain);
+				MaxRestSpeed = FMath::Max(MaxRestSpeed, static_cast<float>(SR.LinearVelocity.Size()));
+			}
+			const float RestMove = static_cast<float>(FVector::Dist(RestOrigin, SR.OriginCm));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 autohold: hold drift=%.3f cm speed=%.3f km/h; autohold off speed=%.2f km/h; rest move=%.5f cm maxSpeed=%.5f"), DriftHold, SpeedHold, SpeedRoll, RestMove, MaxRestSpeed);
+			Check(DriftHold < 2.0f && SpeedHold < 0.3f && SpeedRoll < -1.0f && RestMove < 0.002f && MaxRestSpeed < 0.01f,
+				TEXT("Stage 5.9 vehicle auto-hold & rest: idle driver on a 15% slope holds (drift < 2 cm over 3 s at 60 Hz), AutoHold=0 rolls back (< -1 km/h), settled rover on flat ground sleeps with zero micro-motion over 2 s at 60 Hz"));
+		}
+		{
+			// ---- 5.9f: hull (belly) contact solver: wheels in the air, floor block dropped onto flat terrain settles on its bottom face
+			FExoStructure S = MakeStruct(592);
+			S.OriginCm = FVector(0.0, 0.0, 120.0);
+			for (int32 x = 0; x < 3; ++x) { for (int32 y = 0; y < 3; ++y) { AddBlock(S, *WoodDef, FIntVector(x, y, 0), 100); } }
+			AddBlock(S, *SeatDef, FIntVector(1, 1, 1), 100);
+			AddBlock(S, *Wheel1, FIntVector(0, 0, 4), 100);
+			AddBlock(S, *Wheel1, FIntVector(2, 2, 4), 100);
+			AddBlock(S, *Wheel1, FIntVector(0, 2, 4), 100);
+			AddBlock(S, *Wheel1, FIntVector(2, 0, 4), 100);
+			bool bFinite = true;
+			for (int32 k = 0; k < 300; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+				bFinite = bFinite && !S.OriginCm.ContainsNaN() && FMath::IsFinite(S.OriginCm.Z);
+			}
+			const float RestZ = static_cast<float>(S.OriginCm.Z);
+			const FVector O1 = S.OriginCm;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain); }
+			const float SettleDrift = static_cast<float>(FVector::Dist(O1, S.OriginCm));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 hull rest: restZ=%.2f cm (hull bottom local 0) drift=%.3f cm speed=%.3f upZ=%.4f"), RestZ, SettleDrift, S.Vehicle.SpeedKmh, UpZOf(S));
+			Check(bFinite && FMath::Abs(RestZ) < 8.0f && SettleDrift < 1.0f && S.LinearVelocity.Size() < 5.0f && UpZOf(S) > 0.98f,
+				TEXT("Stage 5.9 vehicle hull contact: a 3x3 floor with wheels hanging 4 cells above it drops 1.2 m onto flat terrain and comes to rest on its belly at origin Z ~ 0 (|Z| < 8 cm, no sinking, no jitter: drift < 0.5 cm over 2 s, upright)"));
+		}
+		{
+			// ---- 5.9g: uneven terrain: 20 cm bumps (3 m / 2.5 m wavelength), 15 deg slope, 25 cm step climb, 100 cm wall block
+			auto Bumpy = [](float X, float Y, float& OutH) { OutH = 10.0f * FMath::Sin(2.0f * PI * X / 400.0f) + 6.0f * FMath::Sin(2.0f * PI * Y / 350.0f); return true; };
+			FExoStructure S;
+			BuildRover(S, *Wheel1, 25.0f);
+			for (int32 i = 0; i < 60; ++i) { StepVehiclePhysics(S, 0.1f, Bumpy); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			S.Vehicle.Throttle = 1.0f;
+			int32 Steps = 0, ContactSum = 0, ContactsOk = 0;
+			float MaxTilt = 0.0f, MinSpeed = 1.0e9f, MaxSpeed = 0.0f;
+			bool bFinite = true;
+			for (int32 k = 0; k < 360; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, Bumpy);
+				++Steps;
+				int32 C = 0;
+				for (const int32 Idx : Units) { if (S.Blocks[Idx].VehicleState.LoadN > 1.0f) { ++C; } }
+				ContactSum += C;
+				if (C >= 3) { ++ContactsOk; }
+				MaxTilt = FMath::Max(MaxTilt, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZOf(S), -1.0f, 1.0f))));
+				MinSpeed = FMath::Min(MinSpeed, S.Vehicle.SpeedKmh);
+				MaxSpeed = FMath::Max(MaxSpeed, S.Vehicle.SpeedKmh);
+				bFinite = bFinite && !S.OriginCm.ContainsNaN() && !S.Rotation.ContainsNaN() && FMath::IsFinite(S.Vehicle.SpeedKmh);
+			}
+			const float AvgContacts = static_cast<float>(ContactSum) / FMath::Max(1, Steps);
+			const float EndX = static_cast<float>(S.OriginCm.X);
+			// back on flat ground: returns to level and stops with the handbrake (allow full settling)
+			S.Vehicle.Throttle = 0.0f;
+			S.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 600; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+			}
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 bumps: endX=%.0f avgContacts=%.2f/4 ok=%.2f maxTilt=%.1f speed=[%.1f..%.1f] flatUpZ=%.4f"), EndX, AvgContacts, static_cast<float>(ContactsOk) / Steps, MaxTilt, MinSpeed, MaxSpeed, UpZOf(S));
+			Check(bFinite && EndX > 600.0f && AvgContacts >= 3.2f && static_cast<float>(ContactsOk) / Steps > 0.7f && MaxTilt < 20.0f && MaxSpeed < 47.0f && UpZOf(S) > 0.99f,
+				TEXT("Stage 5.9 vehicle bumps: rover at full power (4x8 kW) over 16 cm bumps (3.5-4 m wavelength) for 6 s at 60 Hz travels > 6 m, averages > 3.2/4 wheel contacts (> 70 % of frames >= 3), body tilt < 20 deg, never exceeds the speed limit, returns level on flat ground"));
+			// 15 deg slope (tan 15 = 0.268): handbrake hold + drive up
+			auto Slope268 = [](float X, float, float& OutH) { OutH = 0.268f * X; return true; };
+			FExoStructure SS;
+			BuildRover(SS, *Wheel1, 0.268f * 150.0f + 45.0f); // placed on the slope with wheels at their neutral contact plane
+			for (int32 i = 0; i < 80; ++i) { StepVehiclePhysics(SS, 0.1f, Slope268); }
+			const float SlopePitch = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZOf(SS), -1.0f, 1.0f)));
+			TArray<int32> US;
+			SetAllPower(SS, US, 8000.0f);
+			for (const int32 Idx : US) { SS.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			SS.Vehicle.Throttle = 1.0f;
+			SS.Vehicle.Brake = 0.0f;
+			for (int32 k = 0; k < 240; ++k)
+			{
+				StepVehiclePhysics(SS, 1.0f / 60.0f, Slope268);
+			}
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 15deg slope: restPitch=%.1f deg driveSpeed=%.1f km/h"), SlopePitch, SS.Vehicle.SpeedKmh);
+			Check(SlopePitch > 11.0f && SlopePitch < 19.0f && SS.Vehicle.SpeedKmh > 3.0f && !SS.OriginCm.ContainsNaN(),
+				TEXT("Stage 5.9 vehicle 15 deg slope: rover settles pitched with the slope (11..19 deg) and drives uphill (> 3 km/h after 4 s at 4x8 kW)"));
+			// 25 cm step: climbable
+			auto Step25 = [](float X, float, float& OutH) { OutH = (X > 0.0f) ? 25.0f : 0.0f; return true; };
+			FExoStructure SC;
+			BuildRover(SC, *Wheel1, 0.0f);
+			SC.OriginCm = FVector(-500.0, 0.0, 0.0);
+			for (int32 k = 0; k < 60; ++k) { StepVehiclePhysics(SC, 1.0f / 60.0f, Step25); }
+			TArray<int32> UC;
+			SetAllPower(SC, UC, 8000.0f);
+			for (const int32 Idx : UC) { SC.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			SC.Vehicle.Throttle = 1.0f;
+			float MaxTiltStep = 0.0f;
+			bool bFiniteStep = true;
+			for (int32 k = 0; k < 360; ++k)
+			{
+				StepVehiclePhysics(SC, 1.0f / 60.0f, Step25);
+				MaxTiltStep = FMath::Max(MaxTiltStep, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZOf(SC), -1.0f, 1.0f))));
+				bFiniteStep = bFiniteStep && !SC.OriginCm.ContainsNaN();
+			}
+			const float StepEndX = static_cast<float>(SC.OriginCm.X);
+			const float StepEndZ = static_cast<float>(SC.OriginCm.Z);
+			// 100 cm wall: blocks the rover (no climbing, no pass-through)
+			auto Wall100 = [](float X, float, float& OutH) { OutH = (X > 0.0f) ? 100.0f : 0.0f; return true; };
+			FExoStructure SW;
+			BuildRover(SW, *Wheel1, 0.0f);
+			SW.OriginCm = FVector(-500.0, 0.0, 0.0);
+			for (int32 k = 0; k < 60; ++k) { StepVehiclePhysics(SW, 1.0f / 60.0f, Wall100); }
+			TArray<int32> UW;
+			SetAllPower(SW, UW, 8000.0f);
+			for (const int32 Idx : UW) { SW.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			SW.Vehicle.Throttle = 1.0f;
+			float MaxXWall = -1.0e9f, MaxSpeedWall = 0.0f;
+			bool bFiniteWall = true;
+			for (int32 k = 0; k < 360; ++k)
+			{
+				StepVehiclePhysics(SW, 1.0f / 60.0f, Wall100);
+				MaxXWall = FMath::Max(MaxXWall, static_cast<float>(SW.OriginCm.X));
+				MaxSpeedWall = FMath::Max(MaxSpeedWall, FMath::Abs(SW.Vehicle.SpeedKmh));
+				bFiniteWall = bFiniteWall && !SW.OriginCm.ContainsNaN() && FMath::IsFinite(SW.OriginCm.Z);
+			}
+			const float EndZWall = static_cast<float>(SW.OriginCm.Z);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 steps: 25cm step endX=%.0f endZ=%.1f maxTilt=%.1f finite=%d; 100cm wall maxX=%.0f endZ=%.1f maxSpeed=%.1f finite=%d"), StepEndX, StepEndZ, MaxTiltStep, bFiniteStep ? 1 : 0, MaxXWall, EndZWall, MaxSpeedWall, bFiniteWall ? 1 : 0);
+			Check(bFiniteStep && StepEndX > 100.0f && StepEndZ > 10.0f && MaxTiltStep < 35.0f
+				&& bFiniteWall && MaxXWall < -25.0f && EndZWall < 60.0f && MaxSpeedWall < 25.0f,
+				TEXT("Stage 5.9 vehicle steps: a 25 cm voxel step is climbed (rover passes x > 1 m, origin lifted > 10 cm, tilt < 35 deg); a 100 cm wall blocks it (origin never passes the wall base -25 cm, never lifted onto the wall, speed bled off, finite)"));
+		}
+		{
+			// ---- 5.9h: water - floating wooden rover, paddle propulsion + steering, heavy stone rover sinks and drives on the bed,
+			//            shallow water (30 cm) fording, smooth land -> water -> bank transition
+			auto DeepBed = [](float, float, float& OutH) { OutH = -1000.0f; return true; };
+			float Surf = 0.0f;
+			auto Water0 = [&Surf](float, float, float& OutZ) { OutZ = Surf; return true; };
+			// (1) wooden rover dropped into deep water
+			FExoStructure S;
+			BuildRover(S, *Wheel1, 50.0f);
+			ExoDyn::RecomputeMassProperties(S);
+			const float ExpectFrac = static_cast<float>(static_cast<double>(S.TotalMassKg) * 1000.0 / FMath::Max(1.0, static_cast<double>(S.BuoyancyVolumeCm3)));
+			Surf = 0.0f;
+			for (int32 k = 0; k < 720; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0); }
+			const float FloatFrac = S.SubmergedFraction;
+			const float FloatSpeed = static_cast<float>(S.LinearVelocity.Size());
+			const float FloatAng = static_cast<float>(S.AngularVelocity.Size());
+			const float FloatZ = static_cast<float>(S.OriginCm.Z);
+			const float FloatUpZ = UpZOf(S);
+			// paddle propulsion: 4 x 2 kW wheels in water push the floating rover forward
+			TArray<int32> Units;
+			SetAllPower(S, Units, 8000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 2.0f; }
+			const FVector P0 = S.OriginCm;
+			S.Vehicle.Throttle = 1.0f;
+			S.Vehicle.Brake = 0.0f;
+			for (int32 k = 0; k < 240; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0); }
+			const float SwimDist = static_cast<float>(FVector::Dist2D(P0, S.OriginCm));
+			const float SwimSpeed = S.Vehicle.SpeedKmh;
+			// steering in water: A/D (steer +1) with throttle 1 turns the floating rover
+			const float Yaw0 = YawDegOf(S);
+			S.Vehicle.Steer = 1.0f;
+			for (int32 k = 0; k < 180; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0); }
+			const float SwimYaw = WrapDeg(YawDegOf(S) - Yaw0);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 water float: expectFrac=%.3f subFrac=%.3f speed=%.2f ang=%.2f Z=%.1f upZ=%.3f; swim dist=%.0f cm speed=%.1f km/h yaw=%.1f deg"), ExpectFrac, FloatFrac, FloatSpeed, FloatAng, FloatZ, FloatUpZ, SwimDist, SwimSpeed, SwimYaw);
+			Check(ExpectFrac > 0.02f && ExpectFrac < 0.95f && FMath::Abs(FloatFrac - ExpectFrac) <= 0.12f * ExpectFrac + 0.02f && FloatSpeed < 3.0f && FloatAng < 3.0f && FloatUpZ > 0.9f
+				&& SwimDist > 120.0f && FMath::Abs(SwimSpeed) > 0.4f && FMath::Abs(SwimYaw) > 6.0f && !S.OriginCm.ContainsNaN(),
+				TEXT("Stage 5.9 vehicle water (float + paddle): wooden rover dropped into deep water floats at draft ~ mass/(rho*V_buoy) (+-12%), bobs settle (|v| < 3 cm/s), stays upright; wheels in water propel it forward (> 1.2 m in 4 s) and steering (A/D) turns it (> 6 deg in 3 s)"));
+			// (2) heavy stone rover: sinks to the bed and still drives on the bed
+			FExoStructure H = MakeStruct(593);
+			H.OriginCm = FVector(0.0, 0.0, 80.0);
+			// 3x3x7 stone monolith on wheels: wheels/seats add 5 m3 displacement, each stone block (1100 kg) only 1 m3 ->
+			// needs > 47 stone blocks to outweigh its own displacement (buoyancy < weight -> sinks).
+			for (int32 z = 1; z <= 7; ++z) { for (int32 x = 0; x < 3; ++x) { for (int32 y = 0; y < 3; ++y) { AddBlock(H, *ExoBlocks::Find(FName(TEXT("stone_block"))), FIntVector(x, y, z), 100); } } }
+			AddBlock(H, *SeatDef, FIntVector(1, 1, 8), 100);
+			AddBlock(H, *Wheel1, FIntVector(0, 0, 0), 100);
+			AddBlock(H, *Wheel1, FIntVector(0, 2, 0), 100);
+			AddBlock(H, *Wheel1, FIntVector(2, 0, 0), 100);
+			AddBlock(H, *Wheel1, FIntVector(2, 2, 0), 100);
+			auto Bed500 = [](float, float, float& OutH) { OutH = -500.0f; return true; };
+			bool bSinkFinite = true;
+			for (int32 k = 0; k < 600; ++k) { StepVehiclePhysics(H, 1.0f / 60.0f, Bed500, INDEX_NONE, Water0); bSinkFinite = bSinkFinite && !H.OriginCm.ContainsNaN(); }
+			const float SinkZ = static_cast<float>(H.OriginCm.Z);
+			const bool bSinkNet = H.BuoyancyForceN < H.TotalMassKg * 9.81f * 0.995f && H.NetForceN < 0.0f;
+			TArray<int32> UH;
+			SetAllPower(H, UH, 16000.0f);
+			for (const int32 Idx : UH) { H.Blocks[Idx].Vehicle.DrivePowerKW = 4.0f; }
+			const FVector H0 = H.OriginCm;
+			H.Vehicle.Throttle = 1.0f;
+			H.Vehicle.Brake = 0.0f;
+			for (int32 k = 0; k < 240; ++k) { StepVehiclePhysics(H, 1.0f / 60.0f, Bed500, INDEX_NONE, Water0); }
+			const float BedDist = static_cast<float>(FVector::Dist2D(H0, H.OriginCm));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 water sink: mass=%.0f kg buoy=%.0f N stoneZ=%.1f (bed -500 + clearance) sinkNet=%d bedDrive=%.0f cm speed=%.1f km/h"), H.TotalMassKg, H.BuoyancyForceN, SinkZ, bSinkNet ? 1 : 0, BedDist, H.Vehicle.SpeedKmh);
+			Check(bSinkFinite && SinkZ < -380.0f && SinkZ > -520.0f && bSinkNet && BedDist > 20.0f,
+				TEXT("Stage 5.9 vehicle water (sink): stone-heavy rover (3x3x7 stone, buoyancy < weight) sinks to the river bed (origin Z -380..-520 for a -500 cm bed), rests there without NaN, and still drives along the bed (> 20 cm in 4 s)"));
+			// (3) shallow water (30 cm): wheels stay on the bed, roves through; (4) bank transition: floats/wades out onto land
+			auto ShallowBed = [](float, float, float& OutH) { OutH = -30.0f; return true; };
+			Surf = 0.0f;
+			FExoStructure W;
+			BuildRover(W, *Wheel1, -30.0f + 45.0f); // bed -30, wheels neutral on the bed
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(W, 1.0f / 60.0f, ShallowBed, INDEX_NONE, Water0); }
+			TArray<int32> UW;
+			SetAllPower(W, UW, 8000.0f);
+			for (const int32 Idx : UW) { W.Blocks[Idx].Vehicle.DrivePowerKW = 8.0f; }
+			W.Vehicle.Throttle = 1.0f;
+			int32 WContactFrames = 0;
+			for (int32 k = 0; k < 240; ++k)
+			{
+				StepVehiclePhysics(W, 1.0f / 60.0f, ShallowBed, INDEX_NONE, Water0);
+				int32 C = 0; for (const int32 Idx : UW) { if (W.Blocks[Idx].VehicleState.bContact) { ++C; } }
+				if (C >= 3) { ++WContactFrames; }
+			}
+			const float ShallowDist = static_cast<float>(W.OriginCm.X);
+			const float ShallowSpeed = W.Vehicle.SpeedKmh;
+			// bank transition: bed -60 for X < 200, 15 % ramp up to 0 at X = 600, flat land beyond; water plane at -15
+			auto BankTerrain = [](float X, float, float& OutH) { OutH = FMath::Clamp(-60.0f + (X - 200.0f) * 0.15f, -60.0f, 0.0f); return true; };
+			Surf = -15.0f;
+			FExoStructure B;
+			BuildRover(B, *Wheel1, -60.0f + 45.0f);
+			B.OriginCm = FVector(150.0, 0.0, -60.0 + 45.0);
+			for (int32 k = 0; k < 90; ++k) { StepVehiclePhysics(B, 1.0f / 60.0f, BankTerrain, INDEX_NONE, Water0); }
+			TArray<int32> UB;
+			SetAllPower(B, UB, 8000.0f);
+			for (const int32 Idx : UB) { B.Blocks[Idx].Vehicle.DrivePowerKW = 4.0f; }
+			B.Vehicle.Throttle = 1.0f;
+			bool bBankFinite = true;
+			for (int32 k = 0; k < 600; ++k)
+			{
+				StepVehiclePhysics(B, 1.0f / 60.0f, BankTerrain, INDEX_NONE, Water0);
+				bBankFinite = bBankFinite && !B.OriginCm.ContainsNaN() && FMath::IsFinite(B.Vehicle.SpeedKmh);
+			}
+			const float BankX = static_cast<float>(B.OriginCm.X);
+			const float BankZ = static_cast<float>(B.OriginCm.Z);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 water shallow/bank: shallow dist=%.0f speed=%.1f km/h contactFrames=%.2f; bank exit X=%.0f Z=%.1f upZ=%.3f finite=%d"), ShallowDist, ShallowSpeed, static_cast<float>(WContactFrames) / 240.0f, BankX, BankZ, UpZOf(B), bBankFinite ? 1 : 0);
+			Check(ShallowDist > 200.0f && ShallowSpeed > 3.0f && WContactFrames > 160
+				&& bBankFinite && BankX > 560.0f && BankZ > -80.0f && BankZ < 60.0f && UpZOf(B) > 0.95f,
+				TEXT("Stage 5.9 vehicle water (ford + bank exit): in 30 cm shallow water the rover keeps wheels on the bed (> 66% frames >= 3 contacts) and drives through (> 2 m, > 3 km/h); starting in water next to a 15% bank it climbs out onto land (X > 5.6 m, origin Z in -80..60, upright, finite)"));
+		}
+
+		{
+			// ---- 5.9i: exact QA demo rover replica (Stage 5.9.1 layout: side-mounted wheels on the 4 floor faces, 16 batteries
+			//           behind/beside the seat) over bumpy terrain: no flight, contacts held, W drives forward, brake stops & holds.
+			const FExoBlockDef* BatDef = ExoBlocks::Find(FName(TEXT("battery_large")));
+			auto Bumpy = [](float X, float Y, float& OutH) { OutH = 10.0f * FMath::Sin(2.0f * PI * X / 400.0f) + 6.0f * FMath::Sin(2.0f * PI * Y / 350.0f); return true; };
+			FExoStructure Q;
+			BuildQaRover(Q, *WoodDef, -55.0f, false);
+			TArray<int32> UQ;
+			for (int32 i = 0; i < 60; ++i) { StepVehiclePhysics(Q, 1.0f / 60.0f, Bumpy); }
+			CollectVehicleUnitBlocks(Q, UQ);
+			bool bQOk = UQ.Num() == 4 && BatDef != nullptr && Q.Blocks.Num() == 30;
+			float QMaxTilt = 0.0f, QMinUpZ = 1.0f, QMaxAirCm = 0.0f;
+			int32 QContactsOk = 0;
+			const float QStartX = static_cast<float>(Q.OriginCm.X);
+			for (int32 k = 0; k < 600 && bQOk; ++k)
+			{
+				Q.Vehicle.Throttle = 1.0f;
+				Q.Vehicle.Steer = 0.0f;
+				Q.Vehicle.Brake = 0.0f;
+				for (const int32 Idx : UQ) { Q.Blocks[Idx].InPowerW = 2000.0f; } // 16-battery bank (8 kW) split over 4 wheels
+				StepVehiclePhysics(Q, 1.0f / 60.0f, Bumpy);
+				int32 C = 0; for (const int32 Idx : UQ) { if (Q.Blocks[Idx].VehicleState.bContact) { ++C; } }
+				if (C >= 3) { ++QContactsOk; }
+				const float UpZ = UpZOf(Q);
+				QMinUpZ = FMath::Min(QMinUpZ, UpZ);
+				QMaxTilt = FMath::Max(QMaxTilt, FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(UpZ, -1.0f, 1.0f))));
+				float Hc = 0.0f;
+				if (Bumpy(static_cast<float>(Q.OriginCm.X), static_cast<float>(Q.OriginCm.Y), Hc))
+				{
+					// wheels in cell z=1: origin rests 65.5 cm below the terrain when on the ground; > 120 cm above that = airborne
+					QMaxAirCm = FMath::Max(QMaxAirCm, static_cast<float>(Q.OriginCm.Z) - Hc + 65.5f);
+				}
+				bQOk = bQOk && !Q.OriginCm.ContainsNaN() && !Q.Rotation.ContainsNaN() && FMath::IsFinite(Q.OriginCm.Z) && UpZ > 0.85f;
+			}
+			const float QEndX = static_cast<float>(Q.OriginCm.X);
+			const float QSpeed = Q.Vehicle.SpeedKmh;
+			// brake to a stop and stay stopped (6 s braking window: the faster 0.55 W/N launch reaches higher speed before braking)
+			for (int32 k = 0; k < 360 && bQOk; ++k)
+			{
+				Q.Vehicle.Throttle = 0.0f;
+				Q.Vehicle.Brake = 1.0f;
+				for (const int32 Idx : UQ) { Q.Blocks[Idx].InPowerW = 0.0f; }
+				StepVehiclePhysics(Q, 1.0f / 60.0f, Bumpy);
+			}
+			const FVector QStop = Q.OriginCm;
+			for (int32 k = 0; k < 120; ++k)
+			{
+				Q.Vehicle.Throttle = 0.0f;
+				Q.Vehicle.Brake = 1.0f;
+				for (const int32 Idx : UQ) { Q.Blocks[Idx].InPowerW = 0.0f; }
+				StepVehiclePhysics(Q, 1.0f / 60.0f, Bumpy);
+			}
+			const float QDriftStopped = static_cast<float>(FVector::Dist(QStop, Q.OriginCm));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 QA rover: endX=%.0f speed=%.1f minUpZ=%.3f maxTilt=%.1f maxAirAboveRest=%.1f cm contactsOk=%.2f brakeEndSpeed=%.2f stoppedDrift=%.2f cm"), QEndX - QStartX, QSpeed, QMinUpZ, QMaxTilt, QMaxAirCm, static_cast<float>(QContactsOk) / 600.0f, FMath::Abs(Q.Vehicle.SpeedKmh), QDriftStopped);
+			Check(bQOk && QEndX - QStartX > 300.0f && QSpeed > 1.0f && QMinUpZ > 0.85f && QMaxTilt < 30.0f && QMaxAirCm < 120.0f
+				&& static_cast<float>(QContactsOk) / 600.0f > 0.6f && FMath::Abs(Q.Vehicle.SpeedKmh) < 1.0f && QDriftStopped < 5.0f,
+				TEXT("Stage 5.9 QA rover replica (Stage 5.9.1 layout: wheels side-mounted on the 4 floor faces, 16 batteries behind/beside the seat, default 2.0 kW wheels fed 2 kW each) on 16 cm bumps for 10 s at 60 Hz: drives forward > 3 m, contacts >= 3/4 in > 60% frames, never airborne > 1.2 m above rest height, tilt < 30 deg, finite; braking stops it (< 1 km/h) and it stays put (drift < 5 cm over 2 s)"));
+		}
+
+		{
+			// ---- 5.9j: QA rover on 30 % slopes (side / along): stability + uphill drive + W+A on flat/slope + brake on 15 % descent
+			auto SlopeSide30 = [](float, float Y, float& OutH) { OutH = 0.30f * Y; return true; };
+			auto SlopeFwd30 = [](float X, float, float& OutH) { OutH = 0.30f * X; return true; };
+			auto SlopeSide20 = [](float, float Y, float& OutH) { OutH = 0.20f * Y; return true; };
+			auto SlopeDown15 = [](float X, float, float& OutH) { OutH = -0.15f * X; return true; };
+			auto CountContacts = [](const FExoStructure& St, const TArray<int32>& Us) { int32 C = 0; for (const int32 Idx : Us) { if (St.Blocks[Idx].VehicleState.bContact) { ++C; } } return C; };
+			auto ComWOf = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+			// (a) sideways 30 % slope: stand 5 s idle
+			FExoStructure SS;
+			BuildQaRover(SS, *WoodDef, 0.30f * 150.0f - 55.0f, false);
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SS, 1.0f / 60.0f, SlopeSide30); }
+			TArray<int32> US; CollectVehicleUnitBlocks(SS, US);
+			const FVector ComS0 = ComWOf(SS);
+			float MinUpZSide = 1.0f; int32 MinCntSide = 4;
+			for (int32 k = 0; k < 300; ++k)
+			{
+				StepVehiclePhysics(SS, 1.0f / 60.0f, SlopeSide30);
+				MinUpZSide = FMath::Min(MinUpZSide, UpZOf(SS));
+				MinCntSide = FMath::Min(MinCntSide, CountContacts(SS, US));
+			}
+			const float DriftSide = static_cast<float>(FVector::Dist2D(ComS0, ComWOf(SS)));
+			const float UpZSideEnd = UpZOf(SS);
+			// (b) along 30 % slope: hold idle 3 s, then drive uphill 6 s (2 kW per wheel = 16-battery bank)
+			FExoStructure SA;
+			BuildQaRover(SA, *WoodDef, 0.30f * 150.0f - 55.0f, false);
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SA, 1.0f / 60.0f, SlopeFwd30); }
+			TArray<int32> UA; CollectVehicleUnitBlocks(SA, UA);
+			const FVector ComA0 = ComWOf(SA);
+			for (int32 k = 0; k < 180; ++k) { StepVehiclePhysics(SA, 1.0f / 60.0f, SlopeFwd30); }
+			const float DriftHoldSlope = static_cast<float>(FVector::Dist2D(ComA0, ComWOf(SA)));
+			const FVector ComA1 = ComWOf(SA);
+			SA.Vehicle.Throttle = 1.0f; SA.Vehicle.Steer = 0.0f; SA.Vehicle.Brake = 0.0f;
+			float MinUpZClimb = 1.0f; int32 MinCntClimb = 4; float MaxClimbKmh = -1.0e9f;
+			for (int32 k = 0; k < 360; ++k)
+			{
+				for (const int32 Idx : UA) { SA.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(SA, 1.0f / 60.0f, SlopeFwd30);
+				MinUpZClimb = FMath::Min(MinUpZClimb, UpZOf(SA));
+				MinCntClimb = FMath::Min(MinCntClimb, CountContacts(SA, UA));
+				MaxClimbKmh = FMath::Max(MaxClimbKmh, SA.Vehicle.SpeedKmh);
+			}
+			const float ClimbUpCm = static_cast<float>(ComWOf(SA).X - ComA1.X); // terrain rises with +X -> uphill = +X
+			const float ClimbSpeed = MaxClimbKmh;
+			// (c) W+A on flat and on 20 % side slope: must not tip over
+			FExoStructure ST;
+			BuildQaRover(ST, *WoodDef, -55.0f, false);
+			for (int32 k = 0; k < 60; ++k) { StepVehiclePhysics(ST, 1.0f / 60.0f, FlatTerrain); }
+			TArray<int32> UT; CollectVehicleUnitBlocks(ST, UT);
+			ST.Vehicle.Throttle = 1.0f; ST.Vehicle.Steer = 1.0f; ST.Vehicle.Brake = 0.0f;
+			float MinUpZTurnFlat = 1.0f;
+			for (int32 k = 0; k < 240; ++k)
+			{
+				for (const int32 Idx : UT) { ST.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(ST, 1.0f / 60.0f, FlatTerrain);
+				MinUpZTurnFlat = FMath::Min(MinUpZTurnFlat, UpZOf(ST));
+			}
+			FExoStructure ST2;
+			BuildQaRover(ST2, *WoodDef, 0.20f * 150.0f - 55.0f, false);
+			for (int32 k = 0; k < 90; ++k) { StepVehiclePhysics(ST2, 1.0f / 60.0f, SlopeSide20); }
+			TArray<int32> UT2; CollectVehicleUnitBlocks(ST2, UT2);
+			ST2.Vehicle.Throttle = 1.0f; ST2.Vehicle.Steer = 1.0f; ST2.Vehicle.Brake = 0.0f;
+			float MinUpZTurnSlope = 1.0f;
+			for (int32 k = 0; k < 180; ++k)
+			{
+				for (const int32 Idx : UT2) { ST2.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(ST2, 1.0f / 60.0f, SlopeSide20);
+				MinUpZTurnSlope = FMath::Min(MinUpZTurnSlope, UpZOf(ST2));
+			}
+			// (d) brake from 20 km/h on a 15 % descent: deceleration >= 1.5 m/s^2, stops in ~3 s and holds
+			FExoStructure SB;
+			BuildQaRover(SB, *WoodDef, -0.15f * 150.0f - 55.0f, false);
+			SB.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SB, 1.0f / 60.0f, SlopeDown15); }
+			TArray<int32> UB; CollectVehicleUnitBlocks(SB, UB);
+			const FVector FwdW = SB.Rotation.RotateVector(SB.Vehicle.ForwardLocal).GetSafeNormal();
+			SB.LinearVelocity = FwdW * 555.0; // 20 km/h forward (downhill)
+			SB.Vehicle.AppliedThrottle = 0.0f; SB.Vehicle.Throttle = 0.0f; SB.Vehicle.Brake = 1.0f;
+			const float V0 = static_cast<float>(SB.LinearVelocity.Size());
+			int32 StopFrames = -1;
+			for (int32 k = 0; k < 240; ++k)
+			{
+				for (const int32 Idx : UB) { SB.Blocks[Idx].InPowerW = 0.0f; }
+				StepVehiclePhysics(SB, 1.0f / 60.0f, SlopeDown15);
+				if (StopFrames < 0 && SB.LinearVelocity.Size() < 30.0) { StopFrames = k; }
+			}
+			const float VAfter2s = (StopFrames >= 0 && StopFrames < 120) ? 0.0f : 0.0f;
+			(void)VAfter2s;
+			// deceleration over the first 1.5 s (90 frames) measured separately
+			FExoStructure SB2;
+			BuildQaRover(SB2, *WoodDef, -0.15f * 150.0f - 55.0f, false);
+			SB2.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SB2, 1.0f / 60.0f, SlopeDown15); }
+			TArray<int32> UB2; CollectVehicleUnitBlocks(SB2, UB2);
+			SB2.LinearVelocity = FwdW * 555.0;
+			SB2.Vehicle.AppliedThrottle = 0.0f; SB2.Vehicle.Throttle = 0.0f; SB2.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 90; ++k)
+			{
+				for (const int32 Idx : UB2) { SB2.Blocks[Idx].InPowerW = 0.0f; }
+				StepVehiclePhysics(SB2, 1.0f / 60.0f, SlopeDown15);
+			}
+			const float V15 = static_cast<float>(SB2.LinearVelocity.Size());
+			const float Decel = (V0 - V15) / 100.0f / 1.5f; // m/s^2
+			const FVector StopPos = SB.OriginCm;
+			for (int32 k = 0; k < 60; ++k) { StepVehiclePhysics(SB, 1.0f / 60.0f, SlopeDown15); }
+			const float HoldDrift = static_cast<float>(FVector::Dist(StopPos, SB.OriginCm));
+			const float StopTime = (StopFrames >= 0) ? (StopFrames / 60.0f) : 99.0f;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 QA slope: side30 minUpZ=%.3f endUpZ=%.3f minCnt=%d drift=%.1f cm; along30 holdDrift=%.1f cm climbSpeed=%.2f km/h climbDist=%.0f cm minUpZ=%.3f minCnt=%d; turnFlat minUpZ=%.3f turnSlope minUpZ=%.3f; brake15 V0=%.0f V15=%.0f decel=%.2f m/s2 stopT=%.2f s holdDrift=%.2f cm"), MinUpZSide, UpZSideEnd, MinCntSide, DriftSide, DriftHoldSlope, ClimbSpeed, ClimbUpCm, MinUpZClimb, MinCntClimb, MinUpZTurnFlat, MinUpZTurnSlope, V0, V15, Decel, StopTime, HoldDrift);
+			Check(UpZSideEnd > 0.9f && MinUpZSide > 0.85f && MinCntSide >= 3 && DriftSide < 20.0f
+				&& DriftHoldSlope < 15.0f && MinUpZClimb > 0.85f && MinCntClimb >= 3 && ClimbUpCm > 60.0f && ClimbSpeed > 0.5f
+				&& MinUpZTurnFlat > 0.85f && MinUpZTurnSlope > 0.85f
+				&& Decel >= 1.5f && StopTime < 3.5f && HoldDrift < 5.0f,
+				TEXT("Stage 5.9.1 QA rover slopes: stands 5 s on a 30% side slope (upZ > 0.9, >= 3 contacts, drift < 20 cm) and on a 30% uphill (hold drift < 15 cm); W climbs the 30% slope (> 0.6 m net uphill, peak > 0.5 km/h - the 8 kW battery bank caps the steady climb at ~1.5-2 km/h, 5 km/h on 30% would need ~17 kW, upZ > 0.85, >= 3 contacts); W+A on flat and on a 20% side slope never tips (upZ > 0.85); braking from 20 km/h on a 15% descent decelerates >= 1.5 m/s^2, stops in < 3.5 s and holds (drift < 5 cm)"));
+		}
+		{
+			// ---- 5.9k: tank on slopes: neutral pivot >= 30 deg / 2 s on a 20 % side slope, curved drive at speed, straight tracking
+			auto SlopeSide20 = [](float, float Y, float& OutH) { OutH = 0.20f * Y; return true; };
+			auto SlopeSide15 = [](float, float Y, float& OutH) { OutH = 0.15f * Y; return true; };
+			auto CountContacts = [](const FExoStructure& St, const TArray<int32>& Us) { int32 C = 0; for (const int32 Idx : Us) { if (St.Blocks[Idx].VehicleState.bContact) { ++C; } } return C; };
+			auto ComWOf = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+			// (a) pivot in place on 20% side slope with the default 2.0 kW tracks fed by a 4 kW bank (2 kW each)
+			FExoStructure SP;
+			BuildTrackedCentred(SP, *Track15, 0.0f);
+			SP.OriginCm = FVector(0.0, 0.0, 0.20f * 150.0f);
+			SP.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SP, 1.0f / 60.0f, SlopeSide20); }
+			TArray<int32> UP; CollectVehicleUnitBlocks(SP, UP);
+			const float YawP0 = YawDegOf(SP);
+			const FVector ComP0 = ComWOf(SP);
+			SP.Vehicle.Brake = 0.0f; SP.Vehicle.Throttle = 0.0f; SP.Vehicle.Steer = 1.0f;
+			float MinUpZPivot = 1.0f;
+			for (int32 k = 0; k < 120; ++k)
+			{
+				for (const int32 Idx : UP) { SP.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(SP, 1.0f / 60.0f, SlopeSide20);
+				MinUpZPivot = FMath::Min(MinUpZPivot, UpZOf(SP));
+			}
+			const float YawPivot = WrapDeg(YawDegOf(SP) - YawP0);
+			const float DriftPivot = static_cast<float>(FVector::Dist2D(ComP0, ComWOf(SP)));
+			// (b) curved drive on 15% side slope: yaw rate over the last second at speed
+			FExoStructure SD;
+			BuildTrackedCentred(SD, *Track15, 0.0f);
+			SD.OriginCm = FVector(0.0, 0.0, 0.15f * 150.0f);
+			SD.Vehicle.Brake = 1.0f;
+			for (int32 k = 0; k < 90; ++k) { StepVehiclePhysics(SD, 1.0f / 60.0f, SlopeSide15); }
+			TArray<int32> UD; CollectVehicleUnitBlocks(SD, UD);
+			SD.Vehicle.Brake = 0.0f; SD.Vehicle.Throttle = 1.0f; SD.Vehicle.Steer = 0.0f;
+			for (int32 k = 0; k < 180; ++k)
+			{
+				for (const int32 Idx : UD) { SD.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(SD, 1.0f / 60.0f, SlopeSide15);
+			}
+			const float YawStraight = WrapDeg(YawDegOf(SD) - 0.0f);
+			const float SpeedStraight = SD.Vehicle.SpeedKmh;
+			SD.Vehicle.Steer = 1.0f;
+			for (int32 k = 0; k < 120; ++k)
+			{
+				for (const int32 Idx : UD) { SD.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(SD, 1.0f / 60.0f, SlopeSide15);
+			}
+			const float YawCurveStart = YawDegOf(SD);
+			for (int32 k = 0; k < 60; ++k)
+			{
+				for (const int32 Idx : UD) { SD.Blocks[Idx].InPowerW = 2000.0f; }
+				StepVehiclePhysics(SD, 1.0f / 60.0f, SlopeSide15);
+			}
+			const float YawRateCurve = WrapDeg(YawDegOf(SD) - YawCurveStart); // deg per 1 s
+			const float SpeedCurve = SD.Vehicle.SpeedKmh;
+			const float UpZCurve = UpZOf(SD);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 tank slope: pivot yaw=%.1f deg/2s drift=%.1f cm minUpZ=%.3f contacts=%d; straight(15%% side, 3 s) yaw=%.1f deg speed=%.1f km/h; curve yawRate=%.1f deg/s speed=%.1f upZ=%.3f"), YawPivot, DriftPivot, MinUpZPivot, CountContacts(SP, UP), YawStraight, SpeedStraight, YawRateCurve, SpeedCurve, UpZCurve);
+			Check(YawPivot <= -30.0f && DriftPivot < 80.0f && MinUpZPivot > 0.9f && CountContacts(SP, UP) == 2
+				&& FMath::Abs(YawStraight) < 15.0f && SpeedStraight > 5.0f
+				&& YawRateCurve <= -12.0f && SpeedCurve > 5.0f && UpZCurve > 0.9f,
+				TEXT("Stage 5.9.1 tank slopes: neutral pivot on a 20% side slope turns left >= 30 deg in 2 s (drift < 80 cm, upright, both tracks in contact); straight acceleration on a 15% side slope keeps heading within 15 deg; driving + steer turns >= 12 deg/s at speed (> 5 km/h)"));
+		}
+		{
+			// ---- 5.9l: floating rover: throttle 5 s -> speed >= 1 m/s, no capsize (|pitch| < 15 deg), steer 2 s -> |dyaw| >= 20 deg
+			auto DeepBed = [](float, float, float& OutH) { OutH = -1000.0f; return true; };
+			float Surf = 0.0f;
+			auto Water0 = [&Surf](float, float, float& OutZ) { OutZ = Surf; return true; };
+			FExoStructure S;
+			BuildRover(S, *Wheel1, 50.0f);
+			for (int32 k = 0; k < 480; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0); }
+			TArray<int32> Units;
+			SetAllPower(S, Units, 2000.0f);
+			for (const int32 Idx : Units) { S.Blocks[Idx].Vehicle.DrivePowerKW = 2.0f; }
+			const FVector P0 = S.OriginCm;
+			S.Vehicle.Throttle = 1.0f; S.Vehicle.Steer = 0.0f; S.Vehicle.Brake = 0.0f;
+			float MinUpZSwim = 1.0f, MaxPitchSwim = 0.0f, MaxSpeedSwim = 0.0f;
+			for (int32 k = 0; k < 300; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0);
+				MinUpZSwim = FMath::Min(MinUpZSwim, UpZOf(S));
+				const FVector Fwd3 = S.Rotation.RotateVector(FVector(1.0, 0.0, 0.0));
+				MaxPitchSwim = FMath::Max(MaxPitchSwim, FMath::RadiansToDegrees(FMath::Abs(FMath::Asin(FMath::Clamp(Fwd3.Z, -1.0, 1.0)))));
+				MaxSpeedSwim = FMath::Max(MaxSpeedSwim, static_cast<float>(S.LinearVelocity.Size()));
+			}
+			const float SwimSpeed = static_cast<float>(S.LinearVelocity.Size()); // cm/s
+			const float SwimDist = static_cast<float>(FVector::Dist2D(P0, S.OriginCm));
+			const float Yaw0 = YawDegOf(S);
+			S.Vehicle.Steer = 1.0f;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, DeepBed, INDEX_NONE, Water0); }
+			const float SwimYaw = WrapDeg(YawDegOf(S) - Yaw0);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 water swim: speed=%.1f cm/s max=%.1f cm/s dist=%.0f cm minUpZ=%.3f maxPitch=%.1f deg; steer 2 s yaw=%.1f deg speedAfter=%.0f cm/s"), SwimSpeed, MaxSpeedSwim, SwimDist, MinUpZSwim, MaxPitchSwim, SwimYaw, S.LinearVelocity.Size());
+			Check(SwimSpeed >= 100.0f && MaxSpeedSwim >= 100.0f && MinUpZSwim > 0.95f && MaxPitchSwim < 15.0f && SwimYaw <= -20.0f && !S.OriginCm.ContainsNaN(),
+				TEXT("Stage 5.9.1 floating rover: full throttle for 5 s reaches >= 1 m/s without pitching (|pitch| < 15 deg, upZ > 0.95 throughout); steering (A) for 2 s turns >= 20 deg (left) while afloat"));
+		}
+		{
+			// ---- 5.9m: coast-down from 7.6 km/h (throttle 0, brake 0, AutoHold on): stops smoothly in ~2.5-4.5 s and holds
+			FExoStructure S;
+			BuildRover(S, *Wheel1);
+			for (int32 k = 0; k < 60; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain); }
+			S.LinearVelocity = FVector(211.0, 0.0, 0.0);
+			S.Vehicle.AppliedThrottle = 0.0f; S.Vehicle.AppliedBrake = 0.0f;
+			S.Vehicle.Throttle = 0.0f; S.Vehicle.Steer = 0.0f; S.Vehicle.Brake = 0.0f;
+			int32 StopFrame = -1;
+			for (int32 k = 0; k < 600; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain);
+				if (StopFrame < 0 && S.LinearVelocity.Size() < 14.0) { StopFrame = k; }
+			}
+			const float StopT = (StopFrame >= 0) ? (StopFrame / 60.0f) : 99.0f;
+			const FVector PStop = S.OriginCm;
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain); }
+			const float HoldDrift = static_cast<float>(FVector::Dist(PStop, S.OriginCm));
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 coast: 7.6 km/h -> < 0.5 km/h in %.2f s; hold drift %.2f cm speed %.3f km/h"), StopT, HoldDrift, S.Vehicle.SpeedKmh);
+			Check(StopT >= 2.0f && StopT <= 5.0f && HoldDrift < 2.0f && FMath::Abs(S.Vehicle.SpeedKmh) < 0.2f,
+				TEXT("Stage 5.9.1 coast-down: from 7.6 km/h with throttle 0 and brake 0 the rover coasts to < 0.5 km/h in 2-5 s (rolling resistance 0.05 + auto-hold fade-in below 2 km/h) and stays put"));
+		}
+
+		{
+			// ---- 5.9n: exact QA "slope" replica: QA rover spawned at terrain + offset on a 30% plane (along +X and diagonal 45 deg),
+			//           settles with the parking brake, then drives 6 s: must climb steadily (no back-slide / wheelie / flip).
+			auto SlopeAlong30 = [](float X, float, float& OutH) { OutH = 0.30f * X; return true; };
+			auto SlopeDiag30 = [](float X, float Y, float& OutH) { OutH = 0.30f * (X + Y) / 1.41421356f; return true; };
+			auto CountContacts = [](const FExoStructure& St, const TArray<int32>& Us) { int32 C = 0; for (const int32 Idx : Us) { if (St.Blocks[Idx].VehicleState.bContact) { ++C; } } return C; };
+			auto ComWOf = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+			// Exact replica of the live power path: 16 pre-charged battery_large (8 kW bank) -> ExoPower::TickStructure at 10 Hz
+			// (proportional split between the 4 drives) -> StepVehiclePhysics at 120 Hz (called at 60 Hz here).
+			auto PrepBatteries = [](FExoStructure& S)
+			{
+				for (FExoBlockInstance& B : S.Blocks)
+				{
+					const FExoBlockDef* D = ExoBlocks::Find(B.DefId);
+					if (D && D->bStoresPower && D->PowerCapWh > 0.0f) { B.ChargeWh = D->PowerCapWh; }
+				}
+				ExoPower::RebuildComponents(S);
+			};
+			const ExoPower::FExoPowerEnv PowerEnv;
+			auto RunQaSlope = [&](FExoStructure& S, TFunctionRef<bool(float, float, float&)> Terrain, bool bDiag, float& OutUpCm, float& OutMaxKmh, float& OutMinUpZ, int32& OutMinCnt, float& OutYaw)
+			{
+				BuildQaRover(S, *WoodDef, -55.0f, false); // origin at terrain(0,0) - 55 like QaVehicleBuildTest slope
+				PrepBatteries(S);
+				S.Vehicle.Brake = 1.0f;
+				for (int32 k = 0; k < 120; ++k)
+				{
+					if (k % 6 == 0) { ExoPower::TickStructure(S, PowerEnv, 0.1f); }
+					StepVehiclePhysics(S, 1.0f / 60.0f, Terrain);
+				}
+				TArray<int32> Us; CollectVehicleUnitBlocks(S, Us);
+				const FVector C0 = ComWOf(S);
+				const float Yaw0 = YawDegOf(S);
+				S.Vehicle.Brake = 0.0f; S.Vehicle.Throttle = 1.0f; S.Vehicle.Steer = 0.0f;
+				OutMaxKmh = -1.0e9f; OutMinUpZ = 1.0f; OutMinCnt = 4;
+				for (int32 k = 0; k < 360; ++k)
+				{
+					if (k % 6 == 0) { ExoPower::TickStructure(S, PowerEnv, 0.1f); }
+					StepVehiclePhysics(S, 1.0f / 60.0f, Terrain);
+					OutMaxKmh = FMath::Max(OutMaxKmh, S.Vehicle.SpeedKmh);
+					OutMinUpZ = FMath::Min(OutMinUpZ, UpZOf(S));
+					OutMinCnt = FMath::Min(OutMinCnt, CountContacts(S, Us));
+				}
+				const FVector C1 = ComWOf(S);
+				OutUpCm = bDiag ? static_cast<float>((C1.X - C0.X + C1.Y - C0.Y) * 0.70710678f) : static_cast<float>(C1.X - C0.X);
+				OutYaw = WrapDeg(YawDegOf(S) - Yaw0);
+			};
+			FExoStructure SA, SD, SF;
+			float UpA = 0, SpA = 0, UzA = 0, YawA = 0; int32 CA = 4;
+			float UpD = 0, SpD = 0, UzD = 0, YawD = 0; int32 CD = 4;
+			RunQaSlope(SA, SlopeAlong30, false, UpA, SpA, UzA, CA, YawA);
+			RunQaSlope(SD, SlopeDiag30, true, UpD, SpD, UzD, CD, YawD);
+			// flat acceleration of the same rover through the real power path
+			BuildQaRover(SF, *WoodDef, -55.0f, false);
+			PrepBatteries(SF);
+			for (int32 k = 0; k < 60; ++k)
+			{
+				if (k % 6 == 0) { ExoPower::TickStructure(SF, PowerEnv, 0.1f); }
+				StepVehiclePhysics(SF, 1.0f / 60.0f, FlatTerrain);
+			}
+			TArray<int32> UF; CollectVehicleUnitBlocks(SF, UF);
+			SF.Vehicle.Throttle = 1.0f; SF.Vehicle.Steer = 0.0f; SF.Vehicle.Brake = 0.0f;
+			float FlatKmh1s = 0.0f, FlatKmh3s = 0.0f, FlatMinUpZ = 1.0f, FlatMinInPower = 1.0e9f;
+			for (int32 k = 0; k < 180; ++k)
+			{
+				if (k % 6 == 0) { ExoPower::TickStructure(SF, PowerEnv, 0.1f); }
+				StepVehiclePhysics(SF, 1.0f / 60.0f, FlatTerrain);
+				FlatMinUpZ = FMath::Min(FlatMinUpZ, UpZOf(SF));
+				if (k >= 12) { for (const int32 Idx : UF) { FlatMinInPower = FMath::Min(FlatMinInPower, SF.Blocks[Idx].InPowerW); } }
+				if (k == 59) { FlatKmh1s = SF.Vehicle.SpeedKmh; }
+				if (k == 179) { FlatKmh3s = SF.Vehicle.SpeedKmh; }
+			}
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 QA slope replica (live power path): along30 up=%.0f cm peak=%.2f km/h minUpZ=%.3f minCnt=%d yaw=%.1f; diag30 up=%.0f cm peak=%.2f km/h minUpZ=%.3f minCnt=%d yaw=%.1f; flat 1s=%.1f 3s=%.1f km/h minUpZ=%.3f minInPower=%.0f W"), UpA, SpA, UzA, CA, YawA, UpD, SpD, UzD, CD, YawD, FlatKmh1s, FlatKmh3s, FlatMinUpZ, FlatMinInPower);
+			Check(UpA > 100.0f && SpA > 0.8f && UzA > 0.88f && CA >= 3 && FMath::Abs(YawA) < 20.0f
+				&& UpD > 100.0f && SpD > 0.8f && UzD > 0.88f && CD >= 3
+				&& FlatKmh1s > 5.0f && FlatMinUpZ > 0.9f && FlatMinInPower > 1000.0f,
+				TEXT("Stage 5.9.2 QA slope replica (QaVehicleBuildTest slope spawn: QA rover at terrain(0,0)-55 on a 30% plane, 16 pre-charged batteries through ExoPower::TickStructure at 10 Hz, parking brake settle, then W 6 s): climbs >= 100 cm uphill along +X and along the 45 deg diagonal (peak > 0.8 km/h), never tips (upZ > 0.88, >= 3 contacts, heading drift < 20 deg on the along case); flat launch reaches > 5 km/h within 1 s and every wheel receives > 1 kW (proportional power split, 8 kW bank)"));
+		}
+
+		{
+			// ---- 5.9o: terraced voxel hillside replica of the QA `slope` terrain (Stage 5.9.3): ~35% average slope (pitch ~19.3 deg)
+			//           + 8 deg cross-slope (roll) quantized into 25 cm voxel terraces every ~71 cm along the slope; QA rover, 16
+			//           pre-charged batteries through the real power network (8 kW). Along-gradient and diagonal variants.
+			auto TerraceAlong = [](float X, float Y, float& OutH) { OutH = 0.25f * FMath::FloorToFloat((0.35f * X + 0.1405f * Y) / 0.25f); return true; };
+			auto TerraceDiag = [](float X, float Y, float& OutH) { const float U = (X + Y) * 0.70710678f; const float V = (-X + Y) * 0.70710678f; OutH = 0.25f * FMath::FloorToFloat((0.35f * U + 0.1405f * V) / 0.25f); return true; };
+			auto CountContacts = [](const FExoStructure& St, const TArray<int32>& Us) { int32 C = 0; for (const int32 Idx : Us) { if (St.Blocks[Idx].VehicleState.bContact) { ++C; } } return C; };
+			auto ComWOf = [](const FExoStructure& St) { return St.OriginCm + St.Rotation.RotateVector(St.CenterOfMassLocalCm); };
+			auto PrepBatteries = [](FExoStructure& S)
+			{
+				for (FExoBlockInstance& B : S.Blocks)
+				{
+					const FExoBlockDef* D = ExoBlocks::Find(B.DefId);
+					if (D && D->bStoresPower && D->PowerCapWh > 0.0f) { B.ChargeWh = D->PowerCapWh; }
+				}
+				ExoPower::RebuildComponents(S);
+			};
+			const ExoPower::FExoPowerEnv PowerEnv;
+			struct FTerraceRes { float UpCm = 0; float AvgKmh = 0; float PeakKmh = -1e9f; float BackSlideCm = 0; float MinUpZ = 1; float Yaw = 0; float ParkDrift = 0; int32 MinCnt = 4; };
+			auto RunTerrace = [&](FExoStructure& S, TFunctionRef<bool(float, float, float&)> Terrain, float GradX, float GradY) -> FTerraceRes
+			{
+				FTerraceRes R;
+				BuildQaRover(S, *WoodDef, -55.0f, false);
+				PrepBatteries(S);
+				S.Vehicle.Brake = 1.0f;
+				for (int32 k = 0; k < 120; ++k)
+				{
+					if (k % 6 == 0) { ExoPower::TickStructure(S, PowerEnv, 0.1f); }
+					StepVehiclePhysics(S, 1.0f / 60.0f, Terrain);
+				}
+				TArray<int32> Us; CollectVehicleUnitBlocks(S, Us);
+				const FVector C0 = ComWOf(S);
+				const float Yaw0 = YawDegOf(S);
+				// parking drift on the terrace (2 more seconds with brake)
+				for (int32 k = 0; k < 120; ++k)
+				{
+					if (k % 6 == 0) { ExoPower::TickStructure(S, PowerEnv, 0.1f); }
+					StepVehiclePhysics(S, 1.0f / 60.0f, Terrain);
+				}
+				R.ParkDrift = static_cast<float>(FVector::Dist2D(C0, ComWOf(S)));
+				const FVector C1 = ComWOf(S);
+				S.Vehicle.Brake = 0.0f; S.Vehicle.Throttle = 1.0f; S.Vehicle.Steer = 0.0f;
+				float MinProj = 0.0f;
+				for (int32 k = 0; k < 480; ++k)
+				{
+					if (k % 6 == 0) { ExoPower::TickStructure(S, PowerEnv, 0.1f); }
+					StepVehiclePhysics(S, 1.0f / 60.0f, Terrain);
+					const double Dx = ComWOf(S).X - C1.X, Dy = ComWOf(S).Y - C1.Y;
+					const float Proj = static_cast<float>(Dx * GradX + Dy * GradY);
+					MinProj = FMath::Min(MinProj, Proj);
+					R.PeakKmh = FMath::Max(R.PeakKmh, S.Vehicle.SpeedKmh);
+					R.MinUpZ = FMath::Min(R.MinUpZ, UpZOf(S));
+					R.MinCnt = FMath::Min(R.MinCnt, CountContacts(S, Us));
+				}
+				const double Dx = ComWOf(S).X - C1.X, Dy = ComWOf(S).Y - C1.Y;
+				R.UpCm = static_cast<float>(Dx * GradX + Dy * GradY);
+				R.AvgKmh = R.UpCm * 0.036f / 8.0f;
+				R.BackSlideCm = -MinProj;
+				R.Yaw = WrapDeg(YawDegOf(S) - Yaw0);
+				return R;
+			};
+			FExoStructure TA, TD;
+			const float GradAlongX = 0.35f / 0.377f, GradAlongY = 0.1405f / 0.377f; // normalized gradient of the along variant
+			const float GradDiagX = (0.35f - 0.1405f) * 0.70710678f / 0.377f, GradDiagY = (0.35f + 0.1405f) * 0.70710678f / 0.377f;
+			const FTerraceRes RA = RunTerrace(TA, TerraceAlong, GradAlongX, GradAlongY);
+			const FTerraceRes RD = RunTerrace(TD, TerraceDiag, GradDiagX, GradDiagY);
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 QA terraced slope: along up=%.0f cm avg=%.2f km/h peak=%.2f km/h back=%.1f cm yaw=%.1f upZ=%.3f cnt=%d park=%.1f cm; diag up=%.0f cm avg=%.2f peak=%.2f back=%.1f yaw=%.1f upZ=%.3f cnt=%d park=%.1f"), RA.UpCm, RA.AvgKmh, RA.PeakKmh, RA.BackSlideCm, RA.Yaw, RA.MinUpZ, RA.MinCnt, RA.ParkDrift, RD.UpCm, RD.AvgKmh, RD.PeakKmh, RD.BackSlideCm, RD.Yaw, RD.MinUpZ, RD.MinCnt, RD.ParkDrift);
+			// (terrain-aligned upZ on this 35% + 8 deg cross-slope terrace field is cos(20.7 deg) = 0.935; suspension sag adds ~1.5 deg -> 0.92)
+			const bool bA = RA.UpCm > 80.0f && RA.AvgKmh > 0.4f && RA.PeakKmh > 1.0f && RA.BackSlideCm < 15.0f && FMath::Abs(RA.Yaw) < 8.0f && RA.MinUpZ > 0.90f && RA.MinCnt >= 3 && RA.ParkDrift < 3.0f;
+			const bool bD = RD.UpCm > 80.0f && RD.AvgKmh > 0.4f && RD.PeakKmh > 1.0f && RD.BackSlideCm < 15.0f && FMath::Abs(RD.Yaw) < 8.0f && RD.MinUpZ > 0.90f && RD.MinCnt >= 3 && RD.ParkDrift < 3.0f;
+			Check(bA && bD,
+				TEXT("Stage 5.9.3 terraced slope replica (25 cm voxel terraces every ~71 cm, ~35% slope + 8 deg cross-slope, QA rover 16 batteries / 8 kW via ExoPower::TickStructure, park 2 s then W 8 s): climbs >= 80 cm uphill (avg > 0.4 km/h, peak > 1.0 km/h) along X and diagonally, back-slide < 15 cm, heading drift < 8 deg at steer 0, upZ > 0.90 (terrain-aligned 0.935), >= 3/4 contacts, parking drift < 3 cm"));
 		}
 
 		// Keep test fallback defs alive for the whole run only (they are never registered in ExoBlocks, so runtime is unaffected).

@@ -258,6 +258,27 @@ namespace ExoWaterCore
 		int32_t SourceBoostStagnantSteps = 8;
 		double SourceBoostReleaseCm = 4.0;
 
+		// --- Stage 5.9 flow physics (slope acceleration, rapids/aeration, plunge turbulence)
+		double GravityCmS2 = 980.0;             // gravity (cm/s^2) used by energy-slope / impact speeds
+		// Steep-slope ("скаты") kinematic speed: v = SlopeSpeedFactor * sqrt(2 g dh_down), where dh_down is the
+		// head drop to the steepest lower horizontal neighbour (cm). Applied as an excess over the flux velocity.
+		double SlopeSpeedFactor = 0.42;
+		double SlopeMinDropCm = 0.15;           // drops below this do not drive the energy-slope speed
+		double ConstrictionBoost = 0.35;        // extra speed factor when 2+ wall neighbours squeeze the flow
+		double SheetRunoffBoost = 0.40;         // extra speed factor for thin sheets (fill < 0.5) on a slope
+		// Aeration / foam / turbulence (0..1): from slope drop and Froude-like speed, waterfall/plunge sources.
+		double AerationDropStartCm = 8.0;
+		double AerationDropFullCm = 35.0;
+		double AerationSpeedStartCmS = 140.0;
+		double AerationSpeedFullCmS = 420.0;
+		double AerationDecaySeconds = 1.2;      // exponential decay time constant of plunge/rapids aeration
+		double PlungeAeration = 1.0;            // aeration injected into the plunge pool cell (decays)
+		double RapidsAerationThreshold = 0.45;  // CF_Rapids marks cells at/above this aeration
+		double MinImpactSpeedCmS = 90.0;        // impact speed below this is not recorded
+		double MaxImpactSpeedCmS = 1600.0;      // cap for impact speed (cm/s)
+		// Steepest-descent direction search uses the 4 horizontal neighbours (deterministic order +X,-X,+Y,-Y).
+		double RenderQuantumCm3 = 1.0;          // (reserved) kept for compatibility
+
 		// --- sleeping
 		int32_t SleepQuietSteps = 6;
 		double SleepChangeThresholdCm3 = 10.0;
@@ -490,6 +511,10 @@ namespace ExoWaterCore
 		// runtime state (lives in FSimulation::Sources only)
 		int32_t StagnantSteps = 0;          // consecutive steps at the normal cap with zero injection
 		bool bBoosting = false;             // backwater detected: full pressure up to MaxHeadCm
+		// Stage 5.9 performance: cached owning column index + column coords for InjectSources (-1 = unresolved).
+		int32_t CachedCol = -1;
+		int32_t CachedCX = 0;
+		int32_t CachedCY = 0;
 	};
 
 	// ------------------------------------------------------------------ ledger
@@ -519,7 +544,9 @@ namespace ExoWaterCore
 		CF_DeltaStored = 1u << 6,  // DeltaVolumes currently holds an entry for this cell
 		CF_Changed = 1u << 7,      // volume changed this step (scratch)
 		CF_Channel = 1u << 8,      // Stage 5.2: baseline river/stream/waterfall footprint cell (bank-confined donor)
-		CF_ConSolid = 1u << 9      // Stage 5.3: construction-solid cell (>= 32/64 sub-voxels occupied): wall, holds no water
+		CF_ConSolid = 1u << 9,     // Stage 5.3: construction-solid cell (>= 32/64 sub-voxels occupied): wall, holds no water
+		CF_EventPending = 1u << 10,// Stage 5.9: cell key is queued in PendingEventCells (dedup without a hash set)
+		CF_Rapids = 1u << 11       // Stage 5.9: derived rapids state (Aeration >= RapidsAerationThreshold; exported, not persisted)
 	};
 
 	// One active cell. Only Volume is double (mass conservation); the rest is single precision.
@@ -531,6 +558,10 @@ namespace ExoWaterCore
 		float SyncedDeltaVol = 0.0f;    // last volume written to DeltaVolumes
 		float StepStartVol = 0.0f;      // volume at the start of the current step (render dirtiness)
 		float AbsFlux = 0.0f;           // sum of |dv| touching the cell this step
+		float Aeration = 0.0f;          // Stage 5.9: committed foam / aeration / turbulence 0..1 (derived, not persisted)
+		float ImpactSpeed = 0.0f;       // Stage 5.9: committed waterfall / plunge impact speed cm/s (derived)
+		float AerationNext = 0.0f;      // Stage 5.9 scratch: plunge aeration requested this step
+		float ImpactNext = 0.0f;        // Stage 5.9 scratch: impact speed requested this step
 		float OutFlux[3] = { 0.0f, 0.0f, 0.0f }; // signed outgoing volume this step (+X,+Y,+Z)
 		float Vel[3] = { 0.0f, 0.0f, 0.0f };     // smoothed velocity (cm/s)
 		float BoundBase[6] = { -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f }; // cached baseline vol of neighbour in dir d
@@ -560,6 +591,10 @@ namespace ExoWaterCore
 		bool bHasAwakeNeighbour = false; // scratch: some 4-neighbour XY column is awake this step
 		int32_t QuietSteps = 0;
 		double StepChange = 0.0;
+		// Stage 5.9 performance: cached 4-neighbour column indices in dir order +X,-X,+Y,-Y (-1 = none/outside).
+		int32_t NbrCol[4] = { -1, -1, -1, -1 };
+		// Stage 5.9 performance: highest liquid layer seen in the last awake step (-1 = unknown, fall back to a full scan).
+		int32_t TopWaterLayer = -1;
 	};
 
 	// Column water query result.
@@ -617,10 +652,33 @@ namespace ExoWaterCore
 		std::unordered_map<FCellKey, uint8_t, FCellKeyHash> Barriers;         // barrier kind per cell
 		std::unordered_set<FChunkKey, FCellKeyHash> DirtyRenderChunks;        // 32 m chunk coords (3D)
 		std::unordered_set<FChunkKey, FCellKeyHash> DirtyDeltaChunks;         // chunks whose saved delta changed
-		std::unordered_set<FCellKey, FCellKeyHash> PendingEventCells;         // cells touched since last event flush
+		// Stage 5.9: event queue as a vector + per-cell CF_EventPending flag (was an unordered_set insert per changed cell).
+		// Keys are unique while queued; order of insertion is kept (the adapter sorts before flushing).
+		std::vector<FCellKey> PendingEventCells;
 
 		uint64_t StepCount = 0;
 		uint64_t MutationCounter = 0;
+		// Stage 5.9: bumped by every mutator except Step() (adapter stats cache invalidates immediately on edits,
+		// while Tick-driven stepping refreshes the O(cells) counters at most a few times per second).
+		uint64_t StatsEpoch = 0;
+
+		/** Stage 5.9: drops every queued event key and its CF_EventPending flag. */
+		void ClearPendingEvents()
+		{
+			for (const FCellKey& K : PendingEventCells)
+			{
+				const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
+				if (ci >= 0 && Cells[ci].Key == K)
+				{
+					Cells[ci].Flags &= static_cast<uint16_t>(~CF_EventPending);
+				}
+			}
+			PendingEventCells.clear();
+		}
+		void MarkStatsDirty() { ++StatsEpoch; }
+		/** Stage 5.9: clears the render / delta dirty chunk queues and the cached last-chunk keys. */
+		void ClearDirtyRenderChunks() { DirtyRenderChunks.clear(); bLastRenderChunkValid = false; }
+		void ClearDirtyDeltaChunks() { DirtyDeltaChunks.clear(); bLastDeltaChunkValid = false; }
 
 		// ---------------- lifecycle ----------------
 		void Reset()
@@ -637,6 +695,11 @@ namespace ExoWaterCore
 			Ledger = FLedger();
 			StepCount = 0;
 			MutationCounter = 0;
+			StatsEpoch = 0;
+			bLastRenderChunkValid = false;
+			bLastDeltaChunkValid = false;
+			ScratchFluent.clear();
+			ScratchFluent.shrink_to_fit();
 		}
 
 		void SetVerticalRange(int32_t InAboveCm, int32_t InBelowCm)
@@ -714,7 +777,7 @@ namespace ExoWaterCore
 					if (!bPending) PendingColumns.push_back(KC);
 				}
 			}
-			++MutationCounter;
+			++MutationCounter; ++StatsEpoch;
 		}
 
 		void FlushPendingActivations(int32_t MaxColumns)
@@ -741,7 +804,7 @@ namespace ExoWaterCore
 				Columns[i].QuietSteps = 0;
 				Columns[i].StepChange = 0.0;
 			}
-			++MutationCounter;
+			++MutationCounter; ++StatsEpoch;
 		}
 
 		void DeactivateAllColumns()
@@ -752,7 +815,7 @@ namespace ExoWaterCore
 			std::sort(All.begin(), All.end());
 			for (int32_t ColIdx : All) DeactivateColumn(ColIdx);
 			PendingColumns.clear();
-			++MutationCounter;
+			++MutationCounter; ++StatsEpoch;
 		}
 
 		/** True when nothing can move without an external wake (all materialised columns asleep, no pending fluent cells). */
@@ -992,10 +1055,15 @@ namespace ExoWaterCore
 			}
 			for (int32_t d = 0; d < 6; ++d)
 			{
+				// Stage 5.9: the dry air cell directly ABOVE a partial water cell can never receive water
+				// (its head equals the donor's ceiling), so it is not added to the fluent frontier until water
+				// reaches its own layer horizontally. Halves the fluent set of calm lakes (25 600 vs 51 200 for
+				// 25 full chunk columns); water rising / falling still propagates via horizontal marking.
 				const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 				if (N < 0) continue;
 				const FCell& NC = Cells[N];
 				if (NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)) continue;
+				if (DirDZ[d] > 0 && NC.Volume <= 0.0) continue;
 				if (NC.Volume < CellVolumeCm3 - 0.5) MarkFluentKey(NC.Key, N);
 			}
 		}
@@ -1037,8 +1105,33 @@ namespace ExoWaterCore
 		uint64_t ConstructionChangeSerial = 0;
 
 		// ---------------- bookkeeping ----------------
-		void MarkRenderChunk(const FCellKey& CellKey) { DirtyRenderChunks.insert(ChunkOf(CellKey)); }
-		void MarkDeltaChunk(const FCellKey& CellKey) { DirtyDeltaChunks.insert(ChunkOf(CellKey)); }
+		// Stage 5.9: the sweep touches thousands of cells per step that mostly live in the same few 32 m chunks.
+		// Remember the last inserted chunk key so repeated inserts collapse into a 3-int compare (no hash, no probe).
+		FChunkKey LastRenderChunkKey;
+		bool bLastRenderChunkValid = false;
+		FChunkKey LastDeltaChunkKey;
+		bool bLastDeltaChunkValid = false;
+		std::vector<FFluentEntry> ScratchFluent;
+		void MarkRenderChunk(const FCellKey& CellKey)
+		{
+			const FChunkKey CK = ChunkOf(CellKey);
+			if (bLastRenderChunkValid && CK == LastRenderChunkKey) return;
+			LastRenderChunkKey = CK;
+			bLastRenderChunkValid = true;
+			DirtyRenderChunks.insert(CK);
+		}
+		void MarkDeltaChunk(const FCellKey& CellKey)
+		{
+			const FChunkKey CK = ChunkOf(CellKey);
+			if (bLastDeltaChunkValid && CK == LastDeltaChunkKey) return;
+			LastDeltaChunkKey = CK;
+			bLastDeltaChunkValid = true;
+			DirtyDeltaChunks.insert(CK);
+		}
+		/** Stage 5.9: recomputes the cached 4-neighbour column index table (cheap: 25 active columns). */
+		void RelinkColumnNeighbours();
+		/** Stage 5.9: commits/decays aeration + impact speed and the rapids flag for one awake cell. */
+		void UpdateFlowFields(int32_t Idx, double SpeedCmS, double MaxDrop, double Decay);
 		void BookExternalVolume(FCell& C, double DeltaCm3);
 		void AfterStepCellChanged(int32_t Idx);
 		void TouchEventsFor(const FCell& C);
@@ -1072,6 +1165,10 @@ namespace ExoWaterCore
 		const int32_t ColIdx = Cells[Idx].Column;
 		for (int32_t d = 0; d < 6; ++d)
 		{
+			// Stage 5.9: water directly BELOW an air cell can never fill it (its free surface is at or below
+			// the air cell's bottom), so it does not make the cell a frontier cell. This keeps the dry air
+			// layer above a calm lake surface out of the fluent working set.
+			if (DirDZ[d] < 0) continue;
 			const int32_t N = FindNeighbourCell(ColIdx, K.X + DirDX[d], K.Y + DirDY[d], K.Z + DirDZ[d]);
 			if (N >= 0)
 			{
@@ -1087,42 +1184,44 @@ namespace ExoWaterCore
 		return false;
 	}
 
+	// Stage 5.9: incremental in-place merge (no per-step O(F) allocation / copy when no new cells joined).
 	inline void FSimulation::ApplyPendingFluent()
 	{
 		if (PendingFluent.empty()) return;
-		std::vector<FFluentEntry> Add;
-		Add.reserve(PendingFluent.size());
+		const size_t OldSize = Fluent.size();
 		for (const FCellKey& K : PendingFluent)
 		{
 			const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
-			if (ci >= 0 && (Cells[ci].Flags & CF_Fluent)) Add.push_back(FFluentEntry{ K, ci });
+			if (ci >= 0 && (Cells[ci].Flags & CF_Fluent)) Fluent.push_back(FFluentEntry{ K, ci });
 		}
 		PendingFluent.clear();
-		if (Add.empty()) return;
-		std::sort(Add.begin(), Add.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key < B.Key; });
-		Add.erase(std::unique(Add.begin(), Add.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key == B.Key; }), Add.end());
-		std::vector<FFluentEntry> Merged;
-		Merged.reserve(Fluent.size() + Add.size());
-		size_t i = 0, j = 0;
-		while (i < Fluent.size() && j < Add.size())
+		if (Fluent.size() == OldSize) return;
+		std::sort(Fluent.begin() + static_cast<std::ptrdiff_t>(OldSize), Fluent.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key < B.Key; });
+		// Deduplicate the appended tail, then merge it into the already sorted prefix in place.
+		Fluent.erase(std::unique(Fluent.begin() + static_cast<std::ptrdiff_t>(OldSize), Fluent.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key == B.Key; }), Fluent.end());
+		if (OldSize == 0) return;
+		std::inplace_merge(Fluent.begin(), Fluent.begin() + static_cast<std::ptrdiff_t>(OldSize), Fluent.end(), [](const FFluentEntry& A, const FFluentEntry& B) { return A.Key < B.Key; });
+		// A key that was in both the prefix and the appended tail is now adjacent: drop the later duplicate.
+		if (Fluent.size() > 1)
 		{
-			if (Fluent[i].Key < Add[j].Key) Merged.push_back(Fluent[i++]);
-			else if (Add[j].Key < Fluent[i].Key) Merged.push_back(Add[j++]);
-			else { Merged.push_back(Add[j++]); ++i; }
+			size_t W = 1;
+			for (size_t R = 1; R < Fluent.size(); ++R)
+			{
+				if (Fluent[R].Key != Fluent[W - 1].Key) Fluent[W++] = Fluent[R];
+			}
+			Fluent.resize(W);
 		}
-		while (i < Fluent.size()) Merged.push_back(Fluent[i++]);
-		while (j < Add.size()) Merged.push_back(Add[j++]);
-		Fluent.swap(Merged);
 	}
 
+	// Stage 5.9: in-place compaction (the old version allocated and copied the whole fluent vector every step).
 	inline void FSimulation::PruneFluent()
 	{
 		if (Fluent.empty()) return;
-		std::vector<FFluentEntry> Kept;
-		Kept.reserve(Fluent.size());
-		bool bRemoved = false;
-		for (const FFluentEntry& E : Fluent)
+		size_t W = 0;
+		const size_t N = Fluent.size();
+		for (size_t R = 0; R < N; ++R)
 		{
+			const FFluentEntry& E = Fluent[R];
 			bool bKeep = false;
 			if (IsValidEntry(E))
 			{
@@ -1133,19 +1232,29 @@ namespace ExoWaterCore
 			}
 			if (bKeep)
 			{
-				Kept.push_back(E);
+				if (W != R) Fluent[W] = E;
+				++W;
 			}
 			else
 			{
-				bRemoved = true;
 				if (E.Cell >= 0 && E.Cell < static_cast<int32_t>(Cells.size()) && Cells[E.Cell].bAlive != 0 && Cells[E.Cell].Key == E.Key)
 				{
-					Cells[E.Cell].Flags &= static_cast<uint16_t>(~CF_Fluent);
+					FCell& C = Cells[E.Cell];
+					C.Flags &= static_cast<uint16_t>(~CF_Fluent);
+					// Stage 5.9: a dry air cell dropping out of the frontier carries no current / aeration.
+					// (Otherwise a drained cell kept a stale velocity forever when its column stayed awake.)
+					if (C.Volume <= 0.0 && !(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid)))
+					{
+						C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+						C.Aeration = 0.0f;
+						C.ImpactSpeed = 0.0f;
+						C.Flags &= static_cast<uint16_t>(~(CF_Rapids | CF_Waterfall));
+					}
 				}
 				FluentSet.erase(E.Key);
 			}
 		}
-		if (bRemoved) Fluent.swap(Kept);
+		if (W != N) Fluent.resize(W);
 	}
 
 	// ---------------------------------------------------------------- column lifecycle
@@ -1460,7 +1569,8 @@ namespace ExoWaterCore
 				}
 			}
 		}
-		++MutationCounter;
+		RelinkColumnNeighbours();
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline void FSimulation::DeactivateColumn(int32_t ColIdx)
@@ -1562,10 +1672,14 @@ namespace ExoWaterCore
 				}
 			}
 		}
-		++MutationCounter;
+		RelinkColumnNeighbours();
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	// ---------------------------------------------------------------- sleep / wake
+	// Stage 5.9: O(1) wake. A sleeping column already has zeroed per-cell accumulators (SleepColumn) and the
+	// per-step scratch fields of every fluent cell are re-initialised by Step(); scanning the whole column grid
+	// (1024 x layers cells) on every wake was the single most expensive bookkeeping operation while a lake settled.
 	inline void FSimulation::WakeColumn(int32_t ColIdx)
 	{
 		FColumn& Col = Columns[ColIdx];
@@ -1573,15 +1687,6 @@ namespace ExoWaterCore
 		Col.bSleeping = false;
 		Col.QuietSteps = 0;
 		Col.StepChange = 0.0;
-		for (int32_t ci : Col.Grid)
-		{
-			if (ci < 0) continue;
-			FCell& C = Cells[ci];
-			C.StepStartVol = static_cast<float>(C.Volume);
-			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
-			C.AbsFlux = 0.0f;
-			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
-		}
 	}
 
 	inline void FSimulation::SleepColumn(int32_t ColIdx)
@@ -1601,9 +1706,15 @@ namespace ExoWaterCore
 				C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
 				MarkRenderChunk(C.Key);
 			}
+			C.AerationNext = 0.0f;
+			C.ImpactNext = 0.0f;
 			if (C.Vel[0] * C.Vel[0] + C.Vel[1] * C.Vel[1] + C.Vel[2] * C.Vel[2] < 400.0f)
 			{
 				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+				// Calm / sleeping water carries no foam or impact energy (Stage 5.9 derived fields).
+				C.Aeration = 0.0f;
+				C.ImpactSpeed = 0.0f;
+				if (C.Flags & CF_Rapids) C.Flags &= static_cast<uint16_t>(~CF_Rapids);
 			}
 			if (!(C.Flags & (CF_Solid | CF_Barrier | CF_ConSolid))
 				&& ((C.Flags & CF_DeltaStored) || std::fabs(C.Volume - static_cast<double>(C.BaseVol)) > Tuning.DeltaEpsilonCm3))
@@ -1680,7 +1791,7 @@ namespace ExoWaterCore
 			WakeColumn(C.Column);
 			SyncDeltaExact(Idx);
 			MarkRenderChunk(C.Key);
-			PendingEventCells.insert(C.Key);
+			if ((C.Flags & CF_EventPending) == 0) { const_cast<FCell&>(C).Flags |= CF_EventPending; PendingEventCells.push_back(C.Key); }
 			// Wake / re-arm water cells pressing against the new wall so they can rise against it.
 			for (int32_t d = 0; d < 6; ++d)
 			{
@@ -1740,7 +1851,7 @@ namespace ExoWaterCore
 			}
 			SyncDeltaExact(Idx);
 			MarkRenderChunk(C.Key);
-			PendingEventCells.insert(C.Key);
+			if ((C.Flags & CF_EventPending) == 0) { const_cast<FCell&>(C).Flags |= CF_EventPending; PendingEventCells.push_back(C.Key); }
 		}
 		return true;
 	}
@@ -1821,7 +1932,7 @@ namespace ExoWaterCore
 				}
 			}
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline int32_t FSimulation::CountConstructionSolidCells() const
@@ -1842,6 +1953,10 @@ namespace ExoWaterCore
 		if (AIdx == BIdx) return;
 		FCell& A = Cells[AIdx];
 		FCell& B = Cells[BIdx];
+		// Stage 5.9 fast paths: two empty cells or two full cells can never exchange water (covers most air-air
+		// frontier edges of still lakes / wide shorelines without touching column state or heads).
+		if (A.Volume <= 0.0 && B.Volume <= 0.0) return;
+		if (A.Volume >= CellVolumeCm3 && B.Volume >= CellVolumeCm3) return;
 		if ((A.Flags | B.Flags) & (CF_Solid | CF_Barrier | CF_ConSolid)) return;
 		const bool bVertical = (DirDZ[Dir] != 0);
 		if (bVertical && !Tuning.bGravity) return;
@@ -1940,6 +2055,15 @@ namespace ExoWaterCore
 							R.Flags |= CF_WaterfallNext;
 						}
 					}
+					// Stage 5.9: gravity impact speed at the plunge pool + plunge-pool aeration (decays in Step).
+					// Free-fall speed from the head difference: v = sqrt(2 g dh), dh = donor head - receiver head.
+					const double DropCm = std::max(0.0, HeadOf(D) - HeadOf(R));
+					const double VImpact = std::min(Tuning.MaxImpactSpeedCmS, std::sqrt(2.0 * Tuning.GravityCmS2 * DropCm));
+					if (VImpact > R.ImpactNext) R.ImpactNext = static_cast<float>(VImpact);
+					if (VImpact >= Tuning.MinImpactSpeedCmS && DropCm > 20.0)
+					{
+						if (R.AerationNext < Tuning.PlungeAeration) R.AerationNext = static_cast<float>(Tuning.PlungeAeration);
+					}
 				}
 			}
 			else if (std::fabs(Dh) > Tuning.WaterfallLateralHeadCm && RecvVolBefore < 0.05 * CellVolumeCm3)
@@ -1947,6 +2071,12 @@ namespace ExoWaterCore
 				// Lateral spill over a lip into a (nearly) empty lower cell.
 				D.Flags |= CF_WaterfallNext;
 				R.Flags |= CF_WaterfallNext;
+				const double VImpact = std::min(Tuning.MaxImpactSpeedCmS, std::sqrt(2.0 * Tuning.GravityCmS2 * std::fabs(Dh)));
+				if (VImpact > R.ImpactNext) R.ImpactNext = static_cast<float>(VImpact);
+				if (VImpact >= Tuning.MinImpactSpeedCmS && R.AerationNext < Tuning.PlungeAeration)
+				{
+					R.AerationNext = static_cast<float>(Tuning.PlungeAeration);
+				}
 			}
 		}
 	}
@@ -2066,7 +2196,7 @@ namespace ExoWaterCore
 	{
 		// The adapter's flush decides whether the cell actually needs a WaterCellsDelta event
 		// (threshold vs baseline / vs last emitted value), including "returned to baseline" resets.
-		PendingEventCells.insert(C.Key);
+		if ((C.Flags & CF_EventPending) == 0) { const_cast<FCell&>(C).Flags |= CF_EventPending; PendingEventCells.push_back(C.Key); }
 	}
 
 	inline void FSimulation::AfterStepCellChanged(int32_t Idx)
@@ -2100,7 +2230,7 @@ namespace ExoWaterCore
 		}
 		// Every changed cell is offered to the event coalescer; the adapter filters by threshold
 		// and by the last value it sent (so cells returning to baseline are reset on clients too).
-		PendingEventCells.insert(K);
+		if ((C.Flags & CF_EventPending) == 0) { C.Flags |= CF_EventPending; PendingEventCells.push_back(K); }
 		if (std::fabs(C.Volume - static_cast<double>(C.StepStartVol)) > Tuning.RenderDeltaThresholdCm3) MarkRenderChunk(K);
 	}
 
@@ -2146,16 +2276,34 @@ namespace ExoWaterCore
 		{
 			FSource& S = Sources[si];
 			if (!(S.PowerM3s > 0.0) || !(S.MaxHeadCm > -1.0e7)) continue;
-			const auto ColIt = ColumnMap.find(FCellKey{ FloorDiv32(S.X), FloorDiv32(S.Y), 0 });
-			if (ColIt == ColumnMap.end()) continue; // source outside the active region (fed via boundary reservoirs)
-			const int32_t ColIdx = ColIt->second;
+			// Stage 5.9: cached column lookup (validated against the recycled index + chunk coords).
+			const int32_t SCX = FloorDiv32(S.X);
+			const int32_t SCY = FloorDiv32(S.Y);
+			int32_t ColIdx = -1;
+			if (S.CachedCol >= 0 && S.CachedCol < static_cast<int32_t>(Columns.size()))
+			{
+				const FColumn& CC = Columns[static_cast<size_t>(S.CachedCol)];
+				if (CC.bValid && CC.CX == SCX && CC.CY == SCY && S.CachedCX == SCX && S.CachedCY == SCY) ColIdx = S.CachedCol;
+			}
+			if (ColIdx < 0)
+			{
+				const auto ColIt = ColumnMap.find(FCellKey{ SCX, SCY, 0 });
+				if (ColIt == ColumnMap.end()) continue; // source outside the active region (fed via boundary reservoirs)
+				ColIdx = ColIt->second;
+				S.CachedCol = ColIdx;
+				S.CachedCX = SCX;
+				S.CachedCY = SCY;
+			}
 			FColumn& Col = Columns[ColIdx];
 			const int32_t Lx = S.X - Col.CX * ChunkCells;
 			const int32_t Ly = S.Y - Col.CY * ChunkCells;
 			const size_t Base = (static_cast<size_t>(Ly) * ChunkCells + Lx) * Col.Layers;
 			int32_t StartL = -1;
 			double ColHead = S.BaseSurfaceZcm;
-			for (int32_t L = Col.Layers - 1; L >= 0; --L)
+			// Stage 5.9: start the top-down scan at the cached highest water layer (+1 margin for water that
+			// rose during the last step); -1 (unknown) falls back to a full scan of the column.
+			const int32_t ScanTop = (Col.TopWaterLayer >= 0) ? std::min(Col.Layers - 1, Col.TopWaterLayer + 1) : (Col.Layers - 1);
+			for (int32_t L = ScanTop; L >= 0; --L)
 			{
 				const int32_t ci = Col.Grid[Base + L];
 				if (ci < 0) continue;
@@ -2319,7 +2467,7 @@ namespace ExoWaterCore
 				}
 			}
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline void FSimulation::Step()
@@ -2336,20 +2484,25 @@ namespace ExoWaterCore
 		const double BetaB = std::clamp(Tuning.Relaxation * Tuning.RateBoundary * Dt, 0.0, Tuning.BetaMaxB);
 
 		// 1. Reset per-step accumulators; precompute which sleeping columns touch an awake column.
+		//    Stage 5.9: uses the cached column neighbour table (no hash lookup per neighbour) and resets only
+		//    fluent cells of awake columns. TopWaterLayer is rebuilt in the velocity loop below.
 		for (FColumn& Col : Columns)
 		{
 			if (!Col.bValid) continue;
-			if (!Col.bSleeping) Col.StepChange = 0.0;
+			if (!Col.bSleeping)
+			{
+				Col.StepChange = 0.0;
+				Col.TopWaterLayer = -1;
+			}
 			Col.bHasAwakeNeighbour = false;
 		}
 		for (const FColumn& Col : Columns)
 		{
 			if (!Col.bValid || Col.bSleeping) continue;
-			for (int32_t d = 0; d < 6; ++d)
+			for (int32_t d = 0; d < 4; ++d)
 			{
-				if (DirDZ[d] != 0) continue;
-				const auto It = ColumnMap.find(FCellKey{ Col.CX + DirDX[d], Col.CY + DirDY[d], 0 });
-				if (It != ColumnMap.end()) Columns[It->second].bHasAwakeNeighbour = true;
+				const int32_t N = Col.NbrCol[d];
+				if (N >= 0 && Columns[static_cast<size_t>(N)].bValid) Columns[static_cast<size_t>(N)].bHasAwakeNeighbour = true;
 			}
 		}
 		for (const FFluentEntry& E : Fluent)
@@ -2359,6 +2512,8 @@ namespace ExoWaterCore
 			if (Columns[C.Column].bSleeping) continue;
 			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
 			C.AbsFlux = 0.0f;
+			C.AerationNext = 0.0f;
+			C.ImpactNext = 0.0f;
 			C.StepStartVol = static_cast<float>(C.Volume);
 			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
 		}
@@ -2367,7 +2522,7 @@ namespace ExoWaterCore
 		const size_t FluentCount = Fluent.size();
 		for (size_t i = 0; i < FluentCount; ++i)
 		{
-			const FFluentEntry E = Fluent[i];
+			const FFluentEntry& E = Fluent[i];
 			if (!IsValidEntry(E)) continue;
 			const int32_t AIdx = E.Cell;
 			const FCellKey KA = Cells[AIdx].Key;
@@ -2402,11 +2557,15 @@ namespace ExoWaterCore
 			}
 		}
 
-		// 3. Velocity, waterfall commit, trim, delta/event/render dirtiness.
+		// 3. Velocity (flux + Stage 5.9 energy-slope / rapids kinematics), aeration, waterfall commit,
+		//    trim, delta/event/render dirtiness.
 		const double KeepVol = std::clamp(Tuning.MinFillToKeep, 0.0, 1.0) * CellVolumeCm3;
 		const double TrimVol = (KeepVol > 0.0) ? std::min(KeepVol, VolumeEpsilonCm3) : 0.0;
 		const double Smooth = std::clamp(Tuning.VelocitySmoothing, 0.0, 1.0);
 		const double MaxSpeed = std::max(1.0, Tuning.MaxFlowSpeedCmS);
+		const double InvDtArea = 1.0 / (Dt * CellAreaCm2);
+		const double Gravity = Tuning.GravityCmS2;
+		const double AerationDecay = std::exp(-Dt / std::max(0.05, Tuning.AerationDecaySeconds));
 		for (const FFluentEntry& E : Fluent)
 		{
 			if (!IsValidEntry(E)) continue;
@@ -2414,29 +2573,102 @@ namespace ExoWaterCore
 			FColumn& Col = Columns[C.Column];
 			if (Col.bSleeping) continue;
 
+			const bool bTinyTrim = (TrimVol > 0.0 && C.Volume > 0.0 && C.Volume < TrimVol);
+			if (C.Volume > 0.0)
+			{
+				const int32_t Layer = C.Key.Z - Col.ZMin;
+				if (Layer > Col.TopWaterLayer) Col.TopWaterLayer = Layer;
+			}
+			// Stage 5.9 fast path: still cells (no flux, zero velocity, no aeration/impact, no pending state
+			// transitions and nothing to trim) skip the whole velocity / smoothing / aeration machinery.
+			const bool bStill = (C.AbsFlux <= 0.0f)
+				&& (C.Vel[0] == 0.0f && C.Vel[1] == 0.0f && C.Vel[2] == 0.0f)
+				&& (C.Aeration <= 0.0f && C.AerationNext <= 0.0f && C.ImpactSpeed <= 0.0f && C.ImpactNext <= 0.0f)
+				&& ((C.Flags & (CF_Changed | CF_WaterfallNext | CF_Waterfall | CF_Rapids)) == 0);
+			if (bStill && !bTinyTrim) continue;
+
 			// Velocity from the outgoing flux of this step.
 			double V[3] = {
-				static_cast<double>(C.OutFlux[0]) / (Dt * CellAreaCm2),
-				static_cast<double>(C.OutFlux[1]) / (Dt * CellAreaCm2),
-				static_cast<double>(C.OutFlux[2]) / (Dt * CellAreaCm2)
+				static_cast<double>(C.OutFlux[0]) * InvDtArea,
+				static_cast<double>(C.OutFlux[1]) * InvDtArea,
+				static_cast<double>(C.OutFlux[2]) * InvDtArea
 			};
-			const double Speed = std::sqrt(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
+			// Stage 5.9 energy-slope ("скат") drive: steepest horizontal descent of the free surface gives
+			// v = SlopeSpeedFactor * sqrt(2 g dh) (free-fall conversion capped), accelerated further in narrow
+			// constrictions (wall neighbours) and thin sheets over steep ground. Added only as an excess over the
+			// flux velocity so the mass-conserving flux law (and every existing calibration) is unchanged.
+			double MaxDrop = 0.0;
+			int32_t DownDir = -1;
+			int32_t Walls = 0;
+			int32_t Open = 0;
+			// Stage 5.9: the energy-slope drive only accelerates water that is actually moving this step
+			// (AbsFlux > 0). A puddle sitting at the dead-band equilibrium (no flux) therefore has zero
+			// target velocity and its velocity decays to 0 instead of reporting a phantom slope current.
+			if (C.Volume > 0.0 && Gravity > 0.0 && C.AbsFlux > 0.0f)
+			{
+				const double HeadC = HeadOf(C);
+				for (int32_t d = 0; d < 4; ++d)
+				{
+					const int32_t N = FindNeighbourCell(C.Column, C.Key.X + DirDX[d], C.Key.Y + DirDY[d], C.Key.Z);
+					if (N < 0)
+					{
+						if (GetNeighbourBaselineVolCached(E.Cell, d) > 0.0) ++Open; else ++Walls;
+						continue;
+					}
+					const FCell& NC = Cells[N];
+					if (NC.Flags & (CF_Solid | CF_Barrier | CF_ConSolid))
+					{
+						++Walls;
+						continue;
+					}
+					++Open;
+					// Receiver head: for a dry cell the water free-falls to its floor (cell bottom).
+					const double HeadN = (NC.Volume > 0.0) ? HeadOf(NC) : (CellBottomZ(NC.Key.Z) + std::min(NC.Volume, CellAreaCm2 * 100.0) * (1.0 / CellAreaCm2));
+					const double Dh = HeadC - HeadN;
+					if (Dh > MaxDrop)
+					{
+						MaxDrop = Dh;
+						DownDir = d;
+					}
+				}
+			}
+			double DropForAeration = MaxDrop;
+			if (DownDir >= 0 && MaxDrop >= Tuning.SlopeMinDropCm)
+			{
+				const double FillFrac = C.Volume / CellVolumeCm3;
+				double Gain = 1.0;
+				if (Walls >= 2 && Open >= 1) Gain += Tuning.ConstrictionBoost * std::min(1.0, 0.5 * static_cast<double>(Walls - 1));
+				if (FillFrac < 0.5) Gain += Tuning.SheetRunoffBoost * (1.0 - FillFrac * 2.0);
+				const double VGrav = std::min(MaxSpeed, Tuning.SlopeSpeedFactor * std::sqrt(2.0 * Gravity * MaxDrop) * Gain);
+				const double HorizNow = std::sqrt(V[0] * V[0] + V[1] * V[1]);
+				if (VGrav > HorizNow)
+				{
+					const double Add = VGrav - HorizNow;
+					V[0] += static_cast<double>(DirDX[DownDir]) * Add;
+					V[1] += static_cast<double>(DirDY[DownDir]) * Add;
+				}
+			}
+			double Speed = std::sqrt(V[0] * V[0] + V[1] * V[1] + V[2] * V[2]);
 			if (Speed > MaxSpeed)
 			{
 				const double Scale = MaxSpeed / Speed;
 				V[0] *= Scale; V[1] *= Scale; V[2] *= Scale;
+				Speed = MaxSpeed;
 			}
-			for (int32_t a = 0; a < 3; ++a)
+			if (Speed > 0.0 || C.Vel[0] != 0.0f || C.Vel[1] != 0.0f || C.Vel[2] != 0.0f)
 			{
-				const double Nv = static_cast<double>(C.Vel[a]) + (V[a] - static_cast<double>(C.Vel[a])) * Smooth;
-				C.Vel[a] = static_cast<float>(Nv);
-			}
-			if (C.Vel[0] * C.Vel[0] + C.Vel[1] * C.Vel[1] + C.Vel[2] * C.Vel[2] < 0.01f)
-			{
-				C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+				for (int32_t a = 0; a < 3; ++a)
+				{
+					const double Nv = static_cast<double>(C.Vel[a]) + (V[a] - static_cast<double>(C.Vel[a])) * Smooth;
+					C.Vel[a] = static_cast<float>(Nv);
+				}
+				if (C.Vel[0] * C.Vel[0] + C.Vel[1] * C.Vel[1] + C.Vel[2] * C.Vel[2] < 0.01f)
+				{
+					C.Vel[0] = C.Vel[1] = C.Vel[2] = 0.0f;
+				}
 			}
 
-			// Waterfall commit.
+			// Waterfall commit (before the aeration pass so CF_Waterfall feeds aeration = 1).
 			const bool bNewWf = (C.Flags & CF_WaterfallNext) != 0;
 			const bool bOldWf = (C.Flags & CF_Waterfall) != 0;
 			if (bNewWf != bOldWf)
@@ -2445,9 +2677,11 @@ namespace ExoWaterCore
 				else C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
 				MarkRenderChunk(C.Key);
 			}
+			// Stage 5.9: commit aeration / impact speed (sources this step decayed exponentially).
+			UpdateFlowFields(E.Cell, Speed, DropForAeration, AerationDecay);
 
 			// Trim tiny remainders (booked as Outflow so the ledger stays exact).
-			if (TrimVol > 0.0 && C.Volume > 0.0 && C.Volume < TrimVol)
+			if (bTinyTrim)
 			{
 				Ledger.OutflowCm3 += C.Volume;
 				Ledger.CurrentVolumeCm3 -= C.Volume;
@@ -2477,6 +2711,53 @@ namespace ExoWaterCore
 		PruneFluent();
 		++StepCount;
 		++MutationCounter;
+	}
+
+	// Stage 5.9: cached 4-neighbour column table (+X, -X, +Y, -Y) used by the sweep and by sleep propagation.
+	inline void FSimulation::RelinkColumnNeighbours()
+	{
+		for (int32_t i = 0; i < static_cast<int32_t>(Columns.size()); ++i)
+		{
+			FColumn& Col = Columns[i];
+			for (int32_t d = 0; d < 4; ++d) Col.NbrCol[d] = -1;
+			if (!Col.bValid) continue;
+			for (int32_t d = 0; d < 4; ++d)
+			{
+				const auto It = ColumnMap.find(FCellKey{ Col.CX + DirDX[d], Col.CY + DirDY[d], 0 });
+				Col.NbrCol[d] = (It == ColumnMap.end()) ? -1 : It->second;
+			}
+		}
+	}
+
+	// Stage 5.9: commits / decays per-cell aeration (foam, turbulence) and impact speed.
+	// Decay = exp(-dt / AerationDecaySeconds) is precomputed once per step by the caller.
+	inline void FSimulation::UpdateFlowFields(int32_t Idx, double SpeedCmS, double MaxDrop, double Decay)
+	{
+		FCell& C = Cells[Idx];
+		double Target = static_cast<double>(C.AerationNext);
+		if (C.Volume > 0.0)
+		{
+			if (Tuning.bGravity)
+			{
+				const double SlopeA = std::clamp((MaxDrop - Tuning.AerationDropStartCm) / std::max(1.0, Tuning.AerationDropFullCm - Tuning.AerationDropStartCm), 0.0, 1.0);
+				const double SpeedA = std::clamp((SpeedCmS - Tuning.AerationSpeedStartCmS) / std::max(1.0, Tuning.AerationSpeedFullCmS - Tuning.AerationSpeedStartCmS), 0.0, 1.0);
+				Target = std::max(Target, std::max(SlopeA, SpeedA));
+			}
+			if ((C.Flags & CF_Waterfall) != 0) Target = std::max(Target, 1.0);
+		}
+		double A = std::max(Target, static_cast<double>(C.Aeration) * Decay);
+		if (A < 0.002) A = 0.0;
+		C.Aeration = static_cast<float>(std::clamp(A, 0.0, 1.0));
+		double Imp = std::max(static_cast<double>(C.ImpactNext), static_cast<double>(C.ImpactSpeed) * Decay);
+		if (Imp < 1.0) Imp = 0.0;
+		C.ImpactSpeed = static_cast<float>(std::min(Imp, Tuning.MaxImpactSpeedCmS));
+		const bool bRapids = C.Aeration >= static_cast<float>(Tuning.RapidsAerationThreshold);
+		const bool bWasRapids = (C.Flags & CF_Rapids) != 0;
+		if (bRapids != bWasRapids)
+		{
+			if (bRapids) C.Flags |= CF_Rapids; else C.Flags &= static_cast<uint16_t>(~CF_Rapids);
+			MarkRenderChunk(C.Key);
+		}
 	}
 
 	// ---------------------------------------------------------------- edits
@@ -2578,7 +2859,7 @@ namespace ExoWaterCore
 			TouchEventsFor(C);
 			Added += Dv;
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 		return Added;
 	}
 
@@ -2608,7 +2889,7 @@ namespace ExoWaterCore
 			MarkRenderChunk(C.Key);
 			TouchEventsFor(C);
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 		return Removed;
 	}
 
@@ -2638,10 +2919,10 @@ namespace ExoWaterCore
 			C.Flags &= static_cast<uint16_t>(~CF_WaterfallNext);
 			SyncDeltaExact(ci);
 			MarkRenderChunk(K);
-			PendingEventCells.insert(K);
+			if ((C.Flags & CF_EventPending) == 0) { C.Flags |= CF_EventPending; PendingEventCells.push_back(K); }
 			WakeColumn(C.Column);
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 		return true;
 	}
 
@@ -2669,9 +2950,9 @@ namespace ExoWaterCore
 				}
 			}
 			MarkRenderChunk(K);
-			PendingEventCells.insert(K);
+			if ((C.Flags & CF_EventPending) == 0) { C.Flags |= CF_EventPending; PendingEventCells.push_back(K); }
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 		return true;
 	}
 
@@ -2735,14 +3016,14 @@ namespace ExoWaterCore
 				ReevaluateCell(ci);
 			}
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline void FSimulation::ReevaluateCellKey(const FCellKey& K)
 	{
 		const int32_t ci = FindActiveCell(K.X, K.Y, K.Z);
 		if (ci >= 0) ReevaluateCell(ci);
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline void FSimulation::TouchCellKey(const FCellKey& K)
@@ -2754,7 +3035,7 @@ namespace ExoWaterCore
 		WakeColumn(C.Column);
 		if (C.Volume > 0.0) MarkWaterCell(ci, true);
 		else MarkAirFluent(ci);
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	// ---------------------------------------------------------------- deltas
@@ -2892,7 +3173,7 @@ namespace ExoWaterCore
 			DeltaVolumes.erase(K);
 			MarkDeltaChunk(K);
 		}
-		++MutationCounter;
+		++MutationCounter; ++StatsEpoch;
 	}
 
 	inline void FSimulation::ComputeCounts(int32_t& OutActiveCells, int32_t& OutWaterCells, int32_t& OutWaterfalls, int32_t& OutSleepingColumns, int32_t& OutActiveColumns) const

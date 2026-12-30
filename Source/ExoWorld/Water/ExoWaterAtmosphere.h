@@ -8,6 +8,7 @@
 class UExoWaterSubsystem;
 class USceneComponent;
 class UStaticMeshComponent;
+class UInstancedStaticMeshComponent;
 class UStaticMesh;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
@@ -40,6 +41,18 @@ class UMaterialInstanceDynamic;
  *      non-uniform scale), or BP_FogArea when Exo.Water.MistMode == 2;
  *   3. dedupes by (target id, kind), reuses only empty / faded slots, fades in/out by alpha + eased scale over
  *      FadeSeconds, eases target moves, drifts slowly with UExoWindSubsystem, releases out-of-range slots.
+ *
+ * Stage 5.9 WATER-VIS additions (all pooled, zero per-frame heap allocations):
+ *   - Waterfall mist plumes: `Exo.Water.Falls` (-1 = AUTO by Exo.Water.Quality: Low 0, Medium 1, High 1, Ultra 1;
+ *     legacy `Exo.Water.MistFalls` 1 also forces them on). Plumes scale with the merged waterfall's drop strength
+ *     and width (marker WidthCm / Dir): bigger, taller plumes leaning downstream at the plunge line.
+ *   - Spray droplets: one pooled UInstancedStaticMeshComponent (1 draw call, engine sphere + /Game/Water/Mist/M_Spray)
+ *     driven by a fixed-size particle array (<= 128). Sources = waterfall plunge lines (renderer markers) and rapid /
+ *     churn splash markers; particles spawn with upward + downstream velocity, fall under gravity, stretch along
+ *     velocity and shrink out. Budget `Exo.Water.SprayBudget` (AUTO by water quality: Low 0, Medium 24, High 48,
+ *     Ultra 72; 0 disables) and `Exo.Water.Spray` (0 off, 1 on, -1 AUTO -> on for Medium+), range `Exo.Water.SprayRange`.
+ *   - `Exo.Water.MistBudget` (-1 = AUTO by quality: Low 8, Medium 8, High 8, Ultra 12; clamped 1..16) sizes the mist pool.
+ *   - The actor ticks at ~30 Hz for smooth spray; the existing mist pool still refreshes at 4 Hz.
  */
 struct FExoWaterMistTarget
 {
@@ -161,6 +174,13 @@ public:
 	int32 GetActiveMistCount() const;
 	int32 GetSpawnedTotal() const { return SpawnedTotal; }
 	const TArray<FExoWaterMistSlot>& GetSlots() const { return Slots; }
+
+	/** Stage 5.9: number of live spray droplets (age < life) and the resolved per-quality instance budget. */
+	int32 GetActiveSprayCount() const;
+	int32 GetSprayBudget() const { return ActiveSprayBudget; }
+	int32 GetSpraySourceCount() const { return SpraySources.Num(); }
+	/** Stage 5.9: total spray droplets spawned since BeginPlay (diagnostics). */
+	uint64 GetSpraySpawnedTotal() const { return SpraySpawnedTotal; }
 
 	// Diagnostics (ExoWaterAtmosphereStats).
 	int32 GetBackendMode() const { return ActiveBackend; }
@@ -358,6 +378,57 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> MistMaterialAsset;
+
+	// --- Stage 5.9 spray droplets (pooled ISM + fixed particle array) -----------------------
+	/** One pooled spray droplet (fixed-size array, no per-frame allocations). */
+	struct FExoSprayParticle
+	{
+		FVector Pos = FVector::ZeroVector;
+		FVector Vel = FVector::ZeroVector;
+		float Age = 0.0f;
+		float Life = 0.0f;
+		float Size = 4.0f;
+		float Seed = 0.0f;
+		bool bActive = false;
+	};
+
+	/** One cached spray spawn source (waterfall plunge line or rapid churn point) near the camera. */
+	struct FExoSpraySource
+	{
+		FVector Pos = FVector::ZeroVector;
+		FVector2D Dir = FVector2D(1.0, 0.0);
+		float Strength = 0.0f;
+		float WidthCm = 100.0f;
+		/** 0 = rapid churn splash, 1 = waterfall / chute plunge. */
+		int32 Kind = 0;
+	};
+
+	void EnsureSprayInitialized();
+	void RefreshSpraySources(UWorld* World, const FVector& Camera);
+	void UpdateSpray(float DeltaSeconds);
+	void HideAllSpray();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> SprayISM;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> SprayMaterialAsset;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> SprayMeshAsset;
+
+	static constexpr int32 MaxSprayInstances = 128;
+	TArray<FExoSprayParticle> SprayParticles;
+	TArray<FExoSpraySource> SpraySources;
+	int32 SprayInstanceCount = 0;
+	int32 ActiveSprayBudget = 0;
+	uint64 SpraySpawnedTotal = 0;
+	uint32 SprayRandState = 0x9E3779B9u;
+	float SprayMistAccumulator = 0.0f;
+	float SpraySpawnAccumulator = 0.0f;
+	double LastSpraySourceRefresh = -1.0e9;
+	bool bSprayInitialized = false;
+	bool bSprayHidden = true;
 
 	// Fallback river grid cache.
 	TArray<ExoHydrology::FExoRiverMistSegment> FallbackSegments;

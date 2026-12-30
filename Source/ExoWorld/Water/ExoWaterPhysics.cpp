@@ -186,6 +186,31 @@ namespace ExoWaterPhysics
 		// A body lighter than water is a floater (it will rise to its equilibrium submerged fraction).
 		Out.bFloating = FMath::IsFinite(Density) && Density < WaterDensityKgM3;
 	}
+
+	// Stage 5.9: current push + aeration turbulence lift from a flow sample (see header).
+	void ComputeCurrentPushForce(const FExoBuoyancyBody& Body, const FVector& BodyLinearVelocityCmS, const FExoWaterFlowSample& Flow, float SubmergedFraction, float CurrentPushGain, float TurbulenceLiftCmS2, FVector& OutForce)
+	{
+		OutForce = FVector::ZeroVector;
+		const float Mass = SafePositive(Body.MassKg, 0.0f);
+		const float Fraction = FMath::IsFinite(SubmergedFraction) ? FMath::Clamp(SubmergedFraction, 0.0f, 1.0f) : 0.0f;
+		if (!Flow.bInWater || Mass <= 0.0f || Fraction <= 0.0f || Flow.VelocityCmS.ContainsNaN())
+		{
+			return;
+		}
+		const FVector BodyVel = BodyLinearVelocityCmS.ContainsNaN() ? FVector::ZeroVector : BodyLinearVelocityCmS;
+		const float Gain = SafeNonNegative(CurrentPushGain, 1.0f);
+		const float Lift = SafeNonNegative(TurbulenceLiftCmS2, 0.0f);
+		FVector Force = (Flow.VelocityCmS - BodyVel) * (Mass * Gain * Fraction);
+		Force.Z += Mass * Lift * FMath::Clamp(FMath::IsFinite(Flow.Aeration01) ? Flow.Aeration01 : 0.0f, 0.0f, 1.0f) * Fraction;
+		// Bound the acceleration to 2000 cm/s^2 so turbulent spikes can never launch a body.
+		const float MaxAccel = 2000.0f;
+		const float Accel = static_cast<float>(Force.Size()) / Mass;
+		if (Accel > MaxAccel)
+		{
+			Force *= MaxAccel / Accel;
+		}
+		OutForce = Force;
+	}
 }
 
 // ============================================================================ UExoWaterBuoyancyComponent

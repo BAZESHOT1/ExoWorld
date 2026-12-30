@@ -31,6 +31,8 @@
 #include "Construction/ExoConstructionPersistence.h"
 #include "Construction/ExoBaseSummary.h"
 #include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoStructureActor.h"
+#include "Construction/ExoVehiclePhysics.h"
 #include "Construction/ExoIndustryRegistry.h"
 #include "UI/ExoLocalization.h"
 #include "UI/ExoUISubsystem.h"
@@ -1648,8 +1650,20 @@ bool AExoPlayerController::ComputeSeatedWorldYaw(int32 StructureId, int32 BlockI
 	}
 	// Seat mesh look direction = +X of the pilot seat block, rotated by the block LocalRot (same axis as
 	// ExoVeh::ComputeSeatFrameLocal / SeatFrameFromBlock), then by the structure world rotation.
-	const FVector SeatForwardWorld = S->Rotation.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0)));
-	const float StructureYawDeg = S->Rotation.Rotator().Yaw;
+	// Stage 5.9: prefer the presentation actor's smoothed frame so the proxy faces the visually smooth vehicle.
+	FQuat FrameRot = S->Rotation;
+	if (Con)
+	{
+		if (const AExoStructureActor* Actor = Con->FindStructureActor(StructureId))
+		{
+			if (IsValid(Actor) && Actor->HasSmoothedTransform())
+			{
+				FrameRot = Actor->GetSmoothedRotation();
+			}
+		}
+	}
+	const FVector SeatForwardWorld = FrameRot.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0)));
+	const float StructureYawDeg = FrameRot.Rotator().Yaw;
 	OutYawDeg = ExoSeat::ForwardYawDeg(SeatForwardWorld, StructureYawDeg);
 	return FMath::IsFinite(OutYawDeg);
 }
@@ -1782,7 +1796,22 @@ void AExoPlayerController::UpdateSeatedCamera(float DeltaSeconds)
 	{
 		return;
 	}
-	const float SeatYawDeg = ExoSeat::ForwardYawDeg(S->Rotation.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0))), S->Rotation.Rotator().Yaw);
+	// Stage 5.9: seat camera & capsule follow the smoothed presentation frame of the vehicle actor (not the raw 10 Hz sim
+	// transform), so the seated view and body move continuously every frame. Fallback: raw structure transform.
+	FVector FrameOrigin = S->OriginCm;
+	FQuat FrameRot = S->Rotation;
+	if (Con)
+	{
+		if (const AExoStructureActor* Actor = Con->FindStructureActor(SeatedStructureId))
+		{
+			if (IsValid(Actor) && Actor->HasSmoothedTransform())
+			{
+				FrameOrigin = Actor->GetSmoothedOriginCm();
+				FrameRot = Actor->GetSmoothedRotation();
+			}
+		}
+	}
+	const float SeatYawDeg = ExoSeat::ForwardYawDeg(FrameRot.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0))), FrameRot.Rotator().Yaw);
 	if (!bSeatedViewActive)
 	{
 		// Deferred sit snap (structure data arrived after the seat RPC): face the seat forward, pitch 0, zero offset.
@@ -1811,13 +1840,12 @@ void AExoPlayerController::UpdateSeatedCamera(float DeltaSeconds)
 		{
 			Char->SetActorRotation(FRotator(0.0f, SeatedSeatYawDeg, 0.0f));
 		}
-		// 3) Seat eye point follows the live structure transform (moving / rotating vehicle). The server does the same in
-		//    UExoConstructionSubsystem::UpdateSeatedRiders; doing it on the owning client too keeps a remote client's
-		//    camera glued to the synced vehicle frame and is a no-op on the listening host once the server placed it.
+		// 3) Seat eye point follows the smoothed actor frame (stage 5.9: no 10 Hz steps). Remote clients get the extended
+		//    VehicleSync transform/velocities and dead-reckon between packets; the server does the same in UpdateSeatedRiders.
 		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
-		const FVector SeatEye = ExoDyn::ComputeSeatEyeWorld(*S, Block, Def);
+		const FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(*S, Block, Def, FrameOrigin, FrameRot);
 		const FVector Target(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ);
-		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.25) // > 0.5 cm
+		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.0004) // > 0.02 cm
 		{
 			Char->SetActorLocation(Target, false, nullptr, ETeleportType::TeleportPhysics);
 		}

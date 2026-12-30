@@ -105,6 +105,24 @@ public:
 	FVector GetWaterVelocityAt(const FVector& WorldPosCm) const;
 	/** Column top free surface (cm) for world XY; returns false when the column is dry. */
 	bool GetColumnSurface(float XCm, float YCm, float& OutSurfaceZcm, uint8& OutBodyType, float& OutSpeedCmS) const;
+	// ------------------------------------------------------------------ Stage 5.9 flow / waves / aeration
+	/**
+	 * Stage 5.9: flow sample at a world position: smoothed flow velocity (cm/s), speed, aeration / foam 0..1,
+	 * rapids flag, waterfall impact speed (cm/s), surface and depth. Additive query for vehicles / dynamic
+	 * structures (current push + turbulence); falls back to the baseline hydrology (flow direction * speed,
+	 * zero aeration) outside active regions. Returns true when the point is inside the water column.
+	 */
+	bool GetFlowAt(const FVector& WorldPosCm, FExoWaterFlowSample& Out) const;
+	/**
+	 * Stage 5.9: analytic surface wave sample (wind waves on lakes / wide calm water + impact ripples).
+	 * TimeSeconds < 0 uses the internal wave clock (advanced in Tick). Heights / slopes are bounded
+	 * (|height| <= 9 cm, |slope| <= 0.35). Out.bValid is false on flowing rivers, dry columns or in air.
+	 */
+	FExoWaterWaveSample GetSurfaceWaveAt(float XCm, float YCm, float TimeSeconds = -1.0f) const;
+	/** Stage 5.9: queue an impact ripple ring (splash / injected water / gameplay hit) at a world position. */
+	void AddWaterRipple(const FVector& WorldPosCm, float Strength01 = 1.0f, float RadiusCm = 900.0f);
+	/** Stage 5.9: global wind-wave energy envelope 0..1 (0 = calm mirror lake). */
+	float GetWaveEnergy01() const;
 	/** Single cell view (cell must be inside an active region). */
 	bool GetCellView(const FIntVector& Cell, FExoWaterCellView& Out) const;
 	/** Collect live water cells intersecting a world-space box (for physics/render debug). */
@@ -221,3 +239,12 @@ private:
 	struct FImpl;
 	FImpl* Impl = nullptr;
 };
+
+/**
+ * Stage 5.9: water simulation / physics / wave self-tests (pure core + analytic wave model, no UWorld needed).
+ * Wired into ExoSelfTestCommandlet (ExoWaterSim::SelfTests).
+ */
+namespace ExoWaterSim
+{
+	EXOWORLD_API void SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail);
+}

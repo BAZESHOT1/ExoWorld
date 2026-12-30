@@ -32,11 +32,11 @@
       1024,
       4
     ],
-    "seam_vs_inner_x": 1.635,
-    "seam_vs_inner_y": 0.977,
+    "seam_vs_inner_x": 0.969,
+    "seam_vs_inner_y": 1.295,
     "min": 0.0,
     "max": 1.0,
-    "mean": 0.3094
+    "mean": 0.336
   },
   "T_WaterDetail": {
     "name": "T_WaterDetail",
@@ -51,6 +51,6 @@
     "max": 0.9999961853027344,
     "mean": 0.3625
   },
-  "seconds": 8.09,
+  "seconds": 8.77,
   "seed": 20261228
 }

@@ -45,12 +45,14 @@
     "path": "/Game/Water/M_ExoWater",
     "settings": {
       "translucency_lighting_mode": "<TranslucencyLightingMode.TLM_SURFACE: 4>",
-      "refraction_method": "<RefractionMode.RM_INDEX_OF_REFRACTION: 0>"
+      "refraction_method": "<RefractionMode.RM_INDEX_OF_REFRACTION: 0>",
+      "wpo": true,
+      "subsurface": true
     },
     "compile_errors": [],
     "stats": {
-      "vertex_instructions": 353,
-      "pixel_instructions": 1613,
+      "vertex_instructions": 387,
+      "pixel_instructions": 1678,
       "samplers": 11,
       "pixel_texture_samples": 9,
       "vertex_texture_samples": 3
@@ -90,18 +92,28 @@
         "FoamEmissive": 0.0,
         "ShoreFoamDepth": 3.0,
         "ShoreFoamStrength": 0.85,
-        "CausticStrength": 0.3
+        "CausticStrength": 0.3,
+        "WaveAmpCm": 6.0,
+        "WaveChop": 0.5,
+        "WaveSpeedW": 1.0,
+        "WpoNormal": 1.0,
+        "SSSStrength": 0.3
       },
       "vectors": {
         "TintShallow": [
-          0.022,
-          0.155,
-          0.16
+          0.026,
+          0.175,
+          0.168
+        ],
+        "TintMid": [
+          0.01,
+          0.09,
+          0.125
         ],
         "TintDeep": [
           0.004,
-          0.028,
-          0.048
+          0.03,
+          0.062
         ]
       }
     },
@@ -137,18 +149,28 @@
         "FoamEmissive": 0.0,
         "ShoreFoamDepth": 2.5,
         "ShoreFoamStrength": 0.88,
-        "CausticStrength": 0.22
+        "CausticStrength": 0.22,
+        "WaveAmpCm": 6.0,
+        "WaveChop": 0.75,
+        "WaveSpeedW": 1.35,
+        "WpoNormal": 1.15,
+        "SSSStrength": 0.34
       },
       "vectors": {
         "TintShallow": [
-          0.02,
-          0.118,
-          0.108
+          0.022,
+          0.13,
+          0.116
+        ],
+        "TintMid": [
+          0.008,
+          0.07,
+          0.088
         ],
         "TintDeep": [
-          0.005,
-          0.03,
-          0.032
+          0.004,
+          0.026,
+          0.04
         ]
       }
     },
@@ -184,7 +206,12 @@
         "FoamEmissive": 0.0,
         "ShoreFoamDepth": 1.5,
         "ShoreFoamStrength": 0.35,
-        "CausticStrength": 0.1
+        "CausticStrength": 0.1,
+        "WaveAmpCm": 0.0,
+        "WaveChop": 0.0,
+        "WaveSpeedW": 1.0,
+        "WpoNormal": 0.0,
+        "SSSStrength": 0.22
       },
       "vectors": {
         "TintShallow": [
@@ -192,10 +219,15 @@
           0.23,
           0.25
         ],
+        "TintMid": [
+          0.07,
+          0.13,
+          0.15
+        ],
         "TintDeep": [
-          0.045,
-          0.08,
-          0.095
+          0.035,
+          0.065,
+          0.08
         ]
       }
     }
@@ -207,6 +239,21 @@
     "/Game/Water/Textures/T_WaterFoam": "SourceArt/Water/T_WaterFoam.png (original procedural CC0)",
     "/Game/Water/Textures/T_WaterDetail": "SourceArt/Water/T_WaterDetail.png (original procedural CC0)"
   },
-  "seconds": 6.85,
+  "spray_material": {
+    "path": "/Game/Water/Mist/M_Spray",
+    "settings": {
+      "unlit": true,
+      "two_sided": true
+    },
+    "compile_errors": [],
+    "stats": {
+      "vertex_instructions": 337,
+      "pixel_instructions": 196,
+      "samplers": 2,
+      "pixel_texture_samples": 4
+    },
+    "compiled": true
+  },
+  "seconds": 37.03,
   "errors": []
 }

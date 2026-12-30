@@ -26,13 +26,28 @@ class UExoWaterSubsystem;
  *              waterfall quads: (horizontal edge metres, -WorldZ / 100)     V grows downward along the fall
  *   UV1        flow direction XY (unit vector; calm lake = wind drift direction)
  *   UV2        (clamp(SpeedCmS / 200, 0, 1), water depth in metres)
+ *   UV3        Stage 5.9: (Aeration01, Chute01 | WaveEnergy01)
+ *                Aeration01 = whitewater / air entrainment (flat: max(speed x local steepness, sim cell
+ *                             Aeration01); chutes & drop faces: 0.42..1.0 growing toward the base) -> drives
+ *                             rapid + fall whitewater in M_ExoWater
+ *                UV3.y      = Chute01 (1) on drop faces / chute strips (VCG = 1), WaveEnergy01 (WATER-SIM cell
+ *                             wind-wave energy 0..1) on flat quads (VCG = 0) -> WPO wave amplitude 0.35x..1x.
+ *                             The material masks UV3.y by VCG.
  *   VertexColor R = ShallowFoam01 (shore / shallow / waterfall-lip foam hint)
- *               G = Waterfall01   (1 on drop faces)
+ *               G = Waterfall01   (1 on drop faces and chute strips)
  *               B = BodyType01    (0 lake / standing, 1 river / stream / waterfall)
- *               A = 1 on flat quads; on drop faces 0 at the lip -> 1 at the plunge (material bottom fade)
+ *               A = 1 on flat quads; on drop faces / chutes 0 at the lip -> 1 at the plunge (material bottom fade)
  *   Normals    analytic normal of the interpolated water surface on flat quads (slope tilt, up vector at
- *              rest; sanitised, never NaN); horizontal outward normal on drop faces.
- *   Tangents   (1,0,0) on flat quads; along-edge direction on drop faces.
+ *              rest; sanitised, never NaN); curved outward normal on drop faces (tilts down toward the base);
+ *              steep slope normal on chute strips.
+ *   Tangents   (1,0,0) on flat quads; along-edge direction on drop faces / chutes.
+ *
+ * Stage 5.9 geometry: tall drops are subdivided into 3..9 vertical segments with a parabolic outward drift
+ * along the horizontal flow direction (curved cascade), slight widening and lip overlap; the material adds
+ * world-space coherent WPO surface waves on flat quads only (masked off by VCG + shore/depth fade). Steep
+ * non-waterfall flowing edges (rapids / water slides, drop 40..700 cm) get curved sloped CHUTE STRIPS in the
+ * waterfall section (Section 2) with whitewater attributes (capped at 128 strips per chunk, Medium+ quality);
+ * low detail (Low / Exo.Water.WaterfallDetail 0) uses 2-segment straight drops and no chute strips.
  *
  * Stage 4 geometry (see WATER_RENDERING.md): each 32 m chunk is rendered as an INDEXED 0.5 m sub-grid (64x64
  * sub-quads, 65x65 vertices). The 1 m column height field is smoothed with two edge-preserving 3x3 passes
@@ -61,6 +76,28 @@ struct FExoWaterfallMarker
 	float DropCm = 0.0f;
 	/** 0..1, saturate(DropCm / 400). */
 	float Strength = 0.0f;
+	/** Stage 5.9: horizontal downstream direction at the plunge (drift direction of the curved cascade). */
+	FVector2D Dir = FVector2D(1.0, 0.0);
+	/** Stage 5.9: width of the falling sheet at the base (cm, 100 cm edge + widening). */
+	float WidthCm = 100.0f;
+};
+
+/**
+ * Stage 5.9 splash / churn marker (plunge lines of chutes and fast rapids) consumed by AExoWaterAtmosphere
+ * to spawn pooled spray droplets. Renderer-owned, rebuilt with the chunk, cheap plain data.
+ */
+struct FExoSplashMarker
+{
+	/** Water surface point where spray is born (world cm). */
+	FVector Location = FVector::ZeroVector;
+	/** Horizontal downstream direction (unit). */
+	FVector2D Flow = FVector2D(1.0, 0.0);
+	float SpeedCmS = 0.0f;
+	float RadiusCm = 100.0f;
+	/** 0..1 churn strength. */
+	float Strength = 0.0f;
+	/** 0 = rapid / churn splash, 1 = chute / cascade plunge. */
+	int32 Kind = 0;
 };
 
 /** Renderer diagnostics (HUD / console / docs). */
@@ -71,6 +108,9 @@ struct FExoWaterRenderStats
 	int32 Vertices = 0;
 	int32 Triangles = 0;
 	int32 WaterfallMarkers = 0;
+	/** Stage 5.9: chute strips / splash markers in the current mesh. */
+	int32 ChuteStrips = 0;
+	int32 SplashMarkers = 0;
 	int32 Rebuilds = 0;
 	int32 Quality = 2;
 	double LastUpdateMs = 0.0;
@@ -92,6 +132,8 @@ struct FExoWaterChunkRender
 
 	int32 NumVertices = 0;
 	int32 NumTriangles = 0;
+	/** Stage 5.9: sloped chute strips emitted for this chunk (diagnostics). */
+	int32 NumChuteStrips = 0;
 	bool bBuilt = false;
 	/** True when the component currently holds uploaded flat/waterfall sections. */
 	bool bHasGeometry = false;
@@ -103,6 +145,7 @@ struct FExoWaterChunkRender
 	/** FPlatformTime::Seconds() of the last rebuild (per-chunk throttle so flowing water does not recreate PMC proxies every tick). */
 	double LastRebuildSeconds = 0.0;
 	TArray<FExoWaterfallMarker> Markers;
+	TArray<FExoSplashMarker> Splash;
 };
 
 UCLASS()
@@ -135,6 +178,8 @@ public:
 	int32 GetQuality() const { return Quality; }
 
 	/** Total rebuild budget per update in chunks (default 2; Low uses 1). */
+
+
 	int32 MaxChunksPerUpdate = 2;
 
 	/** Horizontal chunk-column radius around the stream focus (defaults to cvar Exo.Water.RenderRadius, 2 -> 5x5 = 25 chunks). */
@@ -142,6 +187,8 @@ public:
 
 	const FExoWaterRenderStats& GetRenderStats() const { return Stats; }
 	const TArray<FExoWaterfallMarker>& GetWaterfallMarkers() const { return WaterfallMarkers; }
+	/** Stage 5.9: rapid / churn splash markers for AExoWaterAtmosphere spray spawning. */
+	const TArray<FExoSplashMarker>& GetSplashMarkers() const { return SplashMarkers; }
 
 private:
 	void InitializeMaterials();
@@ -191,10 +238,12 @@ private:
 
 	FExoWaterRenderStats Stats;
 	TArray<FExoWaterfallMarker> WaterfallMarkers;
+	TArray<FExoSplashMarker> SplashMarkers;
 
 	// Cached cvar change counters.
 	int32 LastRadiusCvarValue = -1;
 	int32 LastQualityCvarValue = -1;
+	int32 LastWfDetailCvarValue = -1;
 	int32 LastRenderEnabled = 1;
 	int32 LastDebugSignature = 0;
 	int32 LastSectionMask = 7;

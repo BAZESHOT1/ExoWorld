@@ -33,8 +33,8 @@ LAUNCHER_DIR = os.path.join(ROOT, "Launcher")
 LAUNCHER = os.path.join(LAUNCHER_DIR, "ExoWorldLauncher.exe")
 BUILD_PS1 = os.path.join(LAUNCHER_DIR, "build_launcher.ps1")
 TMP = os.path.join(os.environ.get("TEMP", os.path.join(ROOT, "Saved")), "exo_update_test")
-VERSION_OLD = "0.10.3"
-VERSION_NEW = "0.10.4"
+VERSION_OLD = "0.10.4"
+VERSION_NEW = "0.10.5"
 
 results = []
 
@@ -136,7 +136,7 @@ def wait_for(pred, timeout_s, step=0.25):
 
 
 def build_fake():
-    fake_dir = os.path.join(TMP, "fake_0.10.4")
+    fake_dir = os.path.join(TMP, "fake_0.10.5")
     if os.path.exists(fake_dir):
         shutil.rmtree(fake_dir, ignore_errors=True)
     os.makedirs(fake_dir, exist_ok=True)

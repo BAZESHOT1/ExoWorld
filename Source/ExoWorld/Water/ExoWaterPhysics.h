@@ -188,6 +188,16 @@ namespace ExoWaterPhysics
 	 *   Torque  = -AngularVelocityRadS * AngularDragCoeff * SubmergedFraction * Inertia
 	 */
 	EXOWORLD_API void ComputeAngularDragTorque(const FExoBuoyancyBody& Body, const FVector& AngularVelocityRadS, float SubmergedFraction, FVector& OutTorque);
+
+	/**
+	 * Stage 5.9: current push + turbulence lift from a flow sample (UExoWaterSubsystem::GetFlowAt / GetFlowAt(WorldPos, Out)).
+	 *   OutForce = Mass * CurrentPushGain * SubmergedFraction * (Flow.VelocityCmS - BodyLinearVelocityCmS)
+	 *            + (0, 0, Mass * TurbulenceLiftCmS2 * Flow.Aeration01 * SubmergedFraction)
+	 * This is a kinematic drag-toward-current term (no 0.5*rho*Cd*A scaling) meant for vehicles / dynamic structures that
+	 * want an explicit current push on top of (or instead of) the buoyancy component's relative-velocity drag. Zero when
+	 * !Flow.bInWater, SubmergedFraction <= 0 or inputs are non-finite; result is bounded by MaxPushAccelCmS2 (2000 cm/s^2).
+	 */
+	EXOWORLD_API void ComputeCurrentPushForce(const FExoBuoyancyBody& Body, const FVector& BodyLinearVelocityCmS, const FExoWaterFlowSample& Flow, float SubmergedFraction, float CurrentPushGain, float TurbulenceLiftCmS2, FVector& OutForce);
 }
 
 /**

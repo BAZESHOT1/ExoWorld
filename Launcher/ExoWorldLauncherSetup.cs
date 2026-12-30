@@ -1,4 +1,4 @@
-﻿// ExoWorld Launcher Setup - per-user installer / uninstaller for ExoWorld Launcher (WinForms, .NET Framework 4.x, C# 5).
+// ExoWorld Launcher Setup - per-user installer / uninstaller for ExoWorld Launcher (WinForms, .NET Framework 4.x, C# 5).
 // Compiled by Launcher\build_launcher.ps1 with csc.exe. The launcher exe and icon are embedded as resources:
 //   ExoWorldLauncher.Embedded.exe, ExoWorldLauncher.Embedded.ico
 // plus a generated EmbeddedInfo class (EmbeddedInfo.LauncherSha256 / LauncherSize) used for the integrity check.
@@ -33,14 +33,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("0.10.3")]
-[assembly: AssemblyFileVersion("0.10.3")]
+[assembly: AssemblyVersion("0.10.4")]
+[assembly: AssemblyFileVersion("0.10.4")]
 
 namespace ExoWorldLauncherSetup
 {
     internal static class SetupInfo
     {
-        public const string Version = "0.10.3";
+        public const string Version = "0.10.4";
         public const string AppName = "ExoWorld Launcher";
         public const string Publisher = "ExoWorld Project";
         public const string ExeName = "ExoWorldLauncher.exe";

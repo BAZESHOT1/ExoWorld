@@ -1,6 +1,7 @@
 #include "Water/ExoWaterAtmosphere.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -9,6 +10,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/Material.h"
@@ -28,7 +30,30 @@ namespace
 	const TCHAR* MistMeshPath = TEXT("/Game/Water/Mist/SM_MistPuff.SM_MistPuff");
 	const TCHAR* MistMaterialPath = TEXT("/Game/Water/Mist/M_MistSoft.M_MistSoft");
 	const TCHAR* FallbackSpherePath = TEXT("/Engine/BasicShapes/Sphere.Sphere");
+	const TCHAR* SprayMaterialPath = TEXT("/Game/Water/Mist/M_Spray.M_Spray");
 	const int32 MaxMistSlots = 16;
+
+	// --- Stage 5.9 WATER-VIS: spray droplets + waterfall mist plumes + mist pool budget ---------------
+	TAutoConsoleVariable<int32> CVarWaterSpray(
+		TEXT("Exo.Water.Spray"), -1,
+		TEXT("Spray droplets at waterfall plunge lines and rapid churn (0 = off, 1 = on, -1 = AUTO by Exo.Water.Quality: Low 0, Medium/High/Ultra 1)."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarWaterSprayBudget(
+		TEXT("Exo.Water.SprayBudget"), -1,
+		TEXT("Max live spray droplet instances (pooled ISM, one draw call; -1 = AUTO by Exo.Water.Quality: 0 / 24 / 48 / 72; clamped 0..128)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterSprayRange(
+		TEXT("Exo.Water.SprayRange"), 2400.0f,
+		TEXT("Spray / waterfall plume spawn range around the camera in cm (clamped 600..8000)."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarWaterFalls(
+		TEXT("Exo.Water.Falls"), -1,
+		TEXT("Waterfall mist plumes from renderer waterfall markers (-1 = AUTO by Exo.Water.Quality: Low 0, Medium/High/Ultra 1; 0 = off, 1 = on). Legacy Exo.Water.MistFalls 1 also forces them on. Plumes share the mist pool."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarWaterMistBudget(
+		TEXT("Exo.Water.MistBudget"), -1,
+		TEXT("Mist pool size (slots) for own mist (-1 = AUTO by Exo.Water.Quality: Low 8, Medium 8, High 8, Ultra 12; clamped 1..16)."),
+		ECVF_Default);
 
 	TAutoConsoleVariable<int32> CVarWaterMist(
 		TEXT("Exo.Water.Mist"),
@@ -76,6 +101,69 @@ namespace
 		-1.0f,
 		TEXT("Override lake mist horizontal radius / lake radius (default -1 = LakeMistCoverage 0.85)."),
 		ECVF_Default);
+
+	/** Live water quality level (Exo.Water.Quality, defined in ExoWaterRenderer.cpp; 0 Low .. 3 Ultra, fallback 2). */
+	int32 GetWaterQualityLevel()
+	{
+		if (IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("Exo.Water.Quality")))
+		{
+			return FMath::Clamp(CVar->GetInt(), 0, 3);
+		}
+		return 2;
+	}
+
+	int32 ResolveSprayBudget()
+	{
+		static const int32 Auto[4] = { 0, 24, 48, 72 };
+		const int32 Q = GetWaterQualityLevel();
+		const int32 SprayOn = CVarWaterSpray.GetValueOnGameThread();
+		if (SprayOn == 0 || (SprayOn < 0 && Q <= 0))
+		{
+			return 0;
+		}
+		const int32 Raw = CVarWaterSprayBudget.GetValueOnGameThread();
+		return FMath::Clamp(Raw >= 0 ? Raw : Auto[Q], 0, 128);
+	}
+
+	int32 ResolveMistBudget()
+	{
+		static const int32 Auto[4] = { 8, 8, 8, 12 };
+		const int32 Raw = CVarWaterMistBudget.GetValueOnGameThread();
+		return FMath::Clamp(Raw > 0 ? Raw : Auto[GetWaterQualityLevel()], 1, MaxMistSlots);
+	}
+
+	bool ResolveFallsEnabled()
+	{
+		if (CVarWaterMistFalls.GetValueOnGameThread() != 0)
+		{
+			return true; // legacy Stage 5.3 opt-in still forces waterfall wisps on
+		}
+		const int32 Raw = CVarWaterFalls.GetValueOnGameThread();
+		if (Raw == 0)
+		{
+			return false;
+		}
+		if (Raw > 0)
+		{
+			return true;
+		}
+		return GetWaterQualityLevel() >= 1; // AUTO: Medium+
+	}
+
+	int32 ResolveFallsWispCap()
+	{
+		if (CVarWaterMistFalls.GetValueOnGameThread() != 0)
+		{
+			return 2; // legacy opt-in: keep the old 2-wisp cap
+		}
+		static const int32 Auto[4] = { 0, 2, 3, 4 };
+		const int32 Raw = CVarWaterFalls.GetValueOnGameThread();
+		if (Raw > 0)
+		{
+			return FMath::Clamp(Raw, 1, 4);
+		}
+		return Auto[GetWaterQualityLevel()];
+	}
 
 	int32 ResolveRequestedBackend()
 	{
@@ -146,6 +234,10 @@ namespace
 			Atmo->GetLastRiverSegmentCount(), RiverSourceName(Atmo->GetLastRiverSource()), Atmo->GetLastUpdateMs(),
 			CVarWaterMist.GetValueOnGameThread(), CVarWaterMistMode.GetValueOnGameThread(), CVarWaterMistRivers.GetValueOnGameThread(),
 			CVarWaterMistFalls.GetValueOnGameThread(), CVarWaterMistRadius.GetValueOnGameThread());
+		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphereStats: spray active=%d/%d sources=%d spawnedTotal=%llu (Exo.Water.Spray=%d Exo.Water.SprayBudget=%d Exo.Water.SprayRange=%.0f cm; Exo.Water.Falls=%d Exo.Water.MistBudget=%d)."),
+			Atmo->GetActiveSprayCount(), Atmo->GetSprayBudget(), Atmo->GetSpraySourceCount(), static_cast<unsigned long long>(Atmo->GetSpraySpawnedTotal()),
+			CVarWaterSpray.GetValueOnGameThread(), CVarWaterSprayBudget.GetValueOnGameThread(), CVarWaterSprayRange.GetValueOnGameThread(),
+			CVarWaterFalls.GetValueOnGameThread(), CVarWaterMistBudget.GetValueOnGameThread());
 		const TArray<FExoWaterMistSlot>& Slots = Atmo->GetSlots();
 		for (int32 i = 0; i < Slots.Num(); ++i)
 		{
@@ -366,7 +458,8 @@ AExoWaterAtmosphere::AExoWaterAtmosphere()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = true;
-	PrimaryActorTick.TickInterval = 0.25f;
+	// Stage 5.9: ~30 Hz tick so spray droplets glide; the heavy mist pool still refreshes at 4 Hz (accumulator in Tick).
+	PrimaryActorTick.TickInterval = 0.033f;
 	bReplicates = false;
 	bNetLoadOnClient = false;
 	SetCanBeDamaged(false);
@@ -375,6 +468,22 @@ AExoWaterAtmosphere::AExoWaterAtmosphere()
 	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("AtmoRoot"));
 	Root->SetMobility(EComponentMobility::Movable);
 	SetRootComponent(Root);
+
+	// Stage 5.9: pooled spray droplets - one InstancedStaticMeshComponent (single draw call) driven by a fixed
+	// particle array; mesh + M_Spray are attached lazily on first update.
+	SprayISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("SprayISM"));
+	SprayISM->SetupAttachment(Root);
+	SprayISM->SetMobility(EComponentMobility::Movable);
+	SprayISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SprayISM->SetGenerateOverlapEvents(false);
+	SprayISM->SetCastShadow(false);
+	SprayISM->SetReceivesDecals(false);
+	SprayISM->SetCanEverAffectNavigation(false);
+	SprayISM->bUseAsOccluder = false;
+	SprayISM->bAffectDistanceFieldLighting = false;
+	SprayISM->bDisallowNanite = true; // translucent material: plain static-mesh path (Nanite cannot draw translucency)
+	SprayISM->SetTranslucentSortPriority(3);
+	SprayISM->SetVisibility(false, true);
 }
 
 AExoWaterAtmosphere* AExoWaterAtmosphere::FindForWorld(const UWorld* World)
@@ -423,11 +532,13 @@ AExoWaterAtmosphere* AExoWaterAtmosphere::EnsureForWorld(UWorld* World)
 void AExoWaterAtmosphere::BeginPlay()
 {
 	Super::BeginPlay();
-	Slots.SetNum(FMath::Clamp(MaxMistActors, 1, MaxMistSlots));
+	Slots.SetNum(ResolveMistBudget());
 	for (FExoWaterMistSlot& S : Slots)
 	{
 		S.Actor = nullptr;
 	}
+	// Fixed-size spray pools: reserve once, never allocate per frame.
+	SpraySources.Reserve(64);
 	ActiveBackend = -1;
 	LastLogTime = FPlatformTime::Seconds();
 }
@@ -435,20 +546,381 @@ void AExoWaterAtmosphere::BeginPlay()
 void AExoWaterAtmosphere::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	DestroyAllSlots();
+	HideAllSpray();
+	SpraySources.Reset();
+	SprayParticles.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
 void AExoWaterAtmosphere::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this))
+	const float Dt = FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+	// Stage 5.9: mist pool + target scans still refresh at 4 Hz; spray droplets integrate every tick (~30 Hz).
+	SprayMistAccumulator += Dt;
+	if (SprayMistAccumulator >= 0.24f)
 	{
-		UpdateAtmosphere(Water, DeltaSeconds, false);
+		const float MistDt = SprayMistAccumulator;
+		SprayMistAccumulator = 0.0f;
+		if (UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this))
+		{
+			UpdateAtmosphere(Water, MistDt, false);
+		}
+		else
+		{
+			UpdateAtmosphere(nullptr, MistDt, false);
+		}
 	}
-	else
+	if (HasActorBegunPlay())
 	{
-		UpdateAtmosphere(nullptr, DeltaSeconds, false);
+		UpdateSpray(Dt);
 	}
+}
+
+int32 AExoWaterAtmosphere::GetActiveSprayCount() const
+{
+	int32 Count = 0;
+	for (const FExoSprayParticle& P : SprayParticles)
+	{
+		if (P.bActive && P.Age < P.Life)
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+void AExoWaterAtmosphere::EnsureSprayInitialized()
+{
+	if (bSprayInitialized)
+	{
+		return;
+	}
+	bSprayInitialized = true;
+	SprayParticles.SetNum(MaxSprayInstances);
+	for (FExoSprayParticle& P : SprayParticles)
+	{
+		P = FExoSprayParticle();
+	}
+	if (!SprayISM)
+	{
+		return;
+	}
+	SprayMeshAsset = LoadObject<UStaticMesh>(nullptr, FallbackSpherePath);
+	SprayMaterialAsset = LoadObject<UMaterialInterface>(nullptr, SprayMaterialPath);
+	if (!SprayMaterialAsset)
+	{
+		UE_LOG(LogExoRender, Warning, TEXT("ExoWaterAtmosphere: spray material %s missing; spray droplets disabled (run Scripts/water/run_water_assets.ps1)."), SprayMaterialPath);
+	}
+	if (!SprayMeshAsset || !SprayMaterialAsset)
+	{
+		return;
+	}
+	SprayISM->SetStaticMesh(SprayMeshAsset);
+	SprayISM->SetMaterial(0, SprayMaterialAsset);
+	if (SprayISM->GetInstanceCount() == 0)
+	{
+		TArray<FTransform> Init;
+		Init.Init(FTransform(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f)), MaxSprayInstances);
+		SprayISM->AddInstances(Init, false, true);
+	}
+	SprayInstanceCount = SprayISM->GetInstanceCount();
+	SprayISM->SetVisibility(false, true);
+	bSprayHidden = true;
+	UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere: spray pool ready (%d instances, material %s, mesh %s)."),
+		SprayInstanceCount, *SprayMaterialAsset->GetName(), *SprayMeshAsset->GetName());
+}
+
+void AExoWaterAtmosphere::HideAllSpray()
+{
+	if (SprayISM && SprayInstanceCount > 0)
+	{
+		const FTransform Hidden(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f));
+		for (int32 i = 0; i < SprayInstanceCount; ++i)
+		{
+			SprayISM->UpdateInstanceTransform(i, Hidden, true, false, true);
+		}
+		SprayISM->MarkRenderStateDirty();
+		SprayISM->SetVisibility(false, true);
+	}
+	bSprayHidden = true;
+}
+
+void AExoWaterAtmosphere::RefreshSpraySources(UWorld* World, const FVector& Camera)
+{
+	SpraySources.Reset();
+	LastSpraySourceRefresh = FPlatformTime::Seconds();
+	if (!World)
+	{
+		return;
+	}
+	const AExoWaterWorldActor* Renderer = AExoWaterWorldActor::FindForWorld(World);
+	if (!Renderer)
+	{
+		return;
+	}
+	const float Range = FMath::Clamp(CVarWaterSprayRange.GetValueOnGameThread(), 600.0f, 8000.0f);
+	const double RangeSq = static_cast<double>(Range) * Range;
+	const FVector2D CamXY(Camera.X, Camera.Y);
+	auto AddSource = [&](const FVector& Pos, const FVector2D& Dir, float Strength, float WidthCm, int32 Kind)
+	{
+		if (SpraySources.Num() >= 64 || Strength < 0.2f)
+		{
+			return;
+		}
+		const double DX = Pos.X - Camera.X;
+		const double DY = Pos.Y - Camera.Y;
+		if (DX * DX + DY * DY > RangeSq)
+		{
+			return;
+		}
+		FExoSpraySource S;
+		S.Pos = Pos;
+		S.Dir = Dir.IsNearlyZero() ? FVector2D(1.0, 0.0) : Dir.GetSafeNormal();
+		S.Strength = FMath::Clamp(Strength, 0.2f, 1.0f);
+		S.WidthCm = FMath::Clamp(WidthCm, 80.0f, 900.0f);
+		S.Kind = Kind;
+		SpraySources.Add(S);
+	};
+	// 1) Waterfall plunge lines: merge markers within 3.5 m into one wide source (sum widths, max strength).
+	TArray<FExoSpraySource> FallGroup;
+	FallGroup.Reserve(16);
+	for (const FExoWaterfallMarker& M : Renderer->GetWaterfallMarkers())
+	{
+		if (M.Strength < 0.25f)
+		{
+			continue;
+		}
+		const FVector2D XY(M.Location.X, M.Location.Y);
+		bool bMerged = false;
+		for (FExoSpraySource& G : FallGroup)
+		{
+			if (FVector2D::DistSquared(FVector2D(G.Pos.X, G.Pos.Y), XY) < FMath::Square(350.0))
+			{
+				const FVector GPos = G.Pos;
+				G.Pos = (GPos * G.WidthCm + M.Location * FMath::Max(M.WidthCm, 100.0f)) / (G.WidthCm + FMath::Max(M.WidthCm, 100.0f));
+				G.WidthCm = FMath::Min(G.WidthCm + FMath::Max(M.WidthCm, 100.0f), 900.0f);
+				G.Strength = FMath::Max(G.Strength, M.Strength);
+				bMerged = true;
+				break;
+			}
+		}
+		if (!bMerged)
+		{
+			FExoSpraySource S;
+			S.Pos = M.Location;
+			S.Dir = M.Dir.IsNearlyZero() ? FVector2D(1.0, 0.0) : M.Dir.GetSafeNormal();
+			S.Strength = M.Strength;
+			S.WidthCm = FMath::Max(M.WidthCm, 100.0f);
+			S.Kind = 1;
+			FallGroup.Add(S);
+		}
+	}
+	for (const FExoSpraySource& G : FallGroup)
+	{
+		AddSource(G.Pos, G.Dir, FMath::Lerp(0.55f, 1.0f, G.Strength), G.WidthCm, 1);
+	}
+	// 2) Chute plunge + rapid churn splash markers (dedupe rapid points within 2.2 m).
+	for (const FExoSplashMarker& M : Renderer->GetSplashMarkers())
+	{
+		if (M.Strength < 0.35f)
+		{
+			continue;
+		}
+		bool bNear = false;
+		for (const FExoSpraySource& S : SpraySources)
+		{
+			if (S.Kind == M.Kind && FVector2D::DistSquared(FVector2D(S.Pos.X, S.Pos.Y), FVector2D(M.Location.X, M.Location.Y)) < FMath::Square(220.0))
+			{
+				bNear = true;
+				break;
+			}
+		}
+		if (bNear)
+		{
+			continue;
+		}
+		AddSource(M.Location, M.Flow, M.Strength, M.RadiusCm * 2.0f, M.Kind == 1 ? 1 : 0);
+	}
+}
+
+void AExoWaterAtmosphere::UpdateSpray(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	// Cheap early-out before loading spray assets: Low quality / Exo.Water.Spray 0 never touches the spray pool.
+	const int32 WantBudget = World ? ResolveSprayBudget() : 0;
+	if (WantBudget <= 0)
+	{
+		ActiveSprayBudget = 0;
+		if (!bSprayHidden)
+		{
+			HideAllSpray();
+		}
+		for (FExoSprayParticle& P : SprayParticles)
+		{
+			P.bActive = false;
+		}
+		return;
+	}
+	EnsureSprayInitialized();
+	if (!SprayISM || !SprayMaterialAsset || SprayParticles.Num() == 0)
+	{
+		return;
+	}
+	const int32 Budget = FMath::Min(WantBudget, SprayInstanceCount);
+	ActiveSprayBudget = Budget;
+	if (Budget <= 0)
+	{
+		if (!bSprayHidden)
+		{
+			HideAllSpray();
+		}
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	FVector Camera = FVector::ZeroVector;
+	bool bHaveCam = GetCameraLocation(World, Camera);
+	if (!bHaveCam && World->GetFirstPlayerController())
+	{
+		Camera = World->GetFirstPlayerController()->GetPawn() ? World->GetFirstPlayerController()->GetPawn()->GetActorLocation() : FVector::ZeroVector;
+		bHaveCam = true;
+	}
+	if (Now - LastSpraySourceRefresh > 0.6)
+	{
+		RefreshSpraySources(World, Camera);
+	}
+
+	// Deterministic xorshift RNG (no global state, no allocations).
+	auto NextRand = [this]() -> float
+	{
+		SprayRandState ^= SprayRandState << 13;
+		SprayRandState ^= SprayRandState >> 17;
+		SprayRandState ^= SprayRandState << 5;
+		return static_cast<float>(SprayRandState & 0xFFFFFFu) / 16777216.0f;
+	};
+
+	// --- Spawn: total rate = sum of source rates (falls 20/s, churn 5/s) * strength, capped by budget.
+	float TotalRate = 0.0f;
+	for (const FExoSpraySource& S : SpraySources)
+	{
+		TotalRate += (S.Kind == 1 ? 20.0f : 5.0f) * S.Strength;
+	}
+	if (SpraySources.Num() == 0)
+	{
+		TotalRate = 0.0f;
+	}
+	TotalRate = FMath::Min(TotalRate, static_cast<float>(Budget) * 1.5f);
+	SpraySpawnAccumulator += TotalRate * DeltaSeconds;
+	int32 Spawns = FMath::Min(FMath::FloorToInt(SpraySpawnAccumulator), 3);
+	if (Spawns > 0)
+	{
+		SpraySpawnAccumulator -= static_cast<float>(Spawns);
+	}
+	for (int32 n = 0; n < Spawns && SpraySources.Num() > 0; ++n)
+	{
+		// Weighted source pick.
+		float Pick = NextRand() * TotalRate;
+		int32 Idx = 0;
+		for (; Idx < SpraySources.Num() - 1; ++Idx)
+		{
+			Pick -= (SpraySources[Idx].Kind == 1 ? 20.0f : 5.0f) * SpraySources[Idx].Strength;
+			if (Pick <= 0.0f)
+			{
+				break;
+			}
+		}
+		const FExoSpraySource& S = SpraySources[Idx];
+		int32 Slot = INDEX_NONE;
+		float OldestFrac = -1.0f;
+		for (int32 i = 0; i < Budget; ++i)
+		{
+			const FExoSprayParticle& P = SprayParticles[i];
+			if (!P.bActive)
+			{
+				Slot = i;
+				break;
+			}
+			const float Frac = P.Life > 0.0f ? P.Age / P.Life : 1.0f;
+			if (Frac > OldestFrac)
+			{
+				OldestFrac = Frac;
+				Slot = i;
+			}
+		}
+		if (Slot == INDEX_NONE)
+		{
+			continue;
+		}
+		FExoSprayParticle& P = SprayParticles[Slot];
+		const FVector2D Dir = S.Dir.IsNearlyZero() ? FVector2D(1.0, 0.0) : S.Dir.GetSafeNormal();
+		const FVector2D Perp(-Dir.Y, Dir.X);
+		const float Lateral = (NextRand() - 0.5f) * FMath::Min(S.WidthCm, 700.0f);
+		const float Along = (NextRand() - 0.5f) * 40.0f;
+		P.Pos = FVector(S.Pos.X + Dir.X * Along + Perp.X * Lateral, S.Pos.Y + Dir.Y * Along + Perp.Y * Lateral, S.Pos.Z + 6.0 + NextRand() * 14.0);
+		if (S.Kind == 1)
+		{
+			const float OutSpd = 70.0f + NextRand() * 150.0f;
+			const float SideSpd = (NextRand() - 0.5f) * 110.0f;
+			P.Vel = FVector(Dir.X * OutSpd + Perp.X * SideSpd, Dir.Y * OutSpd + Perp.Y * SideSpd, 150.0f + NextRand() * 230.0f * (0.55f + 0.6f * S.Strength));
+			P.Life = 0.65f + NextRand() * 0.65f;
+			P.Size = 5.0f + NextRand() * 7.0f;
+		}
+		else
+		{
+			P.Vel = FVector(Dir.X * 40.0f + (NextRand() - 0.5f) * 70.0f, Dir.Y * 40.0f + (NextRand() - 0.5f) * 70.0f, 85.0f + NextRand() * 120.0f);
+			P.Life = 0.38f + NextRand() * 0.38f;
+			P.Size = 3.0f + NextRand() * 4.0f;
+		}
+		P.Age = 0.0f;
+		P.bActive = true;
+		P.Seed = NextRand();
+		++SpraySpawnedTotal;
+	}
+
+	// --- Integrate + write ISM transforms.
+	FVector WindVel = FVector::ZeroVector;
+	if (UExoWindSubsystem* WindSys = UExoWindSubsystem::Get(World))
+	{
+		const FExoWindState& WS = WindSys->GetWindState();
+		WindVel = FVector(WS.Direction.X, WS.Direction.Y, 0.0) * (WS.SpeedMetersPerSecond * 100.0f * 0.25f);
+	}
+	int32 ActiveCount = 0;
+	const FTransform HiddenXf(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f));
+	for (int32 i = 0; i < SprayInstanceCount; ++i)
+	{
+		FTransform Xf = HiddenXf;
+		if (i < Budget)
+		{
+			FExoSprayParticle& P = SprayParticles[i];
+			if (P.bActive)
+			{
+				P.Age += DeltaSeconds;
+				if (P.Age >= P.Life)
+				{
+					P.bActive = false;
+				}
+				else
+				{
+					P.Vel.Z -= 620.0f * DeltaSeconds;
+					P.Vel += (WindVel - P.Vel) * FMath::Min(0.10f * DeltaSeconds, 0.05f);
+					P.Pos += P.Vel * DeltaSeconds;
+					const float T = P.Age / P.Life;
+					const float Taper = FMath::Sin(FMath::Clamp(T, 0.0f, 1.0f) * PI);
+					const float Scale = P.Size * (0.35f + 0.65f * Taper);
+					const float Stretch = 1.0f + FMath::Min(P.Vel.Size() * 0.0035f, 1.6f);
+					Xf = FTransform(P.Vel.Rotation(), P.Pos, FVector(Scale * Stretch, Scale, Scale));
+					++ActiveCount;
+				}
+			}
+		}
+		SprayISM->UpdateInstanceTransform(i, Xf, true, false, true);
+	}
+	if (bSprayHidden || ActiveCount > 0)
+	{
+		SprayISM->SetVisibility(true, true);
+	}
+	bSprayHidden = false;
+	SprayISM->MarkRenderStateDirty();
 }
 
 int32 AExoWaterAtmosphere::GetActiveMistCount() const
@@ -526,16 +998,18 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 	}
 	const float Radius = FMath::Clamp(FMath::Min(MistSearchRadiusCm, CVarWaterMistRadius.GetValueOnGameThread()), 1000.0f, 40000.0f);
 	const double RadiusSq = static_cast<double>(Radius) * Radius;
-	const int32 Budget = FMath::Clamp(MaxMistActors, 1, MaxMistSlots);
+	const int32 Budget = ResolveMistBudget();
 
-	// Stage 5.3: lake mist only by default. Rivers (ExoHydrology::CollectRiversInBox) and waterfall wisps are
-	// explicit opt-ins so the default never creates a river-side target at all.
+	// Stage 5.3: lake mist only over lakes by default; Stage 5.9: waterfall plumes are enabled by quality AUTO
+	// on Medium+ (Exo.Water.Falls) and scaled by drop strength / width; rivers stay opt-in (Exo.Water.MistRivers).
 	const bool bRiversEnabled = CVarWaterMistRivers.GetValueOnGameThread() != 0;
-	const bool bFallsEnabled = CVarWaterMistFalls.GetValueOnGameThread() != 0;
+	const bool bFallsEnabled = ResolveFallsEnabled();
 
-	// --- 1. Waterfall wisps from the renderer's drop-face markers (strong drops only; opt-in).
+	// --- 1. Stage 5.9 waterfall plumes from the renderer's drop-face markers.
+	// Markers along one fall are merged (within 4.5 m) into ONE plume: summed width, max drop/strength, mean drift
+	// direction -> plume size / height / downstream lean follow the fall's drop strength and width.
 	int32 WispCount = 0;
-	const int32 WantWisps = bFallsEnabled ? FMath::Clamp(FMath::Min(MaxWaterfallWisps, Budget), 0, Budget) : 0;
+	const int32 WantWisps = bFallsEnabled ? FMath::Clamp(FMath::Min(ResolveFallsWispCap(), Budget), 0, Budget) : 0;
 	if (WantWisps > 0)
 	{
 		if (const AExoWaterWorldActor* Renderer = AExoWaterWorldActor::FindForWorld(World))
@@ -564,9 +1038,8 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 			TArray<FVector2D> PickedXY;
 			for (int32 i = 0; i < Cands.Num() && WispCount < WantWisps; ++i)
 			{
-				const FExoWaterfallMarker& M = *Cands[i].Marker;
-				// Drop faces along the same fall are only 1 m apart: merge markers within 4.5 m so one fall gets one wisp.
-				const FVector2D XY(M.Location.X, M.Location.Y);
+				const FExoWaterfallMarker& Seed = *Cands[i].Marker;
+				const FVector2D XY(Seed.Location.X, Seed.Location.Y);
 				bool bTooClose = false;
 				for (const FVector2D& Other : PickedXY)
 				{
@@ -581,16 +1054,49 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 					continue;
 				}
 				PickedXY.Add(XY);
-				const float WispR = WaterfallWispRadiusCm;
+				// Merge every marker of this fall (4.5 m cluster) to measure its width / drop / drift direction.
+				double SumX = 0.0, SumY = 0.0, SumZ = 0.0, SumW = 0.0;
+				FVector2D DirSum(0.0, 0.0);
+				float TotalWidth = 0.0f;
+				float MaxDrop = 0.0f;
+				float MaxStrength = 0.0f;
+				for (const FWispCand& C : Cands)
+				{
+					const FExoWaterfallMarker& M = *C.Marker;
+					if (FVector2D::DistSquared(XY, FVector2D(M.Location.X, M.Location.Y)) > FMath::Square(450.0))
+					{
+						continue;
+					}
+					const float W = FMath::Max(M.WidthCm, 100.0f);
+					TotalWidth += W;
+					SumX += M.Location.X * W;
+					SumY += M.Location.Y * W;
+					SumZ += M.Location.Z * W;
+					SumW += W;
+					DirSum += M.Dir * W;
+					MaxDrop = FMath::Max(MaxDrop, M.DropCm);
+					MaxStrength = FMath::Max(MaxStrength, M.Strength);
+				}
+				const double BaseX = SumW > 0.0 ? SumX / SumW : Seed.Location.X;
+				const double BaseY = SumW > 0.0 ? SumY / SumW : Seed.Location.Y;
+				const double BaseZ = SumW > 0.0 ? SumZ / SumW : Seed.Location.Z;
+				const FVector2D DirN = DirSum.SizeSquared() > 1.0 ? DirSum.GetSafeNormal() : FVector2D(1.0, 0.0);
+				const float WidthCm = FMath::Clamp(TotalWidth * 0.80f, 180.0f, 1100.0f);
+				const float DropCm = FMath::Max(MaxDrop, 150.0f);
+				const float Str = FMath::Clamp(MaxStrength, 0.25f, 1.0f);
+				// Plume radii: wider along the merged fall, lower across; height grows with drop + strength.
+				const float AlongR = FMath::Clamp(WidthCm * 0.85f + 150.0f, 280.0f, 950.0f);
+				const float AcrossR = FMath::Clamp(WidthCm * 0.50f + 140.0f, 220.0f, 560.0f);
+				const float VertR = FMath::Clamp(DropCm * 0.62f + 70.0f, 220.0f, 560.0f) * (0.85f + 0.25f * Str);
 				FExoWaterMistTarget T;
-				T.Location = FVector(M.Location.X, M.Location.Y, M.Location.Z + WaterfallWispHeightCm);
-				T.Scale3D = FVector(WispR, WispR, WispR * 0.82f);
-				T.Scale = FMath::Clamp(WispR / FMath::Max(MistMeshBaseRadiusCm, 1.0f), MistScaleMin, MistScaleMax);
-				T.YawDeg = 0.0f;
-				T.Strength = FMath::Lerp(0.65f, 1.0f, FMath::Clamp(M.Strength, 0.0f, 1.0f));
+				T.Location = FVector(BaseX + DirN.X * (70.0 + DropCm * 0.14), BaseY + DirN.Y * (70.0 + DropCm * 0.14), BaseZ + VertR * 0.50f);
+				T.Scale3D = FVector(AlongR, AcrossR, VertR);
+				T.Scale = FMath::Clamp(FMath::Max(AlongR, AcrossR) / FMath::Max(MistMeshBaseRadiusCm, 1.0f), MistScaleMin, MistScaleMax);
+				T.YawDeg = FMath::RadiansToDegrees(FMath::Atan2(DirN.Y, DirN.X));
+				T.Strength = FMath::Lerp(0.62f, 1.0f, Str) * FMath::Lerp(0.75f, 1.0f, FMath::Clamp(WidthCm / 500.0f, 0.0f, 1.0f));
 				T.bLake = false;
 				T.Kind = 2;
-				T.Id = HashTargetId(FMath::RoundToInt(M.Location.X / 50.0), FMath::RoundToInt(M.Location.Y / 50.0), 0x5F3A);
+				T.Id = HashTargetId(FMath::RoundToInt(BaseX / 50.0), FMath::RoundToInt(BaseY / 50.0), 0x5F3A);
 				OutTargets.Add(T);
 				++WispCount;
 			}
@@ -1194,7 +1700,7 @@ void AExoWaterAtmosphere::UpdateAtmosphere(UExoWaterSubsystem* Water, float Delt
 	{
 		return;
 	}
-	const int32 WantSlots = FMath::Clamp(MaxMistActors, 1, MaxMistSlots);
+	const int32 WantSlots = ResolveMistBudget();
 	if (Slots.Num() != WantSlots)
 	{
 		if (Slots.Num() > WantSlots)
@@ -1236,6 +1742,15 @@ void AExoWaterAtmosphere::UpdateAtmosphere(UExoWaterSubsystem* Water, float Delt
 		CollectTargets(World, Water, ActiveBackend == 2, Targets);
 	}
 	LastTargetCount = Targets.Num();
+	// Stage 5.9: refresh the cached spray spawn sources (waterfall plunge lines + rapid churn) at the same 4 Hz cadence.
+	{
+		FVector Cam = FVector::ZeroVector;
+		if (!GetCameraLocation(World, Cam) && Water)
+		{
+			Cam = Water->GetFocusCm();
+		}
+		RefreshSpraySources(World, Cam);
+	}
 
 	// --- 2. Keep existing actors attached to the same target (dedupe by id + kind).
 	TArray<bool> Claimed;

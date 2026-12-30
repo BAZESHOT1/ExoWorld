@@ -1,4 +1,4 @@
-﻿// Offline harness for ExoWaterSimCore.h (pure C++, no Unreal).
+// Offline harness for ExoWaterSimCore.h (pure C++, no Unreal).
 // Build (MSVC): call D:\BuildTools\devcmd.bat && cl /nologo /std:c++17 /EHsc /O2 /Fe:WaterHarness.exe WaterHarness.cpp
 // Build (g++):   g++ -std=c++17 -O2 -o WaterHarness WaterHarness.cpp
 #include "../../Source/ExoWorld/Water/ExoWaterSimCore.h"
@@ -767,7 +767,8 @@ static void TestDeepLakeLowTerrain()
 	Sim.ComputeCounts(Active, Water, Falls, Sleeping, ActiveCols);
 	std::printf("  cells=%d waterCells=%d fluent=%zu (partial surface 1024 + air frontier 1024; deep full cells dormant)\n", Active, Water, Sim.Fluent.size());
 	CHECK(Water == 12 * 1024, "water cell count %d != 12288", Water);
-	CHECK(Sim.Fluent.size() + Sim.PendingFluent.size() == 2048, "fluent size %zu != 2048 (dormant optimisation)", Sim.Fluent.size() + Sim.PendingFluent.size());
+	// Stage 5.9: the dry air cell directly above a partial water cell is no longer frontier (it can never receive water): fluent = 1024 partial surface cells only.
+	CHECK(Sim.Fluent.size() + Sim.PendingFluent.size() == 1024, "fluent size %zu != 1024 (dormant optimisation, Stage 5.9 air-above exclusion)", Sim.Fluent.size() + Sim.PendingFluent.size());
 
 	// Still water: no flux, no waterfall flags, sleeps within a few steps, ledger stays exact.
 	const auto T0 = std::chrono::high_resolution_clock::now();
@@ -992,7 +993,8 @@ static void TestDeepLakePerformance()
 		ActiveCols, Active, Water, FluentActivated, H.TerrainQueries, H.RangeScans, std::chrono::duration<double, std::milli>(TB - TA).count());
 	CHECK(ActiveCols == 9, "expected 9 columns");
 	CHECK(Water == 9 * 1024 * 40, "water cells %d != 368640", Water);
-	CHECK(FluentActivated == 9 * 2048, "fluent %zu != 18432 (surface 9216 + air 9216)", FluentActivated);
+	// Stage 5.9: surface 9216 only (dry air above the surface excluded from the frontier).
+	CHECK(FluentActivated == 9216, "fluent %zu != 9216 (surface only; Stage 5.9 air-above exclusion)", FluentActivated);
 
 	const int32_t MeasureSteps = 400;
 	const auto T0 = std::chrono::high_resolution_clock::now();

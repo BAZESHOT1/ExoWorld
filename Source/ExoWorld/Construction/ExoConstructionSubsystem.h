@@ -118,6 +118,7 @@ public:
 		VehicleWasSyncing.Reset();
 		VehicleSyncDirtyStructures.Reset();
 		QaVehicleInputUntil.Reset();
+		ResetVehicleLoopCaches();
 		bDynamicsClassifyAll = true;
 		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 		{
@@ -138,8 +139,16 @@ public:
 	void QaVehicleSetField(int32 StructureId, int32 BlockIndex, int32 FieldInt, float Value);
 	/** QA: sets driving inputs without seat validation (keeps the input alive for a short window). */
 	void QaVehicleInput(int32 StructureId, float Throttle, float Steer, float Brake);
-	/** QA: spawns a demo vehicle ("rover" | "hauler" | "tracked") near the local player; returns the new structure id or 0. */
+	/** QA: spawns a demo vehicle ("rover" | "hauler" | "tracked" | "bumpy" | "slope" | "water" | "stone") near the local player; returns the new structure id or 0. */
 	int32 QaVehicleBuildTest(const FString& Kind);
+	/** Stage 5.9 QA: teleports a vehicle structure by a world delta, zeroes velocities and forces an immediate VehicleSync. */
+	void QaVehicleTeleport(int32 StructureId, float Dx, float Dy, float Dz);
+	/** Stage 5.9 QA: starts/stops per-frame tracing of one vehicle (sim / actor / camera) to Saved/QA/veh_trace_<sid>.csv + log. */
+	void QaVehicleTrace(int32 StructureId, float Seconds);
+	/** Stage 5.9: actor of a structure (may be null on dedicated servers / before sync). Used by seat camera & riders. */
+	AExoStructureActor* FindStructureActor(int32 StructureId) const;
+	/** Stage 5.9: high-rate (frame-rate fixed 1/60 s) vehicle simulation loop, called every TickAuthority with real frame dt. */
+	void TickVehicles(float DeltaTime);
 
 private:
 	// ---- internal helpers (Agent GRID; additive private section)
@@ -231,4 +240,19 @@ private:
 	TSet<int32> VehicleSyncDirtyStructures;
 	/** QA ExoVehInput override expiry (world seconds) per structure: bypasses the "no driver seated" input decay. */
 	TMap<int32, double> QaVehicleInputUntil;
+	// ---- Stage 5.9 high-rate vehicle loop + trace caches
+	/** Per-structure accumulator for the fixed 1/60 s vehicle step. */
+	TMap<int32, double> VehicleStepAccumulator;
+	/** Per-structure world time of the last local actor telemetry push (throttled ~30 Hz). */
+	TMap<int32, double> VehicleRuntimePushTime;
+	/** Stage 5.9 QA trace state (per-frame sim / actor / camera sampling). */
+	int32 QaVehTraceSid = 0;
+	double QaVehTraceUntil = -1.0;
+	double QaVehTraceStart = -1.0;
+	FString QaVehTracePath;
+	FString QaVehTraceBuffer;
+	/** Called every Tick (authority and client): appends trace lines while a trace is active. */
+	void TickVehicleTrace(float DeltaTime);
+	/** Clears per-structure vehicle loop caches (called when the world changes). */
+	void ResetVehicleLoopCaches();
 };

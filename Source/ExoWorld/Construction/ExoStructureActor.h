@@ -62,7 +62,22 @@ public:
 	 * the interpolation.
 	 */
 	void SetMotionTarget(const FVector& TargetOrigin, const FQuat& TargetRotation, float LinearSpeedCmS = 0.0f, float AngularSpeedDegS = 0.0f);
+	/**
+	 * Stage 5.9: client dead-reckoning target from an extended VehicleSync packet (origin + rotation + world angular velocity
+	 * deg/s + linear velocity cm/s). Tick predicts target = base * integrate(vel, angVel, age) every frame and critically damps
+	 * the actor transform toward it; small corrections are absorbed by the smoothing velocity, big jumps snap.
+	 */
+	void SetExtrapolatedMotionTarget(const FVector& Origin, const FQuat& Rotation, const FVector& LinearVelocityCmS, const FVector& AngularVelocityDegS);
 	bool IsInterpolatingMotion() const { return bMotionActive; }
+	/** Stage 5.9: true once the actor has a synced / smoothed frame (safe to use for camera & riders). */
+	bool HasSmoothedTransform() const { return bHasMotionTarget; }
+	FVector GetSmoothedOriginCm() const { return GetActorLocation(); }
+	FQuat GetSmoothedRotation() const { return GetActorQuat(); }
+	/** Stage 5.9: current (predicted / dead-reckoned) motion target used by the smoother — for QA traces and diagnostics. */
+	FVector GetMotionTargetOriginCm() const { return MotionTargetOrigin; }
+	FQuat GetMotionTargetRotation() const { return MotionTargetRotation; }
+	FVector GetMotionTargetLinVelCmS() const { return MotionBaseLinVel; }
+	FVector GetMotionTargetAngVelDegS() const { return MotionBaseAngVelRad * (180.0 / PI); }
 	void SnapActorToTransform(const FVector& InOrigin, const FQuat& InRotation);
 
 	/**
@@ -206,6 +221,15 @@ private:
 	/** Stage 5.8 critically damped motion smoothing state (cm/s and world rotation vector rate rad/s) for jitter-free presentation. */
 	FVector MotionSmoothVel = FVector::ZeroVector;
 	FVector MotionRotVel = FVector::ZeroVector;
+	/** Stage 5.9: world time of the last ApplyVehicleRuntime telemetry push (wheel angles are integrated between pushes). */
+	double VehicleRuntimeStampTime = 0.0;
+	/** Stage 5.9 dead-reckoning base: target = Base * integrate(Vel, AngVel, age) evaluated every Tick. */
+	FVector MotionBaseOrigin = FVector::ZeroVector;
+	FQuat MotionBaseRotation = FQuat::Identity;
+	FVector MotionBaseLinVel = FVector::ZeroVector;
+	FVector MotionBaseAngVelRad = FVector::ZeroVector;
+	double MotionBaseTime = 0.0;
+	bool bMotionExtrapolate = false;
 	/** Per-block target angular speed (rad/s) refreshed on EVERY SyncFromStructure (even when the visual hash matches). */
 	TMap<int32, float> RotorTargetSpeedByBlock;
 	/** Smoothed current angular speed (rad/s) and accumulated spin angle (radians) per block index. */

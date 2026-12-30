@@ -190,33 +190,43 @@ def gen_normal_b(n: int = 512) -> np.ndarray:
 
 def gen_foam(n: int = 1024) -> np.ndarray:
     rng = np.random.default_rng(SEED + 3)
-    # R: cellular foam web at two scales (bubbles: bright cell borders)
+    # R: cellular foam web at three scales (bubbles: bright cell borders) - Stage 5.9 adds a fine scale so
+    # whitewater / waterfall foam reads as dense froth instead of large cells.
     f1a, f2a = periodic_worley(n, 11, rng)
     f1b, f2b = periodic_worley(n, 23, rng)
+    f1c, f2c = periodic_worley(n, 47, rng)
     web_a = 1.0 - smoothstep(0.0, 0.18, f2a - f1a)
     web_b = 1.0 - smoothstep(0.0, 0.22, f2b - f1b)
+    web_c = 1.0 - smoothstep(0.0, 0.26, f2c - f1c)
     # bubble centres: small bright dots inside cells (sparse)
     dot_a = 1.0 - smoothstep(0.08, 0.26, f1a)
+    dot_c = 1.0 - smoothstep(0.05, 0.20, f1c)
     # modulate the web by a smooth cloud field so the foam has gaps/clumps
     clump = spectral_noise(n, lambda KX, KY: np.exp(-(np.sqrt(KX * KX + KY * KY) / 5.0) ** 2), rng)
     clump01 = np.clip(0.5 + 0.35 * clump, 0.0, 1.0)
-    foam_r = np.clip(web_a * 0.95 + web_b * 0.60 + dot_a * 0.32, 0.0, 1.0)
+    foam_r = np.clip(web_a * 0.92 + web_b * 0.58 + web_c * 0.34 + dot_a * 0.28 + dot_c * 0.22, 0.0, 1.0)
     foam_r = np.clip((foam_r * (0.42 + 0.80 * clump01) - 0.10) * 1.62, 0.0, 1.0)
 
-    # G: flow streaks - elongated along V (streaky along the flow direction), rank-equalised
+    # G: flow streaks - elongated along V (streaky along the flow direction), rank-equalised.
+    # Stage 5.9: three streak families (broad, medium, fine) with higher contrast -> crisper whitewater streaks
+    # along rapids / chutes and down waterfall faces.
     streaks = spectral_noise(
         n,
         lambda KX, KY: np.exp(-(KY / 1.9) ** 2) * np.exp(-((np.abs(KX) - 16.0) / 9.0) ** 2),
         rng,
     )
-    # add a second, finer streak family
     streaks2 = spectral_noise(
         n,
         lambda KX, KY: np.exp(-(KY / 3.4) ** 2) * np.exp(-((np.abs(KX) - 34.0) / 14.0) ** 2),
         rng,
     )
-    streak_mix = rank01(streaks * 0.68 + streaks2 * 0.32)
-    foam_g = np.clip(smoothstep(0.40, 0.92, streak_mix) * 0.86 + 0.14 * smoothstep(0.55, 1.0, streak_mix), 0.0, 1.0)
+    streaks3 = spectral_noise(
+        n,
+        lambda KX, KY: np.exp(-(KY / 6.0) ** 2) * np.exp(-((np.abs(KX) - 58.0) / 20.0) ** 2),
+        rng,
+    )
+    streak_mix = rank01(streaks * 0.58 + streaks2 * 0.30 + streaks3 * 0.12)
+    foam_g = np.clip(smoothstep(0.36, 0.90, streak_mix) * 0.88 + 0.12 * smoothstep(0.52, 1.0, streak_mix), 0.0, 1.0)
 
     # B: soft cloud breakup
     cloud = spectral_noise(

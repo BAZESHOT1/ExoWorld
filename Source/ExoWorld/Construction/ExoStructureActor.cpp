@@ -463,6 +463,12 @@ void AExoStructureActor::SetMotionTarget(const FVector& TargetOrigin, const FQua
 {
 	MotionTargetOrigin = TargetOrigin;
 	MotionTargetRotation = TargetRotation.GetNormalized();
+	MotionBaseOrigin = MotionTargetOrigin;
+	MotionBaseRotation = MotionTargetRotation;
+	MotionBaseLinVel = FVector::ZeroVector;
+	MotionBaseAngVelRad = FVector::ZeroVector;
+	MotionBaseTime = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
+	bMotionExtrapolate = false;
 	bHasMotionTarget = true;
 	MotionLinearSpeedCmS = FMath::Max(0.0f, LinearSpeedCmS);
 	MotionAngularSpeedDegS = FMath::Max(0.0f, AngularSpeedDegS);
@@ -482,10 +488,56 @@ void AExoStructureActor::SetMotionTarget(const FVector& TargetOrigin, const FQua
 	}
 }
 
+void AExoStructureActor::SetExtrapolatedMotionTarget(const FVector& Origin, const FQuat& Rotation, const FVector& LinearVelocityCmS, const FVector& AngularVelocityDegS)
+{
+	const FQuat RotN = Rotation.GetNormalized();
+	if (Origin.ContainsNaN() || RotN.ContainsNaN())
+	{
+		return;
+	}
+	const FVector CurrentLoc = GetActorLocation();
+	const FQuat CurrentRot = GetActorQuat();
+	// Snap only on teleport-like jumps; normal packet corrections are absorbed by the critically damped smoother.
+	const double AngErr = FQuat::Error(CurrentRot, RotN);
+	if (FVector::DistSquared(CurrentLoc, Origin) > FMath::Square(200.0) || AngErr > 2.0)
+	{
+		SnapActorToTransform(Origin, RotN);
+		MotionBaseOrigin = Origin;
+		MotionBaseRotation = RotN;
+		MotionBaseLinVel = LinearVelocityCmS.ContainsNaN() ? FVector::ZeroVector : LinearVelocityCmS;
+		MotionBaseAngVelRad = AngularVelocityDegS.ContainsNaN() ? FVector::ZeroVector : AngularVelocityDegS * (PI / 180.0);
+		MotionBaseTime = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
+		bMotionExtrapolate = true;
+		return;
+	}
+	MotionBaseOrigin = Origin;
+	MotionBaseRotation = RotN;
+	MotionBaseLinVel = LinearVelocityCmS.ContainsNaN() ? FVector::ZeroVector : LinearVelocityCmS;
+	MotionBaseAngVelRad = AngularVelocityDegS.ContainsNaN() ? FVector::ZeroVector : AngularVelocityDegS * (PI / 180.0);
+	MotionBaseTime = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
+	bMotionExtrapolate = true;
+	MotionTargetOrigin = Origin;
+	MotionTargetRotation = RotN;
+	bHasMotionTarget = true;
+	MotionLinearSpeedCmS = static_cast<float>(MotionBaseLinVel.Size());
+	MotionAngularSpeedDegS = FMath::RadiansToDegrees(static_cast<float>(MotionBaseAngVelRad.Size()));
+	bMotionActive = true;
+	if (!HasAnimatedParts())
+	{
+		SetActorTickEnabled(true);
+	}
+}
+
 void AExoStructureActor::SnapActorToTransform(const FVector& InOrigin, const FQuat& InRotation)
 {
 	MotionTargetOrigin = InOrigin;
 	MotionTargetRotation = InRotation.GetNormalized();
+	MotionBaseOrigin = MotionTargetOrigin;
+	MotionBaseRotation = MotionTargetRotation;
+	MotionBaseLinVel = FVector::ZeroVector;
+	MotionBaseAngVelRad = FVector::ZeroVector;
+	MotionBaseTime = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
+	bMotionExtrapolate = false;
 	bHasMotionTarget = true;
 	bMotionActive = false;
 	MotionSmoothVel = FVector::ZeroVector;
@@ -533,6 +585,7 @@ void AExoStructureActor::ApplyVehicleRuntime(const FExoStructure& S)
 	}
 	// Apply immediately (no ISM rebuild): freshly built instances show the correct pose even before the next Tick,
 	// and during normal play this is where new telemetry reaches the wheel / track instances.
+	VehicleRuntimeStampTime = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
 	UpdateVehicleDynamicTransforms();
 	if (!IsActorTickEnabled())
 	{
@@ -551,6 +604,22 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 	// Stage 5.4: interpolate toward the motion target of a moving dynamic structure (exponential ~12/s, snap > 200 cm).
 	if (bMotionActive && bHasMotionTarget)
 	{
+		// Stage 5.9: dead-reckon the target from the last sync (origin/rotation + velocities integrated over the packet age).
+		if (bMotionExtrapolate)
+		{
+			const double Now = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : MotionBaseTime;
+			const double Age = FMath::Clamp(Now - MotionBaseTime, 0.0, 0.30);
+			MotionTargetOrigin = MotionBaseOrigin + MotionBaseLinVel * Age;
+			const double AngSpeed = MotionBaseAngVelRad.Size();
+			if (AngSpeed > 1.0e-6)
+			{
+				MotionTargetRotation = (FQuat(MotionBaseAngVelRad / AngSpeed, AngSpeed * Age) * MotionBaseRotation).GetNormalized();
+			}
+			else
+			{
+				MotionTargetRotation = MotionBaseRotation;
+			}
+		}
 		const FVector CurrentLoc = GetActorLocation();
 		const FQuat CurrentRot = GetActorQuat();
 		if (FVector::DistSquared(CurrentLoc, MotionTargetOrigin) > FMath::Square(200.0))
@@ -562,7 +631,7 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 		{
 			// Stage 5.8: critically damped smoothing (position + rotation) instead of a plain exponential lerp: the actor
 			// velocity stays continuous across target updates (10-25 Hz), which removes the per-sync jerk of moving vehicles.
-			const double SmoothTime = 0.07;
+			const double SmoothTime = 0.05;
 			FVector NewLoc;
 			const double StepVec[3] = { MotionTargetOrigin.X - CurrentLoc.X, MotionTargetOrigin.Y - CurrentLoc.Y, MotionTargetOrigin.Z - CurrentLoc.Z };
 			double Vel[3] = { MotionSmoothVel.X, MotionSmoothVel.Y, MotionSmoothVel.Z };
@@ -585,7 +654,7 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 			double ROut[3];
 			for (int32 k = 0; k < 3; ++k)
 			{
-				ROut[k] = VehActorSmoothDamp(0.0, Err[k], RVel[k], 0.06, 1.0e4, static_cast<double>(Dt));
+				ROut[k] = VehActorSmoothDamp(0.0, Err[k], RVel[k], 0.045, 1.0e4, static_cast<double>(Dt));
 			}
 			MotionRotVel = FVector(RVel[0], RVel[1], RVel[2]);
 			const FVector StepRot(ROut[0], ROut[1], ROut[2]);
@@ -608,7 +677,8 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 			}
 			const bool bLocDone = FVector::DistSquared(NewLoc, MotionTargetOrigin) < FMath::Square(0.05) && MotionSmoothVel.SizeSquared() < 4.0;
 			const bool bRotDone = Err.Size() < 2.0e-4 && MotionRotVel.SizeSquared() < 1.0e-4;
-			if (bLocDone && bRotDone)
+			const bool bExtrapolating = bMotionExtrapolate && (MotionBaseLinVel.SizeSquared() > 4.0 || MotionBaseAngVelRad.SizeSquared() > 1.0e-4);
+			if (bLocDone && bRotDone && !bExtrapolating)
 			{
 				SetActorTransform(FTransform(MotionTargetRotation, MotionTargetOrigin, FVector::OneVector), false, nullptr, ETeleportType::TeleportPhysics);
 				MotionSmoothVel = FVector::ZeroVector;
@@ -621,9 +691,19 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 			SetActorTickEnabled(false);
 		}
 	}
-	// Stage 5.6: animate wheels / tracks from the cached telemetry (cache-skipped when nothing changed; no-op without vehicle parts).
+	// Stage 5.9: animate wheels / tracks every rendered frame from the cached telemetry. Between telemetry pushes (client:
+	// between 25 Hz VehicleSync packets) the wheel / sprocket angle is advanced by the last angular speed so spin is smooth.
 	if (HasVehicleParts())
 	{
+		const double NowT = (GetWorld() != nullptr) ? GetWorld()->GetTimeSeconds() : 0.0;
+		if ((NowT - VehicleRuntimeStampTime) > 0.012)
+		{
+			for (auto& It : VehicleRuntimeByBlock)
+			{
+				FExoVehicleRuntime& RT = It.Value;
+				RT.State.WheelAngleRad += RT.State.WheelSpeedRadS * Dt;
+			}
+		}
 		UpdateVehicleDynamicTransforms();
 	}
 	if (Rotors.Num() == 0)

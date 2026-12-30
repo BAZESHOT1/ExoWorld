@@ -1,4 +1,4 @@
-﻿// ExoWorld Launcher — installer / updater / game launcher for ExoWorld PC builds.
+// ExoWorld Launcher — installer / updater / game launcher for ExoWorld PC builds.
 // Target: .NET Framework 4.x (C# 5), compiled with the in-box csc.exe into a single small WinForms EXE.
 // Flow: on start it reads latest.json from the GitHub Release (releases/latest/download/latest.json), compares the
 // version with <installDir>\ExoWorld.version, shows an Update / Install / Play button, downloads the release parts
@@ -44,11 +44,11 @@ using System.Windows.Forms;
 [assembly: ComVisible(false)]
 [assembly: Guid("7c1f3a52-9a4e-4f0e-9a57-6f0e2b1d8c11")]
 #if TEST_FAKE_VERSION
+[assembly: AssemblyVersion("0.10.5")]
+[assembly: AssemblyFileVersion("0.10.5")]
+#else
 [assembly: AssemblyVersion("0.10.4")]
 [assembly: AssemblyFileVersion("0.10.4")]
-#else
-[assembly: AssemblyVersion("0.10.3")]
-[assembly: AssemblyFileVersion("0.10.3")]
 #endif
 
 namespace ExoWorldLauncher
@@ -60,9 +60,9 @@ namespace ExoWorldLauncher
         // Single source of truth for the launcher version (keep in sync with AssemblyFileVersion above).
         public const string Version =
 #if TEST_FAKE_VERSION
-            "0.10.4";
+            "0.10.5";
 #else
-            "0.10.3";
+            "0.10.4";
 #endif
     }
 

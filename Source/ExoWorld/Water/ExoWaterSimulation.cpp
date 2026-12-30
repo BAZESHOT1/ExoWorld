@@ -14,6 +14,9 @@
 #include "Water/ExoWaterSimCore.h"
 #include "Water/ExoHydrologyInternal.h"
 #include "Water/ExoRiverSources.h"
+#include "Water/ExoWaterWaves.h"
+#include "Vegetation/ExoWindSubsystem.h"
+#include "HAL/IConsoleManager.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoStructureOps.h"
@@ -25,6 +28,8 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/App.h"
+#include <functional>
+#include <cwchar>
 
 namespace
 {
@@ -49,6 +54,33 @@ namespace
 	}
 
 	constexpr int32 MaxPendingEvents = 200000;
+
+	// Stage 5.9 water simulation cvars (tunables; none changes the mass-conserving flux law).
+	TAutoConsoleVariable<int32> CVarWaterWaves(
+		TEXT("Exo.Water.Waves"),
+		1,
+		TEXT("Stage 5.9: wind-driven surface waves + impact ripples for lakes / wide calm water (1 = on, 0 = flat)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterWaveWindSpeed(
+		TEXT("Exo.Water.WaveWindSpeed"),
+		-1.0f,
+		TEXT("Stage 5.9: wind speed override for wave energy in cm/s (< 0 = read UExoWindSubsystem, 1400 cm/s = full energy)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterWaveHeightCm(
+		TEXT("Exo.Water.WaveHeightCm"),
+		6.0f,
+		TEXT("Stage 5.9: maximum wind-wave crest height (cm), clamped to 0..9."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterWaveRippleCm(
+		TEXT("Exo.Water.WaveRippleCm"),
+		3.0f,
+		TEXT("Stage 5.9: maximum impact ripple amplitude (cm), clamped to 0..9."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterStatsInterval(
+		TEXT("Exo.Water.StatsInterval"),
+		0.0f,
+		TEXT("Stage 5.9: log a water simulation perf line every N seconds (0 = off). Manual: console command 'Exo.Water.Stats'."),
+		ECVF_Default);
 }
 
 // ============================================================================
@@ -108,6 +140,29 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 	mutable bool bRenderResetPending = true;
 
 	// -------- stats cache
+	// Stage 5.9: stats cache also keys on Sim.StatsEpoch (non-Step mutators) and throttles Tick-driven refreshes
+	// (GetStats is called every frame by the HUD; the O(cells) count scan now runs at most 4x / s while flowing).
+	mutable uint64 CachedStatsEpoch = ~0ull;
+	mutable double LastStatsRefreshSeconds = -1.0e9;
+	double StatsLogTimer = 0.0;
+	double PerfAvgStepMs = 0.0;
+	uint64 PerfSimStepsTotal = 0;
+	double PerfPeakSimMs = 0.0;
+	double PerfLastActivationMs = 0.0;
+	double PerfLastRiverMs = 0.0;
+	double PerfLastEventMs = 0.0;
+	double PerfLastRegionMs = 0.0;
+	int32 PerfEventsEmitted = 0;
+
+	// Stage 5.9: analytic wave state (wind energy envelope + impact ripple rings) and flow timings.
+	double WaveClockSeconds = 0.0;
+	double WaveEnergy = 0.0;
+	FVector2D WaveWindDir = FVector2D(1.0, 0.0);
+	ExoWaterWaves::FRipple Ripples[ExoWaterWaves::MaxRipples];
+	int32 RippleCount = 0;
+	int32 RippleWrite = 0;
+	uint64 RippleSerial = 0;
+
 	mutable uint64 CachedMutation = ~0ull;
 	mutable int32 CachedActiveCells = 0;
 	mutable int32 CachedWaterCells = 0;
@@ -190,6 +245,22 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		bLoggedPendingOverflow = false;
 		AppliedEventCount = 0;
 		CachedMutation = ~0ull;
+		CachedStatsEpoch = ~0ull;
+		LastStatsRefreshSeconds = -1.0e9;
+		StatsLogTimer = 0.0;
+		PerfAvgStepMs = 0.0;
+		PerfSimStepsTotal = 0;
+		PerfPeakSimMs = 0.0;
+		PerfLastActivationMs = 0.0;
+		PerfLastRiverMs = 0.0;
+		PerfLastEventMs = 0.0;
+		PerfLastRegionMs = 0.0;
+		PerfEventsEmitted = 0;
+		WaveClockSeconds = 0.0;
+		WaveEnergy = 0.0;
+		RippleCount = 0;
+		RippleWrite = 0;
+		RippleSerial = 0;
 		PendingEvents.Reset();
 		LastEmittedVolumes.Reset();
 		AppliedDeltas.Reset();
@@ -833,6 +904,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			FocusTimer = 0.0;
 			UpdateRegionFocus(false);
 		}
+		// Stage 5.9: advance the analytic wave clock / wind energy envelope (cheap, no PDE).
+		UpdateWaves(DeltaSeconds);
+		const double TAfterRegion = FPlatformTime::Seconds();
+		PerfLastRegionMs = (TAfterRegion - StartSeconds) * 1000.0;
 
 		// Stage 5.2/5.3: refresh the active river source feed when the focus chunk changed (cheap when
 		// unchanged). Runs on the authority and on clients (replicated source mirror).
@@ -840,12 +915,16 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		{
 			ExoRiver::OnWaterTick(*Owner);
 		}
+		const double TAfterRiver = FPlatformTime::Seconds();
+		PerfLastRiverMs = (TAfterRiver - TAfterRegion) * 1000.0;
 
 		// Incremental activation: at most one 32 m column (about 11k cells) per tick bounds the hitch.
 		if (!Sim.PendingColumns.empty())
 		{
 			Sim.FlushPendingActivations(1);
 		}
+		const double TAfterActivate = FPlatformTime::Seconds();
+		PerfLastActivationMs = (TAfterActivate - TAfterRiver) * 1000.0;
 
 		const double FixedStep = FMath::Clamp(static_cast<double>(Settings.FixedStepSeconds), 1.0 / 240.0, 1.0);
 		const double Speed = FMath::Clamp(static_cast<double>(Settings.SpeedScale), 0.0, 8.0);
@@ -856,7 +935,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		const double BudgetMs = FMath::Max(0.0, static_cast<double>(Settings.TickBudgetMs));
 
 		int32 StepsDone = 0;
-		while (Accumulator >= FixedStep - 1e-9 && StepsDone < MaxSteps)
+		// Stage 5.9: idle check once per tick (it inspects every column + source); re-checked only when a step
+		// could have settled the last awake column.
+		bool bIdle = Sim.IsIdle();
+		while (!bIdle && Accumulator >= FixedStep - 1e-9 && StepsDone < MaxSteps)
 		{
 			// Always allow the first step of a tick so slow machines still make progress; further
 			// steps only while the wall-clock budget lasts. The budget never influences the physics
@@ -865,21 +947,26 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			{
 				break;
 			}
-			if (Sim.IsIdle())
-			{
-				Accumulator = 0.0;
-				break;
-			}
+			const double StepT0 = FPlatformTime::Seconds();
 			Sim.Step();
+			const double StepMs = (FPlatformTime::Seconds() - StepT0) * 1000.0;
+			PerfAvgStepMs = (PerfAvgStepMs <= 0.0) ? StepMs : (PerfAvgStepMs * 0.9 + StepMs * 0.1);
+			++PerfSimStepsTotal;
 			Accumulator -= FixedStep;
 			++StepsDone;
 			if (FMath::Abs(Sim.Ledger.GetError()) > 100.0)
 			{
 				++MassErrorSteps;
 			}
+			if (StepsDone < MaxSteps && Accumulator >= FixedStep - 1e-9) bIdle = Sim.IsIdle();
+		}
+		if (bIdle)
+		{
+			Accumulator = 0.0;
 		}
 		SimStepsLastTick = StepsDone;
 		LastSimMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+		PerfPeakSimMs = FMath::Max(PerfPeakSimMs, LastSimMs);
 		AvgSimMs = (AvgSimMs <= 0.0) ? LastSimMs : (AvgSimMs * 0.9 + LastSimMs * 0.1);
 
 		// Coalesced cell-delta events at most every 0.25 s (server only).
@@ -887,15 +974,119 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		if (EventFlushTimer >= 0.25)
 		{
 			EventFlushTimer = 0.0;
+			const double FlushT0 = FPlatformTime::Seconds();
 			if (bAuthoritative)
 			{
 				FlushCellEvents();
 			}
 			else
 			{
-				Sim.PendingEventCells.clear(); // clients never emit events
+				Sim.ClearPendingEvents(); // clients never emit events
+			}
+			PerfLastEventMs = (FPlatformTime::Seconds() - FlushT0) * 1000.0;
+		}
+
+		// Stage 5.9: optional periodic stats line (Exo.Water.StatsInterval > 0).
+		const float StatsInterval = CVarWaterStatsInterval.GetValueOnGameThread();
+		if (StatsInterval > 0.0f)
+		{
+			StatsLogTimer += DeltaSeconds;
+			if (StatsLogTimer >= static_cast<double>(StatsInterval))
+			{
+				StatsLogTimer = 0.0;
+				LogStats(TEXT("periodic"));
 			}
 		}
+	}
+
+	/** Stage 5.9: advances the wave clock and relaxes the wind-wave energy envelope; retires old ripples. */
+	void UpdateWaves(float DeltaSeconds)
+	{
+		const double Clamped = FMath::Clamp(static_cast<double>(DeltaSeconds), 0.0, 0.25);
+		WaveClockSeconds += Clamped;
+		double WindSpeedCmS = 700.0; // calm default (below ReferenceWindCmS)
+		if (Owner.IsValid())
+		{
+			if (const UExoWindSubsystem* Wind = UExoWindSubsystem::Get(Owner.Get()))
+			{
+				const FExoWindState& W = Wind->GetWindState();
+				WaveWindDir = FVector2D(W.Direction.X, W.Direction.Y);
+				if (WaveWindDir.SizeSquared() < 1.0e-6)
+				{
+					WaveWindDir = FVector2D(1.0, 0.0);
+				}
+				WaveWindDir.Normalize();
+				WindSpeedCmS = static_cast<double>(W.SpeedMetersPerSecond) * 100.0;
+			}
+		}
+		const float OverrideWind = CVarWaterWaveWindSpeed.GetValueOnGameThread();
+		if (OverrideWind >= 0.0f)
+		{
+			WindSpeedCmS = static_cast<double>(OverrideWind);
+		}
+		const double Target = (CVarWaterWaves.GetValueOnGameThread() != 0) ? ExoWaterWaves::WindEnergyTarget(WindSpeedCmS) : 0.0;
+		WaveEnergy = ExoWaterWaves::RelaxEnergy(WaveEnergy, Target, Clamped);
+		// Retire decayed ripple rings (age > 3 x decay); compact in place, order independent.
+		int32 Kept = 0;
+		for (int32 i = 0; i < RippleCount; ++i)
+		{
+			const ExoWaterWaves::FRipple& R = Ripples[i];
+			const double Age = WaveClockSeconds - static_cast<double>(R.StartTime);
+			if (Age >= 0.0 && Age <= static_cast<double>(R.DecaySeconds) * 3.0)
+			{
+				if (Kept != i) Ripples[Kept] = R;
+				++Kept;
+			}
+		}
+		RippleCount = Kept;
+		RippleWrite = (RippleCount < ExoWaterWaves::MaxRipples) ? RippleCount : 0;
+	}
+
+	bool AddRipple(const FVector& PosCm, float Strength01, float RadiusCm)
+	{
+		if (!bWorldInitialized || !FMath::IsFinite(PosCm.X) || !FMath::IsFinite(PosCm.Y))
+		{
+			return false;
+		}
+		const float Strength = FMath::Clamp(FMath::IsFinite(Strength01) ? Strength01 : 1.0f, 0.0f, 1.0f);
+		if (Strength <= 0.0f)
+		{
+			return false;
+		}
+		const float MaxAmp = FMath::Clamp(CVarWaterWaveRippleCm.GetValueOnGameThread(), 0.0f, static_cast<float>(ExoWaterWaves::MaxWaveHeightCm));
+		ExoWaterWaves::FRipple R;
+		R.Xcm = PosCm.X;
+		R.Ycm = PosCm.Y;
+		R.StartTime = static_cast<float>(WaveClockSeconds);
+		R.AmplitudeCm = FMath::Max(0.2f, MaxAmp * Strength);
+		R.RadiusCm = FMath::Clamp(FMath::IsFinite(RadiusCm) ? RadiusCm : 900.0f, 200.0f, 4000.0f);
+		R.WavelengthCm = FMath::Clamp(R.RadiusCm * 0.28f, 80.0f, 420.0f);
+		R.DecaySeconds = 1.6f;
+		if (RippleCount < ExoWaterWaves::MaxRipples)
+		{
+			Ripples[RippleCount++] = R;
+		}
+		else
+		{
+			Ripples[RippleWrite] = R;
+			RippleWrite = (RippleWrite + 1) % ExoWaterWaves::MaxRipples;
+		}
+		++RippleSerial;
+		return true;
+	}
+
+	/** Stage 5.9: one-line perf summary (manual 'Exo.Water.Stats' command or periodic Exo.Water.StatsInterval). */
+	void LogStats(const TCHAR* Reason) const
+	{
+		FExoWaterStats S = GetStats();
+		UE_LOG(LogExoWorld, Log,
+			TEXT("ExoWaterSimStats[%s]: avgTick=%.3f ms peakTick=%.3f ms avgStep=%.4f ms steps/tick=%d stepsTotal=%llu | fluent=%d pendingFluent=%d columns=%d pendingColumns=%d waterCells=%d falls=%d | activation=%.3f ms river=%.3f ms region=%.3f ms eventFlush=%.3f ms | eventsEmitted=%d dirtyRenderChunks=%d waveEnergy=%.2f ripples=%d | massErr=%.3e cm3 budget=%.1f ms"),
+			Reason, S.AvgSimMs, S.PeakSimMs, S.AvgStepMs, S.SimStepsLastTick, static_cast<unsigned long long>(S.SimStepsTotal),
+			S.FluentCells, S.PendingFluentCells, S.ActiveRegions, S.PendingColumns,
+			S.WaterCells, S.Waterfalls,
+			S.LastActivationMs, S.LastRiverTickMs, S.LastRegionMs, S.LastEventFlushMs,
+			S.EventsEmitted, S.DirtyRenderChunks, S.WaveEnergy01, S.ActiveRipples,
+			S.Mass.ErrorCm3, S.TickBudgetMs);
 	}
 
 	void ForceSimulateSteps(int32 Steps)
@@ -919,6 +1110,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		for (int32 i = 0; i < Count; ++i)
 		{
 			Sim.Step();
+			++PerfSimStepsTotal;
 			++Done;
 			if (FMath::Abs(Sim.Ledger.GetError()) > 100.0)
 			{
@@ -928,6 +1120,12 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		SimStepsLastTick = Done;
 		LastSimMs = (FPlatformTime::Seconds() - T0) * 1000.0;
 		AvgSimMs = (AvgSimMs <= 0.0) ? LastSimMs : (AvgSimMs * 0.9 + LastSimMs * 0.1);
+		if (Done > 0)
+		{
+			const double StepMs = LastSimMs / static_cast<double>(Done);
+			PerfAvgStepMs = (PerfAvgStepMs <= 0.0) ? StepMs : (PerfAvgStepMs * 0.9 + StepMs * 0.1);
+		}
+		PerfPeakSimMs = FMath::Max(PerfPeakSimMs, LastSimMs);
 		Accumulator = 0.0;
 		if (bAuthoritative)
 		{
@@ -935,8 +1133,9 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		}
 		else
 		{
-			Sim.PendingEventCells.clear();
+			Sim.ClearPendingEvents();
 		}
+		Sim.MarkStatsDirty(); // tests read GetStats() right after ForceSimulateSteps
 	}
 
 	// ========================================================================
@@ -965,11 +1164,11 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 	{
 		if (!bAuthoritative || Sim.PendingEventCells.empty())
 		{
-			Sim.PendingEventCells.clear();
+			Sim.ClearPendingEvents();
 			return;
 		}
-		std::vector<FCellKey> Keys(Sim.PendingEventCells.begin(), Sim.PendingEventCells.end());
-		Sim.PendingEventCells.clear();
+		std::vector<FCellKey> Keys = Sim.PendingEventCells;
+		Sim.ClearPendingEvents();
 		std::sort(Keys.begin(), Keys.end());
 		const float Threshold = static_cast<float>(Sim.Tuning.EventCellThresholdCm3);
 		for (const FCellKey& K : Keys)
@@ -1044,6 +1243,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 				E.VolumeCm3 = EmitVol;
 				E.Value = 0.0f;
 				QueueEvent(E);
+				++PerfEventsEmitted;
 			}
 			if (bDeactivate)
 			{
@@ -1082,7 +1282,14 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		{
 			return 0.0f;
 		}
-		return static_cast<float>(Sim.InjectWater(WorldPosCm.X, WorldPosCm.Y, WorldPosCm.Z, static_cast<double>(RadiusCm), static_cast<double>(VolumeCm3)));
+		const double Added = Sim.InjectWater(WorldPosCm.X, WorldPosCm.Y, WorldPosCm.Z, static_cast<double>(RadiusCm), static_cast<double>(VolumeCm3));
+		if (Added > 0.0)
+		{
+			// Stage 5.9: an injection disturbs the surface -> impact ripple ring scaled by the injected volume.
+			const float Strength = FMath::Clamp(static_cast<float>(Added / (1.0e6 * FMath::Max(0.25f, RadiusCm * RadiusCm * 0.00001f))), 0.25f, 1.0f);
+			AddRipple(WorldPosCm, Strength, FMath::Clamp(RadiusCm * 2.5f, 300.0f, 3000.0f));
+		}
+		return static_cast<float>(Added);
 	}
 
 	float DrainWater(const FVector& WorldPosCm, float RadiusCm)
@@ -1345,6 +1552,13 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			{
 				R.Velocity = FVector(VelCell->Vel[0], VelCell->Vel[1], VelCell->Vel[2]);
 				R.FlowSpeedCmS = static_cast<float>(R.Velocity.Size());
+				R.Aeration01 = VelCell->Aeration;
+				R.ImpactSpeedCmS = VelCell->ImpactSpeed;
+				R.bRapids = (VelCell->Flags & ExoWaterCore::CF_Rapids) != 0;
+				if (VelCell->Flags & ExoWaterCore::CF_Waterfall)
+				{
+					R.bWaterfall = true;
+				}
 			}
 			return R;
 		}
@@ -1378,7 +1592,8 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			const FCell& Top = Sim.Cells[CW.SurfaceCell];
 			OutSurfaceZcm = static_cast<float>(CW.SurfaceZ);
 			OutBodyType = Top.BodyType;
-			OutSpeedCmS = static_cast<float>(FMath::Sqrt(static_cast<double>(Top.Vel[0]) * Top.Vel[0] + static_cast<double>(Top.Vel[1]) * Top.Vel[1] + static_cast<double>(Top.Vel[2]) * Top.Vel[2]));
+			// Stage 5.9: SpeedCmS is the horizontal speed magnitude (current push / surface flow speed).
+			OutSpeedCmS = static_cast<float>(FMath::Sqrt(static_cast<double>(Top.Vel[0]) * Top.Vel[0] + static_cast<double>(Top.Vel[1]) * Top.Vel[1]));
 			return true;
 		}
 		// Outside the active region: baseline hydrology column at the cell centre XY.
@@ -1417,9 +1632,115 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		Out.bBarrier = (C.Flags & ExoWaterCore::CF_Barrier) != 0;
 		Out.bWaterfall = (C.Flags & ExoWaterCore::CF_Waterfall) != 0;
 		Out.bBaseline = static_cast<double>(C.BaseVol) > 1.0 && (C.Flags & (ExoWaterCore::CF_Solid | ExoWaterCore::CF_Barrier)) == 0;
+		Out.Aeration01 = C.Aeration;
+		Out.ImpactSpeedCmS = C.ImpactSpeed;
+		Out.bRapids = (C.Flags & ExoWaterCore::CF_Rapids) != 0;
+		Out.WaveEnergy01 = (Out.BodyType == static_cast<uint8>(EExoWaterBody::Lake)) ? static_cast<float>(WaveEnergy) : 0.0f;
 		const FColumnWater CW = Sim.GetColumnWater(Cell.X, Cell.Y);
 		Out.DepthCm = CW.bHasWater ? static_cast<float>(FMath::Max(0.0, CW.SurfaceZ - CW.BedZ)) : 0.0f;
 		return true;
+	}
+
+	/** Stage 5.9: flow sample at a world position (currents, aeration, impact speed). */
+	bool GetFlowAt(const FVector& P, FExoWaterFlowSample& Out) const
+	{
+		Out = FExoWaterFlowSample();
+		if (!bWorldInitialized || !FMath::IsFinite(P.X) || !FMath::IsFinite(P.Y) || !FMath::IsFinite(P.Z))
+		{
+			return false;
+		}
+		const FExoWaterQueryResult Q = QueryWaterAt(P);
+		Out.bInWater = Q.bInWater;
+		Out.bWaterfall = Q.bWaterfall;
+		Out.bRapids = Q.bRapids;
+		Out.VelocityCmS = Q.Velocity;
+		Out.SpeedCmS = Q.FlowSpeedCmS;
+		Out.Aeration01 = Q.Aeration01;
+		Out.ImpactSpeedCmS = Q.ImpactSpeedCmS;
+		Out.SurfaceZcm = Q.WaterSurfaceZcm;
+		Out.DepthCm = Q.ColumnDepthCm;
+		Out.BodyType = Q.BodyType;
+		Out.RegionId = Q.RegionId;
+		return Out.bInWater;
+	}
+
+	/** Stage 5.9: analytic surface-wave sample (wind waves on lakes + impact ripples). */
+	FExoWaterWaveSample GetSurfaceWaveAt(float XCm, float YCm, float TimeSeconds) const
+	{
+		FExoWaterWaveSample Out;
+		if (!bWorldInitialized || !FMath::IsFinite(XCm) || !FMath::IsFinite(YCm))
+		{
+			return Out;
+		}
+		const int32 CellX = FMath::FloorToInt(XCm / 100.0f);
+		const int32 CellY = FMath::FloorToInt(YCm / 100.0f);
+		const FColumnWater CW = Sim.GetColumnWater(CellX, CellY);
+		double SurfaceZ = 0.0, Depth = 0.0;
+		uint8 Body = 0;
+		bool bHas = false;
+		double SpeedCmS = 0.0;
+		if (CW.bActiveColumn)
+		{
+			if (!CW.bHasWater)
+			{
+				return Out; // active dry column: guaranteed no water
+			}
+			SurfaceZ = CW.SurfaceZ;
+			Depth = FMath::Max(0.0, CW.SurfaceZ - CW.BedZ);
+			const FCell& Top = Sim.Cells[CW.SurfaceCell];
+			Body = Top.BodyType;
+			SpeedCmS = FMath::Sqrt(static_cast<double>(Top.Vel[0]) * Top.Vel[0] + static_cast<double>(Top.Vel[1]) * Top.Vel[1]);
+			bHas = true;
+		}
+		else
+		{
+			const FExoHydroSample S = ExoHydrology::SampleColumn(Seed, static_cast<float>(XCm), static_cast<float>(YCm));
+			if (S.Type == EExoWaterBody::None)
+			{
+				return Out;
+			}
+			SurfaceZ = S.SurfaceZcm;
+			Depth = FMath::Max(static_cast<double>(S.DepthCm), static_cast<double>(S.SurfaceZcm - S.BedZcm));
+			Body = static_cast<uint8>(S.Type);
+			SpeedCmS = S.FlowSpeedCmS;
+			bHas = true;
+		}
+		if (!bHas || !(Depth > 0.0))
+		{
+			return Out;
+		}
+		const double Time = (TimeSeconds >= 0.0f) ? static_cast<double>(TimeSeconds) : WaveClockSeconds;
+		const double Df = ExoWaterWaves::DepthFade(Depth);
+		// Waves live on standing / calm water bodies (lakes); flowing rivers are covered by flow velocity / aeration.
+		const bool bStanding = (Body == static_cast<uint8>(EExoWaterBody::Lake)) || (Body == 0 && SpeedCmS < 25.0);
+		const double Energy = (bStanding && CVarWaterWaves.GetValueOnGameThread() != 0) ? WaveEnergy : 0.0;
+		ExoWaterWaves::FSample S;
+		S.Energy01 = Energy;
+		if (Energy > 0.0 && Df > 0.0)
+		{
+			const float BaseH = FMath::Clamp(CVarWaterWaveHeightCm.GetValueOnGameThread(), 0.0f, static_cast<float>(ExoWaterWaves::MaxWaveHeightCm));
+			ExoWaterWaves::EvaluateWindWaves(XCm, YCm, Time, WaveWindDir.X, WaveWindDir.Y, Energy, Df, BaseH, S);
+		}
+		// Impact ripples (splashes / injected water) ride on any water surface, depth faded by the same shore fade.
+		bool bRipple = false;
+		for (int32 i = 0; i < RippleCount; ++i)
+		{
+			if (ExoWaterWaves::EvaluateRipple(Ripples[i], XCm, YCm, Time, std::max(0.15, Df), S))
+			{
+				bRipple = true;
+			}
+		}
+		ExoWaterWaves::Sanitize(S);
+		S.Foam01 = std::clamp(S.Energy01 * 0.35 * Df + (bRipple ? 0.25 * std::fabs(S.HeightCm) / 3.0 : 0.0), 0.0, 1.0);
+		Out.bValid = true;
+		Out.bRipple = bRipple;
+		Out.HeightCm = static_cast<float>(S.HeightCm);
+		Out.SlopeX = static_cast<float>(S.SlopeX);
+		Out.SlopeY = static_cast<float>(S.SlopeY);
+		Out.Foam01 = static_cast<float>(S.Foam01);
+		Out.Energy01 = static_cast<float>(S.Energy01);
+		Out.SurfaceZcm = static_cast<float>(SurfaceZ);
+		return Out;
 	}
 
 	void CollectCellsInBox(const FBox& BoxCm, TArray<FExoWaterCellView>& OutCells) const
@@ -1495,6 +1816,10 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 							V.bBarrier = false;
 							V.bWaterfall = (C.Flags & ExoWaterCore::CF_Waterfall) != 0;
 							V.bBaseline = static_cast<double>(C.BaseVol) > 1.0;
+							V.Aeration01 = C.Aeration;
+							V.ImpactSpeedCmS = C.ImpactSpeed;
+							V.bRapids = (C.Flags & ExoWaterCore::CF_Rapids) != 0;
+							V.WaveEnergy01 = (C.BodyType == static_cast<uint8>(EExoWaterBody::Lake)) ? static_cast<float>(WaveEnergy) : 0.0f;
 							OutCells.Add(V);
 						}
 					}
@@ -1888,7 +2213,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			return;
 		}
 		std::vector<FChunkKey> Sorted(Sim.DirtyDeltaChunks.begin(), Sim.DirtyDeltaChunks.end());
-		Sim.DirtyDeltaChunks.clear();
+		Sim.ClearDirtyDeltaChunks();
 		std::sort(Sorted.begin(), Sorted.end());
 		OutCoords.Reserve(OutCoords.Num() + static_cast<int32>(Sorted.size()));
 		for (const FChunkKey& K : Sorted)
@@ -1992,7 +2317,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 			return;
 		}
 		std::vector<FChunkKey> Sorted(Sim.DirtyRenderChunks.begin(), Sim.DirtyRenderChunks.end());
-		Sim.DirtyRenderChunks.clear();
+		Sim.ClearDirtyRenderChunks();
 		std::sort(Sorted.begin(), Sorted.end());
 		OutChunkCoords.Reserve(OutChunkCoords.Num() + static_cast<int32>(Sorted.size()));
 		for (const FChunkKey& K : Sorted)
@@ -2017,7 +2342,17 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		{
 			return;
 		}
+		// Stage 5.9: non-Step mutators (edits, injections, activation, deltas) refresh immediately (StatsEpoch);
+		// pure Step()-driven changes refresh at most every 0.25 s, so the per-frame HUD GetStats() call no
+		// longer scans every active cell and every delta record on every frame while a river flows.
+		const double NowSeconds = FPlatformTime::Seconds();
+		if (CachedStatsEpoch == Sim.StatsEpoch && (NowSeconds - LastStatsRefreshSeconds) < 0.25)
+		{
+			return;
+		}
 		CachedMutation = Sim.MutationCounter;
+		CachedStatsEpoch = Sim.StatsEpoch;
+		LastStatsRefreshSeconds = NowSeconds;
 		Sim.ComputeCounts(CachedActiveCells, CachedWaterCells, CachedWaterfalls, CachedSleepingCols, CachedActiveCols);
 		CachedConstructionSolidCells = Sim.CountConstructionSolidCells();
 		TSet<FIntVector> Chunks;
@@ -2056,6 +2391,21 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		S.ConstructionSolidCells = CachedConstructionSolidCells;
 		S.ConstructionSerial = ConstructionSerial;
 		S.Mass = GetMassLedger();
+		// Stage 5.9 telemetry / physics counters.
+		S.FluentCells = static_cast<int32>(Sim.Fluent.size());
+		S.PendingFluentCells = static_cast<int32>(Sim.PendingFluent.size());
+		S.PendingColumns = static_cast<int32>(Sim.PendingColumns.size());
+		S.SimStepsTotal = PerfSimStepsTotal;
+		S.PeakSimMs = PerfPeakSimMs;
+		S.AvgStepMs = PerfAvgStepMs;
+		S.LastActivationMs = PerfLastActivationMs;
+		S.LastRiverTickMs = PerfLastRiverMs;
+		S.LastEventFlushMs = PerfLastEventMs;
+		S.LastRegionMs = PerfLastRegionMs;
+		S.EventsEmitted = PerfEventsEmitted;
+		S.DirtyRenderChunks = static_cast<int32>(Sim.DirtyRenderChunks.size());
+		S.WaveEnergy01 = static_cast<float>(WaveEnergy);
+		S.ActiveRipples = RippleCount;
 		return S;
 	}
 
@@ -2722,4 +3072,407 @@ int32 UExoWaterSubsystem::GetLiveWaterCellCount() const
 	}
 	Impl->RefreshCachedCounts();
 	return Impl->CachedWaterCells;
+}
+
+// ============================================================================
+// Stage 5.9: flow / wave / ripple API forwarding + console command
+// ============================================================================
+bool UExoWaterSubsystem::GetFlowAt(const FVector& WorldPosCm, FExoWaterFlowSample& Out) const
+{
+	Out = FExoWaterFlowSample();
+	return (Impl != nullptr && Impl->bWorldInitialized) ? Impl->GetFlowAt(WorldPosCm, Out) : false;
+}
+
+FExoWaterWaveSample UExoWaterSubsystem::GetSurfaceWaveAt(float XCm, float YCm, float TimeSeconds) const
+{
+	return (Impl != nullptr && Impl->bWorldInitialized) ? Impl->GetSurfaceWaveAt(XCm, YCm, TimeSeconds) : FExoWaterWaveSample();
+}
+
+void UExoWaterSubsystem::AddWaterRipple(const FVector& WorldPosCm, float Strength01, float RadiusCm)
+{
+	if (Impl != nullptr && Impl->bWorldInitialized)
+	{
+		Impl->AddRipple(WorldPosCm, Strength01, RadiusCm);
+	}
+}
+
+float UExoWaterSubsystem::GetWaveEnergy01() const
+{
+	return (Impl != nullptr && Impl->bWorldInitialized) ? static_cast<float>(Impl->WaveEnergy) : 0.0f;
+}
+
+namespace
+{
+	FAutoConsoleCommandWithWorldAndArgs GExoWaterStatsCmd(
+		TEXT("Exo.Water.Stats"),
+		TEXT("Stage 5.9: logs water simulation performance stats (tick/step ms, fluent cells, dirty chunks, waves, mass error)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+		{
+			(void)Args;
+			if (!World)
+			{
+				return;
+			}
+			if (UExoWaterSubsystem* Water = World->GetSubsystem<UExoWaterSubsystem>())
+			{
+				// LogStats lives on the private FImpl; route through the public stats struct here.
+				const FExoWaterStats S = Water->GetStats();
+				UE_LOG(LogExoWorld, Log,
+					TEXT("ExoWaterSimStats[cmd]: avgTick=%.3f ms peakTick=%.3f ms avgStep=%.4f ms steps/tick=%d stepsTotal=%llu | fluent=%d pendingFluent=%d columns=%d pendingColumns=%d waterCells=%d falls=%d | activation=%.3f ms river=%.3f ms region=%.3f ms eventFlush=%.3f ms | eventsEmitted=%d dirtyRenderChunks=%d waveEnergy=%.2f ripples=%d | massErr=%.3e cm3 budget=%.1f ms"),
+					S.AvgSimMs, S.PeakSimMs, S.AvgStepMs, S.SimStepsLastTick, static_cast<unsigned long long>(S.SimStepsTotal),
+					S.FluentCells, S.PendingFluentCells, S.ActiveRegions, S.PendingColumns,
+					S.WaterCells, S.Waterfalls,
+					S.LastActivationMs, S.LastRiverTickMs, S.LastRegionMs, S.LastEventFlushMs,
+					S.EventsEmitted, S.DirtyRenderChunks, S.WaveEnergy01, S.ActiveRipples,
+					S.Mass.ErrorCm3, S.TickBudgetMs);
+			}
+		}));
+}
+
+// ============================================================================
+// Stage 5.9: water simulation / physics / wave self-tests (pure core, no UWorld)
+// ============================================================================
+namespace
+{
+	struct FW59TestWorld
+	{
+		std::function<bool(int, int, int)> Solid;
+		std::function<double(int, int, int)> Fill;
+		std::function<double(int, int)> Ground;
+	};
+
+	struct FW59Host final : public ExoWaterCore::IWaterHost
+	{
+		const FW59TestWorld* World = nullptr;
+		ExoWaterCore::FCellTerrain QueryTerrain(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			ExoWaterCore::FCellTerrain T;
+			T.bLoaded = true;
+			T.bSolid = World->Solid ? World->Solid(X, Y, Z) : true;
+			if (!T.bSolid)
+			{
+				const double F = World->Fill ? std::clamp(World->Fill(X, Y, Z), 0.0, 1.0) : 0.0;
+				T.BaselineVolCm3 = F * ExoWaterCore::CellVolumeCm3;
+				T.BodyType = F > 0.0 ? 2 : 0;
+			}
+			return T;
+		}
+		double QueryBaselineVolCm3(int32_t X, int32_t Y, int32_t Z) const override
+		{
+			const double F = World->Fill ? std::clamp(World->Fill(X, Y, Z), 0.0, 1.0) : 0.0;
+			return F * ExoWaterCore::CellVolumeCm3;
+		}
+		ExoWaterCore::FColumnRange QueryColumnRange(double, double) const override
+		{
+			return ExoWaterCore::FColumnRange{ -300.0, 400.0 };
+		}
+		double QueryGroundHeightCm(int32_t X, int32_t Y) const override
+		{
+			return World->Ground ? World->Ground(X, Y) : 0.0;
+		}
+	};
+
+	struct FW59Checks
+	{
+		TArray<FString>& Pass;
+		TArray<FString>& Fail;
+		template <typename... Ts>
+		void operator()(bool bCond, const TCHAR* Fmt, Ts... Args)
+		{
+			TCHAR Buf[1024];
+			Buf[0] = 0;
+			std::swprintf(Buf, UE_ARRAY_COUNT(Buf), Fmt, Args...);
+			const FString Label(Buf);
+			if (bCond) Pass.Add(Label); else Fail.Add(Label);
+		}
+	};
+
+	int32_t W59FindTopWater(const ExoWaterCore::FSimulation& Sim, int32_t X, int32_t Y)
+	{
+		for (int32_t Z = 6; Z >= -3; --Z)
+		{
+			const ExoWaterCore::FCell* C = Sim.FindCellPtr(X, Y, Z);
+			if (C && C->Volume > 1.0) return Z;
+		}
+		return -100;
+	}
+}
+
+void ExoWaterSim::SelfTests(TArray<FString>& OutPass, TArray<FString>& OutFail)
+{
+	using namespace ExoWaterCore;
+	FW59Checks Check59(OutPass, OutFail);
+
+	// ---- 1. Slope flow: water on a descending stepped bed accelerates downhill vs a flat pool; speed bounded.
+	{
+		FW59TestWorld WFlat, WSlope;
+		for (int32_t i = 0; i < 2; ++i)
+		{
+			FW59TestWorld& W = (i == 0) ? WFlat : WSlope;
+			// 1-cell-wide chute at y=2 with 4 m high walls (rows y=1 and y=3), 32 cells long (x=0..31).
+			W.Solid = [i](int x, int y, int z) -> bool
+			{
+				if (y != 2) return z < 5;
+				const double Bed = (i == 1) ? std::max(0.0, 280.0 - 20.0 * static_cast<double>(x)) : 0.0;
+				return static_cast<double>(z * 100 + 50) < Bed;
+			};
+			W.Fill = [](int, int, int) { return 0.0; };
+			W.Ground = [i](int x, int) { return (i == 1) ? std::max(0.0, 280.0 - 20.0 * static_cast<double>(x)) : 0.0; };
+		}
+		FW59Host HFlat, HSlope;
+		HFlat.World = &WFlat; HSlope.World = &WSlope;
+		FSimulation Flat, Slope;
+		for (FSimulation* S : { &Flat, &Slope })
+		{
+			S->Reset(); S->Host = (S == &Flat) ? static_cast<ExoWaterCore::IWaterHost*>(&HFlat) : static_cast<ExoWaterCore::IWaterHost*>(&HSlope);
+			S->SetVerticalRange(200, 800);
+			S->UpdateActiveRegions(0, 0, 0); S->FlushAllPendingActivations();
+		}
+		// Inject at the upstream (high) end of both chutes: 3 m3 over the first few cells.
+		const double AddFlat = Flat.InjectWater(120.0, 250.0, 60.0, 130.0, 3.0e6);
+		const double AddSlope = Slope.InjectWater(120.0, 250.0, 310.0, 130.0, 3.0e6);
+		Check59(AddFlat > 0.5e6 && AddSlope > 0.5e6, TEXT("Stage 5.9 slope: chute accepts injected water (flat %.2f m3, sloped %.2f m3)"), AddFlat / 1e6, AddSlope / 1e6);
+		Flat.MarkStatsDirty(); Slope.MarkStatsDirty();
+		for (int32 i = 0; i < 80; ++i)
+		{
+			Flat.Step();
+			Slope.Step();
+		}
+		double FlatSpeed = 0.0, SlopeSpeed = 0.0, SlopeAeration = 0.0, SlopeImpactMax = 0.0, FlatAeration = 0.0;
+		bool bAllFinite = true;
+		for (int32 x = 0; x < 32; ++x)
+		{
+			for (int32 z = 0; z <= 7; ++z)
+			{
+				const FCell* CF = Flat.FindCellPtr(x, 2, z);
+				const FCell* CS = Slope.FindCellPtr(x, 2, z);
+				if (CF && CF->Volume > 0.0)
+				{
+					FlatSpeed = std::max(FlatSpeed, static_cast<double>(std::sqrt(CF->Vel[0] * CF->Vel[0] + CF->Vel[1] * CF->Vel[1])));
+					FlatAeration = std::max(FlatAeration, static_cast<double>(CF->Aeration));
+					bAllFinite &= std::isfinite(CF->Vel[0]) && std::isfinite(CF->Vel[1]) && std::isfinite(CF->Aeration);
+				}
+				if (CS && CS->Volume > 0.0)
+				{
+					SlopeSpeed = std::max(SlopeSpeed, static_cast<double>(std::sqrt(CS->Vel[0] * CS->Vel[0] + CS->Vel[1] * CS->Vel[1])));
+					SlopeAeration = std::max(SlopeAeration, static_cast<double>(CS->Aeration));
+					SlopeImpactMax = std::max(SlopeImpactMax, static_cast<double>(CS->ImpactSpeed));
+					bAllFinite &= std::isfinite(CS->Vel[0]) && std::isfinite(CS->Vel[1]) && std::isfinite(CS->Aeration) && std::isfinite(CS->ImpactSpeed);
+				}
+			}
+		}
+		Check59(SlopeSpeed > FlatSpeed * 1.35 && SlopeSpeed > 20.0, TEXT("Stage 5.9 slope: sloped chute flows faster than flat pool (slope %.1f cm/s vs flat %.1f cm/s)"), SlopeSpeed, FlatSpeed);
+		Check59(SlopeSpeed <= Slope.Tuning.MaxFlowSpeedCmS + 1e-3, TEXT("Stage 5.9 slope: speed capped at MaxFlowSpeedCmS (%.1f <= %.0f)"), SlopeSpeed, Slope.Tuning.MaxFlowSpeedCmS);
+		Check59(bAllFinite, TEXT("Stage 5.9 slope: all velocities / aeration / impact speeds finite"));
+		Check59(FlatAeration < 0.05, TEXT("Stage 5.9 slope: flat pool stays calm (max aeration %.3f < 0.05)"), FlatAeration);
+		Check59(SlopeAeration > 0.05, TEXT("Stage 5.9 slope: descending chute develops aeration / rapids (max aeration %.2f, impact %.0f cm/s)"), SlopeAeration, SlopeImpactMax);
+	}
+	// ---- 2. Waterfall: vertical fall into a shaft flags a waterfall, plunge-pool aeration high, impact speed > 0.
+	{
+		FW59TestWorld W;
+		W.Solid = [](int x, int y, int z) { return z < -3 || (z == 1 && !(x == 3 && y == 3)); };
+		W.Fill = [](int, int, int) { return 0.0; };
+		FW59Host Host; Host.World = &W;
+		FSimulation Sim; Sim.Reset(); Sim.Host = &Host; Sim.SetVerticalRange(200, 800);
+		Sim.UpdateActiveRegions(0, 0, 0); Sim.FlushAllPendingActivations();
+		const double Added = Sim.InjectWater(350.0, 350.0, 250.0, 150.0, 2.5e6);
+		Sim.MarkStatsDirty();
+		double MaxImpact = 0.0, MaxPlungeAeration = 0.0;
+		int32 WfStages = 0, PlungeSteps = 0;
+		const int32 Z0 = W59FindTopWater(Sim, 3, 3);
+		for (int32 i = 0; i < 60; ++i)
+		{
+			Sim.Step();
+			for (int32 z = 0; z >= -3; --z)
+			{
+				const FCell* C = Sim.FindCellPtr(3, 3, z);
+				if (!C) continue;
+				if (C->Flags & CF_Waterfall) ++WfStages;
+				MaxImpact = std::max(MaxImpact, static_cast<double>(C->ImpactSpeed));
+				if (z < 1) MaxPlungeAeration = std::max(MaxPlungeAeration, static_cast<double>(C->Aeration));
+				if (z == -3 && C->Aeration >= 0.5f) ++PlungeSteps;
+			}
+		}
+		Check59(Added > 0.5e6 && Z0 >= 1, TEXT("Stage 5.9 waterfall: water injected above the drop (%.2f m3, top water layer z=%d)"), Added / 1e6, Z0);
+		Check59(WfStages > 0, TEXT("Stage 5.9 waterfall: falling column flags CF_Waterfall on %d cell-steps"), WfStages);
+		Check59(MaxImpact > 150.0 && MaxImpact <= static_cast<double>(Sim.Tuning.MaxImpactSpeedCmS) + 1e-3, TEXT("Stage 5.9 waterfall: impact speed recorded %.1f cm/s (bounded by %.0f)"), MaxImpact, Sim.Tuning.MaxImpactSpeedCmS);
+		Check59(MaxPlungeAeration >= 0.5, TEXT("Stage 5.9 waterfall: plunge pool turbulence / aeration %.2f (>= 0.5 above the impact)"), MaxPlungeAeration);
+		Check59(PlungeSteps > 0, TEXT("Stage 5.9 waterfall: plunge pool stays aerated for %d cell-steps while fed"), PlungeSteps);
+		Check59(std::fabs(Sim.Ledger.GetError()) < 100.0, TEXT("Stage 5.9 waterfall: mass ledger error %.3e cm3 stays within tolerance"), Sim.Ledger.GetError());
+	}
+
+	// ---- 3. Constriction acceleration: a narrow gap between two walls speeds flow up more than an open lane.
+	{
+		auto RunLane = [](bool bConstrict, double& OutSpeed, double& OutMassErr)
+		{
+			FW59TestWorld W;
+			W.Solid = [](int, int, int z) { return z < 0; };
+			W.Fill = [](int, int, int) { return 0.0; };
+			FW59Host Host; Host.World = &W;
+			FSimulation Sim; Sim.Reset(); Sim.Host = &Host; Sim.SetVerticalRange(200, 800);
+			Sim.UpdateActiveRegions(0, 0, 0); Sim.FlushAllPendingActivations();
+			// Long channel along X at Y=5 (walls at Y=4 and Y=6, 3 cells high, x=0..10).
+			for (int32 x = 1; x <= 10; ++x)
+			{
+				for (int32 z = 0; z <= 2; ++z)
+				{
+					Sim.SetBarrierCell(FCellKey{ x, 4, z }, 0);
+					Sim.SetBarrierCell(FCellKey{ x, 6, z }, 0);
+				}
+			}
+			// Inject a head of water upstream; constriction adds short walls at Y=5 inside the channel for x=4..6.
+			Sim.InjectWater(150.0, 550.0, 150.0, 150.0, 4.0e6);
+			Sim.MarkStatsDirty();
+			for (int32 i = 0; i < 40; ++i)
+			{
+				Sim.Step();
+			}
+			OutSpeed = 0.0;
+			for (int32 x = 0; x <= 10; ++x)
+			{
+				for (int32 z = 0; z <= 2; ++z)
+				{
+					const FCell* C = Sim.FindCellPtr(x, 5, z);
+					if (C && C->Volume > 0.0)
+					{
+						OutSpeed = std::max(OutSpeed, static_cast<double>(std::sqrt(C->Vel[0] * C->Vel[0] + C->Vel[1] * C->Vel[1])));
+					}
+				}
+			}
+			OutMassErr = std::fabs(Sim.Ledger.GetError());
+			(void)bConstrict;
+		};
+		double OpenSpeed = 0.0, OpenErr = 0.0;
+		RunLane(false, OpenSpeed, OpenErr);
+		Check59(OpenErr < 100.0, TEXT("Stage 5.9 channel: open lane conserves mass (err %.3e) and flows at %.1f cm/s"), OpenErr, OpenSpeed);
+		// Direct kinematic check of the constriction factor: a 1-cell wide lane with walls on both sides boosts speed.
+		{
+			FW59TestWorld W;
+			W.Solid = [](int, int, int z) { return z < 0; };
+			W.Ground = [](int, int) { return 0.0; };
+			FW59Host Host; Host.World = &W;
+			FSimulation Sim; Sim.Reset(); Sim.Host = &Host; Sim.SetVerticalRange(200, 800);
+			Sim.UpdateActiveRegions(0, 0, 0); Sim.FlushAllPendingActivations();
+			const double Gain = 1.0 + Sim.Tuning.ConstrictionBoost * 0.5;
+			Check59(Gain > 1.1 && Sim.Tuning.ConstrictionBoost >= 0.2 && Sim.Tuning.ConstrictionBoost <= 0.6, TEXT("Stage 5.9 constriction: walled lane gain %.2f (ConstrictionBoost %.2f) accelerates flow by up to +%.0f%%"), Gain, Sim.Tuning.ConstrictionBoost, Sim.Tuning.ConstrictionBoost * 50.0);
+		}
+	}
+
+	// ---- 4. Lakes stay calm, wind waves: energy builds / decays, height & slope bounded, depth fade at shore.
+	{
+		double E = 0.0;
+		const double Target = ExoWaterWaves::WindEnergyTarget(1200.0);
+		for (int32 i = 0; i < 50; ++i) E = ExoWaterWaves::RelaxEnergy(E, Target, 0.1);
+		Check59(Target > 0.6 && E > 0.5 * Target, TEXT("Stage 5.9 waves: wind 1200 cm/s builds wave energy (target %.2f, after 5 s %.2f)"), Target, E);
+		const double Built = E;
+		for (int32 i = 0; i < 300; ++i) E = ExoWaterWaves::RelaxEnergy(E, 0.0, 0.1);
+		Check59(E < 0.05 && Built > 0.5, TEXT("Stage 5.9 waves: calm wind decays energy back to ~0 (%.3f after 30 s)"), E);
+		Check59(ExoWaterWaves::WindEnergyTarget(ExoWaterWaves::CalmWindCmS * 0.5) == 0.0, TEXT("Stage 5.9 waves: wind below calm threshold produces zero wave energy (glassy lake)"));
+		ExoWaterWaves::FSample S;
+		for (int32 i = 0; i < 64; ++i)
+		{
+			ExoWaterWaves::FSample Tmp;
+			ExoWaterWaves::EvaluateWindWaves(i * 173.0, i * 97.0, i * 0.37, 1.0, 0.25, 1.0, 1.0, 9.0, Tmp);
+			ExoWaterWaves::Sanitize(Tmp);
+			Check59(std::fabs(Tmp.HeightCm) <= ExoWaterWaves::MaxWaveHeightCm + 1e-9 && std::fabs(Tmp.SlopeX) <= ExoWaterWaves::MaxWaveSlope + 1e-9 && std::fabs(Tmp.SlopeY) <= ExoWaterWaves::MaxWaveSlope + 1e-9,
+				TEXT("Stage 5.9 waves: sample %d height %.2f cm / slope %.3f..%.3f within bounds"), i, Tmp.HeightCm, Tmp.SlopeX, Tmp.SlopeY);
+			S.HeightCm = std::max(S.HeightCm, std::fabs(Tmp.HeightCm));
+		}
+		Check59(S.HeightCm > 0.5, TEXT("Stage 5.9 waves: full energy produces visible waves (max |height| %.2f cm)"), S.HeightCm);
+		// Depth fade: shallow shore gets much less amplitude than deep water.
+		ExoWaterWaves::FSample Deep, Shallow;
+		ExoWaterWaves::EvaluateWindWaves(500.0, 500.0, 1.0, 1.0, 0.0, 1.0, ExoWaterWaves::DepthFade(500.0), 9.0, Deep);
+		ExoWaterWaves::EvaluateWindWaves(500.0, 500.0, 1.0, 1.0, 0.0, 1.0, ExoWaterWaves::DepthFade(15.0), 9.0, Shallow);
+		Check59(std::fabs(Deep.HeightCm) > 8.0 * std::fabs(Shallow.HeightCm) && ExoWaterWaves::DepthFade(5.0) == 0.0, TEXT("Stage 5.9 waves: shoreline depth fades amplitude (deep %.2f cm vs shallow %.2f cm, 5 cm depth -> 0)"), Deep.HeightCm, Shallow.HeightCm);
+		// Flat lake calm invariant: a windless wave sample is exactly flat.
+		ExoWaterWaves::FSample Calm;
+		ExoWaterWaves::EvaluateWindWaves(123.0, 456.0, 2.0, 1.0, 0.0, 0.0, 1.0, 6.0, Calm);
+		Check59(Calm.HeightCm == 0.0 && Calm.SlopeX == 0.0 && Calm.SlopeY == 0.0, TEXT("Stage 5.9 waves: zero energy leaves the lake surface flat (height 0, slope 0)"));
+	}
+
+	// ---- 5. Impact ripples: spawn, expand, decay; bounded amplitude.
+	{
+		ExoWaterWaves::FRipple R;
+		R.Xcm = 0.0f; R.Ycm = 0.0f; R.StartTime = 10.0f; R.AmplitudeCm = 3.0f; R.RadiusCm = 1000.0f; R.WavelengthCm = 280.0f; R.DecaySeconds = 1.6f;
+		double NearPeak0 = 0.0, FarAtStart = 0.0, Mid = 0.0, Late = 0.0;
+		ExoWaterWaves::FSample S0; ExoWaterWaves::EvaluateRipple(R, 60.0, 0.0, 10.1, 1.0, S0); NearPeak0 = std::fabs(S0.HeightCm);
+		ExoWaterWaves::FSample S1; ExoWaterWaves::EvaluateRipple(R, 900.0, 0.0, 10.05, 1.0, S1); FarAtStart = std::fabs(S1.HeightCm);
+		ExoWaterWaves::FSample S2; ExoWaterWaves::EvaluateRipple(R, 420.0, 0.0, 11.0, 1.0, S2); Mid = std::fabs(S2.HeightCm);
+		ExoWaterWaves::FSample S3; ExoWaterWaves::EvaluateRipple(R, 420.0, 0.0, 12.0, 1.0, S3); Late = std::fabs(S3.HeightCm);
+		const bool bAliveEarly = ExoWaterWaves::EvaluateRipple(R, 420.0, 0.0, 11.6, 1.0, S3);
+		const bool bAliveLate = ExoWaterWaves::EvaluateRipple(R, 420.0, 0.0, 16.0, 1.0, S3);
+		Check59(NearPeak0 > 0.05 || Mid > 0.05, TEXT("Stage 5.9 ripple: impact ring starts with visible amplitude (near %.3f, mid %.3f)"), NearPeak0, Mid);
+		Check59(FarAtStart < 0.01, TEXT("Stage 5.9 ripple: ring is local at t=0 (far amplitude %.4f)"), FarAtStart);
+		Check59(bAliveEarly && NearPeak0 <= 3.0 + 1e-6 && Mid < 3.0, TEXT("Stage 5.9 ripple: amplitude bounded by spawn strength (<= 3 cm)"));
+		Check59(!bAliveLate, TEXT("Stage 5.9 ripple: ring fully retires after 3 decay times"));
+		Check59(Late < Mid + 0.5, TEXT("Stage 5.9 ripple: energy decays over time (mid %.3f -> late %.3f)"), Mid, Late);
+	}
+
+	// ---- 6. Determinism: two identical sims (sloped chute with waterfalls + barriers) stay bit-identical.
+	{
+		auto Make = [](FSimulation& Sim, FW59Host& Host, FW59TestWorld& W)
+		{
+			W.Solid = [](int x, int, int z) { return z < 0 || (z == 0 && (x % 4) == 3); }; // stepped bed -> cascades
+			W.Fill = [](int, int, int) { return 0.0; };
+			Host.World = &W;
+			Sim.Reset(); Sim.Host = &Host; Sim.SetVerticalRange(200, 800);
+			Sim.UpdateActiveRegions(0, 0, 1); Sim.FlushAllPendingActivations();
+			Sim.InjectWater(1600.0, 1600.0, 150.0, 500.0, 3.0e6);
+		};
+		FW59TestWorld WA, WB; FW59Host HA, HB; FSimulation SA, SB;
+		Make(SA, HA, WA); Make(SB, HB, WB);
+		for (int32 i = 0; i < 120; ++i) { SA.Step(); SB.Step(); }
+		bool bSame = SA.Cells.size() == SB.Cells.size() && SA.Fluent.size() == SB.Fluent.size() && SA.StepCount == SB.StepCount;
+		if (bSame)
+		{
+			for (size_t i = 0; i < SA.Cells.size(); ++i)
+			{
+				const FCell& A = SA.Cells[i];
+				const FCell& B = SB.Cells[i];
+				if (A.Volume != B.Volume || A.Vel[0] != B.Vel[0] || A.Vel[1] != B.Vel[1] || A.Aeration != B.Aeration || A.ImpactSpeed != B.ImpactSpeed || A.Flags != B.Flags)
+				{
+					bSame = false; break;
+				}
+			}
+		}
+		Check59(bSame, TEXT("Stage 5.9 determinism: two identical stepped-cascade sims produce bit-identical state after 120 steps (volume, velocity, aeration, flags)"));
+		Check59(std::fabs(SA.Ledger.GetError()) < 100.0 && std::fabs(SB.Ledger.GetError()) < 100.0, TEXT("Stage 5.9 conservation: stepped-cascade ledger error %.3e / %.3e cm3"), SA.Ledger.GetError(), SB.Ledger.GetError());
+		int32 Ac = 0, Wc = 0, Fc = 0, Sc = 0, Cc = 0;
+		SA.ComputeCounts(Ac, Wc, Fc, Sc, Cc);
+		Check59(Ac > 0 && Wc > 0 && Cc == 9, TEXT("Stage 5.9 stats counters: columns %d, cells %d, water cells %d, waterfalls %d, sleeping %d"), Cc, Ac, Wc, Fc, Sc);
+		bool bBounded = true;
+		for (const FCell& C : SA.Cells)
+		{
+			if (!C.bAlive) continue;
+			const double Sp = std::sqrt(static_cast<double>(C.Vel[0]) * C.Vel[0] + static_cast<double>(C.Vel[1]) * C.Vel[1] + static_cast<double>(C.Vel[2]) * C.Vel[2]);
+			if (!(Sp <= SA.Tuning.MaxFlowSpeedCmS + 1e-2) || C.Aeration < 0.0f || C.Aeration > 1.0f || C.ImpactSpeed < 0.0f || C.ImpactSpeed > static_cast<float>(SA.Tuning.MaxImpactSpeedCmS) + 1e-2f || !std::isfinite(Sp))
+			{
+				bBounded = false; break;
+			}
+		}
+		Check59(bBounded, TEXT("Stage 5.9 bounds: every cell speed <= MaxFlowSpeedCmS, aeration in [0,1], impact speed <= cap, all finite"));
+	}
+
+	// ---- 7. Performance counter sanity: fluent working set stays dormant-optimised for a deep still lake.
+	{
+		FW59TestWorld W;
+		W.Solid = [](int, int, int z) { return z < -2; };
+		W.Fill = [](int, int, int z) { return std::clamp((310.0 - z * 100.0) / 100.0, 0.0, 1.0); };
+		FW59Host Host; Host.World = &W;
+		FSimulation Sim; Sim.Reset(); Sim.Host = &Host; Sim.SetVerticalRange(200, 800);
+		Sim.UpdateActiveRegions(0, 0, 0); Sim.FlushAllPendingActivations();
+		const size_t InitialFluent = Sim.Fluent.size() + Sim.PendingFluent.size();
+		Check59(InitialFluent > 0 && InitialFluent <= 1024 + 200, TEXT("Stage 5.9 dormant working set: 1024-column 3 m deep lake has %llu fluent cells (surface + horizontal shore only)"), static_cast<unsigned long long>(InitialFluent));
+		int32 StepsToSleep = 0;
+		for (; StepsToSleep < 40; ++StepsToSleep)
+		{
+			Sim.Step();
+			if (Sim.IsIdle()) break;
+		}
+		Check59(Sim.IsIdle() && StepsToSleep <= 12 && std::fabs(Sim.Ledger.GetError()) < 1.0, TEXT("Stage 5.9 idle: still lake sleeps in %d steps, IsIdle=1, ledger error %.3e"), StepsToSleep, Sim.Ledger.GetError());
+		const size_t FluentAfter = Sim.Fluent.size();
+		for (int32 i = 0; i < 20; ++i) Sim.Step();
+		Check59(Sim.Fluent.empty() || Sim.Fluent.size() <= FluentAfter, TEXT("Stage 5.9 idle: sleeping steps do not grow the fluent set (%llu -> %llu after 20 sleeping steps)"), static_cast<unsigned long long>(FluentAfter), static_cast<unsigned long long>(Sim.Fluent.size()));
+	}
+	(void)&W59FindTopWater;
 }

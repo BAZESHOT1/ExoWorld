@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ExoWorld Stage 5.6 (Agent VEH-ASSETS) - import of the 16 vehicle block meshes into /Game/Construction/Meshes (UE 5.9).
+"""ExoWorld Stage 5.9 (Agent VEH-MODELS) - import of the 16 detailed vehicle block meshes into /Game/Construction/Meshes (UE 5.9).
 
 Run through Scripts/vehicles/run_import.ps1 (wraps Scripts/vegetation/run_ue_python.ps1 with lock retry):
     powershell -NoProfile -ExecutionPolicy Bypass -File Scripts\\vehicles\\run_import.ps1
@@ -52,7 +52,7 @@ SLOT_TO_MI = {
 }
 
 ERRORS: list = []
-REPORT = {"stage": "5.6", "assets": {}, "materials": {}, "verification": {}, "warnings": [], "errors": []}
+REPORT = {"stage": "5.9", "assets": {}, "materials": {}, "verification": {}, "warnings": [], "errors": []}
 VERIFY_TOL = 0.35
 
 
@@ -495,6 +495,15 @@ def verify_mesh(spec: dict) -> dict:
                 ver["problems"].append(f"collision box {ver['collision_box_cm']} != bounds {ver['size_cm']}")
     # pivot / placement conventions
     kind_checks(ver, spec)
+    # source-geometry guarantees recorded by the generator (degenerate / flipped tris, normals, clearances)
+    chk = spec.get("checks") or {}
+    for key in ("degenerate_tris", "flipped_tris", "bad_normals"):
+        if int(chk.get(key, -1)) != 0:
+            ver["problems"].append(f"source geometry: {key}={chk.get(key)} (must be 0)")
+    if spec.get("kind") == "wheel_suspension" and int(chk.get("tire_intrusion_points", -1)) != 0:
+        ver["problems"].append(f"source geometry: tire_intrusion_points={chk.get('tire_intrusion_points')} (must be 0)")
+    if spec.get("kind") == "track_frame" and int(chk.get("belt_loop_points_inside", -1)) != 0:
+        ver["problems"].append(f"source geometry: belt_loop_points_inside={chk.get('belt_loop_points_inside')} (must be 0)")
     ver["ok"] = ver["exists"] and not ver["problems"]
     return ver
 

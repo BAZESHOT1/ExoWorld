@@ -555,8 +555,12 @@ namespace ExoPower
 				}
 				// Stage 5.8 lights are not all-or-nothing: they take whatever power is left after machines and vehicle
 				// units and dim proportionally (3c-ter below), so they must not consume the budget here.
+				// Stage 5.9.2 vehicle drives are also NOT all-or-nothing: they are served together in 3c-bis below, split
+				// PROPORTIONALLY to demand. Serving them here in block order starved the last wheel(s) whenever the bank was
+				// slightly below total demand (the demo rover's 8 kW bank vs 4 x 2 kW + idle): 3-wheel drive pulled the rover
+				// into a yaw and stalled it on slopes. Machine consumers keep the all-or-nothing rule.
 				const FExoBlockDef* KDef = Defs[Indices[k]];
-				if (KDef && KDef->Family == EExoBlockFamily::Light)
+				if (KDef && (KDef->Family == EExoBlockFamily::Light || KDef->VehiclePart != EExoVehiclePart::None))
 				{
 					continue;
 				}
@@ -570,10 +574,10 @@ namespace ExoPower
 				}
 			}
 
-			// ---- 3c-bis. Stage 5.6: vehicle drives accept partial power when the supply is below their demand (the drive
-			// force scales with the supplied power). Leftover supply that no all-or-nothing consumer could take is split
-			// proportionally to demand between the unpowered vehicle units, so a rover with a modest battery bank still
-			// creeps instead of being completely dead. Machine consumers keep the all-or-nothing rule above.
+			// ---- 3c-bis. Stage 5.6/5.9.2: vehicle drives accept partial power when the supply is below their demand (the drive
+			// force scales with the supplied power). ALL vehicle units are served here together, proportionally to their demand
+			// (water-filling): equal wheels get equal watts, so partial supply never breaks the left/right / front/rear symmetry
+			// and never starves the last units in block order. Machine consumers keep the all-or-nothing rule above.
 			if (Remaining > PowerEps)
 			{
 				float VehDemandLeft = 0.0f;

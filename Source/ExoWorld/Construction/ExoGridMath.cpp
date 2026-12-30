@@ -1114,7 +1114,15 @@ namespace ExoGrid
 			OutCell = FIntVector::ZeroValue;
 			return false;
 		}
-		const int32 Z = AimedBlockCell.Z + AimedBlockSize.Z - VehicleSizeCells.Z;
+		// Stage 5.9 clearance rules (vertical anchoring):
+		//  - wheels (cube footprint X == Y == Z): vertically CENTRED on the aimed block (one block high: wheels of any size have
+		//    their centre at the block centre; 1x1 -> Z level with the hull bottom, default ride height drops it 0.45 blocks;
+		//    3x3 -> 1 cell below, 1 m hull clearance; 5x5 -> 2 cells below, 2 m clearance);
+		//  - tracks (elongated: X != Z): one track sits directly below the aimed block bottom (Z = Aimed.Z - VehSize.Z), so the
+		//    hull bottom rests on top of the belt (tank-like ~1 m clearance after roller sag).
+		const bool bWheelShape = (VehicleSizeCells.X == VehicleSizeCells.Y && VehicleSizeCells.Y == VehicleSizeCells.Z);
+		const int32 DZ = bWheelShape ? FMath::FloorToInt(static_cast<float>(AimedBlockSize.Z - VehicleSizeCells.Z) * 0.5f) : -VehicleSizeCells.Z;
+		const int32 Z = AimedBlockCell.Z + DZ;
 		if (FaceAxis == 0)
 		{
 			const int32 X = (FaceSign > 0) ? (AimedBlockCell.X + AimedBlockSize.X) : (AimedBlockCell.X - VehicleSizeCells.X);
@@ -1925,25 +1933,28 @@ namespace ExoGrid
 				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 0, -1, C) && C == FIntVector(9, 20, 30)             // -X face
 				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 1, +1, C) && C == FIntVector(10, 21, 30)            // +Y face
 				&& VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 1, -1, C) && C == FIntVector(10, 19, 30);           // -Y face
-			// multi-cell wheels: footprint spans beside the face, top aligned with the aimed block top (3x3 hangs 2 cells lower, 5x5 4 cells)
-			const bool bWheels = VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(11, 19, 28)
-				&& VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(9, 17, 28)
-				&& VehicleSideMountCell(Aim, Aim1, FIntVector(5, 5, 5), 0, -1, C) && C == FIntVector(5, 18, 26)
-				&& VehicleSideMountCell(Aim, Aim1, FIntVector(12, 12, 12), 1, +1, C) && C == FIntVector(4, 21, 19); // small-grid wheel_3x3 (12^3)
-			// tracks: 1-cell high -> same Z level as the aimed block; inner side face flush with the aimed face plane
-			const bool bTracks = VehicleSideMountCell(Aim, Aim1, FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 21, 30)
-				&& VehicleSideMountCell(Aim, Aim1, FIntVector(9, 2, 1), 0, -1, C) && C == FIntVector(1, 19, 30)
-				&& VehicleSideMountCell(Aim, Aim1, FIntVector(16, 3, 1), 1, -1, C) && C == FIntVector(2, 17, 30);
+			// Stage 5.9 clearance: multi-cell wheels are centred on the aimed block (3x3 -> 1 cell lower, 5x5 -> 2 cells lower)
+			const bool bWheels = VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 0, +1, C) && C == FIntVector(11, 19, 29)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(3, 3, 3), 1, -1, C) && C == FIntVector(9, 17, 29)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(5, 5, 5), 0, -1, C) && C == FIntVector(5, 18, 28)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(12, 12, 12), 1, +1, C) && C == FIntVector(4, 21, 24); // small-grid wheel_3x3 (12^3), centre on the aimed block
+			// tracks: one cell below the aimed block bottom (hull bottom sits on top of the belt); inner side face flush with the aimed face
+			const bool bTracks = VehicleSideMountCell(Aim, Aim1, FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 21, 29)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(9, 2, 1), 0, -1, C) && C == FIntVector(1, 19, 29)
+				&& VehicleSideMountCell(Aim, Aim1, FIntVector(16, 3, 1), 1, -1, C) && C == FIntVector(2, 17, 29);
 			// flush check: for +X the vehicle min X equals the aimed block max X; for -Y the vehicle max Y equals the aimed block min Y
 			const bool bFlush = (C.Y + 3) == Aim.Y;
 			FIntVector CP = FIntVector::ZeroValue;
-			const bool bFlush2 = VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 0, +1, CP) && CP == FIntVector(12, 21, 30)
-				&& VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 23, 30)
+			const bool bFlush2 = VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 0, +1, CP) && CP == FIntVector(12, 21, 29)
+				&& VehicleSideMountCell(Aim, FIntVector(2, 3, 1), FIntVector(5, 1, 1), 1, +1, C) && C == FIntVector(8, 23, 29)
 				&& (C.Y == Aim.Y + 3);
+			// 3x3 wheel on a 1-cell block centred: 1 m hull clearance (wheel bottom = 150 - 150 = 0 local vs hull bottom 100)
+			const bool bClearance = VehicleSideMountCell(FIntVector(10, 20, 31), FIntVector(1, 1, 1), FIntVector(3, 3, 3), 0, +1, C)
+				? ((C.Z * 100 + 150 - 150) <= (31 * 100 - 100)) : false;
 			const bool bBad = !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 2, 1, C) && !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), 0, 0, C)
 				&& !VehicleSideMountCell(Aim, Aim1, FIntVector(0, 1, 1), 0, 1, C) && !VehicleSideMountCell(Aim, Aim1, FIntVector(1, 1, 1), -1, 1, C);
-			Check(bFaces && bWheels && bTracks && bFlush && bFlush2 && bBad,
-				TEXT("Stage 5.8 vehicles: VehicleSideMountCell - +X/-X/+Y/-Y side faces (1x1 wheel (11,20,30)/(9,20,30)/(10,21,30)/(10,19,30)), multi-cell 3x3/5x5 wheels and 12^3 small-grid wheel hang below the aimed block top, tracks 1x5/2x9/3x16 at the aimed block Z level with the inner side face flush with the aimed face, invalid axis/sign/size rejected"));
+			Check(bFaces && bWheels && bTracks && bFlush && bFlush2 && bClearance && bBad,
+				TEXT("Stage 5.9 vehicles: VehicleSideMountCell clearance rules - 1x1 wheels at the aimed block Z (11,20,30)/(9,20,30)/(10,21,30)/(10,19,30), 3x3/5x5 wheels vertically centred on the aimed block (Z 29 / 28, 12^3 small-grid wheel Z 24), tracks 1x5/2x9/3x16 one cell below the aimed block bottom (Z 29) with the inner side face flush with the aimed face, invalid axis/sign/size rejected"));
 
 			// face derivation from aim: hit normal -> face hit; top hit -> side facing the player; vertical aim -> deterministic +X fallback; structure rotation respected
 			int32 FA = -1, FS = 0;

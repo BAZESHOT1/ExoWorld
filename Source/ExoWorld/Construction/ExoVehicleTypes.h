@@ -35,7 +35,12 @@ enum class EExoVehicleField : uint8
 	TrackSteerStrength = 10, // tracks: 0.3..2.0 differential steering authority multiplier (default 1.0)
 	TrackPivotSteer = 11,    // tracks: 0/1 neutral pivot turn in place when throttle = 0 and steer != 0 (default 1)
 	TrackSteerMode = 12,     // tracks: 0 = auto (differential + neutral pivot), 1 = pivot only (counter-rotation), 2 = inverted, 3 = fixed
-	Count = 13
+	// ---- Stage 5.9 driving feel fields (appended; old saves default to 1.0 / 1.0 / 1 / 1)
+	SteerResponse = 13,      // 0.3..2.0  steering actuator speed / response multiplier (default 1.0)
+	BrakeStrength = 14,      // 0.5..1.5  brake force multiplier (default 1.0)
+	AutoHold = 15,           // 0/1       automatic hill-hold brake when idle with a driver (default 1)
+	SpeedSteerLimit = 16,    // 0/1       speed-sensitive steering (full lock at low speed, ~35% at max speed, default 1)
+	Count = 17
 };
 
 /** Limits + defaults of the adjustable fields (used by UI sliders, request validation and physics). */
@@ -63,6 +68,16 @@ namespace ExoVeh
 	constexpr float MaxTrackPivotSteer = 1.0f;
 	constexpr float MinTrackSteerMode = 0.0f;
 	constexpr float MaxTrackSteerMode = 3.0f;
+	constexpr float MinSteerResponse = 0.3f;
+	constexpr float MaxSteerResponse = 2.0f;
+	constexpr float MinBrakeStrength = 0.5f;
+	constexpr float MaxBrakeStrength = 1.5f;
+	constexpr float MinAutoHold = 0.0f;
+	constexpr float MaxAutoHold = 1.0f;
+	constexpr float MinSpeedSteerLimit = 0.0f;
+	constexpr float MaxSpeedSteerLimit = 1.0f;
+	/** Stage 5.9: default ride height (blocks) for 1x1 wheels (side-mounted at the hull bottom level): hull clears ~35 cm at rest. */
+	constexpr float DefaultSmallWheelRideHeightBlocks = 0.45f;
 
 	/** Replicated/telemetry float count per vehicle unit in FExoConEvent::Floats (VehicleSync). */
 	constexpr int32 FloatsPerUnit = 16;
@@ -91,6 +106,10 @@ namespace ExoVeh
 		case EExoVehicleField::TrackSteerStrength: return FMath::Clamp(Value, MinTrackSteerStrength, MaxTrackSteerStrength);
 		case EExoVehicleField::TrackPivotSteer: return FMath::Clamp(FMath::RoundToFloat(Value), MinTrackPivotSteer, MaxTrackPivotSteer);
 		case EExoVehicleField::TrackSteerMode: return FMath::Clamp(FMath::RoundToFloat(Value), MinTrackSteerMode, MaxTrackSteerMode);
+		case EExoVehicleField::SteerResponse: return FMath::Clamp(Value, MinSteerResponse, MaxSteerResponse);
+		case EExoVehicleField::BrakeStrength: return FMath::Clamp(Value, MinBrakeStrength, MaxBrakeStrength);
+		case EExoVehicleField::AutoHold: return FMath::Clamp(FMath::RoundToFloat(Value), MinAutoHold, MaxAutoHold);
+		case EExoVehicleField::SpeedSteerLimit: return FMath::Clamp(FMath::RoundToFloat(Value), MinSpeedSteerLimit, MaxSpeedSteerLimit);
 		default: return Value;
 		}
 	}
@@ -106,6 +125,7 @@ namespace ExoVeh
 				&& Field != EExoVehicleField::TrackSteerStrength && Field != EExoVehicleField::TrackPivotSteer
 				&& Field != EExoVehicleField::TrackSteerMode;
 		}
+		// Stage 5.9 driving feel fields (SteerResponse / BrakeStrength / AutoHold / SpeedSteerLimit) apply to wheels and tracks.
 		if (Part == EExoVehiclePart::Track)
 		{
 			// Tracks steer differentially: TrackSteerStrength / TrackPivotSteer / TrackSteerMode replace the wheel steer angle fields.
@@ -133,6 +153,11 @@ struct FExoVehicleSettings
 	float TrackSteerStrength = 1.0f; // tracks: differential authority multiplier 0.3..2.0 (base differential factor 0.85)
 	uint8 TrackPivotSteer = 1;       // tracks: 1 = throttle 0 + steer != 0 pivots in place, 0 = no neutral pivot
 	uint8 TrackSteerMode = 0;        // tracks: 0 auto (diff + pivot), 1 pivot only (counter-rotation), 2 inverted, 3 fixed
+	// Stage 5.9 driving feel (appended; defaults keep old saves compatible)
+	float SteerResponse = 1.0f;      // 0.3..2.0 steering actuator speed multiplier (default 1.0)
+	float BrakeStrength = 1.0f;      // 0.5..1.5 brake force multiplier (default 1.0)
+	uint8 AutoHold = 1;              // 1 = automatic hill-hold brake when idle with a driver (default 1)
+	uint8 SpeedSteerLimit = 1;       // 1 = speed-sensitive steering lock (default 1)
 
 	/** Reads one field by id (clamped). */
 	float Get(EExoVehicleField Field) const
@@ -152,6 +177,10 @@ struct FExoVehicleSettings
 		case EExoVehicleField::TrackSteerStrength: return TrackSteerStrength;
 		case EExoVehicleField::TrackPivotSteer: return static_cast<float>(TrackPivotSteer);
 		case EExoVehicleField::TrackSteerMode: return static_cast<float>(TrackSteerMode);
+		case EExoVehicleField::SteerResponse: return SteerResponse;
+		case EExoVehicleField::BrakeStrength: return BrakeStrength;
+		case EExoVehicleField::AutoHold: return static_cast<float>(AutoHold);
+		case EExoVehicleField::SpeedSteerLimit: return static_cast<float>(SpeedSteerLimit);
 		default: return 0.0f;
 		}
 	}
@@ -175,6 +204,10 @@ struct FExoVehicleSettings
 		case EExoVehicleField::TrackSteerStrength: TrackSteerStrength = Value; break;
 		case EExoVehicleField::TrackPivotSteer: TrackPivotSteer = static_cast<uint8>(Value); break;
 		case EExoVehicleField::TrackSteerMode: TrackSteerMode = static_cast<uint8>(Value); break;
+		case EExoVehicleField::SteerResponse: SteerResponse = Value; break;
+		case EExoVehicleField::BrakeStrength: BrakeStrength = Value; break;
+		case EExoVehicleField::AutoHold: AutoHold = static_cast<uint8>(Value); break;
+		case EExoVehicleField::SpeedSteerLimit: SpeedSteerLimit = static_cast<uint8>(Value); break;
 		default: break;
 		}
 	}
@@ -258,6 +291,10 @@ struct FExoVehicleState
 	float AppliedThrottle = 0.0f;
 	float AppliedSteer = 0.0f;
 	float AppliedBrake = 0.0f;
+	/** Stage 5.9: continuous time (s) the body has been in the rest condition (sleep hysteresis: no sleep/wake chatter). */
+	float RestTimeSec = 0.0f;
+	/** Stage 5.9: reverse interlock blend 0..1 (1 = back input is braking, 0 = reverse drive; hysteresis + slew). */
+	float ReverseBrakeBlend = 0.0f;
 };
 
 namespace ExoVeh
