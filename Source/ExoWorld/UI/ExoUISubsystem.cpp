@@ -100,7 +100,7 @@ static FAutoConsoleVariableRef CVarExoUIQABuildBlock(
 static int32 GExoUIQABaseTab = -1;
 static FAutoConsoleVariableRef CVarExoUIQABaseTab(
 	TEXT("Exo.UI.QABaseTab"), GExoUIQABaseTab,
-	TEXT("ExoWorld UI QA: base panel tab 0 Overview, 1 Component crafting, 2 Inventories, 3 Access (-1 = off)."),
+	TEXT("ExoWorld UI QA: base panel tab 0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement (3D + units), 5 Mechanisms (-1 = off)."),
 	ECVF_Cheat);
 
 static int32 GExoUIQABaseSelectBlock = -1;
@@ -2745,7 +2745,7 @@ void UExoUISubsystem::ClosePilotPanel()
 
 void UExoUISubsystem::SetBasePanelTab(int32 Tab)
 {
-	BasePanelTab = FMath::Clamp(Tab, 0, 4);
+	BasePanelTab = FMath::Clamp(Tab, 0, 5); // 5 = «Механизмы» (Stage 6.0)
 }
 
 void UExoUISubsystem::SetBasePanelQATab(int32 Tab)

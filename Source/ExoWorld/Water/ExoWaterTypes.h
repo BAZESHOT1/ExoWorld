@@ -97,6 +97,11 @@ struct FExoWaterCellView
 	bool bRapids = false;
 	/** Stage 5.9: local lake wave energy 0..1 (wind-driven, depth faded; 0 in rivers / calm air). */
 	float WaveEnergy01 = 0.0f;
+	/**
+	 * Stage 6.0 WATER-FX: cell was just vacated by a moving construction / floating structure and is refilling
+	 * (CF_ConRefill). The renderer must not emit drop faces, chutes or splash markers from it.
+	 */
+	bool bDisturbed = false;
 };
 
 /** Result of a point water query. */

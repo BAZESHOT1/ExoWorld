@@ -6,16 +6,15 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheel_1.SM_Con_wheel_1",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 1x1 (diameter 100 cm, width 55 cm): ribbed rubber tire with 24 bevelled chevron tread lugs in two staggered rows + 24 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 12 beadlock bolts per side, 8 heavy spokes (one orange pair), ventilated brake rotor, hub with 6 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 1x1 (diameter 100 cm, width 55 cm): massive flat-shouldered rubber tire with 28 large chevron tread blocks in two rows (wide grooves) + 28 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
-   "source_tris": 8160,
+   "source_tris": 7028,
    "tris_by_slot": {
-    "Rubber": 3392,
-    "MetalOrange": 1904,
-    "MetalPanel": 1296,
-    "MetalLight": 728,
-    "DeviceMetal": 472,
-    "MetalDark": 368
+    "Rubber": 4312,
+    "MetalPanel": 1304,
+    "DeviceMetal": 592,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "bounds_cm": {
     "min": [
@@ -74,19 +73,9 @@
      "mi_name": "MI_Con_Rubber"
     },
     {
-     "slot": "MetalOrange",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
-     "mi_name": "MI_Con_MetalOrange"
-    },
-    {
      "slot": "MetalPanel",
      "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
      "mi_name": "MI_Con_MetalPanel"
-    },
-    {
-     "slot": "MetalLight",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
-     "mi_name": "MI_Con_MetalLight"
     },
     {
      "slot": "DeviceMetal",
@@ -94,15 +83,20 @@
      "mi_name": "MI_Con_DeviceMetal"
     },
     {
-     "slot": "MetalDark",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
-     "mi_name": "MI_Con_MetalDark"
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
     }
    ],
-   "slot_count": 6,
+   "slot_count": 5,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
@@ -122,15 +116,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "b500e628571b8d496ef37e3206e447c6ca2e1316",
+   "source_sha1": "d06059b40190aa4184422dfae87485bd10dbb44d",
    "lods": 1,
-   "sections": 6,
+   "sections": 5,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 8160,
-   "triangles_ue_effective": 8160,
+   "triangles_ue_fallback": 7028,
+   "triangles_ue_effective": 7028,
    "verified_ok": true
   },
   "SM_Con_wheel_3": {
@@ -138,16 +132,15 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheel_3.SM_Con_wheel_3",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 3x3 (diameter 300 cm, width 165 cm): ribbed rubber tire with 32 bevelled chevron tread lugs in two staggered rows + 32 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 14 beadlock bolts per side, 10 heavy spokes (one orange pair), ventilated brake rotor, hub with 8 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 3x3 (diameter 300 cm, width 165 cm): massive flat-shouldered rubber tire with 36 large chevron tread blocks in two rows (wide grooves) + 36 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
-   "source_tris": 10168,
+   "source_tris": 8492,
    "tris_by_slot": {
-    "Rubber": 4440,
-    "MetalOrange": 2224,
-    "MetalPanel": 1664,
-    "MetalLight": 872,
-    "DeviceMetal": 536,
-    "MetalDark": 432
+    "Rubber": 5520,
+    "MetalPanel": 1496,
+    "DeviceMetal": 656,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "bounds_cm": {
     "min": [
@@ -206,19 +199,9 @@
      "mi_name": "MI_Con_Rubber"
     },
     {
-     "slot": "MetalOrange",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
-     "mi_name": "MI_Con_MetalOrange"
-    },
-    {
      "slot": "MetalPanel",
      "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
      "mi_name": "MI_Con_MetalPanel"
-    },
-    {
-     "slot": "MetalLight",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
-     "mi_name": "MI_Con_MetalLight"
     },
     {
      "slot": "DeviceMetal",
@@ -226,15 +209,20 @@
      "mi_name": "MI_Con_DeviceMetal"
     },
     {
-     "slot": "MetalDark",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
-     "mi_name": "MI_Con_MetalDark"
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
     }
    ],
-   "slot_count": 6,
+   "slot_count": 5,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
@@ -254,15 +242,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "c508fd2af06d0fd6e7c90e95204bbf3fa82a2332",
+   "source_sha1": "b7536a72705e8e10fcff1b12e53aafc3039369ce",
    "lods": 1,
-   "sections": 6,
+   "sections": 5,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 10168,
-   "triangles_ue_effective": 10168,
+   "triangles_ue_fallback": 8492,
+   "triangles_ue_effective": 8492,
    "verified_ok": true
   },
   "SM_Con_wheel_5": {
@@ -270,16 +258,15 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheel_5.SM_Con_wheel_5",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 5x5 (diameter 500 cm, width 275 cm): ribbed rubber tire with 40 bevelled chevron tread lugs in two staggered rows + 40 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 16 beadlock bolts per side, 10 heavy spokes (one orange pair), ventilated brake rotor, hub with 8 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 5x5 (diameter 500 cm, width 275 cm): massive flat-shouldered rubber tire with 44 large chevron tread blocks in two rows (wide grooves) + 44 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
-   "source_tris": 11408,
+   "source_tris": 9660,
    "tris_by_slot": {
-    "Rubber": 5288,
-    "MetalOrange": 2384,
-    "MetalPanel": 1760,
-    "MetalLight": 944,
-    "DeviceMetal": 568,
-    "MetalDark": 464
+    "Rubber": 6560,
+    "MetalPanel": 1592,
+    "DeviceMetal": 688,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "bounds_cm": {
     "min": [
@@ -338,19 +325,9 @@
      "mi_name": "MI_Con_Rubber"
     },
     {
-     "slot": "MetalOrange",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
-     "mi_name": "MI_Con_MetalOrange"
-    },
-    {
      "slot": "MetalPanel",
      "mi": "/Game/Construction/Materials/MI_Con_MetalPanel",
      "mi_name": "MI_Con_MetalPanel"
-    },
-    {
-     "slot": "MetalLight",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
-     "mi_name": "MI_Con_MetalLight"
     },
     {
      "slot": "DeviceMetal",
@@ -358,15 +335,20 @@
      "mi_name": "MI_Con_DeviceMetal"
     },
     {
-     "slot": "MetalDark",
-     "mi": "/Game/Construction/Materials/MI_Con_MetalDark",
-     "mi_name": "MI_Con_MetalDark"
+     "slot": "MetalLight",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalLight",
+     "mi_name": "MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "mi": "/Game/Construction/Materials/MI_Con_MetalOrange",
+     "mi_name": "MI_Con_MetalOrange"
     }
    ],
-   "slot_count": 6,
+   "slot_count": 5,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
@@ -386,15 +368,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "7675d57ef97d4ff2366735506aefdb457816cd3e",
+   "source_sha1": "6aada7cbd038cc8d614b82845e61c579375da7f0",
    "lods": 1,
-   "sections": 6,
+   "sections": 5,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 11408,
-   "triangles_ue_effective": 11408,
+   "triangles_ue_fallback": 9660,
+   "triangles_ue_effective": 9660,
    "verified_ok": true
   },
   "SM_Con_wheelsusp_1": {
@@ -402,58 +384,58 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_1.SM_Con_wheelsusp_1",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 1x1 in cell space (0..100 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 10-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 1x1 in cell space (0..100 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 10-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     100.0,
     100.0,
     100.0
    ],
-   "source_tris": 7655,
+   "source_tris": 7934,
    "tris_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1620,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1716,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "bounds_cm": {
     "min": [
-     0.61,
-     0.5,
-     12.8
+     0.49,
+     2.16,
+     28.5
     ],
     "max": [
-     97.0,
-     96.14,
+     99.51,
+     96.5,
      100.0
     ],
     "size": [
-     96.39,
-     95.64,
-     87.2
+     99.03,
+     94.34,
+     71.5
     ]
    },
    "manifest_bounds_cm": {
     "min": [
-     0.61,
-     0.5,
-     12.8
+     0.49,
+     2.16,
+     28.5
     ],
     "max": [
-     97.0,
-     96.14,
+     99.51,
+     96.5,
      100.0
     ],
     "size": [
-     96.39,
-     95.64,
-     87.2
+     99.03,
+     94.34,
+     71.5
     ],
     "centre": [
-     48.8,
-     48.32,
-     56.4
+     50.0,
+     49.33,
+     64.25
     ]
    },
    "checks": {
@@ -504,19 +486,19 @@
    ],
    "slot_count": 6,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
-     96.39,
-     95.64,
-     87.2
+     99.03,
+     94.34,
+     71.5
     ],
     "box_center_cm": [
-     48.8,
-     48.32,
-     56.4
+     50.0,
+     49.33,
+     64.25
     ],
     "complexity": "CTF_UseDefault",
     "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
@@ -525,15 +507,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "8ae6cfc88af4c484275eeb0dcbfe242310bf2c94",
+   "source_sha1": "8357fff80312b8e8d9cae716b5fd72383e0e62a8",
    "lods": 1,
    "sections": 6,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 7655,
-   "triangles_ue_effective": 7655,
+   "triangles_ue_fallback": 7934,
+   "triangles_ue_effective": 7934,
    "verified_ok": true
   },
   "SM_Con_wheelsusp_3": {
@@ -541,58 +523,58 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_3.SM_Con_wheelsusp_3",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 3x3 in cell space (0..300 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 11-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 3x3 in cell space (0..300 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 11-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     300.0,
     300.0,
     300.0
    ],
-   "source_tris": 7751,
+   "source_tris": 8030,
    "tris_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1716,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1812,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "bounds_cm": {
     "min": [
-     1.82,
-     1.5,
-     38.4
+     1.46,
+     6.47,
+     85.49
     ],
     "max": [
-     291.0,
-     288.35,
+     298.54,
+     289.5,
      300.0
     ],
     "size": [
-     289.18,
-     286.85,
-     261.6
+     297.08,
+     283.03,
+     214.51
     ]
    },
    "manifest_bounds_cm": {
     "min": [
-     1.82,
-     1.5,
-     38.4
+     1.46,
+     6.47,
+     85.49
     ],
     "max": [
-     291.0,
-     288.35,
+     298.54,
+     289.5,
      300.0
     ],
     "size": [
-     289.18,
-     286.85,
-     261.6
+     297.08,
+     283.03,
+     214.51
     ],
     "centre": [
-     146.41,
-     144.92,
-     169.2
+     150.0,
+     147.98,
+     192.75
     ]
    },
    "checks": {
@@ -643,19 +625,19 @@
    ],
    "slot_count": 6,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
-     289.18,
-     286.85,
-     261.6
+     297.08,
+     283.03,
+     214.51
     ],
     "box_center_cm": [
-     146.41,
-     144.92,
-     169.2
+     150.0,
+     147.98,
+     192.75
     ],
     "complexity": "CTF_UseDefault",
     "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
@@ -664,15 +646,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "cf49c7a79dd686de02df96f48e63345fde7ef996",
+   "source_sha1": "383132e6e212e773eac7d970152e9927b75241b0",
    "lods": 1,
    "sections": 6,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 7751,
-   "triangles_ue_effective": 7751,
+   "triangles_ue_fallback": 8030,
+   "triangles_ue_effective": 8030,
    "verified_ok": true
   },
   "SM_Con_wheelsusp_5": {
@@ -680,58 +662,58 @@
    "path": "/Game/Construction/Meshes/SM_Con_wheelsusp_5.SM_Con_wheelsusp_5",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 5x5 in cell space (0..500 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 12-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 5x5 in cell space (0..500 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 12-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     500.0,
     500.0,
     500.0
    ],
-   "source_tris": 7847,
+   "source_tris": 8126,
    "tris_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1812,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1908,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "bounds_cm": {
     "min": [
-     3.03,
-     2.5,
-     64.0
+     2.43,
+     10.78,
+     142.49
     ],
     "max": [
-     485.0,
-     480.58,
+     497.57,
+     482.5,
      500.0
     ],
     "size": [
-     481.97,
-     478.08,
-     436.0
+     495.13,
+     471.72,
+     357.51
     ]
    },
    "manifest_bounds_cm": {
     "min": [
-     3.03,
-     2.5,
-     64.0
+     2.43,
+     10.78,
+     142.49
     ],
     "max": [
-     485.0,
-     480.58,
+     497.57,
+     482.5,
      500.0
     ],
     "size": [
-     481.97,
-     478.08,
-     436.0
+     495.13,
+     471.72,
+     357.51
     ],
     "centre": [
-     244.02,
-     241.54,
-     282.0
+     250.0,
+     246.64,
+     321.24
     ]
    },
    "checks": {
@@ -782,19 +764,19 @@
    ],
    "slot_count": 6,
    "nanite_requested": false,
-   "nanite_was_enabled": false,
-   "nanite_mode": "unchanged",
+   "nanite_was_enabled": true,
+   "nanite_mode": "set_editor_property(nanite_settings)",
    "collision": {
     "mode": "box",
     "box_cm": [
-     481.97,
-     478.08,
-     436.0
+     495.13,
+     471.72,
+     357.51
     ],
     "box_center_cm": [
-     244.02,
-     241.54,
-     282.0
+     250.0,
+     246.64,
+     321.24
     ],
     "complexity": "CTF_UseDefault",
     "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
@@ -803,15 +785,15 @@
     "sphere": 0,
     "sphyl": 0
    },
-   "source_sha1": "25eff7d3103d2ff6402a72efee8c8401c1dedb70",
+   "source_sha1": "8e0099e34445c5785f914422b95acbe1279a29d2",
    "lods": 1,
    "sections": 6,
    "nanite_enabled": false,
-   "reused_import": true,
+   "reused_import": false,
    "nanite_valid_data": null,
    "nanite_triangles": null,
-   "triangles_ue_fallback": 7847,
-   "triangles_ue_effective": 7847,
+   "triangles_ue_fallback": 8126,
+   "triangles_ue_effective": 8126,
    "verified_ok": true
   },
   "SM_Con_track_1x5": {
@@ -949,7 +931,7 @@
    "lods": 1,
    "sections": 6,
    "nanite_enabled": true,
-   "reused_import": false,
+   "reused_import": true,
    "nanite_valid_data": true,
    "nanite_triangles": 17082,
    "triangles_ue_fallback": 8990,
@@ -1091,7 +1073,7 @@
    "lods": 1,
    "sections": 6,
    "nanite_enabled": true,
-   "reused_import": false,
+   "reused_import": true,
    "nanite_valid_data": true,
    "nanite_triangles": 29128,
    "triangles_ue_fallback": 16410,
@@ -1233,7 +1215,7 @@
    "lods": 1,
    "sections": 6,
    "nanite_enabled": true,
-   "reused_import": false,
+   "reused_import": true,
    "nanite_valid_data": true,
    "nanite_triangles": 50422,
    "triangles_ue_fallback": 26522,
@@ -1738,8 +1720,8 @@
    ],
    "slot_count": 3,
    "nanite_requested": false,
-   "nanite_was_enabled": true,
-   "nanite_mode": "set_editor_property(nanite_settings)",
+   "nanite_was_enabled": false,
+   "nanite_mode": "unchanged",
    "collision": {
     "mode": "box",
     "box_cm": [
@@ -1763,7 +1745,7 @@
    "lods": 1,
    "sections": 3,
    "nanite_enabled": false,
-   "reused_import": false,
+   "reused_import": true,
    "nanite_valid_data": null,
    "nanite_triangles": null,
    "triangles_ue_fallback": 144,
@@ -2208,24 +2190,22 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 8160,
-   "tris": 8160,
-   "source_tris": 8160,
+   "tris_fallback": 7028,
+   "tris": 7028,
+   "source_tris": 7028,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
-    "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark"
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalOrange"
    ],
    "slot_names": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -2265,24 +2245,22 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 10168,
-   "tris": 10168,
-   "source_tris": 10168,
+   "tris_fallback": 8492,
+   "tris": 8492,
+   "source_tris": 8492,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
-    "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark"
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalOrange"
    ],
    "slot_names": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -2322,24 +2300,22 @@
    ],
    "bounds_dev_cm": 0.0,
    "nanite_enabled": false,
-   "tris_fallback": 11408,
-   "tris": 11408,
-   "source_tris": 11408,
+   "tris_fallback": 9660,
+   "tris": 9660,
+   "source_tris": 9660,
    "materials": [
     "/Game/Construction/Materials/MI_Con_Rubber",
-    "/Game/Construction/Materials/MI_Con_MetalOrange",
     "/Game/Construction/Materials/MI_Con_MetalPanel",
-    "/Game/Construction/Materials/MI_Con_MetalLight",
     "/Game/Construction/Materials/MI_Con_DeviceMetal",
-    "/Game/Construction/Materials/MI_Con_MetalDark"
+    "/Game/Construction/Materials/MI_Con_MetalLight",
+    "/Game/Construction/Materials/MI_Con_MetalOrange"
    ],
    "slot_names": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "collision_boxes": 1,
    "collision_convex": 0,
@@ -2362,30 +2338,30 @@
    ],
    "reloaded": true,
    "bounds_min_cm": [
-    0.61,
-    0.5,
-    12.8
+    0.49,
+    2.16,
+    28.5
    ],
    "bounds_max_cm": [
-    97.0,
-    96.14,
+    99.51,
+    96.5,
     100.0
    ],
    "size_cm": [
-    96.39,
-    95.64,
-    87.2
+    99.03,
+    94.34,
+    71.5
    ],
    "centre_cm": [
-    48.8,
-    48.32,
-    56.4
+    50.0,
+    49.33,
+    64.25
    ],
-   "bounds_dev_cm": 0.004,
+   "bounds_dev_cm": 0.003,
    "nanite_enabled": false,
-   "tris_fallback": 7655,
-   "tris": 7655,
-   "source_tris": 7655,
+   "tris_fallback": 7934,
+   "tris": 7934,
+   "source_tris": 7934,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalLight",
@@ -2406,9 +2382,9 @@
    "collision_convex": 0,
    "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
    "collision_box_cm": [
-    96.39,
-    95.64,
-    87.2
+    99.03,
+    94.34,
+    71.5
    ],
    "ok": true
   },
@@ -2423,30 +2399,30 @@
    ],
    "reloaded": true,
    "bounds_min_cm": [
-    1.82,
-    1.5,
-    38.4
+    1.46,
+    6.47,
+    85.49
    ],
    "bounds_max_cm": [
-    291.0,
-    288.35,
+    298.54,
+    289.5,
     300.0
    ],
    "size_cm": [
-    289.18,
-    286.85,
-    261.6
+    297.08,
+    283.03,
+    214.51
    ],
    "centre_cm": [
-    146.41,
-    144.92,
-    169.2
+    150.0,
+    147.98,
+    192.75
    ],
-   "bounds_dev_cm": 0.002,
+   "bounds_dev_cm": 0.004,
    "nanite_enabled": false,
-   "tris_fallback": 7751,
-   "tris": 7751,
-   "source_tris": 7751,
+   "tris_fallback": 8030,
+   "tris": 8030,
+   "source_tris": 8030,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalLight",
@@ -2467,9 +2443,9 @@
    "collision_convex": 0,
    "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
    "collision_box_cm": [
-    289.18,
-    286.85,
-    261.6
+    297.08,
+    283.03,
+    214.51
    ],
    "ok": true
   },
@@ -2484,30 +2460,30 @@
    ],
    "reloaded": true,
    "bounds_min_cm": [
-    3.03,
-    2.5,
-    64.0
+    2.43,
+    10.78,
+    142.49
    ],
    "bounds_max_cm": [
-    485.0,
-    480.58,
+    497.57,
+    482.5,
     500.0
    ],
    "size_cm": [
-    481.97,
-    478.08,
-    436.0
+    495.13,
+    471.72,
+    357.51
    ],
    "centre_cm": [
-    244.02,
-    241.54,
-    282.0
+    250.0,
+    246.64,
+    321.24
    ],
-   "bounds_dev_cm": 0.001,
+   "bounds_dev_cm": 0.004,
    "nanite_enabled": false,
-   "tris_fallback": 7847,
-   "tris": 7847,
-   "source_tris": 7847,
+   "tris_fallback": 8126,
+   "tris": 8126,
+   "source_tris": 8126,
    "materials": [
     "/Game/Construction/Materials/MI_Con_MetalPanel",
     "/Game/Construction/Materials/MI_Con_MetalLight",
@@ -2528,9 +2504,9 @@
    "collision_convex": 0,
    "collision_flag": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
    "collision_box_cm": [
-    481.97,
-    478.08,
-    436.0
+    495.13,
+    471.72,
+    357.51
    ],
    "ok": true
   },
@@ -3116,17 +3092,19 @@
  "warnings": [],
  "errors": [],
  "ok": true,
- "seconds": 132.6,
+ "seconds": 32.3,
  "summary": {
   "meshes_in_manifest": 16,
   "meshes_imported_or_reused": 16,
-  "meshes_imported_fresh": 4,
-  "meshes_reused": 12,
+  "meshes_imported_fresh": 6,
+  "meshes_reused": 10,
   "new_assets_created": [
-   "/Game/Construction/Meshes/SM_Con_track_1x5.SM_Con_track_1x5",
-   "/Game/Construction/Meshes/SM_Con_track_2x9.SM_Con_track_2x9",
-   "/Game/Construction/Meshes/SM_Con_track_3x16.SM_Con_track_3x16",
-   "/Game/Construction/Meshes/SM_Con_trackpad.SM_Con_trackpad"
+   "/Game/Construction/Meshes/SM_Con_wheel_1.SM_Con_wheel_1",
+   "/Game/Construction/Meshes/SM_Con_wheel_3.SM_Con_wheel_3",
+   "/Game/Construction/Meshes/SM_Con_wheel_5.SM_Con_wheel_5",
+   "/Game/Construction/Meshes/SM_Con_wheelsusp_1.SM_Con_wheelsusp_1",
+   "/Game/Construction/Meshes/SM_Con_wheelsusp_3.SM_Con_wheelsusp_3",
+   "/Game/Construction/Meshes/SM_Con_wheelsusp_5.SM_Con_wheelsusp_5"
   ],
   "material_instances_reused": 6,
   "new_materials_created": 0,
@@ -3135,7 +3113,7 @@
    "SM_Con_track_2x9",
    "SM_Con_track_3x16"
   ],
-  "source_tris_total": 175507,
+  "source_tris_total": 171788,
   "verified_ok": 16,
   "verified_failed": [],
   "errors": 0,

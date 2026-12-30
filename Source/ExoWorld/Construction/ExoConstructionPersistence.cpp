@@ -337,6 +337,22 @@ namespace
 
 	// ------------------------------------------------------------------------------------------------ structure object
 
+	/** Stage 6.0: true when the joint settings equal the documented defaults (plain blocks stay byte-identical). */
+	bool IsDefaultJointSettings(const FExoJointSettings& S)
+	{
+		const FExoJointSettings D;
+		return S.Mode == D.Mode && S.TargetSpeedDegS == D.TargetSpeedDegS && S.AccelDegS2 == D.AccelDegS2
+			&& S.TargetAngleDeg == D.TargetAngleDeg && S.SpeedDegS == D.SpeedDegS && S.Axis == D.Axis
+			&& S.MaxExtensionCm == D.MaxExtensionCm && S.TargetExtensionCm == D.TargetExtensionCm && S.ExtendSpeedCmS == D.ExtendSpeedCmS
+			&& S.SteerActuator == D.SteerActuator && S.SteerMaxDeg == D.SteerMaxDeg;
+	}
+
+	bool IsDefaultJointState(const FExoJointState& S)
+	{
+		return S.AngleDeg == 0.0f && S.AngularSpeedDegS == 0.0f && S.ExtensionCm == 0.0f && S.ExtensionSpeedCmS == 0.0f
+			&& S.bMoving == 0 && S.bFlip == 0 && S.bHasHead == 0 && S.MovingMassKg == 0.0f && S.BaseMassKg == 0.0f;
+	}
+
 	TSharedRef<FJsonObject> BlockToJsonObject(const FExoBlockInstance& B)
 	{
 		const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
@@ -405,6 +421,41 @@ namespace
 			VO->SetNumberField(TEXT("autoHold"), static_cast<int32>(B.Vehicle.AutoHold));
 			VO->SetNumberField(TEXT("speedSteerLimit"), static_cast<int32>(B.Vehicle.SpeedSteerLimit));
 			O->SetObjectField(TEXT("vehicle"), VO);
+		}
+
+		// Stage 6.0 additive fields: mechanism (rotor / piston / hinge) settings + current pose. Written for joint blocks
+		// (Family Rotor / Piston / Hinge) and whenever non-default joint data is present, so normal building blocks keep
+		// byte-identical JSON; old saves without the objects load with the documented defaults.
+		{
+			const FExoBlockDef* JointDef = ExoBlocks::Find(B.DefId);
+			const bool bJointBlock = JointDef && ExoJoints::IsJointFamily(JointDef->Family);
+			if (bJointBlock || !IsDefaultJointSettings(B.Joint) || !IsDefaultJointState(B.JointState))
+			{
+				const TSharedRef<FJsonObject> JO = MakeShared<FJsonObject>();
+				JO->SetNumberField(TEXT("mode"), static_cast<int32>(B.Joint.Mode));
+				JO->SetNumberField(TEXT("targetSpeed"), B.Joint.TargetSpeedDegS);
+				JO->SetNumberField(TEXT("accel"), B.Joint.AccelDegS2);
+				JO->SetNumberField(TEXT("targetAngle"), B.Joint.TargetAngleDeg);
+				JO->SetNumberField(TEXT("speed"), B.Joint.SpeedDegS);
+				JO->SetNumberField(TEXT("axis"), static_cast<int32>(B.Joint.Axis));
+				JO->SetNumberField(TEXT("maxExtension"), B.Joint.MaxExtensionCm);
+				JO->SetNumberField(TEXT("targetExtension"), B.Joint.TargetExtensionCm);
+				JO->SetNumberField(TEXT("extendSpeed"), B.Joint.ExtendSpeedCmS);
+				JO->SetNumberField(TEXT("steerActuator"), static_cast<int32>(B.Joint.SteerActuator));
+				JO->SetNumberField(TEXT("steerMax"), B.Joint.SteerMaxDeg);
+				O->SetObjectField(TEXT("joint"), JO);
+				const TSharedRef<FJsonObject> JC = MakeShared<FJsonObject>();
+				JC->SetNumberField(TEXT("angle"), B.JointState.AngleDeg);
+				JC->SetNumberField(TEXT("angularSpeed"), B.JointState.AngularSpeedDegS);
+				JC->SetNumberField(TEXT("extension"), B.JointState.ExtensionCm);
+				JC->SetNumberField(TEXT("extendSpeed"), B.JointState.ExtensionSpeedCmS);
+				JC->SetNumberField(TEXT("moving"), static_cast<int32>(B.JointState.bMoving));
+				JC->SetNumberField(TEXT("flip"), static_cast<int32>(B.JointState.bFlip));
+				JC->SetNumberField(TEXT("hasHead"), static_cast<int32>(B.JointState.bHasHead));
+				JC->SetNumberField(TEXT("movingMass"), B.JointState.MovingMassKg);
+				JC->SetNumberField(TEXT("baseMass"), B.JointState.BaseMassKg);
+				O->SetObjectField(TEXT("jointCur"), JC);
+			}
 		}
 		return O;
 	}
@@ -692,6 +743,57 @@ namespace
 				VS.BrakeStrength = ExoVeh::ClampFieldValue(EExoVehicleField::BrakeStrength, VS.BrakeStrength);
 				VS.AutoHold = static_cast<uint8>(ExoVeh::ClampFieldValue(EExoVehicleField::AutoHold, static_cast<float>(VS.AutoHold)));
 				VS.SpeedSteerLimit = static_cast<uint8>(ExoVeh::ClampFieldValue(EExoVehicleField::SpeedSteerLimit, static_cast<float>(VS.SpeedSteerLimit)));
+			}
+
+			// Stage 6.0: mechanism (rotor / piston / hinge) joint settings + current pose (optional; absent in old saves ->
+			// defaults). Every value is clamped into the legal range (corrupt / hand-edited saves).
+			{
+				const EExoJointKind JointKind = ExoJoints::KindForFamily(Def->Family);
+				const TSharedPtr<FJsonObject>* JointPtr = nullptr;
+				if (BO->TryGetObjectField(TEXT("joint"), JointPtr) && JointPtr && JointPtr->IsValid())
+				{
+					const FExoJointSettings JointDefaults;
+					FExoJointSettings& JS = B.Joint;
+					JS.Mode = static_cast<uint8>(FMath::Clamp(ReadInt(*JointPtr, TEXT("mode"), JointDefaults.Mode), 0, 1));
+					JS.TargetSpeedDegS = ReadFloat(*JointPtr, TEXT("targetSpeed"), JointDefaults.TargetSpeedDegS);
+					JS.AccelDegS2 = ReadFloat(*JointPtr, TEXT("accel"), JointDefaults.AccelDegS2);
+					JS.TargetAngleDeg = ReadFloat(*JointPtr, TEXT("targetAngle"), JointDefaults.TargetAngleDeg);
+					JS.SpeedDegS = ReadFloat(*JointPtr, TEXT("speed"), JointDefaults.SpeedDegS);
+					JS.Axis = static_cast<uint8>(FMath::Clamp(ReadInt(*JointPtr, TEXT("axis"), JointDefaults.Axis), 0, 2));
+					JS.MaxExtensionCm = ReadFloat(*JointPtr, TEXT("maxExtension"), JointDefaults.MaxExtensionCm);
+					JS.TargetExtensionCm = ReadFloat(*JointPtr, TEXT("targetExtension"), JointDefaults.TargetExtensionCm);
+					JS.ExtendSpeedCmS = ReadFloat(*JointPtr, TEXT("extendSpeed"), JointDefaults.ExtendSpeedCmS);
+					JS.SteerActuator = static_cast<uint8>(FMath::Clamp(ReadInt(*JointPtr, TEXT("steerActuator"), JointDefaults.SteerActuator), 0, 1));
+					JS.SteerMaxDeg = ReadFloat(*JointPtr, TEXT("steerMax"), JointDefaults.SteerMaxDeg);
+				}
+				const TSharedPtr<FJsonObject>* CurPtr = nullptr;
+				if (BO->TryGetObjectField(TEXT("jointCur"), CurPtr) && CurPtr && CurPtr->IsValid())
+				{
+					FExoJointState& CS = B.JointState;
+					CS.AngleDeg = ReadFloat(*CurPtr, TEXT("angle"), 0.0f);
+					CS.AngularSpeedDegS = ReadFloat(*CurPtr, TEXT("angularSpeed"), 0.0f);
+					CS.ExtensionCm = ReadFloat(*CurPtr, TEXT("extension"), 0.0f);
+					CS.ExtensionSpeedCmS = ReadFloat(*CurPtr, TEXT("extendSpeed"), 0.0f);
+					CS.bMoving = static_cast<uint8>(FMath::Clamp(ReadInt(*CurPtr, TEXT("moving"), 0), 0, 1));
+					CS.bFlip = static_cast<uint8>(FMath::Clamp(ReadInt(*CurPtr, TEXT("flip"), 0), 0, 1));
+					CS.bHasHead = static_cast<uint8>(FMath::Clamp(ReadInt(*CurPtr, TEXT("hasHead"), 0), 0, 1));
+					CS.MovingMassKg = ReadFloat(*CurPtr, TEXT("movingMass"), 0.0f);
+					CS.BaseMassKg = ReadFloat(*CurPtr, TEXT("baseMass"), 0.0f);
+				}
+				if (JointKind != EExoJointKind::None)
+				{
+					ExoJoints::ClampSettings(JointKind, B.Joint);
+				}
+				else
+				{
+					// non-joint block carrying stray joint data: clamp every field into its legal range
+					for (int32 f = 0; f < static_cast<int32>(EExoJointField::Count); ++f)
+					{
+						const EExoJointField Field = static_cast<EExoJointField>(f);
+						ExoJoints::SetField(Field, ExoJoints::GetField(Field, B.Joint), B.Joint);
+					}
+				}
+				ExoJoints::ClampState(JointKind, B.Joint, B.JointState);
 			}
 
 			// Inventories: parsed entries first, then resized to the definition slot counts (empty slots included).

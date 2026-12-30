@@ -30,6 +30,8 @@
 #include "Layout/Geometry.h"
 #include "Rendering/DrawElements.h"
 #include "Construction/ExoVehicleTypes.h"
+#include "Construction/ExoJoints.h"
+#include "UI/ExoStructure3DView.h"
 
 class UExoUISubsystem;
 class AExoPlayerController;
@@ -117,7 +119,43 @@ namespace ExoVehPanel
 	 */
 	int32 BuildPreset(EPreset Preset, EExoVehiclePart Part, const FExoBlockDef& Def, TArray<FFieldValue>& OutValues, FExoVehicleSettings* OutTarget = nullptr);
 
-	/** Pure-helper self checks (presets, snapping, discrete detection, sections, fallbacks). Returns the number of checks; appends failure descriptions. */
+	// ------------------------------------------------------------------------------------------------ Stage 6.0: joints
+	/** Localized kind name: Ротор / Поршень / Шарнир. */
+	FString JointKindLabel(ExoJoints::EExoJointKind Kind);
+	/** ExoJoints::FieldLabel with RU/EN fallback and a final "Параметр #id" fallback. */
+	FString JointFieldLabelSafe(ExoJoints::EExoJointField Field);
+	/** One-line hint under a joint field label. */
+	FString JointFieldHint(ExoJoints::EExoJointField Field, ExoJoints::EExoJointKind Kind);
+	/** ExoJoints::FieldRange with a safe fallback (0..1 step 0.05) when the backend returns an empty range. */
+	void GetJointFieldRange(ExoJoints::EExoJointKind Kind, ExoJoints::EExoJointField Field, float& OutMin, float& OutMax, float& OutStep);
+	/** Reads / writes a field of FExoJointSettings through the field enum (single point of contact with the struct layout). */
+	float JointGetField(const ExoJoints::FExoJointSettings& Settings, ExoJoints::EExoJointField Field);
+	void JointSetField(ExoJoints::FExoJointSettings& Settings, ExoJoints::EExoJointField Field, float Value);
+	/** Clamps Raw to the field range, snaps to the step (1/5 when bFine) or rounds discrete fields, then lets ExoJoints::ClampField apply cross-field limits. */
+	float SnapJointValue(ExoJoints::EExoJointKind Kind, const ExoJoints::FExoJointSettings& Settings, ExoJoints::EExoJointField Field, float Raw, bool bFine = false);
+	/** ExoJoints::FormatValue with a numeric fallback. */
+	FString FormatJointField(ExoJoints::EExoJointKind Kind, const ExoJoints::FExoJointSettings& Settings, ExoJoints::EExoJointField Field);
+	/** Caption of a discrete joint chip: custom labels for Mode / Axis / SteerActuator, ExoJoints::FormatValue otherwise. */
+	FString JointChipLabel(ExoJoints::EExoJointKind Kind, ExoJoints::EExoJointField Field, int32 Value);
+	/** Editable fields of a joint kind in display order. */
+	void GetJointFields(ExoJoints::EExoJointKind Kind, TArray<ExoJoints::EExoJointField>& OutFields);
+	/** Double-click / reset target: the kind's default value for Field. */
+	float JointFieldDefault(ExoJoints::EExoJointKind Kind, ExoJoints::EExoJointField Field);
+	/** "yes/no" chip value for SteerActuator (1/0). */
+	inline constexpr int32 HingeSteerActuatorFieldValue(bool bOn) { return bOn ? 1 : 0; }
+
+	/** Throttled sender for RequestSetJointField (dedup per (block, field), ~12 Hz trailing flush). */
+	struct FJointSender
+	{
+		struct FEntry { int32 Block = INDEX_NONE; ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode; float Value = 0.f; double Time = -100.0; };
+		TArray<FEntry> LastSent;
+		TArray<FEntry> Pending;
+		void Reset() { LastSent.Reset(); Pending.Reset(); }
+		void Send(UExoUISubsystem* UI, AExoPlayerController* PC, UExoConstructionSubsystem* Con, int32 StructureId, ExoJoints::EExoJointKind Kind, int32 Block, ExoJoints::EExoJointField Field, float Value, bool bThrottle);
+		void Flush(UExoUISubsystem* UI, AExoPlayerController* PC, UExoConstructionSubsystem* Con, int32 StructureId);
+	};
+
+	/** Pure-helper self checks (presets, snapping, discrete detection, sections, fallbacks, Stage 6.0 3D-view + joint/steering helpers). Returns the number of checks; appends failure descriptions. */
 	int32 RunSelfTests(TArray<FString>& OutFailures);
 
 	// ------------------------------------------------------------------------------------------------ panel widget logic
@@ -132,7 +170,7 @@ namespace ExoVehPanel
 		void OnPanelOpened();
 		/** Cancels an active drag/scrollbar drag (tab switch, key shortcut); pending throttled values are kept. */
 		void CancelDrag();
-		bool IsCapturing() const { return bDragActive || bScrollDrag; }
+		bool IsCapturing() const { return bDragActive || bScrollDrag || bOrbitActive || bJDragActive; }
 		/** Flushes throttled drag values once their send window elapsed (call every Tick while tab 4 is active). */
 		void Tick(const FExoStructure& Struct);
 		/** Rebuilds the whole tab layout (selection validation, scroll clamping, hit rects). Call from ComputeLayout. */
@@ -231,6 +269,36 @@ namespace ExoVehPanel
 			EFieldSection Section = EFieldSection::Chassis;
 		};
 
+		// Stage 6.0: records of the joint quick card under the 3D view (left column, fixed / not scrolled).
+		struct FJointSliderVis
+		{
+			FRect Row, Hit, Track, Minus, Plus;
+			float ValueRight = 0.f;
+			int32 Block = INDEX_NONE;
+			ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+			float Min = 0.f, Max = 1.f, Step = 0.05f;
+			float CurValue = 0.f, DefaultValue = 0.f;
+			bool bModified = false;
+		};
+
+		struct FJointChipVis
+		{
+			FRect Rect;
+			int32 Block = INDEX_NONE;
+			ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+			int32 Value = 0;
+			bool bActive = false;
+		};
+
+		struct FJointBtnVis
+		{
+			FRect Rect;
+			int32 Block = INDEX_NONE;
+			int32 Action = 0; // 1 piston extend, 2 piston retract, 3 piston stop, 4 rotor stop, 5 reset joint field to default
+			ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+			bool bEnabled = true;
+		};
+
 		struct FLayout
 		{
 			float Scale = 1.f;
@@ -256,6 +324,17 @@ namespace ExoVehPanel
 			float UnitHeaderH = 0.f;
 			float NoteY = 0.f;
 			TArray<FString> NoteLines;
+
+			// ---- Stage 6.0: 3D projection column (left of the parameter column) + selected joint quick card
+			FRect LeftCol, RightCol, Card3D, Canvas3D, ResetViewBtn, SteerStrip, SteerBtn, QuickCard3D;
+			TArray<FJointSliderVis> JSliders;   // joint quick-card sliders (left column, not scrolled)
+			TArray<FJointChipVis> JChips;       // joint quick-card discrete chips (Mode / Axis / SteerActuator)
+			TArray<FJointBtnVis> JBtns;         // joint quick-card action buttons (piston extend/retract/stop, rotor stop)
+			TArray<FChipVis> WheelSteerChips;   // selected wheel quick card: SteerMode chips
+			int32 SelectedJoint = INDEX_NONE;
+			int32 ActuatorBlock = INDEX_NONE;
+			int32 NumSteeringWheels = 0;
+			bool bCanDisableWheelSteer = false;
 		};
 
 		struct FSendEntry
@@ -265,6 +344,18 @@ namespace ExoVehPanel
 			float Value = 0.f;
 			double Time = -100.0;
 		};
+
+		// ---- Stage 6.0: 3D view + joint quick card ----
+		void Build3DLayout(const FExoStructure& S);
+		void SendJoint(int32 Block, ExoJoints::EExoJointField Field, float Value, bool bThrottle);
+		void StepJointSlider(const FExoStructure& S, const FJointSliderVis& Sl, int32 Dir, bool bFine);
+		void BeginJointDrag(const FJointSliderVis& Sl);
+		void ApplyJointDragAt(const FExoStructure& S, const FVector2D& P, bool bThrottle, bool bFine);
+		bool IsJointFieldDragging(const FJointSliderVis& Sl, float& OutValue) const;
+		void JointAction(const FExoStructure& S, const FJointBtnVis& Btn);
+		void DisableAllWheelSteering(const FExoStructure& S);
+		void SelectFrom3DClick(const FExoStructure& S, const FVector2D& P);
+		void Paint3DCard(FSlateWindowElementList& Out, int32 L0, const FGeometry& Geo, const FExoStructure& S, const FVector2D& MP, bool bIn) const;
 
 		// ---- send path ----
 		int32 StructureId() const;
@@ -317,5 +408,155 @@ namespace ExoVehPanel
 		// request dedup + throttled drag values
 		TArray<FSendEntry> LastSent;
 		TArray<FSendEntry> Pending;
+
+		// ---- Stage 6.0: 3D view camera / drag state / joint quick card ----
+		ExoView3D::FCamera Cam3D;
+		mutable ExoView3D::FScene Scene3D;
+		int32 SelectedJoint = INDEX_NONE;
+		bool bOrbitActive = false;      // LMB held on the 3D canvas
+		bool bOrbitMoved = false;       // moved > threshold: rotating (mouse-up does not select)
+		FVector2D OrbitPressPos = FVector2D::ZeroVector;
+		FVector2D OrbitLastPos = FVector2D::ZeroVector;
+		bool bJDragActive = false;
+		int32 JDragBlock = INDEX_NONE;
+		ExoJoints::EExoJointField JDragField = ExoJoints::EExoJointField::Mode;
+		float JDragTrackX = 0.f, JDragTrackW = 1.f, JDragMin = 0.f, JDragMax = 1.f, JDragValue = 0.f;
+		double JLastClickTime = -10.0;
+		int32 JLastClickBlock = INDEX_NONE;
+		ExoJoints::EExoJointField JLastClickField = ExoJoints::EExoJointField::Mode;
+		FJointSender JSender;
+		// Stage 6.0 fix: paint diagnostics (one log line per scene-key/0.25 s: faces, verts, resource handle)
+		mutable uint32 LastLogged3DKey = 0;
+		mutable int32 LastLogged3DFaces = -1;
+		mutable double Last3DLogTime = -10.0;
+	};
+}
+
+// ====================================================================================================================
+// Stage 6.0: «Механизмы» / "Mechanisms" tab (tab 5) — list of all rotor / piston / hinge blocks of the viewed structure
+// grouped by kind, each with live state (angle, speed, extension, moving side) and editable ExoJoints fields.
+// ====================================================================================================================
+namespace ExoMechPanel
+{
+	struct FMechRowVis
+	{
+		ExoVehPanel::FRect Rect;
+		int32 Block = INDEX_NONE;
+		ExoJoints::EExoJointKind Kind = ExoJoints::EExoJointKind::None;
+		ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+		float LabelMaxW = 0.f, CtrlX = 0.f, RowCY = 0.f;
+		bool bDiscrete = false;
+		bool bActionRow = false; // label-only caption for the piston / rotor action buttons row
+	};
+
+	struct FMechSliderVis
+	{
+		ExoVehPanel::FRect Row, Hit, Track, Minus, Plus, Reset;
+		bool bResetEnabled = false;
+		float ValueRight = 0.f;
+		int32 Block = INDEX_NONE;
+		ExoJoints::EExoJointKind Kind = ExoJoints::EExoJointKind::None;
+		ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+		float Min = 0.f, Max = 1.f, Step = 0.05f;
+		float CurValue = 0.f, DefaultValue = 0.f;
+		bool bModified = false;
+	};
+
+	struct FMechChipVis
+	{
+		ExoVehPanel::FRect Rect;
+		int32 Block = INDEX_NONE;
+		ExoJoints::EExoJointField Field = ExoJoints::EExoJointField::Mode;
+		int32 Value = 0;
+		bool bActive = false;
+	};
+
+	struct FMechBtnVis
+	{
+		ExoVehPanel::FRect Rect;
+		int32 Block = INDEX_NONE;
+		int32 Action = 0; // 1 piston extend, 2 piston retract, 3 piston stop, 4 rotor stop
+		bool bEnabled = true;
+		bool bPrimary = false;
+	};
+
+	struct FMechCardVis
+	{
+		ExoVehPanel::FRect Rect;
+		ExoVehPanel::FRect HintRect;
+		int32 Block = INDEX_NONE;
+		ExoJoints::EExoJointKind Kind = ExoJoints::EExoJointKind::None;
+		FString Title;
+	};
+
+	class FMechPanel
+	{
+	public:
+		void SetContext(UExoUISubsystem* InUI, AExoPlayerController* InPC, UExoConstructionSubsystem* InCon);
+		void OnPanelOpened();
+		void CancelDrag();
+		bool IsCapturing() const { return bDragActive || bScrollDrag || bOrbitActive; }
+		void Tick(const FExoStructure& Struct);
+		void BuildLayout(const FExoStructure& Struct, const ExoVehPanel::FRect& Content, float InScale);
+		void Paint(FSlateWindowElementList& Out, int32 BaseLayer, const FGeometry& Geo, const FExoStructure& Struct, const FVector2D& MousePos, bool bMouseInside) const;
+		ExoVehPanel::EInputResult OnMouseDown(const FExoStructure& Struct, const FVector2D& P, bool bShift);
+		ExoVehPanel::EInputResult OnMouseUp(const FExoStructure& Struct, const FVector2D& P);
+		bool OnMouseMove(const FExoStructure& Struct, const FVector2D& P, bool bShift);
+		bool OnMouseWheel(const FExoStructure& Struct, const FVector2D& P, float WheelDelta, bool bShift);
+
+	private:
+		struct FLayout
+		{
+			float Scale = 1.f;
+			bool bBuilt = false;
+			bool bHasJoints = false;
+			ExoVehPanel::FRect Content, View;
+			// Stage 6.0 fix: 3D projection column (left) next to the mechanism cards (right)
+			ExoVehPanel::FRect Card3D, Canvas3D, ResetViewBtn;
+			int32 SelectedJoint = INDEX_NONE;
+			float Scroll = 0.f, MaxScroll = 0.f, ContentH = 0.f;
+			int32 NumRotors = 0, NumPistons = 0, NumHinges = 0;
+			TArray<FMechCardVis> Cards;
+			TArray<FMechRowVis> Rows;
+			TArray<FMechSliderVis> Sliders;
+			TArray<FMechChipVis> Chips;
+			TArray<FMechBtnVis> Btns;
+		};
+		int32 StructureId() const;
+		void SelectFrom3DClick(const FExoStructure& S, const FVector2D& P);
+		void SendJoint(int32 Block, ExoJoints::EExoJointKind Kind, ExoJoints::EExoJointField Field, float Value, bool bThrottle);
+		void StepSlider(const FExoStructure& S, const FMechSliderVis& Sl, int32 Dir, bool bFine);
+		void BeginDrag(const FMechSliderVis& Sl);
+		void ApplyDragAt(const FExoStructure& S, const FVector2D& P, bool bThrottle, bool bFine);
+		bool IsSliderDragging(const FMechSliderVis& Sl, float& OutValue) const;
+		void DoAction(const FExoStructure& S, const FMechBtnVis& Btn);
+		void SetScrollFromBar(float Y);
+		void FlushPending();
+
+		TWeakObjectPtr<UExoUISubsystem> UI;
+		TWeakObjectPtr<AExoPlayerController> PC;
+		TWeakObjectPtr<UExoConstructionSubsystem> Con;
+		mutable FLayout L;
+		float Scroll = 0.f;
+		bool bDragActive = false;
+		int32 DragBlock = INDEX_NONE;
+		ExoJoints::EExoJointField DragField = ExoJoints::EExoJointField::Mode;
+		float DragTrackX = 0.f, DragTrackW = 1.f, DragMin = 0.f, DragMax = 1.f, DragValue = 0.f;
+		bool bScrollDrag = false;
+		float ScrollDragOffset = 0.f;
+		double LastClickTime = -10.0;
+		int32 LastClickBlock = INDEX_NONE;
+		ExoJoints::EExoJointField LastClickField = ExoJoints::EExoJointField::Mode;
+		ExoVehPanel::FJointSender Sender;
+		// Stage 6.0 fix: 3D camera / orbit drag / scene cache / one-time paint diagnostics
+		ExoView3D::FCamera Cam3D;
+		mutable ExoView3D::FScene Scene3D;
+		int32 SelectedJoint = INDEX_NONE;
+		bool bOrbitActive = false;
+		bool bOrbitMoved = false;
+		FVector2D OrbitPressPos = FVector2D::ZeroVector;
+		FVector2D OrbitLastPos = FVector2D::ZeroVector;
+		mutable uint32 LastLogged3DKey = 0;
+		mutable double Last3DLogTime = -10.0;
 	};
 }

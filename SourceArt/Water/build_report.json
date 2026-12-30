@@ -254,6 +254,23 @@
     },
     "compiled": true
   },
-  "seconds": 37.03,
+  "lake_mist_material": {
+    "path": "/Game/Water/Mist/M_LakeMist",
+    "settings": {
+      "unlit": true,
+      "two_sided": true,
+      "translucency_vertex_fog": false,
+      "per_instance_opacity": true
+    },
+    "compile_errors": [],
+    "stats": {
+      "vertex_instructions": 147,
+      "pixel_instructions": 208,
+      "samplers": 3,
+      "pixel_texture_samples": 6
+    },
+    "compiled": true
+  },
+  "seconds": 4.43,
   "errors": []
 }

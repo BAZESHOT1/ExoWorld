@@ -507,7 +507,7 @@ namespace ExoBasePanelPrivate
 		FBPRect CloseBtn;
 		FVector2D HeaderIcon = FVector2D::ZeroVector;
 		FBPRect PowerPill;
-		FBPRect TabRect[5];
+		FBPRect TabRect[6];
 		// sidebar
 		FBPRect Sidebar;
 		FBPRect SideList;
@@ -613,6 +613,7 @@ namespace ExoBasePanelPrivate
 				return;
 			}
 			VehPanel.SetContext(U, GetPC(), Con);
+			MechPanel.SetContext(U, GetPC(), Con);
 			if (!bWasOpen)
 			{
 				bWasOpen = true;
@@ -621,6 +622,7 @@ namespace ExoBasePanelPrivate
 				CraftScroll = 0.f;
 				PlayerScroll = 0.f;
 				VehPanel.OnPanelOpened();
+				MechPanel.OnPanelOpened();
 				LastAccessRefresh = -100.0;
 			}
 			// Stage 5.9 Movement tab: trailing flush of throttled slider values + cancel any drag when another tab is active.
@@ -631,6 +633,15 @@ namespace ExoBasePanelPrivate
 			else
 			{
 				VehPanel.Tick(*S);
+			}
+			// Stage 6.0 Mechanisms tab (5): same trailing flush / cancel-on-leave.
+			if (U->GetBasePanelTab() != 5)
+			{
+				MechPanel.CancelDrag();
+			}
+			else
+			{
+				MechPanel.Tick(*S);
 			}
 			// Access tab: refresh the player list once on tab entry (throttled) so a panel opened on Обзор still shows fresh data.
 			if (U->GetBasePanelTab() == 3 && LastAccessTab != 3 && FPlatformTime::Seconds() - LastAccessRefresh > 1.0)
@@ -748,14 +759,15 @@ namespace ExoBasePanelPrivate
 			// ---- top mode switch tabs -----------------------------------------------------------------------------
 			{
 				struct FTabDef { const TCHAR* Ru; const TCHAR* En; const TCHAR* Icon; };
-				const FTabDef Tabs[5] = {
+				const FTabDef Tabs[6] = {
 					{ TEXT("Обзор"), TEXT("Overview"), TEXT("grid") },
 					{ TEXT("Крафт компонентов"), TEXT("Component crafting"), TEXT("craft") },
 					{ TEXT("Инвентари"), TEXT("Inventories"), TEXT("bag") },
 					{ TEXT("Доступ"), TEXT("Access"), TEXT("user") },
 					{ TEXT("Движение"), TEXT("Movement"), TEXT("vehicle") },
+					{ TEXT("Механизмы"), TEXT("Mechanisms"), TEXT("gear") },
 				};
-				for (int32 i = 0; i < 5; ++i)
+				for (int32 i = 0; i < 6; ++i)
 				{
 					const FBPRect& R = L.TabRect[i];
 					const bool bActive = (L.Tab == i);
@@ -802,6 +814,7 @@ namespace ExoBasePanelPrivate
 			case 2:  PaintInventory(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			case 3:  PaintAccess(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			case 4:  VehPanel.Paint(OutDrawElements, L0 + 5, AllottedGeometry, *Struct, LastMousePos, bMouseInside); break;
+			case 5:  MechPanel.Paint(OutDrawElements, L0 + 5, AllottedGeometry, *Struct, LastMousePos, bMouseInside); break;
 			case 0:
 			default: PaintOverview(OutDrawElements, L0 + 5, AllottedGeometry, *Struct); break;
 			}
@@ -826,7 +839,8 @@ namespace ExoBasePanelPrivate
 				const FString RightTxt = L.Tab == 2
 					? EXOLOC("A ↔ B: перетаскивание между хранилищами базы", "A ↔ B: drag between base storages")
 					: (L.Tab == 1 ? EXOLOC("Очередь: − / + (Shift или Ctrl — по 10)", "Queue: − / + (Shift or Ctrl — 10 at once)")
-						: (L.Tab == 4 ? EXOLOC("Чипы К1/Г1 или «Все» · ЛКМ — ползунок · Shift — точный шаг · колесо — шаг · 2×ЛКМ — сброс", "Chips W1/T1 or «All» · LMB drag · Shift fine · wheel step · double-click reset") : FString()));
+						: (L.Tab == 4 ? EXOLOC("3D: ЛКМ — вращать · колесо — масштаб · клик — выбрать · ползунки: Shift — точный шаг · 2×ЛКМ — сброс", "3D: drag to rotate · wheel zoom · click to select · sliders: Shift fine · double-click reset")
+							: (L.Tab == 5 ? EXOLOC("ЛКМ — ползунок · Shift — точный шаг · колесо — шаг · 2×ЛКМ — сброс к стандарту", "LMB drag · Shift fine · wheel step · double-click reset to default") : FString())));
 				if (!RightTxt.IsEmpty())
 				{
 					DrawTextC(OutDrawElements, L0 + 6, AllottedGeometry, L.Panel.R() - 22.f * S, L.FooterCY, ExoUI::Ellipsize(RightTxt, 11.f * S, false, 420.f * S), 11.f * S, ExoUI::ColTextFaint, false, 1.0f);
@@ -904,7 +918,7 @@ namespace ExoBasePanelPrivate
 			}
 
 			// tabs
-			for (int32 i = 0; i < 5; ++i)
+			for (int32 i = 0; i < 6; ++i)
 			{
 				if (L.TabRect[i].Contains(LastMousePos))
 				{
@@ -912,6 +926,7 @@ namespace ExoBasePanelPrivate
 					{
 						ResetDrag();
 						VehPanel.CancelDrag();
+						MechPanel.CancelDrag();
 						U->SetBasePanelTab(i);
 						if (i == 3)
 						{
@@ -1080,6 +1095,20 @@ namespace ExoBasePanelPrivate
 				}
 				return FocusReply();
 			}
+			else if (L.Tab == 5)
+			{
+				// Stage 6.0 Mechanisms tab: joint cards (sliders, chips, reset buttons, action buttons, scrollbar drag)
+				TSharedPtr<FExoStructure> SP = PanelStruct();
+				if (SP.IsValid())
+				{
+					const ExoVehPanel::EInputResult Res = MechPanel.OnMouseDown(*SP, LastMousePos, MouseEvent.IsShiftDown());
+					if (Res == ExoVehPanel::EInputResult::Capture)
+					{
+						return FocusReply().CaptureMouse(SharedThis(this));
+					}
+				}
+				return FocusReply();
+			}
 			return FocusReply();
 		}
 
@@ -1102,17 +1131,25 @@ namespace ExoBasePanelPrivate
 			LastMousePos = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 			bMouseInside = true;
 			ComputeLayout(MyGeometry.GetLocalSize());
-			if (VehPanel.IsCapturing())
+			if (VehPanel.IsCapturing() || MechPanel.IsCapturing())
 			{
 				// final flush of the dragged slider value (or scrollbar drag) before releasing the mouse capture
 				TSharedPtr<FExoStructure> SP = PanelStruct();
 				if (SP.IsValid())
 				{
-					VehPanel.OnMouseUp(*SP, LastMousePos);
+					if (MechPanel.IsCapturing())
+					{
+						MechPanel.OnMouseUp(*SP, LastMousePos);
+					}
+					else
+					{
+						VehPanel.OnMouseUp(*SP, LastMousePos);
+					}
 				}
 				else
 				{
 					VehPanel.CancelDrag();
+					MechPanel.CancelDrag();
 				}
 				return FReply::Handled().ReleaseMouseCapture();
 			}
@@ -1140,13 +1177,20 @@ namespace ExoBasePanelPrivate
 			LastMousePos = MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition());
 			bMouseInside = true;
 			ComputeLayout(MyGeometry.GetLocalSize());
-			if (VehPanel.IsCapturing())
+			if (VehPanel.IsCapturing() || MechPanel.IsCapturing())
 			{
 				// keep tracking while the mouse is held (even outside the row vertically): slider value comes from the cursor X only
 				TSharedPtr<FExoStructure> SP = PanelStruct();
 				if (SP.IsValid())
 				{
-					VehPanel.OnMouseMove(*SP, LastMousePos, MouseEvent.IsShiftDown());
+					if (MechPanel.IsCapturing())
+					{
+						MechPanel.OnMouseMove(*SP, LastMousePos, MouseEvent.IsShiftDown());
+					}
+					else
+					{
+						VehPanel.OnMouseMove(*SP, LastMousePos, MouseEvent.IsShiftDown());
+					}
 				}
 				return FReply::Handled();
 			}
@@ -1226,6 +1270,15 @@ namespace ExoBasePanelPrivate
 					return FReply::Handled();
 				}
 			}
+			else if (L.Tab == 5)
+			{
+				// Stage 6.0 Mechanisms tab: wheel over a slider band = step, over the list = scroll.
+				TSharedPtr<FExoStructure> SP = PanelStruct();
+				if (SP.IsValid() && MechPanel.OnMouseWheel(*SP, P, Wheel, MouseEvent.IsShiftDown()))
+				{
+					return FReply::Handled();
+				}
+			}
 			return FReply::Handled();
 		}
 
@@ -1249,6 +1302,7 @@ namespace ExoBasePanelPrivate
 			if (Key == EKeys::Three) { ResetDrag(); VehPanel.CancelDrag(); U->SetBasePanelTab(2); return FReply::Handled(); }
 			if (Key == EKeys::Four) { ResetDrag(); VehPanel.CancelDrag(); U->SetBasePanelTab(3); RequestPlayerList(); return FReply::Handled(); }
 			if (Key == EKeys::Five) { ResetDrag(); VehPanel.CancelDrag(); U->SetBasePanelTab(4); return FReply::Handled(); }
+			if (Key == EKeys::Six) { ResetDrag(); MechPanel.CancelDrag(); U->SetBasePanelTab(5); return FReply::Handled(); }
 			// I / B / F and every other gameplay key: the subsystem ignores them while the panel is open.
 			return FReply::Unhandled();
 		}
@@ -1680,7 +1734,7 @@ namespace ExoBasePanelPrivate
 			const FExoStructure& Struct = *StructPtr;
 			const int32 Sid = Struct.Id;
 			const int32 LocalPid = GetLocalPlayerId();
-			L.Tab = FMath::Clamp(U->GetBasePanelTab(), 0, 4);
+			L.Tab = FMath::Clamp(U->GetBasePanelTab(), 0, 5);
 
 			// ---- panel frame ----
 			const float Margin = 14.f * S;
@@ -1702,9 +1756,9 @@ namespace ExoBasePanelPrivate
 			{
 				const float TabY = PY + 62.f * S;
 				const float TabH = 44.f * S;
-				const float TabW[5] = { 228.f * S, 306.f * S, 196.f * S, 176.f * S, 172.f * S };
+				const float TabW[6] = { 228.f * S, 306.f * S, 196.f * S, 176.f * S, 172.f * S, 168.f * S };
 				float TX = PX + 18.f * S;
-				for (int32 i = 0; i < 5; ++i)
+				for (int32 i = 0; i < 6; ++i)
 				{
 					L.TabRect[i] = FBPRect(TX, TabY, TabW[i], TabH);
 					TX += TabW[i] + 8.f * S;
@@ -2316,6 +2370,14 @@ namespace ExoBasePanelPrivate
 			{
 				VehPanel.SetContext(U, GetPC(), Con);
 				VehPanel.BuildLayout(Struct, ExoVehPanel::FRect(C.X, C.Y, C.W, C.H), S, IsPilotMode());
+			}
+			// ========================================================================================================
+			// Tab 5: Mechanisms (Stage 6.0) — rotors / pistons / hinges cards with live state + ExoJoints fields
+			// ========================================================================================================
+			else if (L.Tab == 5)
+			{
+				MechPanel.SetContext(U, GetPC(), Con);
+				MechPanel.BuildLayout(Struct, ExoVehPanel::FRect(C.X, C.Y, C.W, C.H), S);
 			}
 		}
 
@@ -3647,6 +3709,7 @@ namespace ExoBasePanelPrivate
 
 		// ---- Stage 5.9 Movement tab: the whole vehicle tuning panel (selection, scroll, drag, throttled sends, layout) ----
 		mutable ExoVehPanel::FVehiclePanel VehPanel;
+		mutable ExoMechPanel::FMechPanel MechPanel; // Stage 6.0: «Механизмы» tab (tab 5)
 
 		// ---- open / access-tab bookkeeping ----
 		bool bWasOpen = false;

@@ -12,9 +12,14 @@ preview assemblies.
 are identical to `Docs/STAGE_5_6_VEHICLE_ASSETS.md`, so `Construction/ExoStructureActor.cpp` (wheel/suspension/track ISMs),
 `ExoBlockRegistry.cpp` and QA keep working without any code change.
 
+> **Update (Stage 6 follow-up, section 8):** the six wheel/suspension meshes (`SM_Con_wheel_*`, `SM_Con_wheelsusp_*`)
+> were redesigned again in the Space-Engineers Wheel-Suspension style (see section 8 for the current tris/bounds and
+> design; the wheel/suspension rows in sections 1–2 describe the earlier Stage 5.9 revision). Track meshes are unchanged.
+
 ## 1. Old → new mesh table
 
-16 meshes, **98,510 → 175,507 triangles** (×1.78). Bounds are the imported `.uasset` bounds (cm) verified by a fresh
+16 meshes, **98,510 → 175,507 triangles** (×1.78) in Stage 5.9; **171,788 triangles** after the Stage 6 wheel/suspension
+redesign (section 8). Bounds are the imported `.uasset` bounds (cm) verified by a fresh
 headless commandlet (`Scripts/vehicles/verify_report.json`).
 
 | Mesh | Old tris | New tris | × | Bounds min .. max (cm) | Slots (existing `MI_Con_*`) | Nanite | `.uasset` old → new |
@@ -251,3 +256,93 @@ Files:
 * **Not verified in-engine**: lighting/material appearance with the real `MI_Con_*` materials (only offline preview
   colours were rendered), runtime animation/placement (sections 6), packaged build.
 * No git commits were made (workspace is not a git repo anyway).
+
+---
+
+## 8. Stage 6 — SE-style wheel-suspension redesign (follow-up: "полностью переделай модельки колес, как в Space Engineers")
+
+The six wheel/suspension meshes (`SM_Con_wheel_1/3/5`, `SM_Con_wheelsusp_1/3/5`) were **fully redesigned** in the
+Space-Engineers Wheel-Suspension idiom; the ten caterpillar-track meshes (`SM_Con_track*`, `SM_Con_trackframe_*`,
+`SM_Con_trackpad/roller/sprocket/idler`) are **byte-identical to Stage 5.9** (generation code untouched, imported as
+reused by glTF sha1). No materials/slots were added, no Source/UI/Config files touched, same names/paths/pivots/axes/bounds.
+
+### 8.1 Tris & bounds (Stage 5.9 → Stage 6)
+
+| Mesh | Stage 5.9 tris | Stage 6 tris | Bounds min .. max (cm) | Slots | `.uasset` |
+|---|---:|---:|---|---|---|
+| `SM_Con_wheel_1` | 8,160 | **7,028** | (-50, -27.5, -50) .. (50, 27.5, 50) | Rubber, MetalPanel, DeviceMetal, MetalLight, MetalOrange | 201 KB |
+| `SM_Con_wheel_3` | 10,168 | **8,492** | (-150, -82.5, -150) .. (150, 82.5, 150) | Rubber, MetalPanel, DeviceMetal, MetalLight, MetalOrange | 198 KB |
+| `SM_Con_wheel_5` | 11,408 | **9,660** | (-250, -137.5, -250) .. (250, 137.5, 250) | Rubber, MetalPanel, DeviceMetal, MetalLight, MetalOrange | 216 KB |
+| `SM_Con_wheelsusp_1` | 7,655 | **7,934** | (0.49, 2.16, 28.50) .. (99.51, 96.50, 100.0) | MetalPanel, MetalLight, MetalDark, MetalOrange, DeviceMetal, Rubber | 252 KB |
+| `SM_Con_wheelsusp_3` | 7,751 | **8,030** | (1.46, 6.47, 85.49) .. (298.54, 289.50, 300.0) | MetalPanel, MetalLight, MetalDark, MetalOrange, DeviceMetal, Rubber | 248 KB |
+| `SM_Con_wheelsusp_5` | 7,847 | **8,126** | (2.43, 10.78, 142.49) .. (497.57, 482.50, 500.0) | MetalPanel, MetalLight, MetalDark, MetalOrange, DeviceMetal, Rubber | 246 KB |
+
+Totals now: **16 meshes, 171,788 tris** (was 175,507 in Stage 5.9); wheel+suspension `.uasset` 1.36 MB. Wheel/suspension
+triangle budgets unchanged (7–18k each); Nanite still off for all six.
+
+### 8.2 New wheel design (`SM_Con_wheel_*`) — Space-Engineers industrial wheel
+
+* **Tire**: massive flat-shouldered carcass (smooth closed revolve, 21-point profile, 44/56/64 segments, flat tread base
+  at 0.95·R, chamfered shoulders, smooth sidewall bulge, half-width 0.55·R = 0.275·D) — no ribbed sidewall, no orange
+  sidewall rings, no beadlock rings.
+* **Tread**: large chevron blocks in two rows (14/18/22 per row, h = 0.035..0.315·R), both rows tilted ±17° in the same
+  phase so they meet at the centreline as V-shaped chevrons ("ёлочка"), block length ≈ 60 % of the pitch with wide
+  grooves between them, radial 0.934..1.000·R, crisp bevels; plus 14/18/22 shoulder lugs per side (h = 0.37..0.54·R,
+  0.868..0.972·R) phase-shifted to continue the chevrons over the shoulder.
+* **Rim**: heavy steel dished rim (closed revolve, 12-point profile: outer flange lip r = 0.630·R at |y| = 0.36..0.468·R,
+  dish down to the barrel at r = 0.505·R) with **5 wide heavy spokes per side** (radial 0.195..0.560·R, 0.22·R wide,
+  recessed at |y| = 0.225·R, bevel 0.045·R) — clean industrial sunburst, no orange spokes.
+* **Brakes**: device **brake drum** behind the spokes (body r 0.30..0.40·R, |y| ≤ 0.045·R + dark outer lip ring to
+  0.465·R, |y| ≤ 0.085·R) visible through the spoke windows on both sides.
+* **Hub**: large light hub body r = 0.235·R, device face boss r = 0.198·R, **8-bolt circle** (r = 0.150·R), 12-sided
+  light centre cap with an **orange centre marking**, and a restrained **orange hub ring** (thin torus around the hub
+  base) — the only orange on the wheel.
+
+### 8.3 New suspension design (`SM_Con_wheelsusp_*`) — SE suspension housing with fender
+
+* **Ceiling mounting ring frame** (z = D−t .. D, t = 8 + 0.02·D cm): two broad metal side plates (y 0.035..0.195·D and
+  0.805..0.965·D) + two dark end cross plates (x 0.035..0.155·D / 0.845..0.965·D), open in the middle above the tire;
+  raised light saddle plates, 5 flush dark bolts + 2 orange bolts per side plate, 2 bolts per cross plate, orange
+  markers on the cross plates, dark underside ribs, corner gusset blocks and trim strips. All bolt tips at z = D.
+* **Cast housing block** (rear, x 0.060..0.285·D, y 0.050..0.180·D, z 0.335·D..zt): massive bevelled block with top collar,
+  rear gusset web, orange hazard band, dark web panel with 3 light louvre bars, 4 face bolts, 2 front truss ribs, lower
+  data plate, lifting eye (torus), bottom device clevis + swing-arm pivot boss (cylinder along X with orange end caps).
+* **Fender / cowl (SE-style)**:
+  * outer arch shell over the wheel's upper half — arc plate around the Y axis at the wheel centre, r 0.431..0.500·D
+    (0.862..1.000·R), angles 8°..172°, y 0.194..0.220·D (just outside the tire sidewall band y ≥ 0.225·D), with a dark
+    rolled inner lip (r 0.425..0.448·D, y 0.190..0.214·D), an orange top band (60°..120°), 6 arch rivets, a short front
+    mud flap (−12°..8°) and a longer rear mud flap (172°..200°), both with orange tips;
+  * two full-width **tread shoulder cowls** wrapping over the tire shoulders: r 0.505..0.535·D (> tire radius 0.5·D),
+    angles 26°..64° and 116°..154°, y 0.06..0.94·D, each with an orange stripe (r 0.532..0.542·D, 34°..56° / 124°..146°);
+  * 6 radial spars (y 0.147..0.197·D, r 0.415..0.532·D) tying the arch to the cowls and 2 hanger blocks tying the arch
+    to the ceiling side plates.
+* **Running gear**: chunky trailing **swing arm** from the pivot boss (0.262, 0.112, 0.358)·D to the knuckle (0.466,
+  0.150, 0.478)·D (0.074 × 0.086·D section) with dark + light I-beam flanges and an **orange hazard sleeve** near the
+  pivot; **upper radius rod** from the housing boss (0.262, 0.120, 0.720)·D to the knuckle top ball joint with rubber
+  boot; **steering knuckle / hub carrier** (device block 0.436..0.566 × 0.140..0.206 × 0.352..0.648·D) with two dark
+  arm ears, **caliper housing** with orange stripe, steering arm with track-rod end ball joint + rubber boot and a short
+  tie rod; bearing hub (r 0.115·D) + hub flange (r 0.088·D) with 6 studs + concentric axle stub to y = 0.300·D with dark
+  cap and a **ribbed rubber CV bellows boot** (revolved, r ≤ 0.074·D) between flange and wheel hub.
+* **Coil-over** (ceiling bracket at (0.310, 0.085, zt−0.016)·D → swing arm clevis at ≈(0.334, 0.090, 0.452)·D): dark top
+  bracket, device ears, pivot bolt with hex caps, dark damper body, device seal head, orange collar, device preload ring,
+  two dark threaded lock collars, helper divider ring, light piston rod, rubber bump stop, two light spring seats with
+  dark retainers and an **orange helix spring** (10/11/12 coils, 8 pts per coil, 6-sided swept tube), plus a short
+  **piggyback reservoir** (light canister, device end caps, orange band, 2 dark clamps, rubber link hose).
+* **Brake hose** (rubber swept tube, 2 light clips) from the housing to the knuckle + **sensor block** with orange pin.
+
+### 8.4 Contract & verification (Stage 6 run)
+
+* Generator validation: `16 meshes ... validation OK`; wheel bounds exactly `(±D/2, ±0.275D, ±D/2)`; suspension inside
+  `0..D` with top face at z = D; **0** suspension vertices/centroids inside the tire cylinder (same 0.25 cm margin rule,
+  only the concentric hub flange/studs/axle stub/CV boot with r ≤ 0.088·D + 0.2 cm enters the hub bore); 0 degenerate,
+  0 flipped, 0 non-unit normals on all 16; track checks unchanged and still 0 belt-loop points inside the frame silhouette.
+* Headless import (`stage59_vehicles_import.log`, 32.3 s, attempt 1): 6 fresh imports (the 3 wheels + 3 suspensions),
+  10 reused by glTF sha1 (all track meshes), 16/16 verified OK, 0 errors, 0 warnings, 6 existing `MI_Con_*` reused,
+  0 new materials, Nanite on only `SM_Con_track_1x5/2x9/3x16`.
+* Fresh-commandlet `verify_vehicle_assets.py`: 16/16 meshes OK, 0 errors, 171,788 tris, stage 5.9 reports regenerated
+  (`Scripts/vehicles/import_report.json`, `verify_report.json`).
+* Offline software renders inspected: wheels 1/3/5 from both sides and suspension+wheel composites for 1×1 and 3×3 from
+  outer / tire / front angles (SE-style wheel in the fender cowl reads correctly, wheel face visible below the arch).
+* Still **not verified in-engine**: live-game lighting with real `MI_Con_*`, wheel spin/steer/travel animation with the
+  new fender cowls (the static fender clears the tire cylinder at rest by construction: cowls at r ≥ 0.505·D, arch at
+  y ≤ 0.220·D outside the tire width; the wheel itself never exceeds radius 0.5·D), icon/preview rendering, packaged build.

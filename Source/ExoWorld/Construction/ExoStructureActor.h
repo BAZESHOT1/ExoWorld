@@ -8,9 +8,11 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Construction/ExoVehicleTypes.h"
+#include "Construction/ExoJoints.h"
 #include "ExoStructureActor.generated.h"
 
 class UInstancedStaticMeshComponent;
+class UStaticMeshComponent;
 class USceneComponent;
 class UStaticMesh;
 class UMaterialInterface;
@@ -98,6 +100,26 @@ public:
 	int32 GetStructureId() const { return StructureId; }
 	FBox GetWorldBounds() const { return CachedWorldBounds; }
 	int32 GetInstanceCount() const { return TotalInstances; }
+	/** Stage 6.0 QA: number of merged wall/floor/plate run instances (one scaled ISM instance per run; 1 = single block). */
+	int32 GetMergedRunCount() const { return MergedInstances; }
+	/** Stage 6.0 QA: dynamic door / garage leaf components (one per complete door block). */
+	int32 GetDoorLeafCount() const { return DoorLeaves.Num(); }
+
+	// ---- Stage 6.0 mechanisms (rotors / pistons / hinges): moving groups rendered via nested scene components
+	/**
+	 * Structure-local rest -> animated delta transform of the joint group the block belongs to (identity for static
+	 * root blocks, non-joint blocks and structures without active joints). Includes the per-frame extrapolation/pull
+	 * toward the last synced joint pose, so seats / cameras / riders can follow the moving group smoothly.
+	 */
+	FTransform GetJointBlockDelta(int32 BlockIndex) const;
+	/** Animated delta transform of one joint group (0 = static root -> identity). */
+	FTransform GetJointGroupDelta(int32 GroupIndex) const;
+	/** Stage 6.0 QA: number of active moving joint groups (0 for normal structures). */
+	int32 GetJointGroupCount() const { return JointGroupCount; }
+	/** Stage 6.0 QA: number of joint head / piston rod instances rendered inside moving groups. */
+	int32 GetJointHeadInstanceCount() const { return JointHeadInstances; }
+	/** Stage 6.0 QA: group index (0 = static root) of a block in the last synced joint topology. */
+	int32 GetBlockJointGroup(int32 BlockIndex) const { return BlockJointGroup.IsValidIndex(BlockIndex) ? BlockJointGroup[BlockIndex] : 0; }
 
 private:
 	UInstancedStaticMeshComponent* GetOrCreateIsm(const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle, bool bNoShadow = false);
@@ -137,10 +159,93 @@ private:
 	};
 	TArray<FExoRotorInstance> Rotors;
 
+	// ---- Stage 6.0 doors / garage doors (one movable leaf component per complete door block, actor-local pose)
+	struct FDoorLeaf
+	{
+		int32 BlockIndex = INDEX_NONE;
+		FName DefId;
+		bool bGarage = false;
+		/** Block min corner in structure-local cm. */
+		FVector CellLocalCm = FVector::ZeroVector;
+		/** Block LocalRot (yaw) around the cell min corner, same convention as the frame mesh. */
+		FQuat LocalRot = FQuat::Identity;
+		/** Mesh scale (CellCm / 100). */
+		float Scale = 1.0f;
+		/** 0 = closed (bEnabled), 1 = fully open (bEnabled == false). */
+		float Open01 = 0.0f;
+		float Target01 = 0.0f;
+		bool bHasApplied = false;
+		/** Collision currently enabled on the leaf component (only while (nearly) closed). */
+		bool bCollisionOn = true;
+	};
+	TArray<FDoorLeaf> DoorLeaves;
+	/** Runtime-created movable leaf components (kept referenced for GC). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> DoorLeafComponents;
+	/** Last applied open fraction per block index (survives ISM rebuilds so a toggle animates from the current pose). */
+	TMap<int32, float> DoorOpenByBlock;
+	bool bDoorAnimating = false;
+	/** Number of merged run instances emitted by the last SyncFromStructure. */
+	int32 MergedInstances = 0;
+	/** Stage 6.0: hash of the joint topology + axes the group components were built for (Axis / layout change detection). */
+	uint32 LastJointTopologyHash = 0;
+	/** Stage 6.0: refreshes the synced joint poses/speeds from a snapshot; false when the topology/axes changed (rebuild). */
+	bool RefreshJointSyncState(const FExoStructure& S);
+
 	// ---- Stage 5.6 vehicle parts (animated wheels + caterpillar tracks; actor-local cm, mesh scale 1)
 	bool HasVehicleParts() const { return Wheels.Num() > 0 || Tracks.Num() > 0; }
-	/** True when the actor has any part that must tick continuously (rotors, wheels/tracks) or is interpolating. */
-	bool HasAnimatedParts() const { return Rotors.Num() > 0 || Wheels.Num() > 0 || Tracks.Num() > 0; }
+	/** True when the actor has any part that must tick continuously (rotors, wheels/tracks, joints) or is interpolating. */
+	bool HasAnimatedParts() const { return Rotors.Num() > 0 || Wheels.Num() > 0 || Tracks.Num() > 0 || bDoorAnimating || JointGroups.Num() > 1; }
+
+	// ---- Stage 6.0 mechanisms (joints): per-group scene components + group ISMs
+	/** One moving joint group: nested scene component (child of its parent group component) driven every frame. */
+	struct FJointGroupVisual
+	{
+		int32 GroupIndex = 0;
+		int32 ParentGroup = 0;
+		int32 JointBlock = INDEX_NONE;
+		ExoJoints::EExoJointKind Kind = ExoJoints::EExoJointKind::None;
+		FVector PivotLocalCm = FVector::ZeroVector;
+		FVector AxisLocal = FVector(1.0, 0.0, 0.0);
+		/** Last synced authoritative pose (deg for rotor/hinge, cm for piston) and its speed. */
+		float SyncedPos = 0.0f;
+		float SyncedSpeed = 0.0f;
+		/** Per-frame extrapolated / pulled pose used for rendering and seat deltas. */
+		float VisualPos = 0.0f;
+		USceneComponent* Comp = nullptr;
+		// piston rod: instance inside a group ISM stretched along local +X with the extension
+		TWeakObjectPtr<UInstancedStaticMeshComponent> RodIsm;
+		int32 RodIndex = INDEX_NONE;
+		FTransform RodBaseXf = FTransform::Identity;
+		float RodScale = 1.0f;
+	};
+	/** Indexed by joint group index (size = Groups.Num(); element 0 = placeholder root). Empty / size 1 = no joints. */
+	TArray<FJointGroupVisual> JointGroups;
+	/** Parent-before-child update order of the joint groups. */
+	TArray<int32> JointGroupOrder;
+	/** Per block: innermost moving group index (0 = static root). */
+	TArray<int32> BlockJointGroup;
+	/** Per block: group index of the joint that the block itself is (INDEX_NONE otherwise). */
+	TArray<int32> BlockJointOwnGroup;
+	TArray<TObjectPtr<USceneComponent>> JointGroupComps;
+	/** Group-local ISMs (destroyed and rebuilt on every SyncFromStructure that rebuilds visuals). */
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> JointGroupIsms;
+	int32 JointGroupCount = 0;
+	int32 JointHeadInstances = 0;
+	/** Destroys all joint group components + group ISMs and clears the joint caches. */
+	void ResetJointGroups();
+	/** Builds the group component hierarchy, per-block group maps and joint pose baselines from a snapshot. */
+	void BuildJointGroups(const FExoStructure& S);
+	/** Group ISM attached to the group's scene component (same mesh / material / collision rules as GetOrCreateIsm). */
+	UInstancedStaticMeshComponent* GetOrCreateJointGroupIsm(int32 GroupIndex, const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle, bool bNoShadow);
+	/** Group transform relative to its parent group (structure-local rest coordinates). */
+	FTransform ComputeJointGroupLocal(int32 GroupIndex) const;
+	/** Per-frame joint pose extrapolation + scene component update + piston rod stretch. */
+	void UpdateJointGroups(float Dt);
+
+	void ResetDoorLeaves();
+	void BuildDoorLeaf(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, float Scale);
+	void UpdateDoorLeaves(float Dt, bool bSnap);
 
 	struct FExoWheelInstance
 	{
@@ -190,6 +295,10 @@ private:
 		/** Last applied telemetry inputs (a track whose inputs did not change is skipped). */
 		float LastAngleRad = 0.0f;
 		float LastRollerTravelCm[ExoVeh::MaxTrackRollers] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		/** Stage 5.9.4: housing / frame mesh instance (dynamic, moved together with the belt by RideHeight). */
+		TWeakObjectPtr<UInstancedStaticMeshComponent> FrameIsm;
+		int32 FrameIndex = INDEX_NONE;
+		float LastRideHeightBlocks = 0.0f;
 		bool bHasApplied = false;
 	};
 	TArray<FExoTrackInstance> Tracks;

@@ -1576,6 +1576,123 @@ namespace ExoUI
 			P.L(0.44f, 0.0f, 0.92f, 0.0f, 1.0f);
 			P.L(0.44f, 0.20f, 0.86f, 0.46f, 1.0f);
 		}
+		// ---- Stage 6.0 building + mech glyphs (Agent BLOCK-GEN; vector fallback, no atlas cells)
+		else if (Id == TEXT("block_plate_wood"))
+		{
+			// Wood plate: upright plank panel with vertical board seams and grain ticks.
+			P.StrokeRect(-0.62f, -0.78f, 0.62f, 0.78f, 0.10f);
+			P.L(-0.21f, -0.78f, -0.21f, 0.78f, 0.75f);
+			P.L(0.21f, -0.78f, 0.21f, 0.78f, 0.75f);
+			P.L(-0.48f, 0.30f, -0.32f, 0.42f, 0.9f);
+			P.L(0.32f, -0.36f, 0.48f, -0.24f, 0.9f);
+			P.L(-0.02f, 0.12f, 0.14f, 0.24f, 0.9f);
+		}
+		else if (Id == TEXT("block_plate_stone"))
+		{
+			// Stone plate: masonry slab with staggered joints.
+			P.StrokeRect(-0.62f, -0.78f, 0.62f, 0.78f, 0.10f);
+			P.L(-0.62f, 0.0f, 0.62f, 0.0f, 0.8f);
+			P.L(0.0f, -0.78f, 0.0f, 0.0f, 0.8f);
+			P.L(-0.62f, -0.40f, -0.30f, -0.40f, 0.7f);
+			P.L(-0.30f, 0.0f, -0.30f, 0.38f, 0.8f);
+			P.L(0.30f, 0.0f, 0.30f, 0.38f, 0.8f);
+			P.L(-0.62f, 0.38f, 0.62f, 0.38f, 0.8f);
+			P.L(0.30f, 0.38f, 0.30f, 0.78f, 0.8f);
+		}
+		else if (Id == TEXT("block_plate_metal"))
+		{
+			// Metal plate: bevelled steel sheet with inner stiffener and corner rivets.
+			P.StrokeRect(-0.62f, -0.78f, 0.62f, 0.78f, 0.10f);
+			P.StrokeRect(-0.34f, -0.50f, 0.34f, 0.50f, 0.08f);
+			P.Circ(-0.48f, -0.64f, 0.075f, true);
+			P.Circ(0.48f, -0.64f, 0.075f, true);
+			P.Circ(-0.48f, 0.64f, 0.075f, true);
+			P.Circ(0.48f, 0.64f, 0.075f, true);
+			P.L(-0.42f, -0.28f, -0.42f, 0.28f, 0.65f);
+			P.L(0.42f, -0.28f, 0.42f, 0.28f, 0.65f);
+		}
+		else if (Id == TEXT("block_door_wood"))
+		{
+			// Wood door: framed plank door with rails and a handle.
+			P.StrokeRect(-0.52f, -0.84f, 0.52f, 0.84f, 0.12f);
+			P.L(-0.52f, 0.40f, 0.52f, 0.40f, 0.8f);
+			P.L(-0.52f, -0.40f, 0.52f, -0.40f, 0.8f);
+			P.L(-0.26f, -0.84f, -0.26f, 0.84f, 0.65f);
+			P.L(0.0f, -0.84f, 0.0f, 0.84f, 0.65f);
+			P.L(0.26f, -0.84f, 0.26f, 0.84f, 0.65f);
+			P.Circ(0.36f, 0.02f, 0.085f, true);
+		}
+		else if (Id == TEXT("block_door_metal"))
+		{
+			// Metal door: reinforced steel leaf with inner panel, orange hazard band and a handle.
+			P.StrokeRect(-0.52f, -0.84f, 0.52f, 0.84f, 0.13f);
+			P.StrokeRect(-0.34f, -0.60f, 0.34f, 0.60f, 0.08f);
+			P.ScanFill({ FVector2D(-0.34f, 0.20f), FVector2D(0.34f, 0.36f), FVector2D(0.34f, 0.52f), FVector2D(-0.34f, 0.36f) });
+			P.Circ(0.30f, -0.08f, 0.08f, true);
+			P.Circ(-0.44f, -0.70f, 0.05f, true);
+			P.Circ(0.44f, -0.70f, 0.05f, true);
+		}
+		else if (Id == TEXT("block_garage_door"))
+		{
+			// Garage door: 3 sections wide, four horizontal sectional panels and side tracks.
+			P.L(-0.86f, -0.72f, -0.86f, 0.72f, 1.1f);
+			P.L(0.86f, -0.72f, 0.86f, 0.72f, 1.1f);
+			P.L(-0.86f, 0.72f, 0.86f, 0.72f, 1.2f);
+			P.StrokeRect(-0.66f, -0.72f, 0.66f, 0.66f, 0.10f);
+			P.L(-0.66f, 0.32f, 0.66f, 0.32f, 0.8f);
+			P.L(-0.66f, -0.02f, 0.66f, -0.02f, 0.8f);
+			P.L(-0.66f, -0.36f, 0.66f, -0.36f, 0.8f);
+			P.L(-0.22f, -0.72f, -0.22f, 0.66f, 0.55f);
+			P.L(0.22f, -0.72f, 0.22f, 0.66f, 0.55f);
+		}
+		else if (Id == TEXT("block_window"))
+		{
+			// Window: framed glazed pane with cross mullions and reflection strokes.
+			P.StrokeRect(-0.64f, -0.72f, 0.64f, 0.72f, 0.12f);
+			P.L(0.0f, -0.72f, 0.0f, 0.72f, 0.8f);
+			P.L(-0.64f, 0.0f, 0.64f, 0.0f, 0.8f);
+			P.L(-0.46f, -0.50f, -0.18f, -0.14f, 0.9f);
+			P.L(-0.46f, -0.22f, -0.18f, 0.14f, 0.9f);
+			P.L(0.18f, -0.50f, 0.46f, -0.14f, 0.9f);
+			P.L(-0.78f, -0.72f, 0.78f, -0.72f, 1.1f);
+		}
+		else if (Id == TEXT("block_rotor"))
+		{
+			// Rotor: stator ring with three spinning blades and a hub.
+			P.Circ(0.0f, 0.0f, 0.80f, false);
+			P.Circ(0.0f, 0.0f, 0.52f, false);
+			P.L(0.0f, 0.0f, 0.0f, 0.70f, 1.3f);
+			P.L(0.0f, 0.0f, 0.62f, -0.36f, 1.3f);
+			P.L(0.0f, 0.0f, -0.62f, -0.36f, 1.3f);
+			P.Circ(0.0f, 0.0f, 0.17f, true);
+		}
+		else if (Id == TEXT("block_piston"))
+		{
+			// Piston: cylinder housing, guide collar, extending rod with clevis eye and mounting lugs.
+			P.StrokeRect(-0.84f, -0.30f, 0.10f, 0.30f, 0.11f);
+			P.FillRect(-0.78f, -0.18f, -0.48f, 0.18f);
+			P.FillRect(-0.34f, -0.40f, -0.10f, 0.40f);
+			P.FillRect(0.10f, -0.11f, 0.70f, 0.11f);
+			P.Circ(0.78f, 0.0f, 0.17f, false);
+			P.Circ(0.78f, 0.0f, 0.05f, true);
+			P.L(-0.84f, -0.44f, -0.84f, -0.30f, 1.1f);
+			P.L(-0.84f, 0.44f, -0.84f, 0.30f, 1.1f);
+			P.L(-0.66f, 0.40f, -0.54f, 0.58f, 1.0f);
+			P.L(-0.54f, 0.58f, -0.30f, 0.58f, 1.0f);
+		}
+		else if (Id == TEXT("block_hinge"))
+		{
+			// Hinge: fixed bracket with pivot pin and a tilting head arm.
+			P.StrokeRect(-0.84f, -0.62f, -0.22f, 0.62f, 0.11f);
+			P.L(-0.84f, -0.30f, -0.22f, -0.30f, 0.75f);
+			P.L(-0.84f, 0.30f, -0.22f, 0.30f, 0.75f);
+			P.Circ(-0.22f, 0.0f, 0.22f, false);
+			P.Circ(-0.22f, 0.0f, 0.09f, true);
+			P.Poly({ FVector2D(-0.02f, -0.20f), FVector2D(0.80f, -0.62f), FVector2D(0.80f, 0.16f), FVector2D(-0.02f, 0.20f) }, false, 1.1f);
+			P.Circ(0.62f, -0.26f, 0.07f, true);
+			P.L(0.26f, 0.52f, 0.66f, 0.36f, 0.9f);
+			P.L(0.66f, 0.36f, 0.78f, -0.02f, 0.9f);
+		}
 		else
 		{
 			// Unknown ids: neutral rounded square with a dot.

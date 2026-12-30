@@ -33,7 +33,7 @@ SETUP = os.path.join(ROOT, "Launcher", "ExoWorldLauncherSetup.exe")
 LAUNCHER = os.path.join(ROOT, "Launcher", "ExoWorldLauncher.exe")
 BASE = os.path.join(os.environ.get("TEMP", os.path.join(ROOT, "Saved")), "exo_install_test")
 SHOTS = os.path.join(ROOT, "Docs", "Screenshots")
-VERSION = "0.10.4"
+VERSION = "0.11.0"
 results = []
 
 user32 = ctypes.windll.user32

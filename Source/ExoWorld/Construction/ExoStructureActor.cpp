@@ -1,13 +1,16 @@
 // ExoWorld Stage 5 — per-structure ISM actor + shared visual asset helpers (Agent GRID).
 #include "Construction/ExoStructureActor.h"
 #include "Construction/ExoConVisuals.h"
+#include "Construction/ExoBlockMerge.h"
 #include "Construction/ExoBlockRegistry.h"
 #include "Construction/ExoGridMath.h"
 #include "Construction/ExoStructureOps.h"
+#include "Construction/ExoVehiclePhysics.h"
 #include "Core/ExoLog.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Materials/MaterialInterface.h"
@@ -38,7 +41,12 @@ namespace ExoConVisuals
 	{
 		// Block, Wall, Floor, Ceiling, Corner, Stairs, Slope, Frame, Pipe -> authored inside a 1 m cube cell.
 		// Stage 5.8: Glass (glass_block / glass_wall) is authored in the same 1 m cell (scaled by grid cell size).
-		return static_cast<uint8>(Family) <= static_cast<uint8>(EExoBlockFamily::Pipe) || Family == EExoBlockFamily::Glass;
+		// Stage 6.0: Plate, Door, GarageDoor, Window are authored in 1 m cell units (1x1x1 / 1x1x2 / 3x1x3 cells) and scale
+		// with the grid cell size like the other construction blocks. Mech devices (Rotor/Piston/Hinge) are functional
+		// 1 m devices -> scale 1.
+		return static_cast<uint8>(Family) <= static_cast<uint8>(EExoBlockFamily::Pipe) || Family == EExoBlockFamily::Glass
+			|| Family == EExoBlockFamily::Plate || Family == EExoBlockFamily::Door || Family == EExoBlockFamily::GarageDoor
+			|| Family == EExoBlockFamily::Window;
 	}
 
 	float MeshScaleForDef(const FExoBlockDef& Def, int32 GridKind)
@@ -135,8 +143,85 @@ namespace
 			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(B.LocalRot.Y) * 1000.0f)));
 			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(B.LocalRot.Z) * 1000.0f)));
 			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(B.LocalRot.W) * 1000.0f)));
+			// Stage 6.0: door / garage door open state (Block.bEnabled, false = open) drives the leaf animation.
+			const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+			if (Def && (Def->Family == EExoBlockFamily::Door || Def->Family == EExoBlockFamily::GarageDoor))
+			{
+				H = HashCombine(H, HashInt(B.bEnabled ? 1 : 0));
+			}
 		}
 		return H;
+	}
+
+	/**
+	 * Stage 6.0: joint topology signature for the actor (groups, parents, joint blocks, pivots, rest axes, moving sets).
+	 * The joint pose (angle / extension / speeds) is deliberately NOT part of it: pose changes refresh the per-group sync
+	 * baselines (RefreshJointSyncState) and never rebuild the ISMs, while Axis / layout changes force a full rebuild.
+	 */
+	uint32 HashJointGraph(const ExoJoints::FExoJointGraph& G)
+	{
+		uint32 H = HashInt(G.Groups.Num());
+		H = HashCombine(H, HashInt(G.bHasActiveJoint ? 1 : 0));
+		for (int32 g = 0; g < G.Groups.Num(); ++g)
+		{
+			const ExoJoints::FExoJointGroup& Grp = G.Groups[g];
+			H = HashCombine(H, HashInt(Grp.JointBlock));
+			H = HashCombine(H, HashInt(Grp.ParentGroup));
+			H = HashCombine(H, HashInt(static_cast<int32>(Grp.Kind)));
+			H = HashCombine(H, HashInt(Grp.bFlip ? 1 : 0));
+			H = HashCombine(H, HashInt(Grp.bHasHead ? 1 : 0));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.PivotLocalCm.X) * 10.0f)));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.PivotLocalCm.Y) * 10.0f)));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.PivotLocalCm.Z) * 10.0f)));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.AxisLocal.X) * 1000.0f)));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.AxisLocal.Y) * 1000.0f)));
+			H = HashCombine(H, HashInt(FMath::RoundToInt(static_cast<float>(Grp.AxisLocal.Z) * 1000.0f)));
+			H = HashCombine(H, HashInt(Grp.MovingBlocks.Num()));
+			for (const int32 B : Grp.MovingBlocks)
+			{
+				H = HashCombine(H, HashInt(B));
+			}
+		}
+		for (int32 i = 0; i < G.BlockJoint.Num(); ++i)
+		{
+			H = HashCombine(H, HashInt(G.BlockJoint[i]));
+		}
+		for (int32 i = 0; i < G.BlockGroup.Num(); ++i)
+		{
+			H = HashCombine(H, HashInt(G.BlockGroup[i]));
+		}
+		return H;
+	}
+
+	// ======================================================================== Stage 6.0 door / garage leaf pose
+	/** True for the Stage 6.0 animated door families. */
+	bool IsDoorFamily(EExoBlockFamily Family)
+	{
+		return Family == EExoBlockFamily::Door || Family == EExoBlockFamily::GarageDoor;
+	}
+
+	/**
+	 * Leaf pose in actor-local space (mesh authored in cell cm, leaf pivot conventions below):
+	 *  - Door (1x1x2 cells, 100x100x200 cm): leaf mesh SM_Con_door_*_leaf has its pivot on the hinge axis (bottom of the
+	 *    hinge edge); placed at block-local (9, 50, 5) cm and swung about local +Z by -100° * Open01 (swings aside).
+	 *  - GarageDoor (3x1x3 cells, 300x100x300 cm): leaf mesh SM_Con_garage_door_leaf is authored in block-local cm
+	 *    (panel spans Z 0..282 cm); opening rolls it up: Z scale 1 -> 0.08 anchored at the 282 cm lintel, sliding up by
+	 *    92% of 282 cm while it collapses (sectional roll-up read).
+	 * Base = FTransform(LocalRot, CellLocalCm, Scale) -> LocalRot yaws around the cell min corner like the frame mesh;
+	 * leaf offsets are in mesh cm and therefore scaled by Base.Scale.
+	 */
+	FTransform ComputeDoorLeafTransform(const FVector& CellLocalCm, const FQuat& LocalRot, float Scale, bool bGarage, float Open01)
+	{
+		const FTransform Base(LocalRot, CellLocalCm, FVector(Scale));
+		const double O = FMath::Clamp(static_cast<double>(Open01), 0.0, 1.0);
+		if (bGarage)
+		{
+			const double H = 282.0;
+			const double Sz = 1.0 - 0.92 * O;
+			return FTransform(FQuat::Identity, FVector(0.0, 0.0, H * 0.92 * O), FVector(1.0, 1.0, Sz)) * Base;
+		}
+		const FQuat Swing(FVector(0.0, 0.0, 1.0), -FMath::DegreesToRadians(100.0 * O));
+		return FTransform(Swing, FVector(9.0, 50.0, 5.0), FVector(1.0)) * Base;
 	}
 
 	// ======================================================================== Stage 5.6 vehicle parts (wheels & tracks)
@@ -169,8 +254,8 @@ namespace
 		double IdlerRadius = 28.0;      // SM_Con_trackidler radius (cm)
 		double DriveRadius = 40.0;      // belt drive radius: belt travel = WheelAngleRad * DriveRadius (physics: angle = distance / 0.40 m)
 		double RollerInset = 60.0;      // first / last road roller inset from x_s / x_i (cm)
-		double RollerTravelMin = -12.0; // clamp of RollerTravelCm (cm; negative = roller pushed down)
-		double RollerTravelMax = 24.0;  // clamp of RollerTravelCm (cm; positive = roller pushed up)
+		double RollerTravelMin = -40.0; // Stage 5.9.4: visual clamp of RollerTravelCm (cm; physics range -50..+50, - = roller droops over a pit)
+		double RollerTravelMax = 36.0;  // clamp of RollerTravelCm (cm; positive = roller pushed up into the belt)
 	};
 
 	const FExoTrackLoop& GetTrackLoop()
@@ -246,7 +331,9 @@ namespace
 	FTransform ComputeWheelTransform(const FVector& CellLocalCm, double DiameterCm, double RideHeightBlocks, const FExoVehicleBlockState& State, const FQuat& BlockYaw = FQuat::Identity)
 	{
 		const double R = DiameterCm * 0.5;
-		const double Travel = FMath::Clamp(static_cast<double>(State.TravelCm), -0.3 * R, 0.4 * R);
+		// Stage 5.9.4: visual travel follows the physics suspension range exactly (Compression/Droop telemetry): a wheel hanging
+		// over a pit droops to its full extension instead of stopping at the old cosmetic clamp.
+		const double Travel = FMath::Clamp(static_cast<double>(State.TravelCm), -DiameterCm * ExoVeh::WheelMaxDroopFrac, DiameterCm * ExoVeh::WheelMaxCompressionFrac);
 		const FVector Pos(CellLocalCm.X + R, CellLocalCm.Y + R, CellLocalCm.Z + R - RideHeightBlocks * 100.0 + Travel);
 		const FQuat SteerQ(FVector(0.0, 0.0, 1.0), -FMath::DegreesToRadians(static_cast<double>(State.SteerDeg)));
 		const FQuat SpinQ = VehicleSpinQuat(static_cast<double>(State.WheelAngleRad));
@@ -360,6 +447,19 @@ namespace
 		const FQuat Rot = VehicleSpinQuat(static_cast<double>(WheelAngleRad) * (Loop.DriveRadius / Loop.IdlerRadius));
 		return FTransform(Rot, Pos, FVector(1.0, WidthCm / 100.0, 1.0));
 	}
+
+	/**
+	 * Stage 5.9.4: track housing / frame instance transform (mesh SM_Con_trackframe_*, authored cell-space, pivot at the min
+	 * corner, yawed about the cell box centre like the belt) shifted vertically by the RideHeight setting: + ride height lowers the
+	 * WHOLE track assembly (frame + belt + rollers + sprocket + idler) by RideHeightBlocks * 100 cm, exactly like the wheels
+	 * (ComputeWheelTransform) and the physics roller contact plane (TrackRollerLocal = cellMin - RideHeightCm).
+	 */
+	FTransform ComputeTrackFrameTransform(const FVector& CellLocalCm, const FVector& SizeLocalCm, const FQuat& LocalYaw, double RideHeightBlocks)
+	{
+		FTransform Xf = ExoGrid::PivotAboutCentre(CellLocalCm, SizeLocalCm, LocalYaw);
+		Xf.AddToTranslation(FVector(0.0, 0.0, -RideHeightBlocks * 100.0));
+		return Xf;
+	}
 }
 
 AExoStructureActor::AExoStructureActor()
@@ -395,6 +495,7 @@ void AExoStructureActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	RotorCurrentSpeedByBlock.Reset();
 	RotorAngleByBlock.Reset();
 	ResetVehicleDynamicParts();
+	ResetDoorLeaves();
 	MissingVehicleMeshLogged.Reset();
 	Super::EndPlay(EndPlayReason);
 }
@@ -706,8 +807,23 @@ void AExoStructureActor::Tick(float DeltaSeconds)
 		}
 		UpdateVehicleDynamicTransforms();
 	}
+	// Stage 6.0: door leaves swing / garage leaves roll up toward their target pose (bEnabled ? closed : open).
+	if (DoorLeaves.Num() > 0)
+	{
+		UpdateDoorLeaves(Dt, /*bSnap*/ false);
+	}
+	// Stage 6.0 mechanisms: extrapolate joint poses between syncs and push them into the nested group components
+	// (rotor / hinge heads, piston rods, whole moving subtrees incl. nested joints).
+	if (JointGroups.Num() > 1)
+	{
+		UpdateJointGroups(Dt);
+	}
 	if (Rotors.Num() == 0)
 	{
+		if (!bDoorAnimating && !bMotionActive && JointGroups.Num() <= 1)
+		{
+			SetActorTickEnabled(false);
+		}
 		return;
 	}
 	// Exponential approach to the target angular speed with a ~1.5 s time constant.
@@ -919,6 +1035,10 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 	// (track height = 1 structural cell; length/width are physical cm on both grids: LengthCm x WidthCm x 100).
 	T.SizeLocalCm = FVector(T.LengthCm, T.WidthCm, 100.0);
 	T.LocalYaw = ExoGrid::VehicleYawQuat(ExoGrid::YawStepsFromQuat(Block.LocalRot));
+	// Stage 5.9.4: RideHeight lowers the whole track assembly (frame + belt + rollers + sprocket + idler) exactly like the wheels.
+	const double RideBlocks0 = ExoVeh::ClampFieldValue(EExoVehicleField::RideHeight, Block.Vehicle.bInit ? Block.Vehicle.RideHeightBlocks : 0.0f);
+	const FVector PartCell(CellLocalCm.X, CellLocalCm.Y, CellLocalCm.Z - RideBlocks0 * 100.0);
+	T.LastRideHeightBlocks = static_cast<float>(RideBlocks0);
 	auto ToTrackPart = [&T](const FTransform& Base)
 	{
 		return ExoGrid::TransformTrackPartAroundCentre(Base, T.CellLocalCm, T.SizeLocalCm, T.LocalYaw);
@@ -928,6 +1048,22 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 	const double Xs = Loop.XMargin;
 	const double Xi = FMath::Max(Xs + 1.0, L - Loop.XMargin);
 	const double LoopLen = TrackLoopLength(Loop, L);
+
+	// ---- housing / frame mesh: dynamic instance (was a static ISM instance in SyncFromStructure) so RideHeight can move it
+	// together with the moving belt parts; yawed about the cell footprint centre.
+	if (HasVehicleMesh(Def.VehicleMountMeshPath))
+	{
+		if (UInstancedStaticMeshComponent* FrameIsm = GetOrCreateIsm(Def.VehicleMountMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
+		{
+			T.FrameIsm = FrameIsm;
+			T.FrameIndex = FrameIsm->AddInstance(ComputeTrackFrameTransform(CellLocalCm, T.SizeLocalCm, T.LocalYaw, RideBlocks0), /*bWorldSpace*/ false);
+			FrameIsm->SetVisibility(true);
+		}
+	}
+	else
+	{
+		++OutMissingMeshes;
+	}
 
 	// ---- belt pads: N = round(LoopLen / pitch), spread evenly around the loop (actual pitch = LoopLen / N).
 	const int32 NumPads = FMath::Max(1, FMath::RoundToInt(static_cast<float>(LoopLen / Loop.PadPitch)));
@@ -942,7 +1078,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 			PadXfs.Reserve(NumPads);
 			for (int32 i = 0; i < NumPads; ++i)
 			{
-				PadXfs.Add(ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, CellLocalCm, W, i, NumPads, 0.0)));
+				PadXfs.Add(ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, PartCell, W, i, NumPads, 0.0)));
 			}
 			PadIsm->AddInstances(PadXfs, false, false);
 			PadIsm->SetVisibility(true);
@@ -967,7 +1103,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 			RollerXfs.Reserve(NumRollers);
 			for (int32 i = 0; i < NumRollers; ++i)
 			{
-				RollerXfs.Add(ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, CellLocalCm, W, i, NumRollers, 0.0f, 0.0f)));
+				RollerXfs.Add(ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, PartCell, W, i, NumRollers, 0.0f, 0.0f)));
 			}
 			RollerIsm->AddInstances(RollerXfs, false, false);
 			RollerIsm->SetVisibility(true);
@@ -985,7 +1121,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 		if (UInstancedStaticMeshComponent* SprocketIsm = GetOrCreateIsm(TrackSprocketMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
 		{
 			T.SprocketIsm = SprocketIsm;
-			T.SprocketIndex = SprocketIsm->AddInstance(ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, CellLocalCm, W, 0.0f)), /*bWorldSpace*/ false);
+			T.SprocketIndex = SprocketIsm->AddInstance(ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, PartCell, W, 0.0f)), /*bWorldSpace*/ false);
 			SprocketIsm->SetVisibility(true);
 			++VehicleDynSprockets;
 		}
@@ -1001,7 +1137,7 @@ void AExoStructureActor::BuildTrackInstance(int32 BlockIdx, const FExoBlockInsta
 		if (UInstancedStaticMeshComponent* IdlerIsm = GetOrCreateIsm(TrackIdlerMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ false))
 		{
 			T.IdlerIsm = IdlerIsm;
-			T.IdlerIndex = IdlerIsm->AddInstance(ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, CellLocalCm, W, 0.0f)), /*bWorldSpace*/ false);
+			T.IdlerIndex = IdlerIsm->AddInstance(ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, PartCell, W, 0.0f)), /*bWorldSpace*/ false);
 			IdlerIsm->SetVisibility(true);
 			++VehicleDynIdlers;
 		}
@@ -1048,7 +1184,10 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 	{
 		const FExoVehicleRuntime* RT = VehicleRuntimeByBlock.Find(T.BlockIndex);
 		const FExoVehicleBlockState& State = RT ? RT->State : Neutral;
-		bool bChanged = !T.bHasApplied || T.LastAngleRad != State.WheelAngleRad;
+		// Stage 5.9.4: RideHeight is part of the change key -> changing the slider in the pilot panel immediately re-poses the
+		// whole track assembly (frame + pads + rollers + sprocket + idler).
+		const float Ride = RT ? ExoVeh::ClampFieldValue(EExoVehicleField::RideHeight, RT->Settings.RideHeightBlocks) : 0.0f;
+		bool bChanged = !T.bHasApplied || T.LastAngleRad != State.WheelAngleRad || T.LastRideHeightBlocks != Ride;
 		for (int32 RollerIdx = 0; RollerIdx < T.NumRollers && !bChanged; ++RollerIdx)
 		{
 			bChanged = T.LastRollerTravelCm[RollerIdx] != State.RollerTravelCm[RollerIdx];
@@ -1070,6 +1209,17 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 		const double LoopLen = TrackLoopLength(Loop, L);
 		// Belt phase along the loop: +WheelAngleRad * 40 cm -> bottom run moves -X (backward) when rolling forward.
 		const double Phase = std::fmod(static_cast<double>(State.WheelAngleRad) * Loop.DriveRadius, LoopLen);
+		// Stage 5.9.4: vertical offset of the whole track assembly (cell-local cm): + RideHeight = track hangs lower, body sits higher.
+		const FVector PartCell(T.CellLocalCm.X, T.CellLocalCm.Y, T.CellLocalCm.Z - static_cast<double>(Ride) * 100.0);
+
+		// Housing / frame (dynamic instance created in BuildTrackInstance): same yaw-about-centre + RideHeight offset as the belt.
+		if (UInstancedStaticMeshComponent* FrameIsm = T.FrameIsm.Get())
+		{
+			if (T.FrameIndex >= 0 && T.FrameIndex < FrameIsm->GetInstanceCount())
+			{
+				FrameIsm->UpdateInstanceTransform(T.FrameIndex, ComputeTrackFrameTransform(T.CellLocalCm, T.SizeLocalCm, T.LocalYaw, static_cast<double>(Ride)), false, true, false);
+			}
+		}
 
 		// Belt pads (shared ISM across all tracks; PadStart = first instance of this track).
 		if (UInstancedStaticMeshComponent* PadIsm = T.PadIsm.Get())
@@ -1083,7 +1233,7 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 				{
 					continue;
 				}
-				const FTransform Xf = ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, T.CellLocalCm, W, i, T.NumPads, Phase));
+				const FTransform Xf = ToTrackPart(ComputeTrackPadTransform(Loop, Xs, Xi, LoopLen, PartCell, W, i, T.NumPads, Phase));
 				PadIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
 				bAnyUpdated = true;
 			}
@@ -1105,7 +1255,7 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 				{
 					continue;
 				}
-				const FTransform Xf = ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, T.CellLocalCm, W, i, T.NumRollers, State.RollerTravelCm[i], State.WheelAngleRad));
+				const FTransform Xf = ToTrackPart(ComputeTrackRollerTransform(Loop, Xs, Xi, PartCell, W, i, T.NumRollers, State.RollerTravelCm[i], State.WheelAngleRad));
 				RollerIsm->UpdateInstanceTransform(Idx, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ false, /*bTeleport*/ false);
 				bAnyUpdated = true;
 			}
@@ -1120,18 +1270,19 @@ void AExoStructureActor::UpdateVehicleDynamicTransforms()
 		{
 			if (T.SprocketIndex >= 0 && T.SprocketIndex < SprocketIsm->GetInstanceCount())
 			{
-				SprocketIsm->UpdateInstanceTransform(T.SprocketIndex, ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, T.CellLocalCm, W, State.WheelAngleRad)), false, true, false);
+				SprocketIsm->UpdateInstanceTransform(T.SprocketIndex, ToTrackPart(ComputeTrackSprocketTransform(Loop, Xs, PartCell, W, State.WheelAngleRad)), false, true, false);
 			}
 		}
 		if (UInstancedStaticMeshComponent* IdlerIsm = T.IdlerIsm.Get())
 		{
 			if (T.IdlerIndex >= 0 && T.IdlerIndex < IdlerIsm->GetInstanceCount())
 			{
-				IdlerIsm->UpdateInstanceTransform(T.IdlerIndex, ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, T.CellLocalCm, W, State.WheelAngleRad)), false, true, false);
+				IdlerIsm->UpdateInstanceTransform(T.IdlerIndex, ToTrackPart(ComputeTrackIdlerTransform(Loop, Xi, PartCell, W, State.WheelAngleRad)), false, true, false);
 			}
 		}
 
 		T.LastAngleRad = State.WheelAngleRad;
+		T.LastRideHeightBlocks = Ride;
 		for (int32 i = 0; i < ExoVeh::MaxTrackRollers; ++i)
 		{
 			T.LastRollerTravelCm[i] = State.RollerTravelCm[i];
@@ -1158,11 +1309,473 @@ void AExoStructureActor::ClearAllInstances()
 	RotorCurrentSpeedByBlock.Reset();
 	RotorAngleByBlock.Reset();
 	ResetVehicleDynamicParts();
+	ResetDoorLeaves();
+	ResetJointGroups();
+	DoorOpenByBlock.Reset();
+	MergedInstances = 0;
 	bHasMotionTarget = false;
 	bMotionActive = false;
 	MotionSmoothVel = FVector::ZeroVector;
 	MotionRotVel = FVector::ZeroVector;
 	SetActorTickEnabled(false);
+}
+
+// ============================================================================ Stage 6.0 doors / garage doors
+void AExoStructureActor::ResetDoorLeaves()
+{
+	for (UStaticMeshComponent* Comp : DoorLeafComponents)
+	{
+		if (IsValid(Comp))
+		{
+			Comp->DestroyComponent();
+		}
+	}
+	DoorLeafComponents.Reset();
+	DoorLeaves.Reset();
+	bDoorAnimating = false;
+}
+
+void AExoStructureActor::BuildDoorLeaf(int32 BlockIdx, const FExoBlockInstance& Block, const FExoBlockDef& Def, const FVector& CellLocalCm, float Scale)
+{
+	// Leaf mesh convention: "<pkg>/<name>.<object>" -> "<pkg>/<name>_leaf.<object>_leaf" (SM_Con_door_wood_leaf,
+	// SM_Con_door_metal_leaf, SM_Con_garage_door_leaf). The old Replace("." -> "_leaf.") left the object name unchanged
+	// ("...SM_Con_door_wood_leaf.SM_Con_door_wood"), so the leaf assets never resolved; rename package AND object, and
+	// handle package-only paths by appending "_leaf".
+	FString LeafPath = Def.MeshCompletePath;
+	if (!LeafPath.IsEmpty())
+	{
+		if (LeafPath.Contains(TEXT(".")))
+		{
+			LeafPath.ReplaceInline(TEXT("."), TEXT("_leaf."));
+			LeafPath += TEXT("_leaf");
+		}
+		else
+		{
+			LeafPath += TEXT("_leaf");
+		}
+	}
+	UStaticMesh* LeafMesh = GetMesh(LeafPath);
+	if (!LeafMesh)
+	{
+		if (!MissingVehicleMeshLogged.Contains(LeafPath))
+		{
+			MissingVehicleMeshLogged.Add(LeafPath);
+			UE_LOG(LogExoWorld, Warning, TEXT("ExoBlockActor: missing door leaf mesh %s (structure %d)"), *LeafPath, StructureId);
+		}
+		return;
+	}
+	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this, NAME_None, RF_Transient);
+	if (!Comp)
+	{
+		return;
+	}
+	Comp->SetMobility(EComponentMobility::Movable);
+	Comp->SetStaticMesh(LeafMesh);
+	Comp->SetGenerateOverlapEvents(false);
+	Comp->SetCanEverAffectNavigation(false);
+	Comp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Comp->SetCollisionObjectType(ECC_WorldStatic);
+	Comp->SetCollisionResponseToAllChannels(ECR_Block);
+	Comp->SetupAttachment(Root);
+	Comp->RegisterComponent();
+	Comp->SetVisibility(true);
+	DoorLeafComponents.Add(Comp);
+
+	FDoorLeaf L;
+	L.BlockIndex = BlockIdx;
+	L.DefId = Block.DefId;
+	L.bGarage = Def.Family == EExoBlockFamily::GarageDoor;
+	L.CellLocalCm = CellLocalCm;
+	L.LocalRot = Block.LocalRot.GetNormalized();
+	L.Scale = Scale;
+	// Server state: Block.bEnabled == false -> open.
+	L.Target01 = Block.bEnabled ? 0.0f : 1.0f;
+	const float* Prev = DoorOpenByBlock.Find(BlockIdx);
+	L.Open01 = Prev ? *Prev : L.Target01; // first build: start at the authoritative pose (no spurious animation)
+	L.bHasApplied = false;
+	L.bCollisionOn = true;
+	DoorLeaves.Add(L);
+	// Live QA fix: a freshly created leaf component sits at identity (actor origin) until UpdateDoorLeaves applies its
+	// pose, and after a rebuild the leaf may already equal its target (e.g. a closed door re-created when another block
+	// changed) so nothing would ever enable the tick -> the leaf stayed at identity / never animated. Always arm the
+	// tick for at least one frame: UpdateDoorLeaves applies the pose + collision once and clears the flag when idle.
+	bDoorAnimating = true;
+}
+
+void AExoStructureActor::UpdateDoorLeaves(float Dt, bool bSnap)
+{
+	if (bSnap)
+	{
+		bDoorAnimating = false;
+	}
+	bool bAnyMoving = false;
+	for (int32 i = 0; i < DoorLeaves.Num(); ++i)
+	{
+		FDoorLeaf& L = DoorLeaves[i];
+		UStaticMeshComponent* Comp = DoorLeafComponents.IsValidIndex(i) ? DoorLeafComponents[i].Get() : nullptr;
+		if (!Comp)
+		{
+			continue;
+		}
+		bool bMoved = false;
+		if (bSnap)
+		{
+			L.Open01 = L.Target01;
+			bMoved = true;
+		}
+		else if (!FMath::IsNearlyEqual(L.Open01, L.Target01, 0.0005f))
+		{
+			// Door: full swing in ~0.35 s; garage door: roll-up in ~1.0 s.
+			const float Speed = L.bGarage ? 1.0f : 2.86f;
+			L.Open01 = FMath::FInterpConstantTo(L.Open01, L.Target01, Dt, Speed);
+			bMoved = true;
+			bAnyMoving = true;
+		}
+		if (bMoved || !L.bHasApplied)
+		{
+			const FTransform Xf = ComputeDoorLeafTransform(L.CellLocalCm, L.LocalRot, L.Scale, L.bGarage, L.Open01);
+			Comp->SetRelativeTransform(Xf);
+			// Leaf blocks the doorway only while (nearly) closed; open leaf swings aside with collision off.
+			const bool bCollide = L.Open01 < 0.25f;
+			if (!L.bHasApplied || bCollide != L.bCollisionOn)
+			{
+				Comp->SetCollisionEnabled(bCollide ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+				L.bCollisionOn = bCollide;
+			}
+			L.bHasApplied = true;
+			DoorOpenByBlock.Add(L.BlockIndex, L.Open01);
+		}
+	}
+	bDoorAnimating = bAnyMoving;
+}
+
+// ============================================================================ Stage 6.0 mechanisms (joints): rendering
+void AExoStructureActor::ResetJointGroups()
+{
+	for (auto It = IsmByKey.CreateIterator(); It; ++It)
+	{
+		if (It.Key().StartsWith(TEXT("JG")))
+		{
+			It.RemoveCurrent();
+		}
+	}
+	for (UInstancedStaticMeshComponent* Ism : JointGroupIsms)
+	{
+		if (IsValid(Ism))
+		{
+			OwnedIsms.Remove(Ism);
+			Ism->ClearInstances();
+			Ism->DestroyComponent();
+		}
+	}
+	JointGroupIsms.Reset();
+	for (USceneComponent* Comp : JointGroupComps)
+	{
+		if (IsValid(Comp))
+		{
+			Comp->DestroyComponent();
+		}
+	}
+	JointGroupComps.Reset();
+	JointGroups.Reset();
+	JointGroupOrder.Reset();
+	BlockJointGroup.Reset();
+	BlockJointOwnGroup.Reset();
+	JointGroupCount = 0;
+	JointHeadInstances = 0;
+}
+
+UInstancedStaticMeshComponent* AExoStructureActor::GetOrCreateJointGroupIsm(int32 GroupIndex, const FString& MeshPath, const FString& MaterialPath, bool bCollision, bool bFrameStyle, bool bNoShadow)
+{
+	if (!JointGroupComps.IsValidIndex(GroupIndex) || !IsValid(JointGroupComps[GroupIndex]))
+	{
+		return nullptr;
+	}
+	const FString Key = FString::Printf(TEXT("JG%d|%s|%s|%d|%d|%d"), GroupIndex, *MeshPath, *MaterialPath, bCollision ? 1 : 0, bFrameStyle ? 1 : 0, bNoShadow ? 1 : 0);
+	if (UInstancedStaticMeshComponent** Found = IsmByKey.Find(Key))
+	{
+		if (IsValid(*Found))
+		{
+			return *Found;
+		}
+	}
+	UStaticMesh* Mesh = GetMesh(MeshPath);
+	if (!Mesh)
+	{
+		Mesh = ExoConVisuals::GetFallbackCubeMesh();
+		if (!Mesh)
+		{
+			return nullptr;
+		}
+	}
+	UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(this, NAME_None, RF_Transient);
+	if (!Ism)
+	{
+		return nullptr;
+	}
+	Ism->SetMobility(EComponentMobility::Movable);
+	Ism->SetStaticMesh(Mesh);
+	const bool bCastShadow = !bFrameStyle && !bNoShadow;
+	Ism->SetCastShadow(bCastShadow);
+	Ism->bCastDynamicShadow = bCastShadow;
+	Ism->SetGenerateOverlapEvents(false);
+	Ism->SetCanEverAffectNavigation(false);
+	Ism->bDisableCollision = !bCollision;
+	if (bCollision)
+	{
+		Ism->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Ism->SetCollisionObjectType(ECC_WorldStatic);
+		Ism->SetCollisionResponseToAllChannels(ECR_Block);
+	}
+	else
+	{
+		Ism->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Ism->SetCollisionResponseToAllChannels(ECR_Ignore);
+	}
+	if (!MaterialPath.IsEmpty())
+	{
+		UMaterialInterface* Mat = GetMaterial(MaterialPath);
+		if (!Mat)
+		{
+			Mat = ExoConVisuals::GetFallbackMaterial();
+		}
+		if (Mat)
+		{
+			const int32 NumSlots = FMath::Max(1, Mesh->GetStaticMaterials().Num());
+			for (int32 Slot = 0; Slot < NumSlots; ++Slot)
+			{
+				Ism->SetMaterial(Slot, Mat);
+			}
+		}
+	}
+	Ism->SetupAttachment(JointGroupComps[GroupIndex]);
+	AddInstanceComponent(Ism);
+	Ism->RegisterComponent();
+	Ism->SetVisibility(false);
+	IsmByKey.Add(Key, Ism);
+	OwnedIsms.Add(Ism);
+	JointGroupIsms.Add(Ism);
+	return Ism;
+}
+
+void AExoStructureActor::BuildJointGroups(const FExoStructure& S)
+{
+	JointGroupCount = 0;
+	JointHeadInstances = 0;
+	BlockJointGroup.Init(0, S.Blocks.Num());
+	BlockJointOwnGroup.Init(INDEX_NONE, S.Blocks.Num());
+	ExoJoints::FExoJointGraph Graph;
+	ExoJoints::BuildGraph(S, Graph);
+	LastJointTopologyHash = HashJointGraph(Graph);
+	if (!Graph.bHasActiveJoint || Graph.Groups.Num() < 2)
+	{
+		return;
+	}
+	JointGroups.SetNum(Graph.Groups.Num());
+	JointGroupComps.SetNum(Graph.Groups.Num());
+	// 1) scene components (all created & registered first, attachment resolved below so parent order does not matter)
+	for (int32 g = 1; g < Graph.Groups.Num(); ++g)
+	{
+		USceneComponent* Comp = NewObject<USceneComponent>(this, NAME_None, RF_Transient);
+		if (!Comp)
+		{
+			continue;
+		}
+		Comp->SetMobility(EComponentMobility::Movable);
+		AddInstanceComponent(Comp);
+		Comp->RegisterComponent();
+		JointGroupComps[g] = Comp;
+	}
+	// 2) attach to parent group component (rest pose = identity relative transform)
+	for (int32 g = 1; g < Graph.Groups.Num(); ++g)
+	{
+		if (!JointGroupComps[g])
+		{
+			continue;
+		}
+		const ExoJoints::FExoJointGroup& Grp = Graph.Groups[g];
+		USceneComponent* ParentComp = (Grp.ParentGroup > 0 && JointGroupComps.IsValidIndex(Grp.ParentGroup) && JointGroupComps[Grp.ParentGroup]) ? JointGroupComps[Grp.ParentGroup].Get() : Root.Get();
+		if (!ParentComp)
+		{
+			ParentComp = Root.Get();
+		}
+		if (ParentComp)
+		{
+			JointGroupComps[g]->AttachToComponent(ParentComp, FAttachmentTransformRules::KeepRelativeTransform);
+		}
+		FJointGroupVisual& JG = JointGroups[g];
+		JG = FJointGroupVisual();
+		JG.GroupIndex = g;
+		JG.ParentGroup = Grp.ParentGroup;
+		JG.JointBlock = Grp.JointBlock;
+		JG.Kind = Grp.Kind;
+		JG.PivotLocalCm = Grp.PivotLocalCm;
+		JG.AxisLocal = Grp.AxisLocal;
+		const FExoBlockInstance& JB = S.Blocks[Grp.JointBlock];
+		const bool bPiston = (Grp.Kind == ExoJoints::EExoJointKind::Piston);
+		JG.SyncedPos = bPiston ? JB.JointState.ExtensionCm : JB.JointState.AngleDeg;
+		JG.SyncedSpeed = bPiston ? JB.JointState.ExtensionSpeedCmS : JB.JointState.AngularSpeedDegS;
+		JG.VisualPos = JG.SyncedPos;
+		JG.Comp = JointGroupComps[g];
+	}
+	for (int32 i = 0; i < S.Blocks.Num(); ++i)
+	{
+		if (Graph.BlockGroup.IsValidIndex(i))
+		{
+			BlockJointGroup[i] = Graph.BlockGroup[i];
+		}
+		if (Graph.BlockJoint.IsValidIndex(i) && Graph.BlockJoint[i] > 0)
+		{
+			BlockJointOwnGroup[i] = Graph.BlockJoint[i];
+		}
+	}
+	// 3) parent-before-child update order (by hierarchy depth)
+	TArray<int32> Depth;
+	Depth.SetNumZeroed(Graph.Groups.Num());
+	JointGroupOrder.Reset();
+	for (int32 g = 1; g < Graph.Groups.Num(); ++g)
+	{
+		int32 D = 0;
+		int32 Cur = Graph.Groups[g].ParentGroup;
+		int32 Guard = 0;
+		while (Cur > 0 && Graph.Groups.IsValidIndex(Cur) && Guard++ < 64)
+		{
+			++D;
+			Cur = Graph.Groups[Cur].ParentGroup;
+		}
+		Depth[g] = D;
+		JointGroupOrder.Add(g);
+	}
+	JointGroupOrder.Sort([&Depth](int32 A, int32 B) { return Depth[A] != Depth[B] ? Depth[A] < Depth[B] : A < B; });
+	JointGroupCount = Graph.Groups.Num() - 1;
+}
+
+FTransform AExoStructureActor::ComputeJointGroupLocal(int32 GroupIndex) const
+{
+	if (GroupIndex <= 0 || !JointGroups.IsValidIndex(GroupIndex))
+	{
+		return FTransform::Identity;
+	}
+	const FJointGroupVisual& JG = JointGroups[GroupIndex];
+	// Same pure function as ExoJoints::GetGroupLocalTransform (shared with GetGroupDeltaTransform / seats):
+	// rotor / hinge = rotation about the rest pivot and axis, piston = translation along the rest axis.
+	return ExoJoints::ComputeGroupLocalTransform(JG.Kind, JG.PivotLocalCm, JG.AxisLocal, JG.VisualPos);
+}
+
+bool AExoStructureActor::RefreshJointSyncState(const FExoStructure& S)
+{
+	// Structures without joint groups: nothing to refresh unless the snapshot gained complete joints (then a rebuild is
+	// needed to create the group components / group ISMs). Cheap check for the common joint-free structure.
+	if (JointGroups.Num() <= 1)
+	{
+		return !ExoJoints::StructureHasCompleteJoint(S);
+	}
+	if (BlockJointGroup.Num() != S.Blocks.Num())
+	{
+		return false;
+	}
+	// Topology / rest axes must still match what the group components were built for (e.g. hinge Axis changed via
+	// ExoJointSet does not change the visual hash but changes the rotation axis -> rebuild).
+	ExoJoints::FExoJointGraph Fresh;
+	ExoJoints::BuildGraph(S, Fresh);
+	if (HashJointGraph(Fresh) != LastJointTopologyHash)
+	{
+		return false;
+	}
+	// Pose refresh (live QA fix): angle / extension / speeds arrive with every StructureSync (10 Hz while moving, 2 Hz
+	// idle for functional structures). Without this the visual pose stayed frozen at the first build's snapshot.
+	for (int32 g = 1; g < JointGroups.Num(); ++g)
+	{
+		FJointGroupVisual& JG = JointGroups[g];
+		if (!S.Blocks.IsValidIndex(JG.JointBlock))
+		{
+			continue;
+		}
+		const FExoBlockInstance& JB = S.Blocks[JG.JointBlock];
+		const bool bPiston = JG.Kind == ExoJoints::EExoJointKind::Piston;
+		JG.SyncedPos = bPiston ? JB.JointState.ExtensionCm : JB.JointState.AngleDeg;
+		JG.SyncedSpeed = bPiston ? JB.JointState.ExtensionSpeedCmS : JB.JointState.AngularSpeedDegS;
+	}
+	return true;
+}
+
+FTransform AExoStructureActor::GetJointGroupDelta(int32 GroupIndex) const
+{
+	FTransform Total = FTransform::Identity;
+	int32 Cur = GroupIndex;
+	int32 Guard = 0;
+	while (Cur > 0 && JointGroups.IsValidIndex(Cur) && Guard++ < 64)
+	{
+		// UE FTransform (A * B) applies A first, then B: child local first, then parent groups.
+		Total = Total * ComputeJointGroupLocal(Cur);
+		Cur = JointGroups[Cur].ParentGroup;
+	}
+	return Total;
+}
+
+FTransform AExoStructureActor::GetJointBlockDelta(int32 BlockIndex) const
+{
+	if (!BlockJointGroup.IsValidIndex(BlockIndex) || BlockJointGroup[BlockIndex] <= 0)
+	{
+		return FTransform::Identity;
+	}
+	return GetJointGroupDelta(BlockJointGroup[BlockIndex]);
+}
+
+void AExoStructureActor::UpdateJointGroups(float Dt)
+{
+	if (JointGroups.Num() <= 1 || Dt <= 0.0f)
+	{
+		return;
+	}
+	for (const int32 g : JointGroupOrder)
+	{
+		FJointGroupVisual& JG = JointGroups[g];
+		if (!JG.Comp)
+		{
+			continue;
+		}
+		// Extrapolate the last synced pose with the synced speed (smooth between 10 Hz joint syncs) and pull gently
+		// toward the authoritative snapshot; snap on large errors (teleport / settings jump).
+		JG.VisualPos += JG.SyncedSpeed * Dt;
+		const float Pull = FMath::Clamp(Dt * 12.0f, 0.0f, 1.0f);
+		if (JG.Kind == ExoJoints::EExoJointKind::Piston)
+		{
+			const float Delta = JG.SyncedPos - JG.VisualPos;
+			JG.VisualPos = (FMath::Abs(Delta) > 150.0f) ? JG.SyncedPos : (JG.VisualPos + Delta * Pull);
+			JG.VisualPos = FMath::Clamp(JG.VisualPos, 0.0f, ExoJoints::MaxMaxExtensionCm);
+		}
+		else
+		{
+			const float Delta = FMath::UnwindDegrees(JG.SyncedPos - JG.VisualPos);
+			const float SnapDeg = (JG.Kind == ExoJoints::EExoJointKind::Hinge) ? 45.0f : 120.0f;
+			JG.VisualPos = (FMath::Abs(Delta) > SnapDeg) ? JG.SyncedPos : (JG.VisualPos + Delta * Pull);
+			if (JG.Kind == ExoJoints::EExoJointKind::Hinge)
+			{
+				JG.VisualPos = FMath::Clamp(JG.VisualPos, ExoJoints::MinHingeAngleDeg, ExoJoints::MaxHingeAngleDeg);
+			}
+			else
+			{
+				JG.VisualPos = FMath::UnwindDegrees(JG.VisualPos);
+			}
+		}
+		JG.Comp->SetRelativeTransform(ComputeJointGroupLocal(g));
+		// Piston rod: pivot at the rod base on the +X face; the group component translates it with the extension and the
+		// instance scale stretches the 100 cm rod mesh to the current extraction length.
+		if (JG.Kind == ExoJoints::EExoJointKind::Piston && JG.RodIndex != INDEX_NONE)
+		{
+			if (UInstancedStaticMeshComponent* RodIsm = JG.RodIsm.Get())
+			{
+				if (JG.RodIndex >= 0 && JG.RodIndex < RodIsm->GetInstanceCount())
+				{
+					FTransform Xf = JG.RodBaseXf;
+					const float Len = FMath::Max(JG.VisualPos, 1.0f);
+					Xf.SetScale3D(FVector(JG.RodScale * Len / ExoJoints::PistonRodUnitLengthCm, JG.RodScale, JG.RodScale));
+					RodIsm->UpdateInstanceTransform(JG.RodIndex, Xf, /*bWorldSpace*/ false, /*bMarkRenderStateDirty*/ true, /*bTeleport*/ false);
+				}
+			}
+		}
+	}
 }
 
 void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
@@ -1198,10 +1811,20 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 	const uint32 VisualHash = ComputeVisualHash(S);
 	if (bHasSyncedOnce && VisualHash == LastVisualHash)
 	{
-		// Stage 5.6: telemetry / vehicle settings (ride height) may change while the block layout stays identical.
-		ApplyVehicleRuntime(S);
-		return;
+		// Stage 6.0 mechanisms: joint pose (angle / extension / speeds) and joint Axis do not change the visual hash but
+		// DO change the rendered pose -> refresh the per-group sync baselines on every snapshot; a changed joint topology /
+		// axis makes RefreshJointSyncState return false and falls through to the full rebuild below.
+		if (RefreshJointSyncState(S))
+		{
+			// Stage 5.6: telemetry / vehicle settings (ride height) may change while the block layout stays identical.
+			ApplyVehicleRuntime(S);
+			return;
+		}
 	}
+
+	// Stage 6.0 mechanisms: drop the previous joint group components + group-local ISMs before the shared ISM clear
+	// (group ISMs are owned by the group components and rebuilt below from the fresh topology).
+	ResetJointGroups();
 
 	// Stage 5.4: the actor transform follows the motion target (SnapActorToTransform / SetMotionTarget above); ISM
 	// instances live in actor-local space, so rebuilding them here stays correct while the actor is interpolating.
@@ -1217,13 +1840,59 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 	CachedWorldBounds = FBox(ForceInit);
 	Rotors.Reset();
 	ResetVehicleDynamicParts();
+	ResetDoorLeaves();
 	VerifyVehicleSpinConventionOnce();
+	// Stage 6.0 mechanisms: joint topology (lighter side moves, nested groups) -> nested scene components; blocks in
+	// non-root groups are rendered into group-local ISMs attached to their group component (smooth per-frame transforms).
+	BuildJointGroups(S);
 
 	TMap<UInstancedStaticMeshComponent*, TArray<FTransform>> Batches;
 	const double CellCm = static_cast<double>(ExoGrid::CellCm(S.GridKind));
 	FBox WorldBounds(ForceInit);
 	int32 MissingDynamicMeshes = 0;
 	bool bSawVehicleBlock = false;
+
+	// ---- Stage 6.0 wall merge: contiguous complete mergeable blocks in one lattice line -> one scaled run instance
+	// (flush per-cell mesh + seamless triplanar material). Merge classes whose assets are missing fall back to the
+	// legacy per-block mesh path so nothing ever disappears when content is not imported.
+	TArray<ExoBlockMerge::FRun> MergeRuns;
+	TArray<uint8> MergeHandled;
+	ExoBlockMerge::ComputeRuns(S, MergeRuns, MergeHandled);
+	// Stage 6.0 mechanisms: merged wall runs must never span across a moving joint group. Runs that touch any block in a
+	// non-root joint group are dropped; their blocks fall back to the legacy per-block path inside their group ISMs
+	// (static root runs keep merging as before; no duplicates, no missing blocks).
+	if (JointGroupCount > 0)
+	{
+		MergeRuns.RemoveAll([this, &MergeHandled](const ExoBlockMerge::FRun& Run)
+		{
+			for (const int32 B : Run.BlockIndices)
+			{
+				if (BlockJointGroup.IsValidIndex(B) && BlockJointGroup[B] > 0)
+				{
+					for (const int32 RB : Run.BlockIndices)
+					{
+						if (MergeHandled.IsValidIndex(RB))
+						{
+							MergeHandled[RB] = 0;
+						}
+					}
+					return true;
+				}
+			}
+			return false;
+		});
+	}
+	const int32 NumMergeClasses = static_cast<int32>(ExoBlockMerge::EMergeClass::Num);
+	TArray<uint8> MergeClassAvail;
+	MergeClassAvail.SetNumZeroed(NumMergeClasses);
+	for (int32 C = 1; C < NumMergeClasses; ++C)
+	{
+		const ExoBlockMerge::EMergeClass Cls = static_cast<ExoBlockMerge::EMergeClass>(C);
+		const FString MeshPath = ExoBlockMerge::MeshPathForClass(Cls);
+		const FString MatPath = ExoBlockMerge::MaterialPathForClass(Cls);
+		MergeClassAvail[C] = (!MeshPath.IsEmpty() && GetMesh(MeshPath) != nullptr && !MatPath.IsEmpty() && GetMaterial(MatPath) != nullptr) ? 1 : 0;
+	}
+	MergedInstances = 0;
 
 	for (int32 BlockIdx = 0; BlockIdx < S.Blocks.Num(); ++BlockIdx)
 	{
@@ -1241,12 +1910,37 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 
 		const bool bFrame = Block.Progress == 0;
 		const bool bComplete = Block.Progress >= 100;
+		// Stage 6.0 mechanisms: blocks in a non-root joint group are rendered into group-local ISMs attached to the
+		// group's nested scene component (driven every frame by UpdateJointGroups); root blocks keep the legacy path.
+		const int32 JointGroupIdx = (JointGroupCount > 0 && BlockJointGroup.IsValidIndex(BlockIdx)) ? BlockJointGroup[BlockIdx] : 0;
+		const bool bMovingBlock = JointGroupIdx > 0;
 
+		// Stage 6.0: complete mergeable blocks are rendered by the merged-run pass (one scaled instance per run,
+		// including length-1 runs) -> skip them in the per-block loop. Frame/partial stages keep the legacy meshes.
+		const bool bMergeHandled = bComplete && MergeHandled.IsValidIndex(BlockIdx) && MergeHandled[BlockIdx] != 0;
+		if (bMergeHandled)
+		{
+			const ExoBlockMerge::EMergeClass Cls = ExoBlockMerge::ClassForDef(*Def);
+			const int32 ClsIdx = static_cast<int32>(Cls);
+			if (ClsIdx > 0 && ClsIdx < NumMergeClasses && MergeClassAvail[ClsIdx] != 0)
+			{
+				continue;
+			}
+		}
+
+		const bool bWheelFamily = Def->Family == EExoBlockFamily::Wheel;
+		const bool bTrackFamily = Def->Family == EExoBlockFamily::Track;
+		// Stage 5.9.4: complete tracks draw their housing / frame mesh as a DYNAMIC instance inside BuildTrackInstance so the
+		// whole assembly (frame + pads + rollers + sprocket + idler) follows the RideHeight setting; only when the frame mesh
+		// asset is missing fall back to the static preview/fallback instance here.
+		// Stage 6.0 mechanisms: wheels / tracks inside a moving joint group keep their complete mount / housing mesh as a
+		// static group instance (they follow the joint motion; per-wheel spin/steer IK stays on root-group vehicles).
+		const bool bDynamicTrackFrame = bComplete && bTrackFamily && !bMovingBlock && !Def->VehicleMountMeshPath.IsEmpty() && GetMesh(Def->VehicleMountMeshPath) != nullptr;
+		if (!bDynamicTrackFrame)
+		{
 		// ---- mesh (complete mesh for all stages; complete wheel/track blocks use their static mount/housing mesh instead:
 		// the full assembly in MeshCompletePath is only a preview mesh) + fallback cube when the asset is missing
 		FString UseMeshPath = Def->MeshCompletePath;
-		const bool bWheelFamily = Def->Family == EExoBlockFamily::Wheel;
-		const bool bTrackFamily = Def->Family == EExoBlockFamily::Track;
 		if (bComplete && (bWheelFamily || bTrackFamily) && !Def->VehicleMountMeshPath.IsEmpty())
 		{
 			UseMeshPath = Def->VehicleMountMeshPath;
@@ -1283,8 +1977,14 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 
 		// Stage 5.8 glass: complete glass blocks keep the mesh's own translucent materials (M_Con_Glass on slot "Glass",
 		// MI_Con_MetalDark on the frame) and never cast shadows (light passes through; collision stays solid).
-		const bool bGlassComplete = bComplete && Def->Family == EExoBlockFamily::Glass;
-		UInstancedStaticMeshComponent* Ism = GetOrCreateIsm(UseMeshPath, UseMaterialPath, /*bCollision*/ !bFrame, bFrame, /*bNoShadow*/ bGlassComplete);
+		// Stage 6.0: the framed Window uses the same own-material + no-shadow treatment; Door/GarageDoor frames are
+		// visual only (no ISM collision: the animated leaf carries the collision while closed so the doorway is passable
+		// when open).
+		const bool bGlassComplete = bComplete && (Def->Family == EExoBlockFamily::Glass || Def->Family == EExoBlockFamily::Window);
+		const bool bDoorComplete = bComplete && IsDoorFamily(Def->Family);
+		UInstancedStaticMeshComponent* Ism = bMovingBlock
+			? GetOrCreateJointGroupIsm(JointGroupIdx, UseMeshPath, UseMaterialPath, /*bCollision*/ !bFrame && !bDoorComplete, bFrame, /*bNoShadow*/ bGlassComplete)
+			: GetOrCreateIsm(UseMeshPath, UseMaterialPath, /*bCollision*/ !bFrame && !bDoorComplete, bFrame, /*bNoShadow*/ bGlassComplete);
 		if (!Ism)
 		{
 			continue;
@@ -1318,6 +2018,7 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 		}
 
 		Batches.FindOrAdd(Ism).Add(LocalXf);
+		} // if (!bDynamicTrackFrame)
 		WorldBounds += ExoStructureOps::BlockWorldBounds(S, Block, Def);
 
 		// ---- Stage 5.2: wind turbine rotor (complete blocks with a rotor mesh): one instance per spinning rotor.
@@ -1352,16 +2053,87 @@ void AExoStructureActor::SyncFromStructure(const FExoStructure& S)
 
 		// ---- Stage 5.6: animated vehicle parts for complete wheel / track blocks (dynamic ISMs, never fallback cubes).
 		// Frame (Progress 0) and partial (1..99) stages keep the old preview behaviour (MeshCompletePath ISM above).
-		if (bComplete && bWheelFamily)
+		if (bComplete && bWheelFamily && !bMovingBlock)
 		{
 			bSawVehicleBlock = true;
 			BuildWheelInstance(BlockIdx, Block, *Def, CellLocalCm, MissingDynamicMeshes);
 		}
-		else if (bComplete && bTrackFamily)
+		else if (bComplete && bTrackFamily && !bMovingBlock)
 		{
 			bSawVehicleBlock = true;
 			BuildTrackInstance(BlockIdx, Block, *Def, CellLocalCm, MissingDynamicMeshes);
 		}
+
+		// ---- Stage 6.0: dynamic leaf for complete doors / garage doors (pivot conventions in ComputeDoorLeafTransform).
+		// Doors on moving joint groups render as static group instances (their complete mesh above) and follow the group.
+		if (bComplete && IsDoorFamily(Def->Family) && !bMovingBlock)
+		{
+			BuildDoorLeaf(BlockIdx, Block, *Def, CellLocalCm, MeshScaleForBlock(*Def, S.GridKind));
+		}
+
+		// ---- Stage 6.0 mechanisms: moving head (rotor / hinge) or piston rod drawn inside the joint's own group component.
+		// The group transform supplies the rotation about the block-centre pivot / the translation along +X, so the head
+		// instance only carries its rest hub pose (Def.RotorMeshPath + Def.RotorOffsetCm); the piston rod instance is
+		// stretched along local +X by the extension in UpdateJointGroups. Base / housing meshes are rendered above in the
+		// joint block's own group (MeshCompletePath; mechanism families are never merge candidates).
+		if (bComplete && JointGroupCount > 0 && ExoJoints::IsJointFamily(Def->Family) && !Def->RotorMeshPath.IsEmpty()
+			&& BlockJointOwnGroup.IsValidIndex(BlockIdx) && BlockJointOwnGroup[BlockIdx] > 0 && JointGroups.IsValidIndex(BlockJointOwnGroup[BlockIdx]))
+		{
+			const int32 HeadGroup = BlockJointOwnGroup[BlockIdx];
+			UInstancedStaticMeshComponent* HeadIsm = GetOrCreateJointGroupIsm(HeadGroup, Def->RotorMeshPath, FString(), /*bCollision*/ false, /*bFrameStyle*/ true, /*bNoShadow*/ false);
+			if (HeadIsm)
+			{
+				const float Scale = MeshScaleForBlock(*Def, S.GridKind);
+				const FTransform HubXf = ComputeRotorBaseTransform(*Def, Block, CellLocalCm, Scale);
+				const ExoJoints::EExoJointKind JKind = ExoJoints::KindForFamily(Def->Family);
+				if (JKind == ExoJoints::EExoJointKind::Piston)
+				{
+					FJointGroupVisual& JG = JointGroups[HeadGroup];
+					const float Len = FMath::Max(Block.JointState.ExtensionCm, 1.0f);
+					FTransform RodXf = HubXf;
+					RodXf.SetScale3D(FVector(Scale * Len / ExoJoints::PistonRodUnitLengthCm, Scale, Scale));
+					JG.RodBaseXf = HubXf;
+					JG.RodScale = Scale;
+					JG.RodIsm = HeadIsm;
+					JG.RodIndex = HeadIsm->AddInstance(RodXf, /*bWorldSpace*/ false);
+					HeadIsm->SetVisibility(true);
+				}
+				else
+				{
+					HeadIsm->AddInstance(HubXf, /*bWorldSpace*/ false);
+					HeadIsm->SetVisibility(true);
+				}
+				++JointHeadInstances;
+				++TotalInstances;
+			}
+		}
+	}
+
+	// ---- Stage 6.0 merged wall/floor/plate runs: ONE scaled instance per run (flush per-cell mesh -> flush seams,
+	// seamless triplanar material in actor-local space -> no texture seams, no stretched UVs). ISM box collision scales
+	// with the instance transform, so the run keeps a solid collider covering every merged cell.
+	for (const ExoBlockMerge::FRun& MRun : MergeRuns)
+	{
+		const int32 ClsIdx = static_cast<int32>(MRun.Class);
+		if (ClsIdx <= 0 || ClsIdx >= NumMergeClasses || MergeClassAvail[ClsIdx] == 0 || MRun.Size.X < 1 || MRun.Size.Y < 1 || MRun.Size.Z < 1)
+		{
+			continue;
+		}
+		const FString MeshPath = ExoBlockMerge::MeshPathForClass(MRun.Class);
+		const FString MatPath = ExoBlockMerge::MaterialPathForClass(MRun.Class);
+		UInstancedStaticMeshComponent* RunIsm = GetOrCreateIsm(MeshPath, MatPath, /*bCollision*/ true, /*bFrameStyle*/ false, /*bNoShadow*/ false);
+		if (!RunIsm)
+		{
+			continue;
+		}
+		const double Unit = CellCm / 100.0;
+		const FVector RunPos(static_cast<double>(MRun.Start.X) * CellCm, static_cast<double>(MRun.Start.Y) * CellCm, static_cast<double>(MRun.Start.Z) * CellCm);
+		const FVector RunScale(static_cast<double>(MRun.Size.X) * Unit, static_cast<double>(MRun.Size.Y) * Unit, static_cast<double>(MRun.Size.Z) * Unit);
+		Batches.FindOrAdd(RunIsm).Add(FTransform(FQuat::Identity, RunPos, RunScale));
+		// World AABB of the run (same convention as BlockWorldBounds: transform the block-local box by the structure pose).
+		const FBox RunLocal(FVector(MRun.Start.X, MRun.Start.Y, MRun.Start.Z) * CellCm, FVector(MRun.Start.X + MRun.Size.X, MRun.Start.Y + MRun.Size.Y, MRun.Start.Z + MRun.Size.Z) * CellCm);
+		WorldBounds += RunLocal.TransformBy(FTransform(S.Rotation, S.OriginCm));
+		++MergedInstances;
 	}
 
 	for (TPair<UInstancedStaticMeshComponent*, TArray<FTransform>>& Pair : Batches)

@@ -8,26 +8,24 @@
    "file": "SM_Con_wheel_1.gltf",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 1x1 (diameter 100 cm, width 55 cm): ribbed rubber tire with 24 bevelled chevron tread lugs in two staggered rows + 24 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 12 beadlock bolts per side, 8 heavy spokes (one orange pair), ventilated brake rotor, hub with 6 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 1x1 (diameter 100 cm, width 55 cm): massive flat-shouldered rubber tire with 28 large chevron tread blocks in two rows (wide grooves) + 28 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 8160,
+   "triangles": 7028,
    "triangles_by_slot": {
-    "Rubber": 3392,
-    "MetalOrange": 1904,
-    "MetalPanel": 1296,
-    "MetalLight": 728,
-    "DeviceMetal": 472,
-    "MetalDark": 368
+    "Rubber": 4312,
+    "MetalPanel": 1304,
+    "DeviceMetal": 592,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "slots": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "bounds_cm": {
     "min": [
@@ -62,33 +60,31 @@
     "bad_normals": 0,
     "flipped_tris": 0
    },
-   "gltf_bytes": 800779
+   "gltf_bytes": 694719
   },
   {
    "asset": "SM_Con_wheel_3",
    "file": "SM_Con_wheel_3.gltf",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 3x3 (diameter 300 cm, width 165 cm): ribbed rubber tire with 32 bevelled chevron tread lugs in two staggered rows + 32 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 14 beadlock bolts per side, 10 heavy spokes (one orange pair), ventilated brake rotor, hub with 8 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 3x3 (diameter 300 cm, width 165 cm): massive flat-shouldered rubber tire with 36 large chevron tread blocks in two rows (wide grooves) + 36 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 10168,
+   "triangles": 8492,
    "triangles_by_slot": {
-    "Rubber": 4440,
-    "MetalOrange": 2224,
-    "MetalPanel": 1664,
-    "MetalLight": 872,
-    "DeviceMetal": 536,
-    "MetalDark": 432
+    "Rubber": 5520,
+    "MetalPanel": 1496,
+    "DeviceMetal": 656,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "slots": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "bounds_cm": {
     "min": [
@@ -123,33 +119,31 @@
     "bad_normals": 0,
     "flipped_tris": 0
    },
-   "gltf_bytes": 994310
+   "gltf_bytes": 836809
   },
   {
    "asset": "SM_Con_wheel_5",
    "file": "SM_Con_wheel_5.gltf",
    "family": "wheel",
    "kind": "wheel_dynamic",
-   "desc": "Dynamic off-road wheel 5x5 (diameter 500 cm, width 275 cm): ribbed rubber tire with 40 bevelled chevron tread lugs in two staggered rows + 40 shoulder lugs, orange sidewall rings, deep-dish steel rim with orange beadlock rings and 16 beadlock bolts per side, 10 heavy spokes (one orange pair), ventilated brake rotor, hub with 8 lug nuts, centre cap and valve stems. Origin at wheel centre, axle along Y, spins around Y.",
+   "desc": "Space-Engineers-style industrial wheel 5x5 (diameter 500 cm, width 275 cm): massive flat-shouldered rubber tire with 44 large chevron tread blocks in two rows (wide grooves) + 44 shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). Origin at wheel centre, axle along Y, spins around Y.",
    "cell_cm": null,
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 11408,
+   "triangles": 9660,
    "triangles_by_slot": {
-    "Rubber": 5288,
-    "MetalOrange": 2384,
-    "MetalPanel": 1760,
-    "MetalLight": 944,
-    "DeviceMetal": 568,
-    "MetalDark": 464
+    "Rubber": 6560,
+    "MetalPanel": 1592,
+    "DeviceMetal": 688,
+    "MetalLight": 440,
+    "MetalOrange": 380
    },
    "slots": [
     "Rubber",
-    "MetalOrange",
     "MetalPanel",
-    "MetalLight",
     "DeviceMetal",
-    "MetalDark"
+    "MetalLight",
+    "MetalOrange"
    ],
    "bounds_cm": {
     "min": [
@@ -184,14 +178,14 @@
     "bad_normals": 0,
     "flipped_tris": 0
    },
-   "gltf_bytes": 1113792
+   "gltf_bytes": 951250
   },
   {
    "asset": "SM_Con_wheelsusp_1",
    "file": "SM_Con_wheelsusp_1.gltf",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 1x1 in cell space (0..100 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 10-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 1x1 in cell space (0..100 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 10-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     100.0,
     100.0,
@@ -199,14 +193,14 @@
    ],
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 7655,
+   "triangles": 7934,
    "triangles_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1620,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1716,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "slots": [
     "MetalPanel",
@@ -218,24 +212,24 @@
    ],
    "bounds_cm": {
     "min": [
-     0.61,
-     0.5,
-     12.8
+     0.49,
+     2.16,
+     28.5
     ],
     "max": [
-     97.0,
-     96.14,
+     99.51,
+     96.5,
      100.0
     ],
     "size": [
-     96.39,
-     95.64,
-     87.2
+     99.03,
+     94.34,
+     71.5
     ],
     "centre": [
-     48.8,
-     48.32,
-     56.4
+     50.0,
+     49.33,
+     64.25
     ]
    },
    "checks": {
@@ -252,14 +246,14 @@
     "flipped_tris": 0,
     "tire_intrusion_points": 0
    },
-   "gltf_bytes": 797265
+   "gltf_bytes": 820439
   },
   {
    "asset": "SM_Con_wheelsusp_3",
    "file": "SM_Con_wheelsusp_3.gltf",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 3x3 in cell space (0..300 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 11-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 3x3 in cell space (0..300 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 11-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     300.0,
     300.0,
@@ -267,14 +261,14 @@
    ],
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 7751,
+   "triangles": 8030,
    "triangles_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1716,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1812,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "slots": [
     "MetalPanel",
@@ -286,24 +280,24 @@
    ],
    "bounds_cm": {
     "min": [
-     1.82,
-     1.5,
-     38.4
+     1.46,
+     6.47,
+     85.49
     ],
     "max": [
-     291.0,
-     288.35,
+     298.54,
+     289.5,
      300.0
     ],
     "size": [
-     289.18,
-     286.85,
-     261.6
+     297.08,
+     283.03,
+     214.51
     ],
     "centre": [
-     146.41,
-     144.92,
-     169.2
+     150.0,
+     147.98,
+     192.75
     ]
    },
    "checks": {
@@ -320,14 +314,14 @@
     "flipped_tris": 0,
     "tire_intrusion_points": 0
    },
-   "gltf_bytes": 806209
+   "gltf_bytes": 829384
   },
   {
    "asset": "SM_Con_wheelsusp_5",
    "file": "SM_Con_wheelsusp_5.gltf",
    "family": "wheel_suspension",
    "kind": "wheel_suspension",
-   "desc": "Static suspension tower 5x5 in cell space (0..500 cm): bolted ceiling subframe (side rails, cross beams, gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed rubber boot, coil-over with 12-coil helix spring, piggyback reservoir, brake hose, sensor block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub).",
+   "desc": "Space-Engineers-style wheel suspension module 5x5 in cell space (0..500 cm): bolted ceiling mounting ring frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over with 12-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore).",
    "cell_cm": [
     500.0,
     500.0,
@@ -335,14 +329,14 @@
    ],
    "collision": "box",
    "nanite_requested": false,
-   "triangles": 7847,
+   "triangles": 8126,
    "triangles_by_slot": {
-    "MetalPanel": 220,
-    "MetalLight": 1588,
-    "MetalDark": 2745,
-    "MetalOrange": 1812,
-    "DeviceMetal": 896,
-    "Rubber": 586
+    "MetalPanel": 524,
+    "MetalLight": 1466,
+    "MetalDark": 2984,
+    "MetalOrange": 1908,
+    "DeviceMetal": 804,
+    "Rubber": 440
    },
    "slots": [
     "MetalPanel",
@@ -354,24 +348,24 @@
    ],
    "bounds_cm": {
     "min": [
-     3.03,
-     2.5,
-     64.0
+     2.43,
+     10.78,
+     142.49
     ],
     "max": [
-     485.0,
-     480.58,
+     497.57,
+     482.5,
      500.0
     ],
     "size": [
-     481.97,
-     478.08,
-     436.0
+     495.13,
+     471.72,
+     357.51
     ],
     "centre": [
-     244.02,
-     241.54,
-     282.0
+     250.0,
+     246.64,
+     321.24
     ]
    },
    "checks": {
@@ -388,7 +382,7 @@
     "flipped_tris": 0,
     "tire_intrusion_points": 0
    },
-   "gltf_bytes": 815140
+   "gltf_bytes": 838339
   },
   {
    "asset": "SM_Con_track_1x5",

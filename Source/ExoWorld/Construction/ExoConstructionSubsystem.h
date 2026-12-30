@@ -44,6 +44,21 @@ public:
 	/** Power/industry/item graph totals for a structure (copied from the structure snapshot). */
 	bool GetStructurePower(int32 StructureId, FExoStructure& OutCopy) const;
 
+	// ------------------------------------------------------------------ Stage 6.0 mechanisms (rotors / pistons / hinges)
+	/**
+	 * Client -> server request to change one joint field (EExoJointField) of a joint block. Authority applies it immediately
+	 * (validates joint block / applicable field / use access and clamps); remote clients go through Server_ConRequest.
+	 */
+	void RequestSetJointField(int32 StructureId, int32 BlockIndex, EExoJointField Field, float Value);
+	/** True when BlockIndex is a Rotor / Piston / Hinge block: copies its joint settings + current runtime state. */
+	bool GetJointBlockState(int32 StructureId, int32 BlockIndex, FExoJointSettings& OutSettings, FExoJointState& OutState) const;
+	/** Stage 6.0 QA (`ExoJointBuildTest <rotor|hinge|piston>`): spawns a demo mechanism rig in front of the local player; returns the new structure id or 0. */
+	int32 QaJointBuildTest(const FString& Kind);
+	/** Stage 6.0 QA (`ExoBlockBuildTest`): spawns a demo structure with merged walls/plates/floors/blocks/doors/garage/window in front of the local player; returns structure id or 0. */
+	int32 QaBlockBuildTest(const FString& Kind);
+	/** Stage 6.0 QA (`ExoToggleBlock <Sid> <Block>`): toggles bEnabled (doors open/close) on authority. */
+	bool QaToggleBlockEnabled(int32 StructureId, int32 BlockIndex);
+
 	// ------------------------------------------------------------------ Stage 5.2 permissions (server authoritative)
 	/**
 	 * Pure permission rules for a player id: CanUse = owner || AccessMode >= 1 || AllowedUsePlayers.Contains(Pid);
@@ -119,6 +134,12 @@ public:
 		VehicleSyncDirtyStructures.Reset();
 		QaVehicleInputUntil.Reset();
 		ResetVehicleLoopCaches();
+		// Stage 6.0: joint graph cache / sync throttles are per loaded world as well.
+		JointGraphs.Reset();
+		JointGraphSignatures.Reset();
+		LastJointSyncTime.Reset();
+		JointWasMoving.Reset();
+		JointTickAccumulator = 0.0;
 		bDynamicsClassifyAll = true;
 		for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
 		{
@@ -195,6 +216,12 @@ private:
 	// Stage 5.6 vehicle requests
 	bool HandleSetVehicleSettings(AExoPlayerController* PC, const FExoConRequest& Req);
 	bool HandleVehicleInput(AExoPlayerController* PC, const FExoConRequest& Req);
+	// Stage 6.0 mechanism requests + joint simulation (server authority)
+	bool HandleSetJointField(AExoPlayerController* PC, const FExoConRequest& Req);
+	/** Authority: validates + clamps + writes one joint field of a joint block, forces a graph rebuild and syncs. */
+	bool ApplyJointFieldAuthoritative(int32 StructureId, int32 BlockIndex, EExoJointField Field, float Value);
+	/** Advances joint states at ~20 Hz for structures with complete joints, broadcasts StructureSync while moving. */
+	void TickJoints(float Dt);
 	/** Stands a seated player up beside the seat (falls back to the current pawn location when the seat is gone). */
 	void StandUpFromSeat(AExoPlayerController* PC);
 	/** Stage 5.4 dynamics: mass refresh, grounded/dynamic classification, buoyancy physics (10 Hz) + motion sync events. */
@@ -245,6 +272,17 @@ private:
 	TMap<int32, double> VehicleStepAccumulator;
 	/** Per-structure world time of the last local actor telemetry push (throttled ~30 Hz). */
 	TMap<int32, double> VehicleRuntimePushTime;
+	// ---- Stage 6.0 mechanism (joint) tick caches
+	/** Cached joint graph per structure (rebuilt when JointTopologySignature changes). */
+	TMap<int32, ExoJoints::FExoJointGraph> JointGraphs;
+	/** Signature of the structure the cached joint graph was built from. */
+	TMap<int32, uint32> JointGraphSignatures;
+	/** World time (FPlatformTime::Seconds) of the last joint StructureSync per structure (throttle while moving). */
+	TMap<int32, double> LastJointSyncTime;
+	/** True while at least one joint of the structure was moving (drives the final sync when everything stops). */
+	TMap<int32, bool> JointWasMoving;
+	/** Accumulator for the 20 Hz joint simulation. */
+	double JointTickAccumulator = 0.0;
 	/** Stage 5.9 QA trace state (per-frame sim / actor / camera sampling). */
 	int32 QaVehTraceSid = 0;
 	double QaVehTraceUntil = -1.0;

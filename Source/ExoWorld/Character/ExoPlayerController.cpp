@@ -1811,7 +1811,21 @@ void AExoPlayerController::UpdateSeatedCamera(float DeltaSeconds)
 			}
 		}
 	}
-	const float SeatYawDeg = ExoSeat::ForwardYawDeg(FrameRot.RotateVector(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0))), FrameRot.Rotator().Yaw);
+	// Stage 6.0 mechanisms: a seat on a moving joint group (rotor / hinge / piston, incl. nested groups) follows the
+	// actor's extrapolated structure-local joint delta (rest pose -> animated pose of the seat block's group).
+	FTransform JointDelta = FTransform::Identity;
+	if (Con)
+	{
+		if (const AExoStructureActor* JointActor = Con->FindStructureActor(SeatedStructureId))
+		{
+			if (IsValid(JointActor) && JointActor->GetJointGroupCount() > 0)
+			{
+				JointDelta = JointActor->GetJointBlockDelta(SeatedBlockIndex);
+			}
+		}
+	}
+	const FVector SeatForwardLocal = JointDelta.TransformVectorNoScale(Block.LocalRot.RotateVector(FVector(1.0, 0.0, 0.0)));
+	const float SeatYawDeg = ExoSeat::ForwardYawDeg(FrameRot.RotateVector(SeatForwardLocal), FrameRot.Rotator().Yaw);
 	if (!bSeatedViewActive)
 	{
 		// Deferred sit snap (structure data arrived after the seat RPC): face the seat forward, pitch 0, zero offset.
@@ -1843,7 +1857,13 @@ void AExoPlayerController::UpdateSeatedCamera(float DeltaSeconds)
 		// 3) Seat eye point follows the smoothed actor frame (stage 5.9: no 10 Hz steps). Remote clients get the extended
 		//    VehicleSync transform/velocities and dead-reckon between packets; the server does the same in UpdateSeatedRiders.
 		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
-		const FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(*S, Block, Def, FrameOrigin, FrameRot);
+		FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(*S, Block, Def, FrameOrigin, FrameRot);
+		if (!JointDelta.Equals(FTransform::Identity, 1.0e-6f))
+		{
+			// world = Frame * Delta(restLocal): the seat rides the moving joint group.
+			const FVector LocalEye = FrameRot.UnrotateVector(SeatEye - FrameOrigin);
+			SeatEye = FrameOrigin + FrameRot.RotateVector(JointDelta.TransformPosition(LocalEye));
+		}
 		const FVector Target(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ);
 		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.0004) // > 0.02 cm
 		{

@@ -340,93 +340,73 @@ def normalize_centred(B, rx, ry, rz=None):
 
 # =============================================================================================
 # 1. wheels (dynamic, origin at wheel centre, axle Y, diameter D, width 0.55*D)
+#    Stage 6 redesign: Space-Engineers-style industrial wheel (see Docs/STAGE_5_9_VEHICLE_MODELS.md)
 # =============================================================================================
 
 WHEEL_SIZES = (1, 3, 5)
 WHEEL_CFG = {
-    1: dict(seg=40, rim_seg=32, lugs=12, spokes=8, nuts=6, ring_major=32, lock_bolts=12),
-    3: dict(seg=52, rim_seg=40, lugs=16, spokes=10, nuts=8, ring_major=40, lock_bolts=14),
-    5: dict(seg=60, rim_seg=44, lugs=20, spokes=10, nuts=8, ring_major=44, lock_bolts=16),
+    1: dict(seg=44, rim_seg=36, drum_seg=28, lugs=14),
+    3: dict(seg=56, rim_seg=44, drum_seg=32, lugs=18),
+    5: dict(seg=64, rim_seg=48, drum_seg=34, lugs=22),
 }
 
 
 def build_wheel(D: float, cfg: dict) -> Builder:
-    """Space-Engineers-style heavy off-road wheel, more detailed: chunky chevron tread (two rows + shoulder lugs),
-    ribbed sidewall with orange accent ring, deep-dish rim with beadlock ring + bolt circle, 8/10 spokes,
-    ventilated brake rotor, hub with lug nuts, centre cap and valve stems."""
+    """Space-Engineers-style industrial wheel: massive flat-shouldered tire with large chevron tread blocks in two
+    rows (same phase -> V-shaped blocks meeting at the centreline, wide grooves) plus shoulder lugs wrapping the
+    shoulder, smooth sidewall with a soft bulge, heavy steel dished rim with 5 wide spokes, brake drum behind the
+    spokes, large hub with an 8-bolt circle, centre cap and restrained orange hub accents (orange hub ring + centre
+    marking). No beadlock rings, no orange sidewall rings.
+    Origin at wheel centre, spin axis Y, bounds exactly (+-R, +-0.275D, +-R)."""
     R = 0.5 * D
     B = Builder("wheel")
     seg = cfg["seg"]
 
-    # --- 1) tire carcass: closed revolve around Y (smooth), ribbed sidewalls + rounded shoulders, carcass radius 0.974R
-    half = [(0.575, -0.400), (0.640, -0.462), (0.700, -0.508), (0.735, -0.522), (0.762, -0.496),
-            (0.792, -0.520), (0.836, -0.534), (0.880, -0.548), (0.922, -0.543), (0.950, -0.508),
-            (0.966, -0.448), (0.972, -0.300), (0.974, 0.0)]
+    # --- 1) tire carcass: closed smooth revolve, flat tread base 0.95R, chamfered shoulders, smooth sidewall bulge
+    half = [(0.585, -0.400), (0.625, -0.470), (0.690, -0.520), (0.760, -0.545), (0.830, -0.552), (0.885, -0.545),
+            (0.920, -0.522), (0.942, -0.478), (0.950, -0.400), (0.950, -0.200), (0.950, 0.0)]
     tire = [(r * R, h * R) for r, h in half] + [(r * R, -h * R) for r, h in half[-2::-1]]
     revolve(B, RUBBER, tire, seg, closed=True)
 
-    # --- 2) orange sidewall accent rings sitting in the sidewall groove
-    for sy in (-1, 1):
-        torus(B, MORANGE, V(0, sy * 0.514 * R, 0), Y3, 0.750 * R, 0.021 * R, seg_major=cfg["ring_major"], seg_minor=5)
-
-    # --- 3) chunky chevron tread: two staggered rows of bevelled lugs + crisp shoulder lugs
+    # --- 2) chevron tread blocks: two rows tilted +-17 deg, same phase (the two halves meet at the centreline)
     n = cfg["lugs"]
-    tw = 0.58 * (2.0 * math.pi * 0.97 * R / n)
-    for sy, ph, tilt in ((-1, 0.0, -13.0), (1, math.pi / n, 13.0)):
+    tilt = 17.0
+    tw = 0.60 * (2.0 * math.pi * 0.97 * R / n)          # ~60 % block / 40 % groove
+    for sy in (-1.0, 1.0):
         for k in range(n):
-            th = ph + k * 2.0 * math.pi / n
-            radial_box_tilt(B, RUBBER, th, 0.944 * R, 1.000 * R, sy * 0.222 * R, 0.315 * R, tw, tilt, bevel=0.030 * R)
-    tws = 0.52 * (2.0 * math.pi * 0.945 * R / n)
-    for sy, ph, tilt in ((-1, math.pi / n, -13.0), (1, 0.0, 13.0)):
+            th = k * 2.0 * math.pi / n
+            radial_box_tilt(B, RUBBER, th, 0.934 * R, 1.000 * R, sy * 0.175 * R, 0.280 * R, tw, sy * tilt, bevel=0.030 * R)
+    # shoulder lugs continuing the chevron over the shoulder (phase-shifted so they line up with the row ends)
+    tws = 0.56 * (2.0 * math.pi * 0.94 * R / n)
+    for sy in (-1.0, 1.0):
         for k in range(n):
-            th = ph + k * 2.0 * math.pi / n
-            radial_box_tilt(B, RUBBER, th, 0.900 * R, 0.980 * R, sy * 0.478 * R, 0.100 * R, tws, tilt, bevel=0.0)
+            th = k * 2.0 * math.pi / n + 0.087
+            radial_box_tilt(B, RUBBER, th, 0.868 * R, 0.972 * R, sy * 0.455 * R, 0.170 * R, tws, sy * tilt, bevel=0.026 * R)
 
-    # --- 4) deep-dish steel rim barrel (closed revolve): outer flange lip r=0.592R at |y|=0.42..0.478R -> dish -> barrel r=0.505R
-    rim = [(0.500, -0.420), (0.592, -0.420), (0.592, -0.478), (0.552, -0.490), (0.522, -0.462),
-           (0.505, -0.300), (0.505, 0.300), (0.522, 0.462), (0.552, 0.490), (0.592, 0.478),
-           (0.592, 0.420), (0.500, 0.420)]
+    # --- 3) heavy steel dished rim (closed revolve): barrel r = 0.505R, outer flange lip r = 0.630R at |y| = 0.36..0.468R
+    rim = [(0.505, -0.360), (0.630, -0.360), (0.630, -0.455), (0.598, -0.468), (0.560, -0.440), (0.505, -0.300),
+           (0.505, 0.300), (0.560, 0.440), (0.598, 0.468), (0.630, 0.455), (0.630, 0.360), (0.505, 0.360)]
     revolve(B, METAL, [(r * R, h * R) for r, h in rim], cfg["rim_seg"], closed=True)
 
-    # --- 5) beadlock rings (orange) + beadlock bolt circle (both sides)
-    for sy in (-1, 1):
-        torus(B, MORANGE, V(0, sy * 0.494 * R, 0), Y3, 0.560 * R, 0.030 * R, seg_major=cfg["ring_major"], seg_minor=5)
-        bolt_circle(B, MLIGHT, V(0, sy * 0.508 * R, 0), (0.0, sy, 0.0), 0.560 * R, cfg["lock_bolts"],
-                    0.024 * R, 0.034 * R, phase=0.2, sides=6, sink=0.0)
+    # --- 4) brake drum behind the spokes: thick device body (r 0.30..0.40R, |y| <= 0.045R) + dark outer lip ring (to 0.465R)
+    drum = [(0.300, -0.045), (0.400, -0.045), (0.400, -0.085), (0.465, -0.085), (0.465, 0.085), (0.400, 0.085),
+            (0.400, 0.045), (0.300, 0.045)]
+    revolve(B, DEVICE, [(r * R, h * R) for r, h in drum], cfg["drum_seg"], closed=True)
 
-    # --- 6) ventilated brake rotor + dark vent ring + hat behind the spokes
-    revolve(B, DEVICE, [(0.400 * R, -0.050 * R), (0.497 * R, -0.050 * R), (0.497 * R, 0.050 * R), (0.400 * R, 0.050 * R)],
-            cfg["rim_seg"], closed=True)
-    revolve(B, MDARK, [(0.445 * R, -0.062 * R), (0.462 * R, -0.062 * R), (0.462 * R, 0.062 * R), (0.445 * R, 0.062 * R)],
-            cfg["rim_seg"], closed=True)
-    cyl(B, MDARK, V(0, -0.125 * R, 0), V(0, 0.125 * R, 0), 0.210 * R, sides=16)
+    # --- 5) 5 wide heavy spokes per side (recessed at |y| = 0.225R), embedded in the hub and the rim barrel
+    for sy in (-1.0, 1.0):
+        for k in range(5):
+            th = k * 2.0 * math.pi / 5.0
+            radial_box(B, METAL, 0.0, 0.0, sy * 0.225 * R, th, 0.195 * R, 0.560 * R, 0.115 * R, 0.220 * R, bevel=0.045 * R)
 
-    # --- 7) heavy multi-spoke rim (recessed at |y| = 0.215R, deep dish), two opposite spokes in orange
-    nsp = cfg["spokes"]
-    for sy in (-1, 1):
-        for k in range(nsp):
-            th = k * 2.0 * math.pi / nsp + (0.5 * math.pi / nsp if sy > 0 else 0.0)
-            slot = MORANGE if k in (0, nsp // 2) else METAL
-            radial_box(B, slot, 0.0, 0.0, sy * 0.215 * R, th, 0.165 * R, 0.542 * R, 0.105 * R, 0.135 * R, bevel=0.026 * R)
-
-    # --- 8) hub, flange, orange hub ring, centre cap, lug nuts
-    cyl(B, MLIGHT, V(0, -0.240 * R, 0), V(0, 0.240 * R, 0), 0.190 * R, sides=20)
-    for sy in (-1, 1):
-        cyl(B, DEVICE, V(0, sy * 0.220 * R, 0), V(0, sy * 0.262 * R, 0), 0.186 * R, sides=18)
-        torus(B, MORANGE, V(0, sy * 0.266 * R, 0), Y3, 0.118 * R, 0.014 * R, seg_major=20, seg_minor=5)
-        hex_bolt(B, DEVICE, V(0, sy * 0.260 * R, 0), (0.0, sy, 0.0), 0.092 * R, 0.046 * R, sides=12, sink=0.0, taper=0.88)
-        hex_bolt(B, MORANGE, V(0, sy * 0.304 * R, 0), (0.0, sy, 0.0), 0.048 * R, 0.028 * R, sides=8, sink=0.0, taper=0.85)
-        for j in range(cfg["nuts"]):
-            a = j * 2.0 * math.pi / cfg["nuts"] + 0.3
-            px, pz = 0.150 * R * math.cos(a), 0.150 * R * math.sin(a)
-            hex_bolt(B, MLIGHT, V(px, sy * 0.258 * R, pz), (0.0, sy, 0.0), 0.030 * R, 0.044 * R, sides=6, sink=0.0)
-
-    # --- 9) valve stems on the rim dish (visible between spokes)
-    for sy in (-1, 1):
-        a = math.radians(52.0)
-        vx, vz = 0.548 * R * math.cos(a), 0.548 * R * math.sin(a)
-        cyl(B, MDARK, V(vx, sy * 0.39 * R, vz), V(vx, sy * 0.472 * R, vz), 0.018 * R, sides=6)
-        cyl(B, RUBBER, V(vx, sy * 0.472 * R, vz), V(vx, sy * 0.512 * R, vz), 0.026 * R, 0.022 * R, sides=6)
+    # --- 6) large hub: hub body, device face boss, orange hub ring, 8 lug bolts, centre cap, orange centre marking
+    cyl(B, MLIGHT, V(0, -0.275 * R, 0), V(0, 0.275 * R, 0), 0.235 * R, sides=20)
+    for sy in (-1.0, 1.0):
+        cyl(B, DEVICE, V(0, sy * 0.262 * R, 0), V(0, sy * 0.322 * R, 0), 0.198 * R, sides=18)
+        torus(B, MORANGE, V(0, sy * 0.270 * R, 0), Y3, 0.236 * R, 0.017 * R, seg_major=20, seg_minor=4)
+        bolt_circle(B, MLIGHT, V(0, sy * 0.315 * R, 0), (0.0, sy, 0.0), 0.150 * R, 8, 0.030 * R, 0.048 * R, phase=0.2, sides=6, sink=0.0)
+        hex_bolt(B, MLIGHT, V(0, sy * 0.320 * R, 0), (0.0, sy, 0.0), 0.090 * R, 0.058 * R, sides=12, sink=0.0, taper=0.88)
+        hex_bolt(B, MORANGE, V(0, sy * 0.372 * R, 0), (0.0, sy, 0.0), 0.044 * R, 0.030 * R, sides=10, sink=0.0, taper=0.85)
 
     # --- normalise: exact outer radius R in X and Z, exact half-width 0.275*D in Y, centred on the origin
     normalize_centred(B, R, 0.275 * D, R)
@@ -435,6 +415,9 @@ def build_wheel(D: float, cfg: dict) -> Builder:
 
 # =============================================================================================
 # 2. wheel suspension (static, cell space 0..D, wheel centre = (D/2, D/2, D/2))
+#    Stage 6 redesign: Space-Engineers-style suspension housing with fender arch / tread cowls over the wheel,
+#    ceiling mounting ring frame, compact cast housing block, chunky swing arm + radius rod, hub carrier,
+#    coil-over with helix spring, brake hose.
 # =============================================================================================
 
 SUSP_CFG = {
@@ -445,219 +428,224 @@ SUSP_CFG = {
 
 
 def build_wheelsusp(D: float, cfg: dict) -> Builder:
-    """Space-Engineers-style suspension tower, heavily detailed: bolted ceiling subframe with rails / cross beams /
-    gussets and mounting plates, ribbed drop tower with vents and hazard band, twin A-arms with bushings and
-    ball joints, steering knuckle / hub carrier with studded hub flange, ribbed CV boot + inner joint,
-    coil-over with helix spring + piggyback reservoir, braided brake hose with clips, sensor block with cable,
-    rear splash guard arc. Nothing enters the rotating tire cylinder except the concentric hub/axle stub."""
+    """Space-Engineers-style wheel suspension module in cell space (0..D, wheel centre (D/2, D/2, D/2)):
+    A) ceiling mounting ring frame (two broad side mounting plates + two end cross plates, bolted flush at z = D,
+       open above the tire so the dynamic wheel never touches it);
+    B) compact cast housing block at the rear with collar, hazard band, louvre bars, bolts, pivot clevis and boss;
+    C) chunky trailing swing arm (with flange and orange sleeve), upper radius rod, steering knuckle / hub carrier
+       with caliper housing, steering arm + track-rod end, hub flange with 6 studs and the concentric axle stub
+       reaching y = 0.300*D into the wheel hub;
+    D) coil-over (helix spring + damper + piggyback reservoir) between the ceiling plate and the swing arm;
+    E) SE-style fender: outer arch shell (r 0.431..0.500*D, 8..172 deg, y 0.194..0.220*D) with rolled dark inner lip,
+       orange top band and rivets, two full-width tread shoulder cowls (r 0.505..0.535*D, 26..64 / 116..154 deg)
+       with orange stripes, radial spars, two hangers to the ceiling frame and a rear mud flap;
+    F) brake hose with clips, sensor block with orange pin.
+    Zero geometry inside the rotating tire cylinder except the concentric hub flange/axle stub (r <= 0.088*D)."""
     C = 0.5 * D
-    t = 8.0 + 0.02 * D          # ceiling mounting plate thickness (10 / 14 / 18 cm)
+    R = 0.5 * D
+    t = 8.0 + 0.02 * D          # ceiling plate thickness (10 / 14 / 18 cm)
     zt = D - t
     B = Builder("wheelsusp")
-    bv = max(0.45, 0.0050 * D)          # generic bevel
-    br = max(0.55, 0.0048 * D)          # bolt radius
-    bh = max(0.55, 0.0052 * D)          # bolt height
+    bv = max(0.45, 0.0050 * D)
+    br = max(0.55, 0.0048 * D)
+    bh = max(0.55, 0.0052 * D)
 
-    def Q(x, y, z):
-        return V(x * D, y * D, z * D)
-
-    # ---- 1) ceiling subframe: two side rails (outside the tire width) + two end cross beams + gussets
-    rail_hw = 0.072
-    rail_yc = (0.115, 0.885)
-    for yc in rail_yc:
-        abox(B, METAL, 0.030 * D, 0.970 * D, (yc - rail_hw) * D, (yc + rail_hw) * D, zt, D, bevel=1.0 * bv + 0.3)
-        # raised mounting plate on top (flush bolts at z = D)
-        abox(B, MLIGHT, 0.150 * D, 0.850 * D, (yc - 0.044) * D, (yc + 0.044) * D, D - 0.022 * D, D, bevel=0.35 * bv + 0.1)
-        for fx in (0.175, 0.31, 0.45, 0.55, 0.69, 0.825):
+    # ================= A) ceiling mounting ring frame =================
+    for y0, y1 in ((0.035, 0.195), (0.805, 0.965)):
+        yc = 0.5 * (y0 + y1)
+        abox(B, METAL, 0.030 * D, 0.970 * D, y0 * D, y1 * D, zt, D, bevel=1.0 * bv + 0.3)
+        abox(B, MLIGHT, 0.150 * D, 0.850 * D, (y0 + 0.032) * D, (y1 - 0.032) * D, D - 0.022 * D, D - 0.004 * D, bevel=0.35 * bv + 0.1)
+        for fx in (0.185, 0.335, 0.500, 0.665, 0.815):
             bolt_in(B, V(fx * D, yc * D, D), Z3, r=br, h=bh, slot=MDARK)
-        # orange trim strip along the inner face of the rail (towards the tire)
-        sgn = 1.0 if yc < 0.5 else -1.0
-        y0 = yc + sgn * (rail_hw + 0.002)
-        abox(B, MORANGE, 0.11 * D, 0.89 * D, (y0 - 0.008) * D, (y0 + 0.008) * D, zt + 0.22 * t, D - 0.22 * t, bevel=0.3)
-        # rivet row on the outer vertical face of the rail
-        yo = yc - sgn * (rail_hw + 0.0)
-        for fx in (0.08, 0.20, 0.32, 0.44, 0.56, 0.68, 0.80, 0.92):
-            hex_bolt(B, MDARK, V(fx * D, yo * D, zt + 0.42 * t), (0.0, -sgn, 0.0), br * 0.85, bh * 0.8, sides=6)
-    for xc in (0.075, 0.925):
-        abox(B, MDARK, (xc - 0.032) * D, (xc + 0.032) * D, 0.045 * D, 0.955 * D, zt, D, bevel=0.8 * bv + 0.2)
-        # light top clamp strip + bolts on the cross beams
-        abox(B, MLIGHT, (xc - 0.018) * D, (xc + 0.018) * D, 0.10 * D, 0.90 * D, D - 0.016 * D, D, bevel=0.25)
-        for fy in (0.12, 0.30, 0.70, 0.88):
+        for fx in (0.105, 0.895):
+            bolt_in(B, V(fx * D, yc * D, D), Z3, r=br * 0.9, h=bh, slot=MORANGE)
+        # dark rib under the mounting plate
+        abox(B, MDARK, 0.130 * D, 0.870 * D, (y0 + 0.048) * D, (y1 - 0.048) * D, zt - 0.024 * D, zt + 0.004 * D, bevel=0.3)
+    for x0, x1 in ((0.035, 0.155), (0.845, 0.965)):
+        xc = 0.5 * (x0 + x1)
+        abox(B, MDARK, x0 * D, x1 * D, 0.195 * D, 0.805 * D, zt, D, bevel=0.8 * bv + 0.2)
+        abox(B, MLIGHT, (x0 + 0.024) * D, (x1 - 0.024) * D, 0.285 * D, 0.715 * D, D - 0.024 * D, D - 0.006 * D, bevel=0.25)
+        for fy in (0.32, 0.68):
             bolt_in(B, V(xc * D, fy * D, D), Z3, r=br, h=bh, slot=MDARK)
-    # corner gussets between rails and cross beams (upper side, under the ceiling)
-    for sx in (-1.0, 1.0):
-        for sy in (-1.0, 1.0):
-            xc = 0.075 * D + sx * 0.052 * D
-            yc = (0.115 if sy < 0 else 0.885) * D + sy * 0.040 * D
-            beam(B, MDARK, V(xc, yc, zt - 0.004 * D), V(0.5 * D + sx * 0.31 * D, (0.115 if sy < 0 else 0.885) * D, zt - 0.050 * D),
-                 w=0.030 * D, h=0.026 * D, bevel=0.6 * bv + 0.2, up=(0.0, 0.0, 1.0))
+        abox(B, MORANGE, (x0 + 0.042) * D, (x1 - 0.042) * D, 0.455 * D, 0.545 * D, D - 0.010 * D, D, bevel=0.15)
+        for fy in (0.42, 0.58):
+            bolt_in(B, V(xc * D, fy * D, D), Z3, r=br * 0.85, h=bh, slot=MLIGHT)
+    # corner gusset blocks under the ring frame + dark trim strips on the side plates
+    for gx in (0.035, 0.915):
+        for gy in (0.035, 0.915):
+            abox(B, MDARK, gx * D, (gx + 0.050) * D, gy * D, (gy + 0.050) * D, zt - 0.052 * D, zt + 0.004 * D, bevel=0.5 * bv + 0.1)
+    for y0, y1 in ((0.035, 0.195), (0.805, 0.965)):
+        for xs in (0.070, 0.930):
+            abox(B, MDARK, (xs - 0.012) * D, (xs + 0.012) * D, (y0 + 0.020) * D, (y1 - 0.020) * D, D - 0.012 * D, D - 0.002 * D, bevel=0.15)
 
-    # ---- 2) drop tower (outer side, rear of the wheel): ribbed shell + recessed dark panel + vents + hazard band
-    tx0, tx1 = C - 0.385 * D, C - 0.275 * D
-    ty_shell0, ty_shell1 = 0.070 * D, 0.152 * D
-    tz0, tz1 = C - 0.350 * D, zt
-    abox(B, METAL, tx0, tx1, ty_shell0, ty_shell1, tz0, tz1, bevel=1.0 * bv + 0.3)
-    # central sloping web rib on the outer (-Y) face
-    abox(B, MDARK, tx0 + 0.022 * D, tx1 - 0.022 * D, ty_shell0 - 0.012 * D, ty_shell0 + 0.004 * D, C - 0.300 * D, C + 0.235 * D, bevel=0.5 * bv + 0.1)
-    # vent slats (light bars over the dark panel)
-    for k in range(4):
-        z0 = C + 0.045 * D + k * 0.042 * D
-        abox(B, MLIGHT, tx0 + 0.036 * D, tx1 - 0.036 * D, ty_shell0 - 0.026 * D, ty_shell0 - 0.010 * D, z0, z0 + 0.019 * D, bevel=0.25)
-    # orange hazard band on the tower outer face
-    abox(B, MORANGE, tx0 + 0.030 * D, tx1 - 0.030 * D, ty_shell0 - 0.022 * D, ty_shell0 - 0.006 * D, tz0 + 0.050 * D, tz0 + 0.105 * D, bevel=0.3)
-    # tower bolts (corners on outer face)
-    for bx in (tx0 + 0.016 * D, tx1 - 0.016 * D):
-        for bz in (tz0 + 0.030 * D, tz0 + 0.16 * D, zt - 0.05 * D):
-            hex_bolt(B, MDARK, V(bx, ty_shell0, bz), (0.0, -1.0, 0.0), br, bh, sides=6)
-    # foot clevis block at the bottom of the tower (lower arm pivot)
-    abox(B, DEVICE, C - 0.402 * D, C - 0.258 * D, 0.060 * D, 0.162 * D, C - 0.362 * D, C - 0.298 * D, bevel=0.9 * bv + 0.2)
-    # diagonal braces from the rail down to the tower (in the Y = 0.115D plane, outside the tire band)
+    # ================= B) compact cast housing block (rear) =================
+    hx0, hx1 = 0.060, 0.285
+    hy0, hy1 = 0.050, 0.180
+    hz0 = 0.335
+    abox(B, METAL, hx0 * D, hx1 * D, hy0 * D, hy1 * D, hz0 * D, zt, bevel=1.5 * bv + 0.3)
+    # top collar, rear gusset web, lower skirt
+    abox(B, MDARK, 0.046 * D, 0.298 * D, 0.040 * D, 0.190 * D, zt - 0.036 * D, zt + 0.004 * D, bevel=0.6)
+    abox(B, MDARK, 0.036 * D, 0.080 * D, 0.085 * D, 0.150 * D, 0.400 * D, zt - 0.030 * D, bevel=0.6 * bv + 0.1)
+    # outer (-Y) face: orange hazard band, dark web panel, 3 light louvre bars
+    abox(B, MORANGE, 0.078 * D, 0.267 * D, 0.036 * D, 0.056 * D, zt - 0.098 * D, zt - 0.050 * D, bevel=0.3)
+    abox(B, MDARK, 0.078 * D, 0.267 * D, 0.040 * D, 0.058 * D, 0.470 * D, zt - 0.110 * D, bevel=0.4 * bv + 0.1)
+    for k in range(3):
+        z0 = (0.520 + k * 0.068) * D
+        abox(B, MLIGHT, 0.104 * D, 0.241 * D, 0.028 * D, 0.042 * D, z0, z0 + 0.032 * D, bevel=0.25)
+    # face bolts + front truss ribs on the block
+    for bx in (0.074, 0.271):
+        for bz in (0.362, 0.436):
+            hex_bolt(B, MLIGHT, V(bx * D, hy0 * D, bz * D), (0.0, -1.0, 0.0), br, bh, sides=6)
+    for z0, z1 in ((0.355, 0.455), (0.690, 0.830)):
+        abox(B, MDARK, hx1 * D - 0.008 * D, 0.326 * D, 0.086 * D, 0.124 * D, z0 * D, z1 * D, bevel=0.6 * bv + 0.1)
+    # bottom pivot clevis + swing-arm pivot boss (axis X) with orange end caps
+    abox(B, DEVICE, 0.196 * D, 0.330 * D, 0.060 * D, 0.172 * D, 0.298 * D, 0.372 * D, bevel=0.8 * bv + 0.2)
+    P0 = V(0.262 * D, 0.112 * D, 0.358 * D)
+    cyl(B, MLIGHT, P0 + V(-0.070 * D, 0.0, 0.0), P0 + V(0.070 * D, 0.0, 0.0), 0.040 * D, 0.040 * D, sides=14)
     for sx in (-1.0, 1.0):
-        beam(B, MDARK, V(C + sx * 0.31 * D, 0.112 * D, zt - 0.030 * D), V(C + sx * 0.115 * D, 0.112 * D, zt - 0.006 * D),
-             w=0.034 * D, h=0.030 * D, bevel=0.5 * bv + 0.1, up=(0.0, 0.0, 1.0))
+        cyl(B, MORANGE, P0 + V(sx * 0.070 * D, 0.0, 0.0), P0 + V(sx * 0.084 * D, 0.0, 0.0), 0.030 * D, 0.024 * D, sides=10)
+    # lifting eye on the housing top front corner + lower data plate with two bolts
+    torus(B, MDARK, V(0.272 * D, 0.110 * D, zt - 0.062 * D), (1.0, 0.0, 0.0), 0.026 * D, 0.010 * D, seg_major=8, seg_minor=4)
+    abox(B, MLIGHT, 0.100 * D, 0.245 * D, 0.032 * D, 0.046 * D, 0.392 * D, 0.446 * D, bevel=0.2)
+    for bx in (0.112, 0.233):
+        hex_bolt(B, MDARK, V(bx * D, 0.032 * D, 0.419 * D), (0.0, -1.0, 0.0), br * 0.7, bh * 0.6, sides=6)
 
-    # ---- 3) steering knuckle / hub carrier beside the wheel centre + bearing hub, flange with studs, CV axle stub
-    kx0, kx1 = C - 0.062 * D, C + 0.082 * D
-    ky0, ky1 = 0.150 * D, 0.205 * D
-    kz0, kz1 = C - 0.335 * D, C + 0.335 * D
-    abox(B, DEVICE, kx0, kx1, ky0, ky1, kz0, kz1, bevel=1.1 * bv + 0.2)
-    # ball-joint ears (top & bottom) with clamp bolts
-    for sz in (-1.0, 1.0):
-        abox(B, MDARK, C + 0.010 * D, C + 0.095 * D, 0.152 * D, 0.202 * D, C + sz * 0.335 * D - 0.022 * D, C + sz * 0.335 * D + 0.022 * D, bevel=0.6 * bv + 0.15)
-        hex_bolt(B, MLIGHT, V(C + 0.052 * D, 0.150 * D, C + sz * 0.336 * D), (0.0, -1.0, 0.0), br, bh, sides=6)
-    # steering arm (towards the rear) with track-rod end
-    beam(B, MDARK, V(C - 0.050 * D, 0.176 * D, C - 0.055 * D), V(C - 0.205 * D, 0.168 * D, C - 0.100 * D),
-         w=0.036 * D, h=0.032 * D, bevel=0.6 * bv + 0.15, up=(0.0, 0.0, 1.0))
-    sphere(B, MLIGHT, V(C - 0.212 * D, 0.168 * D, C - 0.104 * D), 0.034 * D, seg=10, rings=6)
-    cyl(B, RUBBER, V(C - 0.205 * D, 0.168 * D, C - 0.100 * D), V(C - 0.176 * D, 0.172 * D, C - 0.086 * D), 0.030 * D, 0.020 * D, sides=10, caps=(False, False))
-    # bearing hub + flange + studs + axle stub reaching into the wheel hub (all r <= 0.088*D, concentric)
-    cyl(B, DEVICE, V(C, 0.150 * D, C), V(C, 0.202 * D, C), 0.128 * D, 0.128 * D, sides=20)
-    cyl(B, MLIGHT, V(C, 0.198 * D, C), V(C, 0.216 * D, C), 0.088 * D, 0.088 * D, sides=18)
+    # ================= C) swing arm, upper radius rod, steering knuckle =================
+    K1 = V(0.466 * D, 0.150 * D, 0.478 * D)              # lower arm end at the knuckle
+    beam(B, METAL, P0, K1, w=0.074 * D, h=0.086 * D, bevel=1.1 * bv + 0.25, up=(0.0, 0.0, 1.0))
+    # dark + light flanges on the outer face of the arm (I-beam look)
+    d_arm = K1 - P0
+    off_d = V(0.0, 0.050 * D, 0.0)
+    beam(B, MDARK, P0 + off_d + d_arm * 0.05, K1 + off_d - d_arm * 0.06, w=0.050 * D, h=0.018 * D, bevel=0.4 * bv + 0.1, up=(0.0, 1.0, 0.0))
+    beam(B, MLIGHT, P0 + off_d + d_arm * 0.10, K1 + off_d - d_arm * 0.12, w=0.028 * D, h=0.026 * D, bevel=0.3, up=(0.0, 1.0, 0.0))
+    # orange hazard sleeve around the arm near the pivot
+    beam(B, MORANGE, P0 + d_arm * 0.14, P0 + d_arm * 0.22, w=0.084 * D, h=0.094 * D, bevel=0.6 * bv + 0.1, up=(0.0, 0.0, 1.0))
+    # upper radius rod: housing front boss -> knuckle top ball joint
+    P1 = V(0.262 * D, 0.120 * D, 0.720 * D)
+    K2 = V(0.462 * D, 0.158 * D, 0.612 * D)
+    cyl(B, MLIGHT, P1 + V(-0.038 * D, 0.0, 0.0), P1 + V(0.048 * D, 0.0, 0.0), 0.034 * D, 0.034 * D, sides=12)
+    beam(B, MDARK, P1, K2, w=0.042 * D, h=0.050 * D, bevel=0.8 * bv + 0.15, up=(0.0, 0.0, 1.0))
+    sphere(B, MLIGHT, K2, 0.034 * D, seg=10, rings=5)
+    d_rod = K2 - P1
+    cyl(B, RUBBER, K2 - d_rod * 0.14, K2 - d_rod * 0.05, 0.030 * D, 0.024 * D, sides=8, caps=(False, False))
+
+    # steering knuckle / hub carrier
+    abox(B, DEVICE, 0.436 * D, 0.566 * D, 0.140 * D, 0.206 * D, 0.352 * D, 0.648 * D, bevel=1.2 * bv + 0.25)
+    for zc in (0.470, 0.612):
+        abox(B, MDARK, 0.430 * D, 0.548 * D, 0.145 * D, 0.203 * D, (zc - 0.038) * D, (zc + 0.038) * D, bevel=0.6 * bv + 0.1)
+    # caliper housing on the knuckle front (+X side) with a restrained orange stripe
+    abox(B, DEVICE, 0.552 * D, 0.628 * D, 0.150 * D, 0.204 * D, 0.545 * D, 0.655 * D, bevel=0.7 * bv + 0.15)
+    abox(B, MORANGE, 0.570 * D, 0.612 * D, 0.144 * D, 0.196 * D, 0.612 * D, 0.642 * D, bevel=0.3)
+    # steering arm (towards the rear) with track-rod end + rubber boot
+    SA0 = V(0.462 * D, 0.170 * D, 0.402 * D)
+    ST = V(0.330 * D, 0.160 * D, 0.330 * D)
+    beam(B, MDARK, SA0, ST, w=0.040 * D, h=0.034 * D, bevel=0.6 * bv + 0.15, up=(0.0, 0.0, 1.0))
+    sphere(B, MLIGHT, ST, 0.032 * D, seg=10, rings=5)
+    d_sa = SA0 - ST
+    cyl(B, RUBBER, ST + d_sa * 0.10, ST + d_sa * 0.26, 0.030 * D, 0.020 * D, sides=8, caps=(False, False))
+    # tie rod from the track-rod end towards the chassis side (short solid link, stays inside the cell)
+    TR = V(0.240 * D, 0.150 * D, 0.304 * D)
+    beam(B, MDARK, ST, TR, w=0.028 * D, h=0.028 * D, bevel=0.4 * bv + 0.1, up=(0.0, 0.0, 1.0))
+    cyl(B, MLIGHT, TR + V(-0.028 * D, 0.0, 0.0), TR + V(0.028 * D, 0.0, 0.0), 0.020 * D, 0.020 * D, sides=10)
+    # bearing hub, hub flange with 6 studs, concentric axle stub + dark cap reaching y = 0.300*D
+    cyl(B, DEVICE, V(C, 0.140 * D, C), V(C, 0.200 * D, C), 0.115 * D, 0.115 * D, sides=20)
+    cyl(B, MLIGHT, V(C, 0.196 * D, C), V(C, 0.216 * D, C), 0.088 * D, 0.088 * D, sides=18)
     bolt_circle(B, MLIGHT, V(C, 0.216 * D, C), (0.0, 1.0, 0.0), 0.068 * D, 6, br * 1.1, bh * 1.3, phase=0.3, sides=6, sink=0.0)
     cyl(B, MLIGHT, V(C, 0.214 * D, C), V(C, 0.300 * D, C), 0.045 * D, 0.045 * D, sides=14)
     cyl(B, MDARK, V(C, 0.284 * D, C), V(C, 0.300 * D, C), 0.062 * D, 0.062 * D, sides=14)
-    # knuckle face bolts (on the -Y outer face of the carrier, beside the hub)
-    for bz in (-0.29, -0.21, 0.21, 0.29):
-        hex_bolt(B, MLIGHT, V(C + 0.010 * D, ky0, C + bz * D), (0.0, -1.0, 0.0), br, bh, sides=6)
+    # ribbed rubber CV bellows around the axle stub between the hub flange and the wheel hub (r <= 0.074*D, concentric)
+    boot = [(0.040, 0.228), (0.058, 0.228), (0.074, 0.236), (0.056, 0.247), (0.074, 0.258), (0.056, 0.269), (0.072, 0.279),
+            (0.052, 0.289), (0.040, 0.289)]
+    revolve(B, RUBBER, [(r * D, h * D) for r, h in boot], 16, origin=(C, 0.0, C), closed=True)
+    cyl(B, MDARK, V(C, 0.225 * D, C), V(C, 0.233 * D, C), 0.062 * D, 0.062 * D, sides=12)
+    cyl(B, MDARK, V(C, 0.285 * D, C), V(C, 0.292 * D, C), 0.056 * D, 0.056 * D, sides=12)
+    # knuckle outer face bolts
+    for bx, bz in ((0.452, 0.375), (0.552, 0.375), (0.452, 0.628)):
+        hex_bolt(B, MLIGHT, V(bx * D, 0.140 * D, bz * D), (0.0, -1.0, 0.0), br, bh, sides=6)
 
-    # ---- 4) CV axle: inner joint + ribbed rubber boot (revolved bellows) + clamps + shaft
-    sphere(B, DEVICE, V(C, 0.070 * D, C), 0.065 * D, seg=12, rings=6)
-    cyl(B, MDARK, V(C, 0.078 * D, C), V(C, 0.100 * D, C), 0.058 * D, 0.058 * D, sides=12)
-    boot = [(0.074, 0.0965), (0.050, 0.109), (0.066, 0.117), (0.052, 0.125), (0.068, 0.133),
-            (0.053, 0.141), (0.067, 0.149), (0.050, 0.157), (0.060, 0.165), (0.044, 0.173), (0.046, 0.186),
-            (0.030, 0.191), (0.022, 0.190)]
-    revolve(B, RUBBER, [(r * D, h * D) for r, h in boot], 16, origin=(C, 0.0, C), closed=False)
-    annulus(B, RUBBER, V(C, 0.0958 * D, C), (0.0, -1.0, 0.0), 0.074 * D, 0.022 * D, sides=16)
-    for hc, rc in ((0.097, 0.072), (0.191, 0.049)):
-        cyl(B, MDARK, V(C, (hc - 0.006) * D, C), V(C, (hc + 0.006) * D, C), rc * D, rc * D, sides=16)
-    cyl(B, MLIGHT, V(C, 0.155 * D, C), V(C, 0.216 * D, C), 0.030 * D, 0.030 * D, sides=12)
-
-    # ---- 5) upper A-arm: two rail pivot brackets + beams + ball joint with boot
-    U = V(C + 0.052 * D, 0.176 * D, C + 0.305 * D)
-    P1 = V(C + 0.245 * D, 0.128 * D, zt - 0.036 * D)
-    P2 = V(C - 0.230 * D, 0.128 * D, zt - 0.036 * D)
-    for P_ in (P1, P2):
-        abox(B, MDARK, P_[0] - 0.045 * D, P_[0] + 0.045 * D, 0.070 * D, 0.188 * D, zt - 0.072 * D, zt, bevel=0.8 * bv + 0.2)
-        abox(B, DEVICE, P_[0] - 0.022 * D, P_[0] + 0.022 * D, 0.058 * D, 0.074 * D, zt - 0.085 * D, zt - 0.040 * D, bevel=0.4 * bv + 0.1)
-        cyl(B, MLIGHT, V(P_[0] - 0.058 * D, P_[1], P_[2]), V(P_[0] + 0.058 * D, P_[1], P_[2]), 0.022 * D, 0.022 * D, sides=10)
-        hex_bolt(B, MDARK, V(P_[0] - 0.058 * D, P_[1], P_[2]), (-1.0, 0.0, 0.0), 0.028 * D, 0.016 * D, sides=6)
-        hex_bolt(B, MDARK, V(P_[0] + 0.058 * D, P_[1], P_[2]), (1.0, 0.0, 0.0), 0.028 * D, 0.016 * D, sides=6)
-        beam(B, MDARK, P_, U, w=0.044 * D, h=0.038 * D, bevel=0.8 * bv + 0.2, up=(0.0, 0.0, 1.0))
-    sphere(B, MLIGHT, U, 0.038 * D, seg=12, rings=6)
-    cyl(B, RUBBER, U + V(0.0, 0.0, 0.022 * D), U + V(0.0, 0.0, 0.060 * D), 0.030 * D, 0.022 * D, sides=10, caps=(False, False))
-    torus(B, MORANGE, U + V(0.0, 0.0, 0.026 * D), Z3, 0.030 * D, 0.008 * D, seg_major=12, seg_minor=4)
-    # small web plate tying the two upper beams together
-    beam(B, METAL, P1 + (U - P1) * 0.42, P2 + (U - P2) * 0.42, w=0.050 * D, h=0.020 * D, bevel=0.4 * bv + 0.1, up=(0.0, 1.0, 0.0))
-
-    # ---- 6) lower trailing wishbone (two legs in a V from the tower foot clevis -> lower ball joint)
-    L = V(C + 0.022 * D, 0.170 * D, C - 0.305 * D)
-    LB1 = V(C - 0.332 * D, 0.092 * D, C - 0.326 * D)
-    LB2 = V(C - 0.332 * D, 0.140 * D, C - 0.326 * D)
-    beam(B, MDARK, LB1, L + V(0.0, -0.016 * D, 0.006 * D), w=0.036 * D, h=0.038 * D, bevel=0.8 * bv + 0.2, up=(0.0, 0.0, 1.0))
-    beam(B, MDARK, LB2, L + V(0.0, 0.016 * D, 0.006 * D), w=0.036 * D, h=0.034 * D, bevel=0.8 * bv + 0.2, up=(0.0, 0.0, 1.0))
-    # pivot bushings (axis X) on the clevis with orange end caps
-    for LB in (LB1, LB2):
-        cyl(B, MLIGHT, LB + V(-0.036 * D, 0.0, 0.0), LB + V(0.036 * D, 0.0, 0.0), 0.026 * D, 0.026 * D, sides=12)
-        for sx in (-1.0, 1.0):
-            cyl(B, MORANGE, LB + V(sx * 0.036 * D, 0.0, 0.0), LB + V(sx * 0.046 * D, 0.0, 0.0), 0.020 * D, 0.016 * D, sides=10)
-    # web brace between the two legs + lightening pocket plate
-    m1 = LB1 + (L - LB1) * 0.52
-    m2 = LB2 + (L - LB2) * 0.52
-    beam(B, METAL, m1, m2, w=0.030 * D, h=0.022 * D, bevel=0.4 * bv + 0.1, up=(0.0, 0.0, 1.0))
-    # lower ball joint + rubber boot + orange clamp
-    sphere(B, MLIGHT, L, 0.040 * D, seg=12, rings=6)
-    cyl(B, RUBBER, L + V(0.0, 0.0, -0.036 * D), L + V(0.0, 0.0, -0.006 * D), 0.032 * D, 0.040 * D, sides=10, caps=(False, False))
-    torus(B, MORANGE, L + V(0.0, 0.0, -0.038 * D), Z3, 0.030 * D, 0.008 * D, seg_major=12, seg_minor=4)
-
-    # ---- 7) coil-over: top eye under the rail -> bottom clevis on the lower arm, helix spring, piggyback reservoir
-    T = V(C, 0.150 * D, zt - 0.024 * D)
-    Bm = V(C + 0.068 * D, 0.150 * D, C - 0.292 * D)
+    # ================= D) coil-over (ceiling bracket -> swing arm) =================
+    T = V(0.310 * D, 0.085 * D, zt - 0.016 * D)
+    Bm = P0 + d_arm * 0.35 + V(0.0, -0.022 * D, 0.050 * D)
     a = T - Bm
     Ls = float(np.linalg.norm(a))
     a = a / Ls
-    side = V(-a[2], 0.0, a[0])            # perpendicular to the coil-over axis, inside the XZ plane (towards -X)
+    side = V(-a[2], 0.0, a[0])            # perpendicular to the coil-over axis inside the XZ plane (towards -X)
     side = side / max(float(np.linalg.norm(side)), 1e-9)
-    # top mount bracket with two ears + pivot bolt
-    abox(B, MDARK, T[0] - 0.078 * D, T[0] + 0.078 * D, 0.074 * D, 0.194 * D, zt - 0.052 * D, zt, bevel=0.8 * bv + 0.2)
+    # top mount bracket under the ceiling side plate, with two device ears + pivot bolt + hex caps
+    abox(B, MDARK, T[0] - 0.082 * D, T[0] + 0.082 * D, 0.038 * D, 0.150 * D, zt - 0.050 * D, zt + 0.004 * D, bevel=0.8 * bv + 0.2)
     for sx in (-1.0, 1.0):
-        abox(B, DEVICE, T[0] + sx * 0.056 * D - 0.012 * D, T[0] + sx * 0.056 * D + 0.012 * D, 0.080 * D, 0.188 * D, zt - 0.090 * D, zt - 0.044 * D, bevel=0.4 * bv + 0.1)
-    cyl(B, MLIGHT, T + V(-0.070 * D, 0.0, 0.0), T + V(0.070 * D, 0.0, 0.0), 0.034 * D, 0.034 * D, sides=14)
+        abox(B, DEVICE, T[0] + sx * 0.056 * D - 0.012 * D, T[0] + sx * 0.056 * D + 0.012 * D, 0.044 * D, 0.144 * D, zt - 0.092 * D, zt - 0.042 * D, bevel=0.4 * bv + 0.1)
+    cyl(B, MLIGHT, T + V(-0.070 * D, 0.0, 0.0), T + V(0.070 * D, 0.0, 0.0), 0.033 * D, 0.033 * D, sides=14)
     hex_bolt(B, MDARK, T + V(0.070 * D, 0.0, 0.0), (1.0, 0.0, 0.0), 0.040 * D, 0.020 * D, sides=6)
     hex_bolt(B, MDARK, T + V(-0.070 * D, 0.0, 0.0), (-1.0, 0.0, 0.0), 0.040 * D, 0.020 * D, sides=6)
-    # bottom clevis + eye
-    obox(B, MDARK, Bm, (0.105 * D, 0.080 * D, 0.080 * D), E3, bevel=0.8 * bv + 0.2)
-    cyl(B, DEVICE, Bm + V(-0.056 * D, 0.0, 0.0), Bm + V(0.056 * D, 0.0, 0.0), 0.030 * D, 0.030 * D, sides=12)
+    # bottom clevis + eye on the swing arm
+    obox(B, MDARK, Bm, (0.098 * D, 0.074 * D, 0.074 * D), E3, bevel=0.8 * bv + 0.2)
+    cyl(B, DEVICE, Bm + V(-0.054 * D, 0.0, 0.0), Bm + V(0.054 * D, 0.0, 0.0), 0.028 * D, 0.028 * D, sides=12)
     # damper body, seal head, orange collar, preload ring, piston rod
-    cyl(B, MDARK, Bm, Bm + a * (Ls * 0.50), 0.036 * D, 0.036 * D, sides=16)
-    cyl(B, DEVICE, Bm + a * (Ls * 0.475), Bm + a * (Ls * 0.525), 0.041 * D, 0.041 * D, sides=16)
-    cyl(B, MORANGE, Bm + a * (Ls * 0.030), Bm + a * (Ls * 0.100), 0.045 * D, 0.045 * D, sides=16)
-    cyl(B, DEVICE, Bm + a * (Ls * 0.102), Bm + a * (Ls * 0.132), 0.049 * D, 0.049 * D, sides=16)
-    cyl(B, MLIGHT, Bm + a * (Ls * 0.50), T, 0.020 * D, 0.020 * D, sides=12)
-    # spring seats
+    cyl(B, MDARK, Bm, Bm + a * (Ls * 0.50), 0.034 * D, 0.034 * D, sides=16)
+    cyl(B, DEVICE, Bm + a * (Ls * 0.472), Bm + a * (Ls * 0.525), 0.039 * D, 0.039 * D, sides=16)
+    cyl(B, MORANGE, Bm + a * (Ls * 0.030), Bm + a * (Ls * 0.095), 0.043 * D, 0.043 * D, sides=16)
+    cyl(B, DEVICE, Bm + a * (Ls * 0.098), Bm + a * (Ls * 0.130), 0.047 * D, 0.047 * D, sides=16)
+    cyl(B, MLIGHT, Bm + a * (Ls * 0.50), T, 0.019 * D, 0.019 * D, sides=12)
+    # spring seats with dark retainers, rubber bump stop, orange helix spring
     for sq in (0.140, 0.855):
         c = Bm + a * (Ls * sq)
-        cyl(B, DEVICE, c - a * (Ls * 0.022), c + a * (Ls * 0.022), 0.068 * D, 0.068 * D, sides=20)
-        cyl(B, MDARK, c - a * (Ls * 0.008), c + a * (Ls * 0.008), 0.074 * D, 0.074 * D, sides=20)
-    # bump stop (rubber) on the shaft under the top seat
-    cyl(B, RUBBER, Bm + a * (Ls * 0.60), Bm + a * (Ls * 0.70), 0.024 * D, 0.019 * D, sides=10)
-    # main helix spring
-    helix(B, MORANGE, Bm + a * (Ls * 0.165), Bm + a * (Ls * 0.828), 0.048 * D, 0.0115 * D, cfg["coils"], cfg["cpts"], sides=cfg["csides"])
-    # piggyback reservoir (offset towards -au from the damper body) with clamps and orange band
-    off = side * 0.060 * D
-    r0, r1 = 0.085, 0.395
-    cyl(B, MLIGHT, Bm + a * (Ls * r0) + off, Bm + a * (Ls * r1) + off, 0.022 * D, 0.022 * D, sides=12)
-    cyl(B, DEVICE, Bm + a * (Ls * (r0 - 0.012)) + off, Bm + a * (Ls * (r0 + 0.012)) + off, 0.026 * D, 0.026 * D, sides=12)
-    cyl(B, DEVICE, Bm + a * (Ls * (r1 - 0.012)) + off, Bm + a * (Ls * (r1 + 0.012)) + off, 0.026 * D, 0.026 * D, sides=12)
-    cyl(B, MORANGE, Bm + a * (Ls * 0.30) + off, Bm + a * (Ls * 0.345) + off, 0.025 * D, 0.025 * D, sides=12)
-    for sq in (0.12, 0.372):
-        beam(B, MDARK, Bm + a * (Ls * sq), Bm + a * (Ls * sq) + off, w=0.022 * D, h=0.018 * D, bevel=0.3, up=(0.0, 1.0, 0.0))
+        cyl(B, DEVICE, c - a * (Ls * 0.024), c + a * (Ls * 0.024), 0.060 * D, 0.060 * D, sides=20)
+        cyl(B, MDARK, c - a * (Ls * 0.008), c + a * (Ls * 0.008), 0.066 * D, 0.066 * D, sides=20)
+    cyl(B, RUBBER, Bm + a * (Ls * 0.60), Bm + a * (Ls * 0.70), 0.023 * D, 0.018 * D, sides=10)
+    # helper divider ring + threaded lock collars on the damper body
+    cyl(B, DEVICE, Bm + a * (Ls * 0.485), Bm + a * (Ls * 0.515), 0.050 * D, 0.050 * D, sides=18)
+    for sq in (0.215, 0.245):
+        cyl(B, MDARK, Bm + a * (Ls * sq), Bm + a * (Ls * (sq + 0.022)), 0.041 * D, 0.041 * D, sides=16)
+    helix(B, MORANGE, Bm + a * (Ls * 0.165), Bm + a * (Ls * 0.828), 0.043 * D, 0.011 * D, cfg["coils"], cfg["cpts"], sides=cfg["csides"])
+    # piggyback reservoir (short light canister on the -X side of the damper) with device caps, orange band, 2 clamps
+    off = side * 0.050 * D
+    r0, r1 = 0.080, 0.360
+    cyl(B, MLIGHT, Bm + a * (Ls * r0) + off, Bm + a * (Ls * r1) + off, 0.026 * D, 0.026 * D, sides=12)
+    for rr in (r0 - 0.014, r1 + 0.014):
+        cyl(B, DEVICE, Bm + a * (Ls * rr) + off, Bm + a * (Ls * (rr + 0.028)) + off, 0.030 * D, 0.030 * D, sides=12)
+    cyl(B, MORANGE, Bm + a * (Ls * 0.270) + off, Bm + a * (Ls * 0.325) + off, 0.029 * D, 0.029 * D, sides=12)
+    for sq in (0.125, 0.335):
+        beam(B, MDARK, Bm + a * (Ls * sq), Bm + a * (Ls * sq) + off, w=0.026 * D, h=0.020 * D, bevel=0.3, up=(0.0, 1.0, 0.0))
+    # short reservoir-to-damper link hose
+    link = [Bm + a * (Ls * 0.070) + off, Bm + a * (Ls * 0.052) + off * 0.55, Bm + a * (Ls * 0.058)]
+    sweep_tube(B, RUBBER, link, max(0.30, 0.006 * D), sides=5, caps=(True, True))
 
-    # ---- 8) braided brake hose (tower -> lower arm -> knuckle) with clips + sensor block + cable
+    # ================= E) SE-style fender: outer arch shell, inner lip, orange top band, tread shoulder cowls =================
+    A0, A1 = math.radians(8.0), math.radians(172.0)
+    arc_plate_y(B, METAL, 0.194 * D, 0.220 * D, 0.431 * D, 0.500 * D, A0, A1, steps=26, cx=C, cz=C)          # arch shell
+    arc_plate_y(B, MDARK, 0.190 * D, 0.214 * D, 0.425 * D, 0.448 * D, A0, A1, steps=26, cx=C, cz=C)          # rolled inner lip
+    arc_plate_y(B, MORANGE, 0.186 * D, 0.196 * D, 0.458 * D, 0.490 * D, math.radians(60.0), math.radians(120.0), steps=8, cx=C, cz=C)
+    # full-width tread shoulder cowls above the tire shoulders (r > 0.5*D so they never enter the tire cylinder)
+    for b0, b1 in ((26.0, 64.0), (116.0, 154.0)):
+        arc_plate_y(B, METAL, 0.060 * D, 0.940 * D, 0.505 * D, 0.535 * D, math.radians(b0), math.radians(b1), steps=8, cx=C, cz=C)
+    for b0, b1 in ((34.0, 56.0), (124.0, 146.0)):
+        arc_plate_y(B, MORANGE, 0.420 * D, 0.580 * D, 0.532 * D, 0.542 * D, math.radians(b0), math.radians(b1), steps=5, cx=C, cz=C)
+    # radial spars tying the outer arch to the tread cowls
+    for ang in (36.0, 44.0, 56.0, 124.0, 136.0, 144.0):
+        radial_box(B, MDARK, C, C, 0.172 * D, math.radians(ang), 0.415 * D, 0.532 * D, 0.050 * D, 0.040 * D, bevel=0.5 * bv)
+    # hanger blocks tying the arch to the ceiling side plates
+    for xh in (0.222, 0.718):
+        abox(B, MDARK, xh * D, (xh + 0.060) * D, 0.190 * D, 0.220 * D, 0.850 * D, zt + 0.004 * D, bevel=0.5 * bv + 0.1)
+    # arch rivets on the outer face (at y = 0.194*D)
+    for ang in (20.0, 32.0, 42.0, 138.0, 148.0, 160.0):
+        ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        hex_bolt(B, MDARK, V(C + 0.472 * D * ca, 0.194 * D, C + 0.472 * D * sa), (0.0, -1.0, 0.0), br * 0.8, bh * 0.7, sides=6)
+    # rear mud flap below the arch rear end and a short front mud flap, both with orange tips
+    arc_plate_y(B, MDARK, 0.194 * D, 0.218 * D, 0.430 * D, 0.490 * D, math.radians(172.0), math.radians(200.0), steps=4, cx=C, cz=C)
+    arc_plate_y(B, MORANGE, 0.190 * D, 0.222 * D, 0.436 * D, 0.486 * D, math.radians(195.0), math.radians(200.0), steps=1, cx=C, cz=C)
+    arc_plate_y(B, MDARK, 0.194 * D, 0.218 * D, 0.430 * D, 0.490 * D, math.radians(-12.0), math.radians(8.0), steps=3, cx=C, cz=C)
+    arc_plate_y(B, MORANGE, 0.190 * D, 0.222 * D, 0.436 * D, 0.486 * D, math.radians(-12.0), math.radians(-7.0), steps=1, cx=C, cz=C)
+
+    # ================= F) brake hose with clips + sensor block =================
     hr = max(0.34, 0.0075 * D)
-    hose_pts = [V(C - 0.325 * D, 0.090 * D, C - 0.200 * D), V(C - 0.290 * D, 0.074 * D, C - 0.250 * D),
-                V(C - 0.230 * D, 0.072 * D, C - 0.305 * D), V(C - 0.120 * D, 0.105 * D, C - 0.335 * D),
-                V(C - 0.020 * D, 0.140 * D, C - 0.270 * D), V(C + 0.010 * D, 0.150 * D, C - 0.170 * D),
-                V(C + 0.040 * D, 0.160 * D, C - 0.085 * D)]
+    hose_pts = [V(0.290 * D, 0.066 * D, 0.470 * D), V(0.335 * D, 0.062 * D, 0.505 * D), V(0.385 * D, 0.080 * D, 0.555 * D),
+                V(0.435 * D, 0.118 * D, 0.598 * D), V(0.490 * D, 0.142 * D, 0.618 * D)]
     sweep_tube(B, RUBBER, hose_pts, hr, sides=5, caps=(True, True))
-    for hp in (hose_pts[1], hose_pts[3], hose_pts[5]):
+    for hp in (hose_pts[1], hose_pts[2]):
         obox(B, MLIGHT, hp, (0.022 * D, 0.016 * D, 0.022 * D), E3, bevel=0.2)
-    # sensor block on the upper front corner of the knuckle + cable up to the rail
-    abox(B, MLIGHT, C + 0.070 * D, C + 0.108 * D, 0.156 * D, 0.196 * D, C + 0.130 * D, C + 0.185 * D, bevel=0.5 * bv + 0.1)
-    cyl(B, MORANGE, V(C + 0.089 * D, 0.156 * D, C + 0.158 * D), V(C + 0.089 * D, 0.150 * D, C + 0.158 * D), 0.018 * D, 0.018 * D, sides=8)
-    cab = [V(C + 0.089 * D, 0.165 * D, C + 0.185 * D), V(C + 0.105 * D, 0.160 * D, C + 0.300 * D),
-           V(C + 0.070 * D, 0.150 * D, C + 0.380 * D), V(C + 0.060 * D, 0.140 * D, zt - 0.020 * D),
-           V(C + 0.060 * D, 0.128 * D, zt + 0.010 * D)]
-    sweep_tube(B, MDARK, cab, hr * 0.85, sides=5, caps=(True, False))
-
-    # ---- 9) rear splash guard (inner fender arc) outside the tire sidewall (y 0.190..0.210 D), within the cell
-    arc_plate_y(B, MDARK, 0.190 * D, 0.210 * D, 0.512 * D, 0.540 * D, math.radians(118.0), math.radians(155.0), steps=10, cx=C, cz=C)
-    arc_plate_y(B, MORANGE, 0.188 * D, 0.212 * D, 0.510 * D, 0.545 * D, math.radians(150.0), math.radians(155.0), steps=2, cx=C, cz=C)
-    # splash guard strut up to the ceiling rail
-    c118, s118 = math.cos(math.radians(120.0)), math.sin(math.radians(120.0))
-    beam(B, MDARK, V(C + 0.532 * D * c118, 0.152 * D, C + 0.532 * D * s118), V(C + 0.532 * D * c118, 0.152 * D, zt - 0.004 * D),
-         w=0.024 * D, h=0.024 * D, bevel=0.4 * bv + 0.1, up=(0.0, 1.0, 0.0))
-    # small step / rung on the tower outer face near the bottom
-    abox(B, MDARK, C - 0.300 * D, C - 0.150 * D, 0.050 * D, 0.074 * D, C - 0.372 * D, C - 0.346 * D, bevel=0.4 * bv + 0.1)
+    abox(B, MLIGHT, 0.505 * D, 0.552 * D, 0.146 * D, 0.182 * D, 0.648 * D, 0.700 * D, bevel=0.5 * bv + 0.1)
+    cyl(B, MORANGE, V(0.528 * D, 0.146 * D, 0.674 * D), V(0.528 * D, 0.138 * D, 0.674 * D), 0.016 * D, 0.016 * D, sides=8)
     return B
 
 
@@ -1211,10 +1199,10 @@ def build_all():
         B = build_wheel(D, cfg)
         out.append((dict(
             asset=f"SM_Con_wheel_{n}", family="wheel", kind="wheel_dynamic",
-            desc=(f"Dynamic off-road wheel {n}x{n} (diameter {D:.0f} cm, width {0.55 * D:.0f} cm): ribbed rubber tire with "
-                  f"{cfg['lugs'] * 2} bevelled chevron tread lugs in two staggered rows + {cfg['lugs'] * 2} shoulder lugs, orange sidewall "
-                  f"rings, deep-dish steel rim with orange beadlock rings and {cfg['lock_bolts']} beadlock bolts per side, {cfg['spokes']} heavy "
-                  f"spokes (one orange pair), ventilated brake rotor, hub with {cfg['nuts']} lug nuts, centre cap and valve stems. "
+            desc=(f"Space-Engineers-style industrial wheel {n}x{n} (diameter {D:.0f} cm, width {0.55 * D:.0f} cm): massive "
+                  f"flat-shouldered rubber tire with {cfg['lugs'] * 2} large chevron tread blocks in two rows (wide grooves) + "
+                  f"{cfg['lugs'] * 2} shoulder lugs, smooth sidewall, heavy steel dished rim with 5 wide spokes, brake drum behind "
+                  f"the spokes, large hub with 8-bolt circle, centre cap and restrained orange hub accents (ring + centre mark). "
                   f"Origin at wheel centre, axle along Y, spins around Y."),
             cell_cm=None, collision="box", nanite_requested=False,
             checks=dict(kind="wheel_dynamic", diameter_cm=D, radius_cm=0.5 * D, width_cm=0.55 * D, origin="wheel_centre", axis="Y"),
@@ -1225,11 +1213,12 @@ def build_all():
         B = build_wheelsusp(D, SUSP_CFG[n])
         out.append((dict(
             asset=f"SM_Con_wheelsusp_{n}", family="wheel_suspension", kind="wheel_suspension",
-            desc=(f"Static suspension tower {n}x{n} in cell space (0..{D:.0f} cm): bolted ceiling subframe (side rails, cross beams, "
-                  f"gussets, mounting plates), ribbed drop tower with vents and orange hazard band, upper A-arm + lower trailing "
-                  f"wishbone with bushings and ball joints, steering knuckle/hub carrier with studded hub flange, CV axle with ribbed "
-                  f"rubber boot, coil-over with {SUSP_CFG[n]['coils']}-coil helix spring, piggyback reservoir, brake hose, sensor "
-                  f"block/cable and rear splash guard. Clear of the dynamic wheel volume (only the concentric axle stub enters the hub)."),
+            desc=(f"Space-Engineers-style wheel suspension module {n}x{n} in cell space (0..{D:.0f} cm): bolted ceiling mounting ring "
+                  f"frame, compact cast housing block (hazard band, louvre bars, pivot boss), chunky trailing swing arm with orange "
+                  f"sleeve + upper radius rod, steering knuckle/hub carrier with 6-stud hub flange and concentric axle stub, coil-over "
+                  f"with {SUSP_CFG[n]['coils']}-coil helix spring + piggyback reservoir, brake hose + sensor block, and a fender cowl: "
+                  f"outer arch shell over the wheel top, full-width tread shoulder cowls, spars, hangers and rear mud flap. Clear of "
+                  f"the dynamic wheel cylinder (only the concentric hub flange/axle stub enters the hub bore)."),
             cell_cm=[D, D, D], collision="box", nanite_requested=False,
             checks=dict(kind="wheel_suspension", cell_cm=D, wheel_centre_cm=[0.5 * D, 0.5 * D, 0.5 * D], origin="cell_min_corner"),
         ), B))

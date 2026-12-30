@@ -3684,6 +3684,205 @@ namespace ExoVeh
 				TEXT("Stage 5.9.3 terraced slope replica (25 cm voxel terraces every ~71 cm, ~35% slope + 8 deg cross-slope, QA rover 16 batteries / 8 kW via ExoPower::TickStructure, park 2 s then W 8 s): climbs >= 80 cm uphill (avg > 0.4 km/h, peak > 1.0 km/h) along X and diagonally, back-slide < 15 cm, heading drift < 8 deg at steer 0, upZ > 0.90 (terrain-aligned 0.935), >= 3/4 contacts, parking drift < 3 cm"));
 		}
 
+		{
+			// ---- 5.9p: track RideHeight (Stage 5.9.4): RideHeight 0 -> +0.5 -> +1.0 lowers the belt contact plane by 0/50/100 cm,
+			//           the settled hull rises by the same amount, both tracks stay in contact with the same roller sag.
+			float Z0 = 0.0f, Z05 = 0.0f, Z1 = 0.0f, Trav0 = 0.0f, Trav1 = 0.0f;
+			bool bOk = true;
+			int32 LastCnt = 0, LastUnits = 0;
+			float LastUpZ = 1.0f;
+			for (int32 i = 0; i < 3; ++i)
+			{
+				const float RH = (i == 0) ? 0.0f : ((i == 1) ? 0.5f : 1.0f);
+				FExoStructure S;
+				BuildTrackedCentred(S, *Track15, 0.0f);
+				StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain); // init default settings (bInit)
+				TArray<int32> U; CollectVehicleUnitBlocks(S, U);
+				for (const int32 Idx : U) { S.Blocks[Idx].Vehicle.RideHeightBlocks = RH; }
+				for (int32 k = 0; k < 360; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, FlatTerrain); }
+				float Tr = 0.0f; int32 Cnt = 0;
+				for (const int32 Idx : U)
+				{
+					Cnt += S.Blocks[Idx].VehicleState.bContact ? 1 : 0;
+					Tr += S.Blocks[Idx].VehicleState.RollerTravelCm[0];
+				}
+				bOk = bOk && U.Num() == 2 && Cnt == 2 && UpZOf(S) > 0.995f && !S.OriginCm.ContainsNaN() && !S.LinearVelocity.ContainsNaN();
+				LastCnt = Cnt; LastUnits = U.Num(); LastUpZ = UpZOf(S);
+				if (i == 0) { Z0 = static_cast<float>(S.OriginCm.Z); Trav0 = Tr / 2.0f; }
+				else if (i == 1) { Z05 = static_cast<float>(S.OriginCm.Z); }
+				else { Z1 = static_cast<float>(S.OriginCm.Z); Trav1 = Tr / 2.0f; }
+			}
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 track RideHeight: restZ(0)=%.1f restZ(+0.5)=%.1f restZ(+1.0)=%.1f dZ05=%.1f dZ1=%.1f travel0=%.1f travel1=%.1f units=%d contacts=%d upZ=%.4f"), Z0, Z05, Z1, Z05 - Z0, Z1 - Z0, Trav0, Trav1, LastUnits, LastCnt, LastUpZ);
+			Check(bOk && Near(Z05 - Z0, 50.0f, 6.0f) && Near(Z1 - Z0, 100.0f, 8.0f) && Trav0 > 5.0f && Trav0 < 40.0f && Trav1 > 5.0f && Trav1 < 40.0f && Near(Trav1, Trav0, 6.0f),
+				TEXT("Stage 5.9.4 track RideHeight physics: tank rig with track RideHeight 0 / +0.5 / +1.0 - settled structure Z rises by ~50 / ~100 cm (contact plane cellMin - RideHeight*100 lowers accordingly, roller sag change ~2 cm), both tracks in contact, upright, roller sag 5..40 cm, finite"));
+		}
+
+		{
+			// ---- 5.9q: rigid-circle-on-heightfield formula (Stage 5.9.4): circle R over pits of width 50 / 100 / 200 (+ width 95
+			//           near the rim) -> drop = R - sqrt(R^2 - (w/2)^2) for w <= 2R, falls through to the pit bottom for w >= 2R;
+			//           narrow slit 25 / 50 cm under a 3x3 wheel (R = 150) -> only a small geometric drop.
+			auto SupportAt = [](float R, float Width, float Depth, float CentreX, float& OutSupport) -> bool
+			{
+				auto PitH = [Width, Depth, CentreX](float X, float, float& OutH)
+				{
+					OutH = (FMath::Abs(X - CentreX) < 0.5f * Width) ? -Depth : 0.0f;
+					return true;
+				};
+				return ComputeCircleTerrainSupportCm(R, PitH, CentreX, 0.0f, 1.0f, 0.0f, OutSupport);
+			};
+			const float Depth = 300.0f;
+			float SFlat = 0.0f, S50 = 0.0f, S95 = 0.0f, S100 = 0.0f, S200 = 0.0f, S25W3 = 0.0f, S50W3 = 0.0f;
+			bool bOk = SupportAt(50.0f, 0.0f, Depth, 0.0f, SFlat) && Near(SFlat, 0.0f, 0.01f);
+			bOk = bOk && SupportAt(50.0f, 50.0f, Depth, 0.0f, S50) && SupportAt(50.0f, 95.0f, Depth, 0.0f, S95);
+			bOk = bOk && SupportAt(50.0f, 100.0f, Depth, 0.0f, S100) && SupportAt(50.0f, 200.0f, Depth, 0.0f, S200);
+			bOk = bOk && SupportAt(150.0f, 25.0f, Depth, 0.0f, S25W3) && SupportAt(150.0f, 50.0f, Depth, 0.0f, S50W3);
+			const float Drop50 = 50.0f - FMath::Sqrt(50.0f * 50.0f - 25.0f * 25.0f);  // 6.70 cm
+			const float Drop95 = 50.0f - FMath::Sqrt(50.0f * 50.0f - 47.5f * 47.5f);  // 34.41 cm
+			const float D50 = -S50, D95 = -S95, D100 = -S100, D200 = -S200, D25W3 = -S25W3, D50W3 = -S50W3;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 circle support R=50: flat=%.2f drop(w=50)=%.2f [exp %.2f] drop(w=95)=%.2f [exp %.2f] drop(w=100)=%.1f drop(w=200)=%.1f; R=150 slit 25/50: %.2f / %.2f"), SFlat, D50, Drop50, D95, Drop95, D100, D200, D25W3, D50W3);
+			Check(bOk && Near(D50, Drop50, 2.2f) && Near(D95, Drop95, 2.2f) && Near(D100, Depth, 0.01f) && Near(D200, Depth, 0.01f)
+				&& D25W3 > 0.2f && D25W3 < 4.0f && D50W3 > 0.5f && D50W3 < 4.0f,
+				TEXT("Stage 5.9.4 circle-on-heightfield contact: ComputeCircleTerrainSupportCm(R) - flat 0; R=50 pit w=50 drops 6.7 cm (formula R-sqrt(R^2-(w/2)^2)), w=95 drops 34.4 cm, w=100 (2R) and w=200 fall through to the bottom (-300); 3x3 wheel R=150 over 25 / 50 cm slits drops only ~1-2.5 cm by geometry"));
+		}
+
+		{
+			// ---- 5.9r: rover driving into a 1.5 m wide, 2 m deep trench across its path: the front wheels lose contact and hang,
+			//           the hull pitches nose-down and its centre of mass drops into the trench; the rear wheels keep carrying the
+			//           load (contacts redistribute, never zero contacts hovering over the pit), the vehicle does not flip.
+			auto TrenchTerrain = [](float X, float, float& OutH)
+			{
+				OutH = (X >= 320.0f && X < 470.0f) ? -200.0f : 0.0f;
+				return true;
+			};
+			auto CoMZ = [](const FExoStructure& St) { return static_cast<float>(St.OriginCm.Z + St.Rotation.RotateVector(St.CenterOfMassLocalCm).Z); };
+			auto PitchDownDeg = [](const FExoStructure& St) { return FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(-St.Rotation.RotateVector(St.Vehicle.ForwardLocal).GetSafeNormal().Z, -1.0f, 1.0f))); };
+			FExoStructure SRef;
+			BuildRover(SRef, *Wheel1, 0.0f);
+			TArray<int32> U0; CollectVehicleUnitBlocks(SRef, U0);
+			for (const int32 Idx : U0) { SRef.Blocks[Idx].InPowerW = 2000.0f; }
+			for (int32 k = 0; k < 120; ++k) { StepVehiclePhysics(SRef, 1.0f / 60.0f, FlatTerrain); }
+			const float ZRest = CoMZ(SRef);
+
+			FExoStructure S;
+			BuildRover(S, *Wheel1, 0.0f);
+			TArray<int32> U; CollectVehicleUnitBlocks(S, U);
+			for (const int32 Idx : U) { S.Blocks[Idx].InPowerW = 2000.0f; }
+			S.Vehicle.Throttle = 1.0f;
+			float MinZ = 1.0e9f, MaxPitchDeg = 0.0f, MinUpZ = 1.0f, ZAt6s = 0.0f;
+			int32 MinContacts = 99, MaxContacts = 0, ZeroContactSteps = 0, NoContactSteps = 0, LastZeroStep = -1;
+			for (int32 k = 0; k < 420; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, TrenchTerrain);
+				const float Cz = CoMZ(S);
+				if (k == 359) { ZAt6s = Cz; }
+				MinZ = FMath::Min(MinZ, Cz);
+				const float UpZ = S.Rotation.RotateVector(FVector::UpVector).Z;
+				MinUpZ = FMath::Min(MinUpZ, UpZ);
+				MaxPitchDeg = FMath::Max(MaxPitchDeg, PitchDownDeg(S));
+				int32 Cnt = 0;
+				for (const int32 Idx : U) { Cnt += S.Blocks[Idx].VehicleState.bContact ? 1 : 0; }
+				MinContacts = FMath::Min(MinContacts, Cnt);
+				MaxContacts = FMath::Max(MaxContacts, Cnt);
+				if (Cnt == 0) { ++ZeroContactSteps; LastZeroStep = k; }
+				if (Cnt >= 1) { ++NoContactSteps; }
+			}
+			int32 FinalContacts = 0;
+			for (const int32 Idx : U) { FinalContacts += S.Blocks[Idx].VehicleState.bContact ? 1 : 0; }
+			const float Drop = ZRest - MinZ;
+			const float EndSettle = FMath::Abs(CoMZ(S) - ZAt6s);
+			const float EndSpeed = static_cast<float>(S.LinearVelocity.Size());
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 trench rover: restCoMZ=%.1f minCoMZ=%.1f drop=%.1f maxPitchDown=%.1f deg minUpZ=%.3f contacts[min=%d max=%d final=%d] zeroSteps=%d/%d lastZero=%d finalOriginZ=%.1f endSettle=%.2f endSpeed=%.2f"), ZRest, MinZ, Drop, MaxPitchDeg, MinUpZ, MinContacts, MaxContacts, FinalContacts, ZeroContactSteps, ZeroContactSteps + NoContactSteps, LastZeroStep, static_cast<float>(S.OriginCm.Z), EndSettle, EndSpeed);
+			const bool bFinite = !S.OriginCm.ContainsNaN() && !S.LinearVelocity.ContainsNaN();
+			Check(bFinite && Drop >= 30.0f && MaxPitchDeg >= 5.0f && MinContacts <= 2 && MaxContacts >= 3 && FinalContacts >= 1 && MinUpZ > 0.5f && EndSettle < 10.0f,
+				TEXT("Stage 5.9.4 terrain contact: rover driving into a 1.5 m wide / 2 m deep trench - CoM drops >= 30 cm into the trench, nose pitches down >= 5 deg, front wheels unload (contacts dip to <= 2 while the rear pair carries the load, max >= 3), the vehicle ends resting on its wheels (final contacts >= 1, settled, never hovering in mid-air), never flips (upZ > 0.5, tilt clamp 55 deg), finite"));
+		}
+
+		{
+			// ---- 5.9s: rover standing over a wide 4 m x 4 m, 2 m deep pit: all wheels settle on the pit bottom, CoM drops by the
+			//           full depth (does not hang over the pit).
+			auto WidePit = [](float X, float Y, float& OutH)
+			{
+				OutH = ((X > -50.0f && X < 350.0f) && (Y > -50.0f && Y < 350.0f)) ? -200.0f : 0.0f;
+				return true;
+			};
+			auto CoMZ = [](const FExoStructure& St) { return static_cast<float>(St.OriginCm.Z + St.Rotation.RotateVector(St.CenterOfMassLocalCm).Z); };
+			FExoStructure SRef;
+			BuildRover(SRef, *Wheel1, 0.0f);
+			for (int32 k = 0; k < 180; ++k) { StepVehiclePhysics(SRef, 1.0f / 60.0f, FlatTerrain); }
+			const float ZFlat = CoMZ(SRef);
+			FExoStructure S;
+			BuildRover(S, *Wheel1, 0.0f);
+			for (int32 k = 0; k < 480; ++k) { StepVehiclePhysics(S, 1.0f / 60.0f, WidePit); }
+			const float ZPit = CoMZ(S);
+			int32 Cnt = 0;
+			TArray<int32> U; CollectVehicleUnitBlocks(S, U);
+			for (const int32 Idx : U) { Cnt += S.Blocks[Idx].VehicleState.bContact ? 1 : 0; }
+			const float Drop = ZFlat - ZPit;
+			const float UpZ = S.Rotation.RotateVector(FVector::UpVector).Z;
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 wide pit rover: flatCoMZ=%.1f pitCoMZ=%.1f drop=%.1f contacts=%d upZ=%.4f"), ZFlat, ZPit, Drop, Cnt, UpZ);
+			Check(!S.OriginCm.ContainsNaN() && Near(Drop, 200.0f, 8.0f) && Cnt == 4 && UpZ > 0.995f,
+				TEXT("Stage 5.9.4 terrain contact: rover in a wide 4x4 m, 2 m deep pit - all 4 wheels settle on the pit bottom, CoM drops by the full 2 m depth (not hanging above the pit), upright, finite"));
+		}
+
+		{
+			// ---- 5.9t: tank driving into a 1.5 m wide, 2 m deep trench across its path: front rollers lose contact (belt droops),
+			//           the hull pitches nose-down and its centre of mass drops into the trench, rear rollers keep supporting.
+			auto TrenchTerrain = [](float X, float, float& OutH)
+			{
+				OutH = (X >= 300.0f && X < 480.0f) ? -200.0f : 0.0f;
+				return true;
+			};
+			auto CoMZ = [](const FExoStructure& St) { return static_cast<float>(St.OriginCm.Z + St.Rotation.RotateVector(St.CenterOfMassLocalCm).Z); };
+			auto PitchDownDeg = [](const FExoStructure& St) { return FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(-St.Rotation.RotateVector(St.Vehicle.ForwardLocal).GetSafeNormal().Z, -1.0f, 1.0f))); };
+			FExoStructure SRef;
+			BuildTracked(SRef, *Track15, 0.0f);
+			TArray<int32> U0; CollectVehicleUnitBlocks(SRef, U0);
+			for (const int32 Idx : U0) { SRef.Blocks[Idx].InPowerW = 2000.0f; }
+			for (int32 k = 0; k < 180; ++k) { StepVehiclePhysics(SRef, 1.0f / 60.0f, FlatTerrain); }
+			const float ZRest = CoMZ(SRef);
+
+			FExoStructure S;
+			BuildTracked(S, *Track15, 0.0f);
+			S.OriginCm.X = 40.0f;
+			TArray<int32> U; CollectVehicleUnitBlocks(S, U);
+			for (const int32 Idx : U) { S.Blocks[Idx].InPowerW = 2000.0f; }
+			S.Vehicle.Throttle = 1.0f;
+			float MinZ = 1.0e9f, MaxPitchDeg = 0.0f, MinUpZ = 1.0f, ZAt7s = 0.0f;
+			int32 MinContacts = 99, MaxContacts = 0, ZeroContactSteps = 0, Steps = 0, FinalContacts = 0;
+			bool bRollerDrooped = false;
+			for (int32 k = 0; k < 480; ++k)
+			{
+				StepVehiclePhysics(S, 1.0f / 60.0f, TrenchTerrain);
+				MinZ = FMath::Min(MinZ, CoMZ(S));
+				if (k == 419) { ZAt7s = CoMZ(S); }
+				const float UpZ = S.Rotation.RotateVector(FVector::UpVector).Z;
+				MinUpZ = FMath::Min(MinUpZ, UpZ);
+				MaxPitchDeg = FMath::Max(MaxPitchDeg, PitchDownDeg(S));
+				int32 Cnt = 0;
+				for (const int32 Idx : U)
+				{
+					Cnt += S.Blocks[Idx].VehicleState.bContact ? 1 : 0;
+					for (int32 r = 0; r < 8; ++r)
+					{
+						if (S.Blocks[Idx].VehicleState.RollerTravelCm[r] <= -49.0f) { bRollerDrooped = true; }
+					}
+				}
+				MinContacts = FMath::Min(MinContacts, Cnt);
+				MaxContacts = FMath::Max(MaxContacts, Cnt);
+				if (Cnt == 0) { ++ZeroContactSteps; }
+				++Steps;
+				FinalContacts = Cnt;
+			}
+			const float Drop = ZRest - MinZ;
+			const float EndSettle = FMath::Abs(CoMZ(S) - ZAt7s);
+			const float EndSpeed = static_cast<float>(S.LinearVelocity.Size());
+			UE_LOG(LogExoWorld, Display, TEXT("Veh59 trench tank: restCoMZ=%.1f minCoMZ=%.1f drop=%.1f maxPitchDown=%.1f deg minUpZ=%.3f contacts[min=%d max=%d final=%d] zeroSteps=%d/%d rollerDrooped=%d originZ=%.1f endSettle=%.2f endSpeed=%.2f"), ZRest, MinZ, Drop, MaxPitchDeg, MinUpZ, MinContacts, MaxContacts, FinalContacts, ZeroContactSteps, Steps, bRollerDrooped ? 1 : 0, static_cast<float>(S.OriginCm.Z), EndSettle, EndSpeed);
+			// Final state: the tank noses down into the trench until the hull rests on the far bank edge (unit contacts may be 0
+			// while the PGS hull contact carries the nose) -> require a settled pose (not hovering / falling) and finite state.
+			Check(!S.OriginCm.ContainsNaN() && !S.LinearVelocity.ContainsNaN() && Drop >= 20.0f && MaxPitchDeg >= 10.0f && MaxContacts >= 1 && bRollerDrooped && MinUpZ > 0.7f && EndSettle < 3.0f,
+				TEXT("Stage 5.9.4 terrain contact: tracked tank driving into a 1.8 m wide / 2 m deep trench - front rollers droop to full travel (-50 cm, lose contact), CoM drops >= 20 cm, hull pitches nose-down >= 10 deg, tracks carried the load before the dip (contacts max >= 1), ends supported in a stable stuck pose (settled, upright upZ > 0.7, finite)"));
+		}
+
 		// Keep test fallback defs alive for the whole run only (they are never registered in ExoBlocks, so runtime is unaffected).
 	}
 }

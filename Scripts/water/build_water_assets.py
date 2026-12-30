@@ -1192,6 +1192,228 @@ def build_spray_material(do_compile: bool = True):
 
 
 # ===========================================================================
+# 4b. Stage 6.0 WATER-FX lake mist material (/Game/Water/Mist/M_LakeMist)
+#     Used by the pooled UInstancedStaticMeshComponent "LakeMistISM" in AExoWaterAtmosphere (one draw call for all
+#     lake mist puffs). Unlit + Translucent + TwoSided, soft-particle DepthFade, near + far camera fade, two world-space
+#     noise layers (T_MistNoise) for volumetric billowing wisps, per-instance opacity via PerInstanceCustomData(0).
+#     HDR-bright time-of-day colour is driven from AExoWaterAtmosphere (MistColor / Brightness / MinEmissive /
+#     MaxOpacity / Alpha = density) - the old flat lake ellipsoid (M_MistSoft fixed emissive 1.25-1.6 linear) read as a
+#     dark film against the HDR sky / sunlit water; this one is intentionally BRIGHTER than the scene by day.
+# ===========================================================================
+LAKE_MIST_PATH = f"{SPRAY_DIR}/M_LakeMist"
+LAKE_MIST_NOISE_PATH = f"{SPRAY_DIR}/T_MistNoise"
+
+HLSL_LAKE_UV_A = """// Broad horizontal cloud layer: world-XY (cm -> UV) drifting with the wind (WindDir.xy * Time).
+return WorldPos.xy * NoiseScale + WindDir.xy * (Time * NoiseSpeed * 6.0) + float2(0.37, 0.61);"""
+
+HLSL_LAKE_UV_B = """// Vertical-plane billow layer (world X/Y projection + Z height) scrolling the other way for volumetric wisps.
+float h1 = WorldPos.x * 0.62 + WorldPos.y * 0.78;
+float h2 = WorldPos.x * -0.71 + WorldPos.y * 0.64;
+float2 uv = float2(h1, WorldPos.z * 1.35 + h2 * 0.55) * (NoiseScale * 1.85);
+uv += WindDir.xy * (Time * NoiseSpeed * 2.2) + float2(-Time * NoiseSpeed * 1.4, Time * NoiseSpeed * 0.9);
+return uv;"""
+
+HLSL_LAKE_OPACITY = """// Soft volumetric puff:
+//  radial    = limb-soft ellipsoid (|dot(N,V)|^SoftPower; abs() keeps it identical on both two-sided faces),
+//  breakup   = two world-space noise layers -> wispy holes (never a uniform blob),
+//  DF        = soft-particle DepthFade against opaque geometry (shore, rocks, trees, buildings),
+//  NearFade  = fades out before the lens (never clips / pops in front of the camera),
+//  FarFade   = fades out smoothly at the lake-mist draw range (FarStart..FarEnd cm),
+//  Alpha     = overall density multiplier (Exo.Water.LakeMistDensity), InstAlpha = per-instance weight.
+float3 N = normalize(VertexNormalWS + float3(0.0, 0.0, 0.0001));
+float3 V = normalize(CamPos - WPos + float3(0.0, 0.0, 0.0001));
+float ndv = saturate(abs(dot(N, V)));
+float radial = pow(ndv, SoftPower);
+float c = saturate(nCloud * 0.45 + nVert * 0.55);
+float brk = lerp(1.0, 0.22 + 1.05 * smoothstep(0.16, 0.80, c), saturate(NoiseStrength));
+float nearT = saturate((PixDepth - NearStart) / max(NearEnd - NearStart, 1.0));
+nearT = nearT * nearT * (3.0 - 2.0 * nearT);
+float farT = 1.0 - smoothstep(FarStart, max(FarEnd, FarStart + 1.0), PixDepth);
+float op = radial * brk * Density * DF * nearT * farT * Alpha * InstAlpha;
+return min(saturate(op), MaxOpacity);"""
+
+HLSL_LAKE_RADIAL = """// Soft ellipsoid limb: 1 at the puff centre (normal facing the camera), 0 at the silhouette.
+float3 N = normalize(VertexNormalWS + float3(0.0, 0.0, 0.0001));
+float3 V = normalize(CamPos - WPos + float3(0.0, 0.0, 0.0001));
+return pow(saturate(abs(dot(N, V))), SoftPower);"""
+
+HLSL_LAKE_EMISSIVE = """// HDR-bright unlit mist colour: MistColor * Brightness with a tinted MinEmissive floor (never black, never dark
+// grey against the bright HDR sky / sunlit water). C++ pushes day white-blue (~2.9 linear, floor 1.5), warm golden
+// hour and dim blue-grey night (\(>= 0.32\) floor). Radial / noise modulate within +-14 % so it reads volumetric.
+float3 col = Color * (Brightness * (0.84 + 0.24 * brk) * (0.88 + 0.12 * radial));
+float3 floorCol = MinEmissive * lerp(float3(1.0, 1.0, 1.0), Color, 0.55);
+return max(col, floorCol);"""
+
+
+def build_lake_mist_material(do_compile: bool = True):
+    EAL.make_directory(SPRAY_DIR)
+    noise_tex = None
+    try:
+        noise_tex = EAL.load_asset(LAKE_MIST_NOISE_PATH)
+    except Exception:  # noqa: BLE001
+        noise_tex = None
+    if noise_tex is None:
+        error(f"{LAKE_MIST_NOISE_PATH} missing (run Scripts/mist/build_mist_assets.py first); M_LakeMist needs it for noise breakup")
+        return None
+    mat = None
+    try:
+        if EAL.does_asset_exist(LAKE_MIST_PATH):
+            mat = EAL.load_asset(LAKE_MIST_PATH)
+    except Exception:  # noqa: BLE001
+        mat = None
+    if mat is not None and not isinstance(mat, unreal.Material):
+        raise RuntimeError(f"{LAKE_MIST_PATH} exists but is not a Material")
+    if mat is None:
+        mat = ASSET_TOOLS.create_asset("M_LakeMist", SPRAY_DIR, unreal.Material, unreal.MaterialFactoryNew())
+        if mat is None:
+            raise RuntimeError(f"Could not create {LAKE_MIST_PATH}")
+    MEL.delete_all_material_expressions(mat)
+
+    mat.set_editor_property("blend_mode", BM.BLEND_TRANSLUCENT)
+    unlit = enum_get(SM_TYPE, "MSM_UNLIT")
+    if unlit is None:
+        warn("MSM_UNLIT enum not found for M_LakeMist; using DefaultLit fallback")
+        mat.set_editor_property("shading_model", SM_TYPE.MSM_DEFAULT_LIT)
+    else:
+        mat.set_editor_property("shading_model", unlit)
+    mat.set_editor_property("two_sided", True)
+    mat.set_editor_property("used_with_static_mesh", True)
+    mat.set_editor_property("used_with_instanced_static_meshes", True)
+    for prop, val in (("cast_dynamic_shadow_as_masked", False), ("allow_front_layer_translucency", True),
+                      ("dithered_lod_transition", False), ("use_translucency_vertex_fog", False)):
+        try:
+            mat.set_editor_property(prop, val)
+        except Exception:  # noqa: BLE001
+            pass
+
+    g = Graph(mat)
+    wn = g.expr("VertexNormalWS", -3200, -700)
+    wp = g.expr("WorldPosition", -3200, -580)
+    cp = g.expr("CameraPositionWS", -3200, -460)
+    pix = g.expr("PixelDepth", -3200, -340)
+    tm = g.expr("Time", -3200, -220)
+    inst = g.expr("PerInstanceCustomData", -3200, -100, data_index=0, const_default_value=1.0)
+    P_color = g.vector("MistColor", (0.90, 0.94, 0.99), -3200, 20)
+    P_wind = g.vector("WindDir", (0.94, 0.342, 0.0), -3200, 140)
+    P_bright = g.scalar("Brightness", 3.15, -3200, 250)
+    P_minem = g.scalar("MinEmissive", 1.65, -3200, 310)
+    P_maxop = g.scalar("MaxOpacity", 0.50, -3200, 370)
+    P_alpha = g.scalar("Alpha", 1.25, -3200, 430)
+    P_density = g.scalar("Density", 0.95, -3200, 490)
+    P_soft = g.scalar("SoftPower", 1.25, -3200, 550)
+    P_depthfade = g.scalar("DepthFadeDistance", 110.0, -3200, 610)
+    P_near0 = g.scalar("NearFadeStartCm", 110.0, -3200, 670)
+    P_near1 = g.scalar("NearFadeEndCm", 420.0, -3200, 730)
+    P_far0 = g.scalar("FarFadeStartCm", 6500.0, -3200, 790)
+    P_far1 = g.scalar("FarFadeEndCm", 9000.0, -3200, 850)
+    P_nscale = g.scalar("NoiseScale", 0.0011, -3200, 910)
+    P_nspeed = g.scalar("NoiseSpeed", 0.030, -3200, 970)
+    P_nstrength = g.scalar("NoiseStrength", 0.88, -3200, 1030)
+
+    uv_a = g.custom(-2700, -160, HLSL_LAKE_UV_A, ["WorldPos", "NoiseScale", "NoiseSpeed", "Time", "WindDir"], "FLOAT2", "Lake Mist UV A")
+    g.link(wp, ["", "XYZ", "XY"], uv_a, "WorldPos")
+    g.link(P_nscale, "", uv_a, "NoiseScale")
+    g.link(P_nspeed, "", uv_a, "NoiseSpeed")
+    g.link(tm, "", uv_a, "Time")
+    g.link(P_wind, ["RGBA", "RGB"], uv_a, "WindDir")
+
+    uv_b = g.custom(-2700, 20, HLSL_LAKE_UV_B, ["WorldPos", "NoiseScale", "NoiseSpeed", "Time", "WindDir"], "FLOAT2", "Lake Mist UV B")
+    g.link(wp, ["", "XYZ", "XY"], uv_b, "WorldPos")
+    g.link(P_nscale, "", uv_b, "NoiseScale")
+    g.link(P_nspeed, "", uv_b, "NoiseSpeed")
+    g.link(tm, "", uv_b, "Time")
+    g.link(P_wind, ["RGBA", "RGB"], uv_b, "WindDir")
+
+    s_a = g.expr("TextureSampleParameter2D", -2300, -140, parameter_name="MistNoise", texture=noise_tex, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR)
+    s_b = g.expr("TextureSampleParameter2D", -2300, 40, parameter_name="MistNoise", texture=noise_tex, sampler_type=ST.SAMPLERTYPE_LINEAR_COLOR)
+    g.link(uv_a, "", s_a, "UVs")
+    g.link(uv_b, "", s_b, "UVs")
+
+    df = g.expr("DepthFade", -2300, 240, fade_distance_default=110.0, opacity_default=1.0)
+    try:
+        g.link(P_depthfade, "", df, "FadeDistance")
+    except Exception as exc:  # noqa: BLE001
+        warn(f"M_LakeMist DepthFade FadeDistance pin not linked ({exc})")
+
+    c_brk = g.custom(-1750, -40, "float c = saturate(nCloud * 0.45 + nVert * 0.55); return 0.22 + 1.05 * smoothstep(0.16, 0.80, c);",
+                     ["nCloud", "nVert"], "FLOAT1", "Lake Mist Breakup")
+    g.link(s_a, ["R", "RGB", "RGBA"], c_brk, "nCloud")
+    g.link(s_b, ["B", "G", "RGB", "RGBA"], c_brk, "nVert")
+
+    c_op = g.custom(-1300, -200, HLSL_LAKE_OPACITY,
+                    ["VertexNormalWS", "WPos", "CamPos", "PixDepth", "SoftPower", "nCloud", "nVert", "NoiseStrength",
+                     "Density", "DF", "NearStart", "NearEnd", "FarStart", "FarEnd", "Alpha", "InstAlpha", "MaxOpacity"],
+                    "FLOAT1", "Lake Mist Opacity")
+    g.link(wn, "", c_op, "VertexNormalWS")
+    g.link(wp, ["", "XYZ"], c_op, "WPos")
+    g.link(cp, ["", "XYZ"], c_op, "CamPos")
+    g.link(pix, "", c_op, "PixDepth")
+    g.link(P_soft, "", c_op, "SoftPower")
+    g.link(s_a, ["R", "RGB", "RGBA"], c_op, "nCloud")
+    g.link(s_b, ["B", "G", "RGB", "RGBA"], c_op, "nVert")
+    g.link(P_nstrength, "", c_op, "NoiseStrength")
+    g.link(P_density, "", c_op, "Density")
+    g.link(df, "", c_op, "DF")
+    g.link(P_near0, "", c_op, "NearStart")
+    g.link(P_near1, "", c_op, "NearEnd")
+    g.link(P_far0, "", c_op, "FarStart")
+    g.link(P_far1, "", c_op, "FarEnd")
+    g.link(P_alpha, "", c_op, "Alpha")
+    g.link(inst, [""], c_op, "InstAlpha")
+    g.link(P_maxop, "", c_op, "MaxOpacity")
+    g.out(c_op, "", MP.MP_OPACITY)
+
+    c_rad = g.custom(-1750, 180, HLSL_LAKE_RADIAL, ["VertexNormalWS", "WPos", "CamPos", "SoftPower"], "FLOAT1", "Lake Mist Radial")
+    g.link(wn, "", c_rad, "VertexNormalWS")
+    g.link(wp, ["", "XYZ"], c_rad, "WPos")
+    g.link(cp, ["", "XYZ"], c_rad, "CamPos")
+    g.link(P_soft, "", c_rad, "SoftPower")
+
+    c_em = g.custom(-1300, 160, HLSL_LAKE_EMISSIVE, ["Color", "Brightness", "MinEmissive", "brk", "radial"], "FLOAT3", "Lake Mist Emissive")
+    g.link(P_color, ["RGB", "RGBA"], c_em, "Color")
+    g.link(P_bright, "", c_em, "Brightness")
+    g.link(P_minem, "", c_em, "MinEmissive")
+    g.link(c_brk, "", c_em, "brk")
+    g.link(c_rad, "", c_em, "radial")
+    g.out(c_em, "", MP.MP_EMISSIVE_COLOR)
+
+    c_bc = g.custom(-1300, 440, "return max(Color * 0.85, float3(0.5, 0.5, 0.5));", ["Color"], "FLOAT3", "Lake Mist BaseColor fallback")
+    g.link(P_color, ["RGB", "RGBA"], c_bc, "Color")
+    g.out(c_bc, "", MP.MP_BASE_COLOR)
+
+    try:
+        MEL.layout_material_expressions(mat)
+    except Exception as exc:  # noqa: BLE001
+        warn(f"M_LakeMist layout skipped: {exc}")
+
+    save_asset(mat, LAKE_MIST_PATH)
+    REPORT["lake_mist_material"] = {"path": LAKE_MIST_PATH, "settings": {"unlit": unlit is not None, "two_sided": True,
+                                    "translucency_vertex_fog": False, "per_instance_opacity": True}}
+    if do_compile:
+        try:
+            MEL.recompile_material(mat)
+            errs = [str(e) for e in (MEL.get_material_error_expressions(mat) or [])]
+            REPORT["lake_mist_material"]["compile_errors"] = errs
+            if errs:
+                error(f"{LAKE_MIST_PATH} compile errors ({len(errs)}): {errs[:6]}")
+            else:
+                st = MEL.get_statistics(mat)
+                stats = {
+                    "vertex_instructions": int(getattr(st, "num_vertex_shader_instructions", -1)),
+                    "pixel_instructions": int(getattr(st, "num_pixel_shader_instructions", -1)),
+                    "samplers": int(getattr(st, "num_samplers", -1)),
+                    "pixel_texture_samples": int(getattr(st, "num_pixel_texture_samples", -1)),
+                }
+                REPORT["lake_mist_material"]["stats"] = stats
+                REPORT["lake_mist_material"]["compiled"] = True
+                log(f"[compile] {LAKE_MIST_PATH}: OK errors=0 stats={stats}")
+        except Exception as exc:  # noqa: BLE001
+            error(f"{LAKE_MIST_PATH} compile check failed: {exc}")
+        save_asset(mat, LAKE_MIST_PATH)
+    return mat
+
+
+# ===========================================================================
 # main
 # ===========================================================================
 def write_report() -> None:
@@ -1222,6 +1444,10 @@ def main() -> None:
         build_spray_material(do_compile=do_compile)
     except Exception as exc:  # noqa: BLE001
         error(f"Building spray material failed: {exc}\n{traceback.format_exc()}")
+    try:
+        build_lake_mist_material(do_compile=do_compile)
+    except Exception as exc:  # noqa: BLE001
+        error(f"Building lake mist material failed: {exc}\n{traceback.format_exc()}")
     REPORT["seconds"] = round(time.time() - t0, 2)
     write_report()
     log(f"Done in {REPORT['seconds']} s, errors={len(ERRORS)} warnings={len(REPORT['warnings'])}")

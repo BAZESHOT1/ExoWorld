@@ -33,14 +33,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("0.10.4")]
-[assembly: AssemblyFileVersion("0.10.4")]
+[assembly: AssemblyVersion("0.11.0")]
+[assembly: AssemblyFileVersion("0.11.0")]
 
 namespace ExoWorldLauncherSetup
 {
     internal static class SetupInfo
     {
-        public const string Version = "0.10.4";
+        public const string Version = "0.11.0";
         public const string AppName = "ExoWorld Launcher";
         public const string Publisher = "ExoWorld Project";
         public const string ExeName = "ExoWorldLauncher.exe";

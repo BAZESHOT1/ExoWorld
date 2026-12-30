@@ -153,6 +153,14 @@ namespace ExoVeh
 	 * min(|RequestedForceN|, MuBase * NormalN, AvailablePowerW * Eta / max(|SpeedMS|, MinMotorSpeedMS)).
 	 */
 	EXOWORLD_API float ComputeDriveForceLimitN(float RequestedForceN, float MuBase, float NormalN, float AvailablePowerW, float Eta, float SpeedMS);
+	/**
+	 * Stage 5.9.4: rigid circle of radius RadiusCm resting on a heightfield sampled along the line through (CentreX, CentreY)
+	 * in direction (DirX, DirY): OutSupportCm = max_a (H(Centre + a*Dir) - sag(a)) with sag(a) = R - sqrt(R^2 - a^2) over the
+	 * same 21 longitudinal offsets as the wheel contact (flat -> H; pit width w <= 2R -> H_edge - (R - sqrt(R^2 - (w/2)^2));
+	 * w >= 2R -> the circle drops to the bottom sample). Returns false on invalid radius / missing centre sample.
+	 */
+	EXOWORLD_API bool ComputeCircleTerrainSupportCm(float RadiusCm, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt,
+		float CentreX, float CentreY, float DirX, float DirY, float& OutSupportCm);
 
 	// ------------------------------------------------------------------ static load distribution
 	/**

@@ -37,6 +37,30 @@ namespace ExoVehExtDetail
 		return X * X * (3.0f - 2.0f * X);
 	}
 
+	// ---- Stage 5.9.4: rigid-circle-on-heightfield contact sampling
+	// Wheel sample offsets along the rolling direction as fractions of R (index 0 = centre; signed pairs at +/- fracs[1..10]).
+	// Denser near the centre (narrow slits under a big wheel) and near the rim (pit edges close to a full wheel width).
+	constexpr int32 WheelCircleNumFracs = 11;
+	constexpr float WheelCircleSampleFracs59[WheelCircleNumFracs] = { 0.0f, 0.08f, 0.18f, 0.30f, 0.42f, 0.54f, 0.66f, 0.78f, 0.88f, 0.95f, 0.99f };
+	constexpr int32 WheelCircleOffsets59 = 2 * (WheelCircleNumFracs - 1) + 1; // 21
+	// Track roller: circle of the visual road-roller radius (cm) sampled along the belt direction (0, +/-0.18..0.97 R).
+	constexpr float TrackRollerCircleRadiusCm = 24.0f;
+	constexpr int32 RollerCircleNumFracs = 6;
+	constexpr float RollerCircleSampleFracs59[RollerCircleNumFracs] = { 0.0f, 0.18f, 0.42f, 0.66f, 0.86f, 0.97f };
+	constexpr int32 RollerCircleOffsets59 = 2 * (RollerCircleNumFracs - 1) + 1; // 11
+
+	/** Signed longitudinal sample offset (cm) for sample index idx (0 = centre, odd = -frac, even = +frac). */
+	float CircleSampleOffset59(const float* Fracs, int32 Idx, float Radius)
+	{
+		if (Idx <= 0)
+		{
+			return 0.0f;
+		}
+		const int32 k = (Idx + 1) / 2;
+		const float Fr = Fracs[k];
+		return (((Idx & 1) != 0) ? -Fr : Fr) * Radius;
+	}
+
 	void Sort559(float* V)
 	{
 		for (int32 i = 1; i < 5; ++i)
@@ -425,6 +449,10 @@ namespace ExoVeh
 			}
 			const float AxleLatCentreCm = (SteerCount > 0) ? (LatCentreSum / static_cast<float>(SteerCount)) : 0.0f;
 			const float WheelbaseCm = FMath::Max(50.0f, static_cast<float>(HalfLength) * 2.0f);
+			// Stage 6.0: articulated steering hinges - effective steering offset (deg, + = left) for wheels inside the moving
+			// group of a hinge with SteerActuator=1 (empty for every structure without a steering hinge).
+			TMap<int32, float> JointSteerOffsets;
+			ExoJoints::ComputeSteerAssist(S, JointSteerOffsets);
 			for (int32 u = 0; u < N; ++u)
 			{
 				FUnitGeom59& G = Units[u];
@@ -458,6 +486,13 @@ namespace ExoVeh
 						Target = FMath::RadiansToDegrees(FMath::Atan(WheelbaseCm * TanRef / Denom));
 					}
 					Target = FMath::Clamp(Target, -Set.MaxSteerDeg, Set.MaxSteerDeg);
+				}
+				// Stage 6.0: steering hinge assist. Wheels carried by the moving side of a hinge with SteerActuator=1 get the
+				// hinge's yaw-equivalent steer angle (steer-by-wire): configured Fixed wheels (SteerMode 2) turn with the hinge,
+				// configured steering is added on top. Clamped to the wheel steering range.
+				if (const float* JointOff = JointSteerOffsets.Find(G.BlockIndex))
+				{
+					Target = FMath::Clamp(Target + *JointOff, -ExoJoints::MaxSteerAssistDeg, ExoJoints::MaxSteerAssistDeg);
 				}
 				float Cur = B.VehicleState.SteerDeg;
 				const float MaxDelta = SteerSlewDegPerSec * FMath::Max(0.1f, Set.SteerResponse) * StepDt;
@@ -599,45 +634,73 @@ namespace ExoVeh
 					const FVector NeutralW = S.OriginCm + R.RotateVector(G.NeutralLocal);
 					const FVector ContactBase = NeutralW - WorldUp * G.R;
 					P = ContactBase;
+					const float Rad = G.R;
 					const float LatHalf = FMath::Min(0.30f * G.D, 90.0f);
-					const float LongHalf = FMath::Min(0.22f * G.D, 60.0f);
-					float Hs[5];
-					bool bCentre = false;
-					auto Sample = [&](const FVector& Off, float& OutH) -> bool
+					// Stage 5.9.4: rigid circle of radius R resting on the heightfield. A terrain sample at horizontal offset
+					// (a along the rolling direction, b laterally) touches the wheel when the wheel-bottom reference height Zc
+					// satisfies Zc >= H + sqrt(R^2 - a^2), i.e. its effective ground height is H - sag(a) with
+					// sag(a) = R - sqrt(R^2 - a^2) (0 under the centre, R at the rim). Heff = max over the sampled patch:
+					//  - flat ground: H;  - pit of width w: H_edge - (R - sqrt(R^2 - (w/2)^2)) -> the wheel drops into the pit by
+					//    pure geometry instead of bridging it;  - pit wider than 2 R: the centre sample reaches the bottom.
+					// Samples: 3 lateral strips (b = -LatHalf, 0, +LatHalf) x 17 longitudinal offsets (0, +/-0.12..0.97 R).
+					float Hstrip[3][WheelCircleOffsets59];
+					bool bOk[3][WheelCircleOffsets59];
+					for (int32 bi = 0; bi < 3; ++bi)
 					{
-						float TZ = 0.0f;
-						if (!TerrainHeightAt(static_cast<float>(ContactBase.X + Off.X), static_cast<float>(ContactBase.Y + Off.Y), TZ) || !FMath::IsFinite(TZ))
+						const float BOff = (bi == 0) ? -LatHalf : ((bi == 1) ? 0.0f : LatHalf);
+						for (int32 ai = 0; ai < WheelCircleOffsets59; ++ai)
 						{
-							return false;
+							const FVector Off = d * CircleSampleOffset59(WheelCircleSampleFracs59, ai, Rad) + s * BOff;
+							float TZ = 0.0f;
+							bOk[bi][ai] = TerrainHeightAt(static_cast<float>(ContactBase.X + Off.X), static_cast<float>(ContactBase.Y + Off.Y), TZ) && FMath::IsFinite(TZ);
+							Hstrip[bi][ai] = bOk[bi][ai] ? TZ : 0.0f;
 						}
-						OutH = TZ;
-						return true;
-					};
-					if (Sample(FVector::ZeroVector, Hs[0]))
-					{
-						bCentre = true;
-						if (!Sample(s * LatHalf, Hs[1])) { Hs[1] = Hs[0]; }
-						if (!Sample(s * -LatHalf, Hs[2])) { Hs[2] = Hs[0]; }
-						if (!Sample(d * LongHalf, Hs[3])) { Hs[3] = Hs[0]; }
-						if (!Sample(d * -LongHalf, Hs[4])) { Hs[4] = Hs[0]; }
 					}
-					if (bCentre)
+					if (bOk[1][0])
 					{
-						float Sorted[5] = { Hs[0], Hs[1], Hs[2], Hs[3], Hs[4] };
-						Sort559(Sorted);
-						const float Hmed = Sorted[2];
-						const float Hmax = Sorted[4];
+						const float Hcentre = Hstrip[1][0];
+						for (int32 bi = 0; bi < 3; ++bi)
+						{
+							for (int32 ai = 0; ai < WheelCircleOffsets59; ++ai)
+							{
+								if (!bOk[bi][ai])
+								{
+									Hstrip[bi][ai] = Hcentre;
+								}
+							}
+						}
+						// Lateral plane trend at a = 0 removed from the lateral strip heights: a rigid wheel on a uniform cross-slope
+						// keeps the no-lift behaviour (relief is measured relative to the local plane); pits / bumps off to the side
+						// of the tyre still lift or drop the wheel.
+						const float GLat = (Hstrip[2][0] - Hstrip[0][0]) / FMath::Max(1.0f, 2.0f * LatHalf);
+						float MaxE = -1.0e9f;
+						float FrontHigh = Hcentre;
+						for (int32 bi = 0; bi < 3; ++bi)
+						{
+							const float BOff = (bi == 0) ? -LatHalf : ((bi == 1) ? 0.0f : LatHalf);
+							for (int32 ai = 0; ai < WheelCircleOffsets59; ++ai)
+							{
+								const float AOff = CircleSampleOffset59(WheelCircleSampleFracs59, ai, Rad);
+								const float AClamp = FMath::Clamp(AOff, -Rad, Rad);
+								const float Sag = Rad - FMath::Sqrt(FMath::Max(0.0f, Rad * Rad - AClamp * AClamp));
+								MaxE = FMath::Max(MaxE, (Hstrip[bi][ai] - Hcentre - GLat * BOff) - Sag);
+								if (ai > 0 && (ai & 1) == 0)
+								{
+									FrontHigh = FMath::Max(FrontHigh, Hstrip[bi][ai]);
+								}
+							}
+						}
 						const float ClimbLim = WheelClimbFracOfRadius * G.R;
-						const float FrontHigh = FMath::Max(Hs[0], Hs[3]);
-						const float RiseAhead = FrontHigh - Hmed;
-						// Continuous contact height: climbs rises up to ClimbLim by lifting over the highest sample, then plateaus (Heff = Hmed + ClimbLim).
-						const float Heff = Hmed + FMath::Min(Hmax - Hmed, ClimbLim);
-						// Wall: terrain ahead rises above the climb limit -> horizontal blocking force, ramped smoothly over 30 % of ClimbLim.
+						// Climb cap: the suspension lifts the wheel at most ClimbLim above the terrain under its bottom reference
+						// point; taller rises ahead are blocked by the wall force below (1 m walls still block, terraces climb).
+						const float Heff = FMath::Min(Hcentre + MaxE, Hcentre + ClimbLim);
+						const float RiseAhead = FrontHigh - Hcentre;
+						// Wall: terrain ahead rises above the climb limit -> horizontal blocking force, ramped smoothly over 50 % of ClimbLim.
 						const float WallW = (FrontHigh > static_cast<float>(ContactBase.Z) + 1.0f)
 							? SmoothStep0159((RiseAhead - ClimbLim) / FMath::Max(10.0f, 0.5f * ClimbLim)) : 0.0f;
 						if (WallW > 0.0f)
 						{
-							const FVector Pwall = ContactBase + d * LongHalf;
+							const FVector Pwall = ContactBase + d * (0.42f * Rad);
 							const FVector rw = Pwall - ComW;
 							const FVector vw = V + FVector::CrossProduct(Omega, rw);
 							const double Vn = FVector::DotProduct(vw, d);
@@ -655,16 +718,17 @@ namespace ExoVeh
 						const float Pen = Heff - static_cast<float>(ContactBase.Z);
 						const float c = FMath::Clamp(Pen, -G.MaxDroop, G.MaxComp);
 						Travel = c;
-						// Stage 5.9: spring force acts along the TERRAIN NORMAL (height gradient under the tyre), not the body up axis:
-						// body-up gave a backward force component on slopes (could not climb), vertical-up gave no downslope gravity
-						// component (vehicles froze on hills with AutoHold off). The terrain normal is the physical contact normal.
-						FVector GN = WorldUp - (d * ((Hs[3] - Hs[4]) / (2.0f * LongHalf)) + s * ((Hs[1] - Hs[2]) / (2.0f * LatHalf)));
-						if (!GN.Normalize())
-						{
-							GN = WorldUp;
-						}
 						if (Pen >= -G.MaxDroop)
 						{
+							// Stage 5.9: spring force acts along the TERRAIN NORMAL (height gradient under the tyre): centre-line
+							// heights at +/-0.42 R (sample indices 8 / 7) and lateral heights at +/-LatHalf (strips 2 / 0).
+							const float ALongRef = 2.0f * WheelCircleSampleFracs59[4] * Rad;
+							FVector GN = WorldUp - (d * ((Hstrip[1][8] - Hstrip[1][7]) / FMath::Max(1.0f, ALongRef))
+								+ s * ((Hstrip[2][0] - Hstrip[0][0]) / FMath::Max(1.0f, 2.0f * LatHalf)));
+							if (!GN.Normalize())
+							{
+								GN = WorldUp;
+							}
 							// smooth bump-stop saturation: Fcap*tanh(Fs/Fcap) -> deep penetration / landings lift smoothly, never launch
 							const float FsRaw = ComputeSpringForceN(G.SpringRateNPerCm, c, G.MaxComp, Set.Nonlinearity);
 							const float Fcap = MaxBumpStopLoadFactor * FMath::Max(1.0f, G.StaticLoadN);
@@ -674,22 +738,17 @@ namespace ExoVeh
 							const float Vn = static_cast<float>(FVector::DotProduct(vP0, GN));
 							const float Fd = -G.DamperNsPerM * (Vn * 0.01f);
 							Nrm = FMath::Max(0.0f, Fs + Fd);
+							if (Nrm > 0.0f)
+							{
+								const FVector Fn = GN * Nrm;
+								FTotal += Fn;
+								FExt += Fn;
+								Tau += FVector::CrossProduct(P - ComW, Fn);
+								FSupport += Nrm;
+								WheelNrmTotal += Nrm;
+								if (G.LongOffsetCm > 0.0f) { WheelNrmFront += Nrm; }
+							}
 						}
-					}
-					if (Nrm > 0.0f)
-					{
-						FVector GN = WorldUp - (d * ((Hs[3] - Hs[4]) / (2.0f * LongHalf)) + s * ((Hs[1] - Hs[2]) / (2.0f * LatHalf)));
-						if (!GN.Normalize())
-						{
-							GN = WorldUp;
-						}
-						const FVector Fn = GN * Nrm;
-						FTotal += Fn;
-						FExt += Fn;
-						Tau += FVector::CrossProduct(P - ComW, Fn);
-						FSupport += Nrm;
-						WheelNrmTotal += Nrm;
-						if (G.LongOffsetCm > 0.0f) { WheelNrmFront += Nrm; }
 					}
 				}
 				else
@@ -698,7 +757,18 @@ namespace ExoVeh
 					const FVector dT = R.RotateVector(G.BlockYaw.RotateVector(FVector(1.0, 0.0, 0.0))).GetSafeNormal2D();
 					const FVector sT = FVector(-dT.Y, dT.X, 0.0);
 					const float LatHalf = FMath::Clamp(0.35f * G.TrackWidthCm, 20.0f, 120.0f);
-					const float LongHalf = 40.0f;
+					const float LongProbe = 40.0f;
+					const float RollerR = TrackRollerCircleRadiusCm;
+					// Stage 5.9.4: each road roller is a rigid circle of its radius on the heightfield (same circle support as the
+					// wheels: effective ground height H - sag(a), sag(a) = R - sqrt(R^2 - a^2)); 3 lateral strips x 11 offsets.
+					float AOff[RollerCircleOffsets59];
+					float ASag[RollerCircleOffsets59];
+					for (int32 ai = 0; ai < RollerCircleOffsets59; ++ai)
+					{
+						AOff[ai] = CircleSampleOffset59(RollerCircleSampleFracs59, ai, RollerR);
+						const float AC = FMath::Clamp(AOff[ai], -RollerR, RollerR);
+						ASag[ai] = RollerR - FMath::Sqrt(FMath::Max(0.0f, RollerR * RollerR - AC * AC));
+					}
 					float Nsum = 0.0f;
 					FVector Pw(0.0, 0.0, 0.0);
 					float CSum = 0.0f;
@@ -706,8 +776,9 @@ namespace ExoVeh
 					for (int32 k = 0; k < K; ++k)
 					{
 						const FVector Pr = S.OriginCm + R.RotateVector(G.RollerLocal[k]);
-						float Hs[5];
-						auto Sample = [&](const FVector& Off, float& OutH) -> bool
+						float Hstrip[3][RollerCircleOffsets59];
+						bool bOk[3][RollerCircleOffsets59];
+						auto SampleAt = [&](const FVector& Off, float& OutH) -> bool
 						{
 							float TZ = 0.0f;
 							if (!TerrainHeightAt(static_cast<float>(Pr.X + Off.X), static_cast<float>(Pr.Y + Off.Y), TZ) || !FMath::IsFinite(TZ))
@@ -717,26 +788,55 @@ namespace ExoVeh
 							OutH = TZ;
 							return true;
 						};
-						if (!Sample(FVector::ZeroVector, Hs[0]))
+						for (int32 bi = 0; bi < 3; ++bi)
+						{
+							const float BOff = (bi == 0) ? -LatHalf : ((bi == 1) ? 0.0f : LatHalf);
+							for (int32 ai = 0; ai < RollerCircleOffsets59; ++ai)
+							{
+								bOk[bi][ai] = SampleAt(dT * AOff[ai] + sT * BOff, Hstrip[bi][ai]);
+							}
+						}
+						if (!bOk[1][0])
 						{
 							O.RollerTravel[k] = -TrackMaxRollerTravelCm;
 							continue;
 						}
-						if (!Sample(sT * LatHalf, Hs[1])) { Hs[1] = Hs[0]; }
-						if (!Sample(sT * -LatHalf, Hs[2])) { Hs[2] = Hs[0]; }
-						if (!Sample(dT * LongHalf, Hs[3])) { Hs[3] = Hs[0]; }
-						if (!Sample(dT * -LongHalf, Hs[4])) { Hs[4] = Hs[0]; }
-						float Sorted[5] = { Hs[0], Hs[1], Hs[2], Hs[3], Hs[4] };
-						Sort559(Sorted);
-						const float Hmed = Sorted[2];
-						const float Hmax = Sorted[4];
-						const float FrontHigh = FMath::Max(Hs[0], Hs[3]);
-						const float RiseAhead = FrontHigh - Hmed;
+						const float Hcentre = Hstrip[1][0];
+						for (int32 bi = 0; bi < 3; ++bi)
+						{
+							for (int32 ai = 0; ai < RollerCircleOffsets59; ++ai)
+							{
+								if (!bOk[bi][ai]) { Hstrip[bi][ai] = Hcentre; }
+							}
+						}
+						float HProbeF = Hcentre, HProbeB = Hcentre;
+						float TmpF = 0.0f, TmpB = 0.0f;
+						if (SampleAt(dT * LongProbe, TmpF)) { HProbeF = TmpF; }
+						if (SampleAt(dT * -LongProbe, TmpB)) { HProbeB = TmpB; }
+						// Rigid-circle support height per lateral strip + highest forward terrain (wall / climb detection).
+						float HeffStrip[3];
+						float FrontHigh = FMath::Max(Hcentre, HProbeF);
+						for (int32 bi = 0; bi < 3; ++bi)
+						{
+							float Best = -1.0e9f;
+							for (int32 ai = 0; ai < RollerCircleOffsets59; ++ai)
+							{
+								Best = FMath::Max(Best, Hstrip[bi][ai] - ASag[ai]);
+								if (ai > 0 && (ai & 1) == 0)
+								{
+									FrontHigh = FMath::Max(FrontHigh, Hstrip[bi][ai]);
+								}
+							}
+							HeffStrip[bi] = Best;
+						}
+						const float HgeoAll = FMath::Max3(HeffStrip[0], HeffStrip[1], HeffStrip[2]);
+						const float Heff = FMath::Min(HgeoAll, Hcentre + TrackClimbCm);
+						const float RiseAhead = FrontHigh - Hcentre;
 						const float WallW = (FrontHigh > static_cast<float>(Pr.Z) + 1.0f)
 							? SmoothStep0159((RiseAhead - TrackClimbCm) / FMath::Max(6.0f, 0.3f * TrackClimbCm)) : 0.0f;
 						if (WallW > 0.0f)
 						{
-							const FVector Pwall = Pr + dT * LongHalf;
+							const FVector Pwall = Pr + dT * LongProbe;
 							const FVector rw = Pwall - ComW;
 							const FVector vw = V + FVector::CrossProduct(Omega, rw);
 							const double Vn = FVector::DotProduct(vw, dT);
@@ -751,19 +851,18 @@ namespace ExoVeh
 							FTotal += Fwall;
 							Tau += FVector::CrossProduct(rw, Fwall);
 						}
-						const float Heff = Hmed + FMath::Min(Hmax - Hmed, TrackClimbCm);
-						const float PenC = Heff - static_cast<float>(Pr.Z);
 						// terrain normal under this roller (from the height gradient along / across the belt)
-						FVector GN = WorldUp - (dT * ((Hs[3] - Hs[4]) / (2.0f * LongHalf)) + sT * ((Hs[1] - Hs[2]) / (2.0f * LatHalf)));
+						FVector GN = WorldUp - (dT * ((HProbeF - HProbeB) / (2.0f * LongProbe)) + sT * ((Hstrip[2][0] - Hstrip[0][0]) / FMath::Max(1.0f, 2.0f * LatHalf)));
 						if (!GN.Normalize())
 						{
 							GN = WorldUp;
 						}
-						// two lateral sub-contacts (left / right of the belt): conform to cross-slope and bumps
+						// two lateral sub-contacts (left / right of the belt): conform to cross-slope and bumps; a roller whose
+						// strip drops into a pit (circle support far below) loses that contact and the suspension droops.
 						float cAvg = 0.0f;
 						for (int32 Side = -1; Side <= 1; Side += 2)
 						{
-							const float HSideRaw = (Side > 0) ? Hs[1] : Hs[2];
+							const float HSideRaw = HeffStrip[(Side > 0) ? 2 : 0];
 							const float HSide = FMath::Clamp(HSideRaw, Heff - TrackCrossClampCm, Heff + TrackCrossClampCm);
 							const float PenS = HSide - static_cast<float>(Pr.Z);
 							const float c = FMath::Clamp(PenS, -TrackMaxRollerTravelCm, TrackMaxRollerTravelCm);
@@ -794,7 +893,6 @@ namespace ExoVeh
 						O.RollerTravel[k] = 0.5f * cAvg;
 						CSum += 0.5f * cAvg;
 						++CCount;
-						(void)PenC;
 					}
 					for (int32 k = K; k < MaxTrackRollers; ++k)
 					{
@@ -1460,5 +1558,43 @@ namespace ExoVeh
 		S.Vehicle.SpeedKmh = FMath::IsFinite(SpeedKmh) ? SpeedKmh : 0.0f;
 
 		return !S.OriginCm.Equals(OldOrigin, 0.01) || !S.Rotation.Equals(OldRotation, 1.0e-6f);
+	}
+
+	// Stage 5.9.4: rigid-circle-on-heightfield support along one rolling line (the wheel / roller contact formula used by
+	// StepVehiclePhysics): the circle of radius RadiusCm touches the terrain when OutSupportCm >= H(a) - sag(a) at every
+	// longitudinal offset a (|a| <= R), sag(a) = R - sqrt(R^2 - a^2); OutSupportCm = max_a (H(Centre + a*Dir) - sag(a)) is the
+	// height of the circle's lowest point (reference plane) for which it just rests on the heightfield. Flat ground -> H;
+	// pit of width w -> H_edge - (R - sqrt(R^2 - (w/2)^2)); w >= 2R -> the circle falls to the bottom.
+	bool ComputeCircleTerrainSupportCm(float RadiusCm, TFunctionRef<bool(float XCm, float YCm, float& OutHeightCm)> TerrainHeightAt,
+		float CentreX, float CentreY, float DirX, float DirY, float& OutSupportCm)
+	{
+		OutSupportCm = 0.0f;
+		if (!(RadiusCm > 0.0f) || !FMath::IsFinite(RadiusCm))
+		{
+			return false;
+		}
+		FVector D(DirX, DirY, 0.0);
+		if (!D.Normalize())
+		{
+			D = FVector(1.0, 0.0, 0.0);
+		}
+		float HC = 0.0f;
+		if (!TerrainHeightAt(CentreX, CentreY, HC) || !FMath::IsFinite(HC))
+		{
+			return false;
+		}
+		float Best = HC; // centre sample: sag(0) = 0
+		for (int32 ai = 1; ai < WheelCircleOffsets59; ++ai)
+		{
+			const float A = FMath::Clamp(CircleSampleOffset59(WheelCircleSampleFracs59, ai, RadiusCm), -RadiusCm, RadiusCm);
+			const float Sag = RadiusCm - FMath::Sqrt(FMath::Max(0.0f, RadiusCm * RadiusCm - A * A));
+			float H = 0.0f;
+			if (TerrainHeightAt(static_cast<float>(CentreX + D.X * A), static_cast<float>(CentreY + D.Y * A), H) && FMath::IsFinite(H))
+			{
+				Best = FMath::Max(Best, H - Sag);
+			}
+		}
+		OutSupportCm = Best;
+		return true;
 	}
 }

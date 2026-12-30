@@ -248,10 +248,10 @@ public:
 	bool IsBasePanelOpen() const { return bBasePanelOpen; }
 	int32 GetBasePanelStructureId() const { return BasePanelStructureId; }
 	int32 GetBasePanelBlockIndex() const { return BasePanelBlockIndex; }
-	/** Active tab of the base panel: 0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement (Stage 5.6). */
+	/** Active tab of the base panel: 0 Overview, 1 Component crafting, 2 Inventories, 3 Access, 4 Movement (Stage 5.6 / 6.0 3D), 5 Mechanisms (Stage 6.0). */
 	int32 GetBasePanelTab() const { return BasePanelTab; }
 	void SetBasePanelTab(int32 Tab);
-	/** QA debug hook: jumps the base panel to a tab (0..4); also stores the tab for the next open. */
+	/** QA debug hook: jumps the base panel to a tab (0..5); also stores the tab for the next open. */
 	void SetBasePanelQATab(int32 Tab);
 	/**
 	 * Sidebar selection of the base panel. SelA / SelB are block indices (INDEX_NONE = none) and InvA / InvB the

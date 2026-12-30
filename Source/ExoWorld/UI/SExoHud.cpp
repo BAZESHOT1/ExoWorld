@@ -32,6 +32,7 @@
 #include "UI/ExoUISubsystem.h"
 #include "UI/ExoUIStyle.h"
 #include "UI/ExoLocalization.h"
+#include "UI/ExoSeatedHudModel.h"
 
 #include "Character/ExoPlayerCharacter.h"
 #include "Character/ExoPlayerController.h"
@@ -103,6 +104,14 @@ static float GExoUINameTagDistance = 5000.0f;
 static FAutoConsoleVariableRef CVarExoUINameTagDistance(
 	TEXT("Exo.UI.NameTagDistance"), GExoUINameTagDistance,
 	TEXT("ExoWorld UI: max distance in cm at which player nametags are drawn (default 5000 = 50 m; alpha fades out over the last 30% of the range)."),
+	ECVF_Default);
+
+// Stage 6.0 (Agent SEAT-HUD): pilot-seat cockpit HUD (charge / generation / consumption / diagnostics card above the
+// hotbar while seated with the pilot panel closed). 1 = on (default), 0 = off.
+static int32 GExoHudSeated = 1;
+static FAutoConsoleVariableRef CVarExoHudSeated(
+	TEXT("Exo.Hud.Seated"), GExoHudSeated,
+	TEXT("ExoWorld HUD: 1 = pilot-seat cockpit HUD (charge, generation, consumption, drivetrain diagnostics) while seated (default), 0 = off."),
 	ECVF_Default);
 
 DEFINE_LOG_CATEGORY_STATIC(LogExoHud, Log, All);
@@ -1865,124 +1874,337 @@ void SExoHud::PaintHotbar(FSlateWindowElementList& Out, int32 LayerId, int32 LB,
 }
 
 // ---------------------------------------------------------------------------- build HUD (Stage 5: UExoBuildComponent API)
-// ---------------------------------------------------------------------------- Stage 5.4: seated hint
+// ---------------------------------------------------------------------------- Stage 5.4: seated HUD
+// Stage 6.0 (SEAT-HUD): pilot-seat cockpit dashboard card above the hotbar — dark glass + orange accent:
+//   header   : title / speed + direction badge / throttle-steer-brake mini indicators / active pill
+//   energy   : charge % + battery bar (bucket colour) + stored/capacity + state pill, generation (total + solar/wind/hydro
+//              breakdown), consumption, signed net balance, supply limit (gen + battery discharge)
+//   diagnose : prioritized "why the craft drives badly" lines (top 1..3, red critical / amber warning) or green
+//              "Ходовая в норме" + one info note, drive power supplied vs requested, ground contacts, tilt
+//   footer   : key hints (F/Esc, K, W/S, A/D, Space)
+// Free seated gameplay only: the pilot panel (K) covers the HUD, other modals hide the card. Exo.Hud.Seated 0 = off.
 void SExoHud::PaintSeatedHint(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC, UExoUISubsystem* U) const
 {
-	if (!HudPCIsSeated(PC) || !U || U->IsGameplayInputBlocked() || U->IsPilotPanelOpen())
+	if (GExoHudSeated == 0 || !HudPCIsSeated(PC) || !U || U->IsGameplayInputBlocked() || U->IsPilotPanelOpen())
 	{
-		return; // free seated gameplay only: the pilot panel covers the HUD, other modals hide the hint
+		return;
 	}
-	const FString Text = EXOLOC("покинуть кресло", "leave seat");
-	// Stage 5.8 (SEAT-CTRL): K toggles the pilot control panel while seated (shown only while the panel is closed).
-	const FString PanelText = EXOLOC("панель управления", "controls");
-	const float FontPx = 12.5f * S;
-	const float KeyFont = 10.5f * S;
-	const float TextW = static_cast<float>(ExoUI::MeasureText(Text, FontPx, true).X);
-	const float PanelTextW = static_cast<float>(ExoUI::MeasureText(PanelText, FontPx, true).X);
-	const float KeyH = 20.f * S;
-	const float KeyFW = FMath::Max(22.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("F"), KeyFont, true).X) + 12.f * S);
-	const float KeyEscW = FMath::Max(32.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("Esc"), KeyFont, true).X) + 12.f * S);
-	const float KeyKW = FMath::Max(22.f * S, static_cast<float>(ExoUI::MeasureText(TEXT("K"), KeyFont, true).X) + 12.f * S);
-	const FString SepTxt(TEXT(" / "));
-	const FString DashTxt(TEXT(" — "));
-	const FString DotTxt(TEXT("  ·  "));
-	const float SepW = static_cast<float>(ExoUI::MeasureText(SepTxt, FontPx, true).X);
-	const float DashW = static_cast<float>(ExoUI::MeasureText(DashTxt, FontPx, true).X);
-	const float DotW = static_cast<float>(ExoUI::MeasureText(DotTxt, FontPx, true).X);
-	const float PadX = 16.f * S;
-	const float PillW = PadX * 2.f + KeyFW + SepW + KeyEscW + DashW + TextW + DotW + KeyKW + DashW + PanelTextW;
-	const float PillH = 38.f * S;
-	const float X = FMath::Max(8.f * S, (W - PillW) * 0.5f);
-	// Sits 14*S above the hotbar (hotbar cells are 56*S with a 22*S bottom margin).
-	const float HotbarTop = H - 22.f * S - 56.f * S;
-	const float Y = HotbarTop - 14.f * S - PillH;
-	const float CY = Y + PillH * 0.5f;
-	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), PillH * 0.5f, 9.f * S, 0.34f);
-	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(PillW, PillH), PillH * 0.5f, FLinearColor(0.045f, 0.050f, 0.062f, 0.86f), ExoUI::ColAccentLine, 1.2f * S);
-	auto DrawKey = [&](float KX, float KW, const TCHAR* Key)
-	{
-		ExoUI::DrawRounded(Out, LT, Geo, FVector2D(KX, CY - KeyH * 0.5f), FVector2D(KW, KeyH), 5.f * S, ExoUI::ColSlotHi, ExoUI::ColBorderHi, 1.f * S);
-		DrawTextCenteredY(Out, LT + 1, Geo, KX + KW * 0.5f, CY, Key, KeyFont, ExoUI::ColText, true, 0.5f, false);
-	};
-	float CX = X + PadX;
-	DrawKey(CX, KeyFW, TEXT("F"));
-	CX += KeyFW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, SepTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
-	CX += SepW;
-	DrawKey(CX, KeyEscW, TEXT("Esc"));
-	CX += KeyEscW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
-	CX += DashW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, Text, FontPx, ExoUI::ColText, true, 0.0f, false);
-	CX += TextW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DotTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
-	CX += DotW;
-	DrawKey(CX, KeyKW, TEXT("K"));
-	CX += KeyKW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, DashTxt, FontPx, ExoUI::ColTextDim, true, 0.0f, false);
-	CX += DashW;
-	DrawTextCenteredY(Out, LT + 1, Geo, CX, CY, PanelText, FontPx, ExoUI::ColText, true, 0.0f, false);
 
-	// ---- Stage 5.6 driving strip: shown while seated in a structure that has wheels / tracks (the pilot panel hides it) ----
+	// ---- gather the seated structure's replicated power + vehicle telemetry into the pure model input
+	ExoSeatedHud::FInput In;
+	In.bRussian = (ExoLoc::GetLanguage() == EExoLanguage::Russian);
 	if constexpr (THudHasSeated<AExoPlayerController>::value)
 	{
 		const int32 SeatSid = PC->GetSeatedStructureId();
 		const UWorld* World = PC->GetWorld();
 		const UExoConstructionSubsystem* Con = (SeatSid != 0 && World) ? UExoConstructionSubsystem::Get(World) : nullptr;
 		const TSharedPtr<FExoStructure> Struct = Con ? Con->FindStructure(SeatSid) : nullptr;
-		if (Struct.IsValid() && Struct->Vehicle.bHasVehicleParts)
+		if (Struct.IsValid())
 		{
-			const FExoVehicleState& Veh = Struct->Vehicle;
-			const FString HintTxt = EXOLOC("W/S — газ · A/D — руль · Пробел — тормоз · F — встать · K — панель", "W/S — throttle · A/D — steer · Space — brake · F — stand up · K — panel");
-			const float HintFont = 10.5f * S;
-			const float HintW = static_cast<float>(ExoUI::MeasureText(HintTxt, HintFont, false).X);
-			const float StripW = FMath::Max(392.f * S, HintW + 40.f * S);
-			const float StripH = 70.f * S;
-			const float SX = FMath::Clamp((W - StripW) * 0.5f, 8.f * S, FMath::Max(8.f * S, W - StripW - 8.f * S));
-			const float SY = FMath::Max(8.f * S, Y - 10.f * S - StripH);
-			const bool bActive = Veh.bVehicleActive;
-			ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(SX, SY), FVector2D(StripW, StripH), 14.f * S, 9.f * S, 0.34f);
-			ExoUI::DrawRounded(Out, LB, Geo, FVector2D(SX, SY), FVector2D(StripW, StripH), 14.f * S, FLinearColor(0.045f, 0.050f, 0.062f, 0.88f), ExoUI::ColBorderHi, 1.1f * S);
-
-			const float TopCY = SY + 24.f * S;
-			// speed: big number + unit
-			const FString SpdTxt = FString::Printf(TEXT("%d"), FMath::RoundToInt(Veh.SpeedKmh));
-			float TX = SX + 18.f * S;
-			DrawTextCenteredY(Out, LT, Geo, TX, TopCY, SpdTxt, 25.f * S, FMath::Abs(Veh.SpeedKmh) > 0.5f ? ExoUI::ColText : ExoUI::ColTextDim, true, 0.0f, false);
-			TX += static_cast<float>(ExoUI::MeasureText(SpdTxt, 25.f * S, true).X) + 6.f * S;
-			const FString SpdUnitTxt = EXOLOC("км/ч", "km/h");
-			DrawTextCenteredY(Out, LT, Geo, TX, TopCY + 5.f * S, SpdUnitTxt, 11.f * S, ExoUI::ColTextDim, true, 0.0f, false);
-			TX += static_cast<float>(ExoUI::MeasureText(SpdUnitTxt, 11.f * S, true).X) + 16.f * S;
-			// separator
-			ExoUI::DrawRect(Out, LB + 1, Geo, FVector2D(TX, SY + 12.f * S), FVector2D(1.f * S, 24.f * S), ExoUI::ColBorder);
-			TX += 14.f * S;
-			// power: caption + value (kW when >= 1000 W, else W)
-			ExoUI::DrawText(Out, LT, Geo, FVector2D(TX, SY + 9.f * S), EXOLOC("МОЩНОСТЬ", "POWER"), 8.5f * S, ExoUI::ColTextFaint, true);
-			const FString PowTxt = FMath::Abs(Veh.PowerW) >= 1000.f
-				? FString::Printf(TEXT("%.2f %s"), Veh.PowerW / 1000.f, *EXOLOC("кВт", "kW"))
-				: FString::Printf(TEXT("%.0f %s"), Veh.PowerW, *EXOLOC("Вт", "W"));
-			DrawTextCenteredY(Out, LT, Geo, TX, SY + 28.f * S, PowTxt, 14.f * S, Veh.PowerW > 0.5f ? ExoUI::ColAccentHi : ExoUI::ColTextDim, true, 0.0f, false);
-			TX += static_cast<float>(ExoUI::MeasureText(PowTxt, 14.f * S, true).X) + 12.f * S;
-			// active status pill on the right of the top row
+			const FExoStructure& St = *Struct;
+			In.StoredWh = St.StoredWh;
+			In.CapacityWh = St.CapacityWh;
+			In.GenW = St.TotalGenW;
+			In.UseW = St.TotalUseW;
+			In.DischargeW = St.TotalDischargeW;
+			In.ChargeW = St.TotalChargeW;
+			In.SpeedKmh = St.Vehicle.SpeedKmh;
+			In.Throttle = St.Vehicle.Throttle;
+			In.Steer = St.Vehicle.Steer;
+			In.Brake = St.Vehicle.Brake;
+			In.EstMaxPowerW = St.Vehicle.EstMaxPowerW;
+			In.bHasVehicleParts = St.Vehicle.bHasVehicleParts;
+			In.MassKg = St.TotalMassKg > 0.0f ? St.TotalMassKg : St.BlockMassKg;
+			In.UpZ = static_cast<float>(St.Rotation.RotateVector(FVector::UpVector).Z);
+			ExoBlocks::EnsureInit();
+			for (const FExoBlockInstance& B : St.Blocks)
 			{
-				const FString StTxt = bActive ? EXOLOC("Активен", "Active") : EXOLOC("Не активен", "Inactive");
-				const float StW = static_cast<float>(ExoUI::MeasureText(StTxt, 9.5f * S, true).X) + 26.f * S;
-				const float StX = SX + StripW - 16.f * S - StW;
-				const float StH = 20.f * S;
-				if (StX > TX - 4.f * S)
+				const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+				if (!Def)
 				{
-					const FLinearColor StCol = bActive ? ExoUI::ColGreen : ExoUI::ColTextFaint;
-					ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(StX, TopCY - StH * 0.5f), FVector2D(StW, StH), StH * 0.5f,
-						Fade(StCol, 0.14f), Fade(StCol, 0.55f), 1.f * S);
-					ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(StX + 12.f * S, TopCY), 3.4f * S, StCol);
-					DrawTextCenteredY(Out, LT, Geo, StX + 20.f * S, TopCY + 0.5f * S, StTxt, 9.5f * S, StCol, true, 0.0f, false);
+					continue;
+				}
+				if (B.IsComplete())
+				{
+					// generation breakdown: current gross output of complete solar / wind / hydro blocks (OutPowerW, W now)
+					const float OutW = FMath::Max(0.0f, B.OutPowerW);
+					if (Def->Family == EExoBlockFamily::Solar) { In.GenSolarW += OutW; }
+					else if (Def->Family == EExoBlockFamily::WindTurbine) { In.GenWindW += OutW; }
+					else if (Def->Family == EExoBlockFamily::HydroTurbine) { In.GenHydroW += OutW; }
+					// usable battery discharge limit (enabled complete batteries only; an empty battery is gated in the model)
+					if (Def->bStoresPower && B.bEnabled && Def->PowerCapWh > 0.0f)
+					{
+						In.BatteryMaxDischargeW += FMath::Max(0.0f, Def->MaxDischargeW);
+					}
+					// steering hinge actuator (lets fixed-steer wheels steer via the hinge)
+					if (Def->Family == EExoBlockFamily::Hinge && B.Joint.SteerActuator != 0)
+					{
+						In.bSteerActuatorPresent = true;
+					}
+				}
+				if (Def->VehiclePart == EExoVehiclePart::Wheel || Def->VehiclePart == EExoVehiclePart::Track)
+				{
+					if (!B.IsComplete())
+					{
+						++In.IncompleteDriveCount;
+						continue;
+					}
+					++In.UnitCount;
+					if (B.VehicleState.bContact != 0)
+					{
+						++In.ContactCount;
+					}
+					In.DriveRequestW += FMath::Max(0.0f, B.RequestedPowerW);
+					In.DriveSuppliedW += FMath::Max(0.0f, B.InPowerW);
+					if (B.Vehicle.AutoHold != 0 && B.Vehicle.DriveMode != 3)
+					{
+						In.bAutoHoldSetting = true;
+					}
+					if (Def->VehiclePart == EExoVehiclePart::Wheel)
+					{
+						++In.WheelCount;
+						if (B.Vehicle.SteerMode == 2 || B.Vehicle.MaxSteerDeg <= 0.5f)
+						{
+							++In.FixedSteerWheelCount;
+						}
+					}
 				}
 			}
-			// separator line + driving hints
-			ExoUI::DrawRect(Out, LB + 1, Geo, FVector2D(SX + 14.f * S, SY + 46.f * S), FVector2D(StripW - 28.f * S, 1.f * S), Fade(ExoUI::ColBorder, 0.8f));
-			DrawTextCenteredY(Out, LT, Geo, SX + StripW * 0.5f, SY + 58.f * S, HintTxt, HintFont, ExoUI::ColTextDim, false, 0.5f, false);
 		}
 	}
+	const ExoSeatedHud::FModel M = ExoSeatedHud::BuildModel(In);
+
+	// ---- colours
+	const FLinearColor ColAmber(1.0f, 0.72f, 0.18f, 1.0f);
+	auto BucketCol = [&ColAmber](ExoSeatedHud::EChargeBucket B) -> FLinearColor
+	{
+		switch (B)
+		{
+		case ExoSeatedHud::EChargeBucket::High: return ExoUI::ColAccentHi;
+		case ExoSeatedHud::EChargeBucket::Mid: return ColAmber;
+		default: return ExoUI::ColRed;
+		}
+	};
+	auto SevCol = [&ColAmber](ExoSeatedHud::EDiagSeverity Sv) -> FLinearColor
+	{
+		switch (Sv)
+		{
+		case ExoSeatedHud::EDiagSeverity::Critical: return ExoUI::ColRed;
+		case ExoSeatedHud::EDiagSeverity::Warn: return ColAmber;
+		default: return ExoUI::ColTextDim;
+		}
+	};
+	const FLinearColor BucketColor = BucketCol(M.ChargeBucket);
+
+	// ---- layout metrics (1920x1080 reference pixels * S)
+	const float Pad = 14.0f * S;
+	const float CardW = FMath::Min(660.0f * S, FMath::Max(320.0f * S, W - 16.0f * S));
+	const float InnerW = FMath::Max(40.0f * S, CardW - Pad * 2.0f);
+	const float HeaderH = M.bShowDrive ? 40.0f * S : 22.0f * S;
+	const float EnergyH = 80.0f * S;
+	const float SectionGap = 8.0f * S;
+	const float DiagLineH = 19.0f * S;
+	const float DriveRowH = M.bShowDrive ? 18.0f * S : 0.0f;
+	const float FooterH = 17.0f * S;
+	int32 DiagLines = 0;
+	if (M.bShowDrive)
+	{
+		DiagLines = (M.WarningCount > 0) ? FMath::Min(3, M.Diagnostics.Num()) : (1 + FMath::Min(1, M.Diagnostics.Num()));
+	}
+	const float DiagH = DiagLines * DiagLineH;
+	const float CardH = 10.0f * S + HeaderH + EnergyH + 2.0f * SectionGap + DiagH + DriveRowH + SectionGap + FooterH + 9.0f * S;
+
+	const float HotbarTop = H - 22.0f * S - 56.0f * S;
+	const float X = FMath::Max(8.0f * S, (W - CardW) * 0.5f);
+	const float Y = FMath::Max(8.0f * S, HotbarTop - 12.0f * S - CardH);
+	const float RightX = X + CardW - Pad;
+
+	// card shell: shadow + dark glass + thin accent top line
+	ExoUI::DrawShadow(Out, LayerId, Geo, FVector2D(X, Y), FVector2D(CardW, CardH), 14.0f * S, 10.0f * S, 0.38f);
+	ExoUI::DrawRounded(Out, LB, Geo, FVector2D(X, Y), FVector2D(CardW, CardH), 14.0f * S, FLinearColor(0.040f, 0.045f, 0.056f, 0.90f), ExoUI::ColBorderHi, 1.1f * S);
+	ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(X + Pad, Y + 5.0f * S), FVector2D(CardW - Pad * 2.0f, 2.0f * S), 1.0f * S, Fade(ExoUI::ColAccent, 0.80f));
+
+	float CY = Y + 10.0f * S;
+
+	// ================= header
+	if (M.bShowDrive)
+	{
+		DrawTextCenteredY(Out, LT, Geo, X + Pad, CY + 5.0f * S, M.Title, 8.5f * S, ExoUI::ColAccentHi, true, 0.0f, false);
+		{
+			const FLinearColor PillCol = In.bHasVehicleParts ? ExoUI::ColGreen : ExoUI::ColTextFaint;
+			const float PillFont = 8.5f * S;
+			const float PillW = static_cast<float>(ExoUI::MeasureText(M.StatusPillText, PillFont, true).X) + 22.0f * S;
+			const float PillH = 16.0f * S;
+			const float PX = RightX - PillW;
+			ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(PX, CY + 5.0f * S - PillH * 0.5f), FVector2D(PillW, PillH), PillH * 0.5f, Fade(PillCol, 0.14f), Fade(PillCol, 0.5f), 1.0f * S);
+			ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(PX + 8.0f * S, CY + 5.0f * S), 2.6f * S, PillCol);
+			DrawTextCenteredY(Out, LT, Geo, PX + 13.0f * S, CY + 5.0f * S, M.StatusPillText, PillFont, PillCol, true, 0.0f, false);
+		}
+
+		// speed + direction badge (left)
+		const float RowCY = CY + 24.0f * S;
+		const bool bMoving = FMath::Abs(In.SpeedKmh) > 0.5f;
+		float TX = X + Pad;
+		DrawTextCenteredY(Out, LT, Geo, TX, RowCY, M.SpeedValueText, 24.0f * S, bMoving ? ExoUI::ColText : ExoUI::ColTextDim, true, 0.0f, false);
+		TX += static_cast<float>(ExoUI::MeasureText(M.SpeedValueText, 24.0f * S, true).X) + 5.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, TX, RowCY + 4.0f * S, M.SpeedUnitText, 10.0f * S, ExoUI::ColTextDim, true, 0.0f, false);
+		TX += static_cast<float>(ExoUI::MeasureText(M.SpeedUnitText, 10.0f * S, true).X) + 9.0f * S;
+		{
+			const float BFont = 9.0f * S;
+			const float BW = static_cast<float>(ExoUI::MeasureText(M.DirBadgeText, BFont, true).X) + 16.0f * S;
+			const float BH = 17.0f * S;
+			const FLinearColor BCol = bMoving ? ExoUI::ColAccentHi : ExoUI::ColTextFaint;
+			ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(TX, RowCY - BH * 0.5f), FVector2D(BW, BH), 6.0f * S, Fade(bMoving ? ExoUI::ColAccent : ExoUI::ColTextFaint, 0.16f), Fade(BCol, 0.55f), 1.0f * S);
+			DrawTextCenteredY(Out, LT, Geo, TX + BW * 0.5f, RowCY, M.DirBadgeText, BFont, BCol, true, 0.5f, false);
+		}
+
+		// input indicators on the right: throttle / steer (center origin: + = left) / brake
+		{
+			const float BarW = 40.0f * S;
+			auto MiniBar = [&](float BarRightX, const FString& Label, float Value, bool bCenterOrigin, const FLinearColor& FillCol)
+			{
+				const float BarH = 4.0f * S;
+				const float BX = BarRightX - BarW;
+				const float BY = RowCY + 6.0f * S;
+				DrawTextCenteredY(Out, LT, Geo, BX, RowCY - 6.0f * S, Label, 7.5f * S, ExoUI::ColTextFaint, true, 0.0f, false);
+				ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(BX, BY), FVector2D(BarW, BarH), BarH * 0.5f, FLinearColor(1.0f, 1.0f, 1.0f, 0.10f));
+				const float V = FMath::Clamp(Value, -1.0f, 1.0f);
+				if (bCenterOrigin)
+				{
+					if (FMath::Abs(V) > 0.02f)
+					{
+						const float HalfW = BarW * 0.5f;
+						const float FW = FMath::Max(BarH, HalfW * FMath::Abs(V));
+						const float FX = V > 0.0f ? (BX + HalfW - FW) : (BX + HalfW);
+						ExoUI::DrawRounded(Out, LB + 2, Geo, FVector2D(FX, BY), FVector2D(FW, BarH), BarH * 0.5f, FillCol);
+					}
+				}
+				else if (FMath::Abs(V) > 0.02f)
+				{
+					ExoUI::DrawRounded(Out, LB + 2, Geo, FVector2D(BX, BY), FVector2D(FMath::Max(BarH, BarW * FMath::Abs(V)), BarH), BarH * 0.5f, FillCol);
+				}
+			};
+			const float Gap = 10.0f * S;
+			float BRight = RightX;
+			MiniBar(BRight, EXOLOC("ТОРМОЗ", "BRAKE"), M.BrakeClamped, false, ExoUI::ColRed);
+			BRight -= BarW + Gap;
+			MiniBar(BRight, EXOLOC("РУЛЬ", "STEER"), M.SteerClamped, true, ExoUI::ColAccentHi);
+			BRight -= BarW + Gap;
+			MiniBar(BRight, EXOLOC("ГАЗ", "GAS"), M.ThrottleClamped, false, ExoUI::ColAccentHi);
+		}
+	}
+	else
+	{
+		DrawTextCenteredY(Out, LT, Geo, X + Pad, CY + 5.0f * S, M.Title, 9.0f * S, ExoUI::ColAccentHi, true, 0.0f, false);
+	}
+	CY += HeaderH;
+
+	// ================= energy section
+	{
+		const float EX = X + Pad;
+		// row 0: caption + percent + stored/capacity (left), state pill (right)
+		float TX = EX;
+		DrawTextCenteredY(Out, LT, Geo, TX, CY + 8.0f * S, M.ChargeCaption, 8.5f * S, ExoUI::ColTextFaint, true, 0.0f, false);
+		TX += static_cast<float>(ExoUI::MeasureText(M.ChargeCaption, 8.5f * S, true).X) + 8.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, TX, CY + 8.0f * S, M.ChargePctText, 14.0f * S, BucketColor, true, 0.0f, false);
+		TX += static_cast<float>(ExoUI::MeasureText(M.ChargePctText, 14.0f * S, true).X) + 10.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, TX, CY + 9.0f * S, M.ChargeText, 10.5f * S, ExoUI::ColText, true, 0.0f, false);
+		{
+			const float SFont = 8.5f * S;
+			const float SW = static_cast<float>(ExoUI::MeasureText(M.StateText, SFont, true).X) + 18.0f * S;
+			const float SH = 16.0f * S;
+			const float SX = RightX - SW;
+			const bool bCharging = In.ChargeW > 1.0f || (In.DischargeW <= 1.0f && (In.GenW - In.UseW) > 1.0f);
+			const bool bDischarging = In.DischargeW > 1.0f || (In.DischargeW <= 1.0f && (In.GenW - In.UseW) < -1.0f);
+			const FLinearColor SCol = bDischarging ? ColAmber : (bCharging ? ExoUI::ColGreen : ExoUI::ColTextDim);
+			ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(SX, CY + 8.0f * S - SH * 0.5f), FVector2D(SW, SH), SH * 0.5f, Fade(SCol, 0.14f), Fade(SCol, 0.5f), 1.0f * S);
+			DrawTextCenteredY(Out, LT, Geo, SX + SW * 0.5f, CY + 8.0f * S, M.StateText, SFont, SCol, true, 0.5f, false);
+		}
+		// charge bar with 20 % / 50 % threshold ticks
+		const float BarY = CY + 20.0f * S;
+		const float BarH = 7.0f * S;
+		ExoUI::DrawRounded(Out, LB + 1, Geo, FVector2D(EX, BarY), FVector2D(InnerW, BarH), BarH * 0.5f, FLinearColor(1.0f, 1.0f, 1.0f, 0.10f), Fade(ExoUI::ColBorder, 0.8f), 1.0f * S);
+		if (M.Charge01 > 0.001f)
+		{
+			ExoUI::DrawRounded(Out, LB + 2, Geo, FVector2D(EX, BarY), FVector2D(FMath::Max(BarH, InnerW * M.Charge01), BarH), BarH * 0.5f, BucketColor);
+		}
+		ExoUI::DrawRect(Out, LB + 3, Geo, FVector2D(EX + InnerW * ExoSeatedHud::LowChargeFraction, BarY), FVector2D(1.0f * S, BarH), FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+		ExoUI::DrawRect(Out, LB + 3, Geo, FVector2D(EX + InnerW * ExoSeatedHud::HighChargeFraction, BarY), FVector2D(1.0f * S, BarH), FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+
+		// row 2: generation (left) / consumption (right)
+		const float R2 = CY + 40.0f * S;
+		DrawTextCenteredY(Out, LT, Geo, EX, R2, M.GenText, 10.0f * S, M.GenW > 0.5f ? ExoUI::ColText : ExoUI::ColTextDim, true, 0.0f, false);
+		DrawTextCenteredY(Out, LT, Geo, RightX, R2, M.UseText, 10.0f * S, ExoUI::ColTextDim, false, 1.0f, false);
+
+		// row 3: net balance (left, coloured) / supply limit (right)
+		const float R3 = CY + 56.0f * S;
+		const FLinearColor NetCol = M.NetW > 0.5f ? ExoUI::ColGreen : (M.NetW < -0.5f ? ColAmber : ExoUI::ColTextDim);
+		DrawTextCenteredY(Out, LT, Geo, EX, R3, M.NetText, 10.0f * S, NetCol, true, 0.0f, false);
+		DrawTextCenteredY(Out, LT, Geo, RightX, R3, M.SupplyText, 9.0f * S, ExoUI::ColTextDim, false, 1.0f, false);
+
+		// row 4: generation breakdown (solar / wind / hydro), dim, ellipsized
+		DrawTextCenteredY(Out, LT, Geo, EX, CY + 71.0f * S, ExoUI::Ellipsize(M.GenBreakdownText, 8.5f * S, false, InnerW), 8.5f * S, ExoUI::ColTextFaint, false, 0.0f, false);
+	}
+	CY += EnergyH + SectionGap;
+
+	auto Divider = [&]()
+	{
+		ExoUI::DrawRect(Out, LB, Geo, FVector2D(X + Pad, CY), FVector2D(InnerW, 1.0f * S), FLinearColor(1.0f, 1.0f, 1.0f, 0.08f));
+		CY += SectionGap;
+	};
+	Divider();
+
+	// ================= diagnostics + drive telemetry
+	if (M.bShowDrive && DiagLines > 0)
+	{
+		int32 LineIdx = 0;
+		if (M.WarningCount > 0)
+		{
+			for (int32 i = 0; i < M.Diagnostics.Num() && LineIdx < DiagLines; ++i)
+			{
+				const ExoSeatedHud::FDiagnostic& D = M.Diagnostics[i];
+				const float LCY = CY + LineIdx * DiagLineH + 8.0f * S;
+				const FLinearColor Col = SevCol(D.Severity);
+				const bool bBold = (D.Severity == ExoSeatedHud::EDiagSeverity::Critical);
+				ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(X + Pad + 4.0f * S, LCY), 3.2f * S, Col);
+				DrawTextCenteredY(Out, LT, Geo, X + Pad + 15.0f * S, LCY, ExoUI::Ellipsize(D.Text, 10.0f * S, bBold, InnerW - 16.0f * S), 10.0f * S, Col, bBold, 0.0f, false);
+				++LineIdx;
+			}
+		}
+		else
+		{
+			// healthy: green status line + at most one informational note (auto-hold / parking brake)
+			const float LCY = CY + 8.0f * S;
+			ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(X + Pad + 4.0f * S, LCY), 3.2f * S, ExoUI::ColGreen);
+			DrawTextCenteredY(Out, LT, Geo, X + Pad + 15.0f * S, LCY, ExoUI::Ellipsize(M.HealthText, 10.0f * S, true, InnerW - 16.0f * S), 10.0f * S, ExoUI::ColGreen, true, 0.0f, false);
+			++LineIdx;
+			if (M.Diagnostics.Num() > 0 && LineIdx < DiagLines)
+			{
+				const ExoSeatedHud::FDiagnostic& D = M.Diagnostics[0];
+				const float NCY = CY + LineIdx * DiagLineH + 8.0f * S;
+				ExoUI::DrawCircle(Out, LB + 2, Geo, FVector2D(X + Pad + 4.0f * S, NCY), 3.2f * S, ExoUI::ColTextFaint);
+				DrawTextCenteredY(Out, LT, Geo, X + Pad + 15.0f * S, NCY, ExoUI::Ellipsize(D.Text, 9.5f * S, false, InnerW - 16.0f * S), 9.5f * S, ExoUI::ColTextDim, false, 0.0f, false);
+			}
+		}
+		CY += DiagH;
+
+		// drive telemetry row: drive power supplied/requested (left) · contacts + tilt (right)
+		{
+			const float RCY = CY + 8.0f * S;
+			const bool bDeficit = In.DriveRequestW > ExoSeatedHud::DeficitRequestMinW && In.DriveSuppliedW < ExoSeatedHud::DeficitSupplyRatio * In.DriveRequestW;
+			const FLinearColor PowCol = bDeficit ? (M.DriveRatioPct < 50 ? ExoUI::ColRed : ColAmber)
+				: (In.DriveSuppliedW > 0.5f ? ExoUI::ColText : ExoUI::ColTextDim);
+			DrawTextCenteredY(Out, LT, Geo, X + Pad, RCY, ExoUI::Ellipsize(M.PowerText, 9.5f * S, false, InnerW * 0.56f), 9.5f * S, PowCol, false, 0.0f, false);
+			const FString RightTxt = M.ContactText + TEXT("  ·  ") + M.TiltText;
+			const FLinearColor ConCol = M.ContactCount <= 0 ? ExoUI::ColRed : (M.ContactCount < In.UnitCount ? ColAmber : ExoUI::ColTextDim);
+			DrawTextCenteredY(Out, LT, Geo, RightX, RCY, RightTxt, 9.5f * S, ConCol, false, 1.0f, false);
+			CY += DriveRowH;
+		}
+		Divider();
+	}
+
+	// ================= footer hint line
+	DrawTextCenteredY(Out, LT, Geo, X + CardW * 0.5f, CY + FooterH * 0.5f, ExoUI::Ellipsize(M.FooterHintText, 9.0f * S, false, InnerW), 9.0f * S, ExoUI::ColTextDim, false, 0.5f, false);
 }
 
 void SExoHud::PaintBuildPanel(FSlateWindowElementList& Out, int32 LayerId, int32 LB, int32 LT, const FGeometry& Geo, float S, float W, float H, AExoPlayerController* PC) const

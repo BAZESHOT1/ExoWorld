@@ -1,0 +1,770 @@
+{
+ "generator": "gen_block_assets.py",
+ "units": "glTF metres, +Y up; authoring cm (x fwd, y right, z up)",
+ "meshes": [
+  {
+   "asset": "SM_Con_merge_cube",
+   "file": "SM_Con_merge_cube.gltf",
+   "family": "merge",
+   "desc": "flush 1 m merge cell (cube)",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 12,
+   "triangles_by_slot": {
+    "Merge": 12
+   },
+   "slots": [
+    "Merge"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_merge_wall",
+   "file": "SM_Con_merge_wall.gltf",
+   "family": "merge",
+   "desc": "flush 18 cm merge wall panel",
+   "size_cm": [
+    100,
+    18,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 12,
+   "triangles_by_slot": {
+    "Merge": 12
+   },
+   "slots": [
+    "Merge"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_merge_plate",
+   "file": "SM_Con_merge_plate.gltf",
+   "family": "merge",
+   "desc": "flush 12 cm merge plate panel",
+   "size_cm": [
+    100,
+    12,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 12,
+   "triangles_by_slot": {
+    "Merge": 12
+   },
+   "slots": [
+    "Merge"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_merge_floor",
+   "file": "SM_Con_merge_floor.gltf",
+   "family": "merge",
+   "desc": "flush 16 cm merge floor slab",
+   "size_cm": [
+    100,
+    100,
+    16
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 12,
+   "triangles_by_slot": {
+    "Merge": 12
+   },
+   "slots": [
+    "Merge"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_merge_ceiling",
+   "file": "SM_Con_merge_ceiling.gltf",
+   "family": "merge",
+   "desc": "flush 16 cm merge ceiling slab",
+   "size_cm": [
+    100,
+    100,
+    16
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 12,
+   "triangles_by_slot": {
+    "Merge": 12
+   },
+   "slots": [
+    "Merge"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_plate_wood",
+   "file": "SM_Con_plate_wood.gltf",
+   "family": "block",
+   "desc": "wood plate preview (12 cm panel)",
+   "size_cm": [
+    100,
+    12,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 440,
+   "triangles_by_slot": {
+    "WoodFrame": 220,
+    "WoodPlanks": 88,
+    "MetalDark": 132
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_plate_stone",
+   "file": "SM_Con_plate_stone.gltf",
+   "family": "block",
+   "desc": "stone plate preview (12 cm panel)",
+   "size_cm": [
+    100,
+    12,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 308,
+   "triangles_by_slot": {
+    "StoneBrick": 308
+   },
+   "slots": [
+    "StoneBrick"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_plate_metal",
+   "file": "SM_Con_plate_metal.gltf",
+   "family": "block",
+   "desc": "metal plate preview (12 cm panel)",
+   "size_cm": [
+    100,
+    12,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 936,
+   "triangles_by_slot": {
+    "MetalDark": 848,
+    "MetalPanel": 88
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     43.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     57.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_door_wood",
+   "file": "SM_Con_door_wood.gltf",
+   "family": "block",
+   "desc": "wood door frame 1x1x2 cells (visual only; leaf carries collision)",
+   "size_cm": [
+    100,
+    24,
+    200
+   ],
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 396,
+   "triangles_by_slot": {
+    "WoodFrame": 176,
+    "WoodPlanks": 88,
+    "MetalDark": 88,
+    "MetalLight": 44
+   },
+   "slots": [
+    "WoodFrame",
+    "WoodPlanks",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     37.2,
+     0.0
+    ],
+    "max": [
+     100.0,
+     62.0,
+     200.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_door_metal",
+   "file": "SM_Con_door_metal.gltf",
+   "family": "block",
+   "desc": "metal door frame 1x1x2 cells (visual only; leaf carries collision)",
+   "size_cm": [
+    100,
+    24,
+    200
+   ],
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 608,
+   "triangles_by_slot": {
+    "MetalPanel": 132,
+    "MetalDark": 220,
+    "MetalOrange": 88,
+    "MetalLight": 168
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     35.2,
+     0.0
+    ],
+    "max": [
+     100.0,
+     62.0,
+     200.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_door_wood_leaf",
+   "file": "SM_Con_door_wood_leaf.gltf",
+   "family": "leaf",
+   "desc": "wood door leaf, pivot at hinge axis bottom (spans +X 0..82, Z 0..186)",
+   "size_cm": [
+    82,
+    6,
+    186
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 648,
+   "triangles_by_slot": {
+    "WoodPlanks": 44,
+    "WoodFrame": 220,
+    "MetalDark": 296,
+    "MetalLight": 88
+   },
+   "slots": [
+    "WoodPlanks",
+    "WoodFrame",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -0.1,
+     -6.0,
+     0.0
+    ],
+    "max": [
+     82.0,
+     6.0,
+     186.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_door_metal_leaf",
+   "file": "SM_Con_door_metal_leaf.gltf",
+   "family": "leaf",
+   "desc": "metal door leaf, pivot at hinge axis bottom",
+   "size_cm": [
+    82,
+    6,
+    186
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1488,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalDark": 472,
+    "MetalOrange": 44,
+    "MetalLight": 928
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -0.3,
+     -6.0,
+     0.0
+    ],
+    "max": [
+     82.0,
+     6.0,
+     186.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_garage_door",
+   "file": "SM_Con_garage_door.gltf",
+   "family": "block",
+   "desc": "garage door frame + tracks + drive 3x1x3 cells (visual only)",
+   "size_cm": [
+    300,
+    34,
+    300
+   ],
+   "collision": "none",
+   "nanite_requested": false,
+   "triangles": 962,
+   "triangles_by_slot": {
+    "MetalPanel": 88,
+    "MetalDark": 264,
+    "MetalOrange": 132,
+    "DeviceMetal": 44,
+    "MetalLight": 434
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalOrange",
+    "DeviceMetal",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     31.2,
+     0.0
+    ],
+    "max": [
+     300.0,
+     66.6,
+     300.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_garage_door_leaf",
+   "file": "SM_Con_garage_door_leaf.gltf",
+   "family": "leaf",
+   "desc": "garage sectional leaf, pivot at block min corner, spans X 14..286 Z 0..282",
+   "size_cm": [
+    272,
+    18,
+    282
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1540,
+   "triangles_by_slot": {
+    "MetalPanel": 176,
+    "MetalDark": 880,
+    "Rubber": 44,
+    "MetalOrange": 44,
+    "Glass": 352,
+    "MetalLight": 44
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "Rubber",
+    "MetalOrange",
+    "Glass",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     15.0,
+     39.6,
+     0.0
+    ],
+    "max": [
+     285.0,
+     58.5,
+     280.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_glass_window",
+   "file": "SM_Con_glass_window.gltf",
+   "family": "block",
+   "desc": "framed window 1x1x1 (Glass + MetalDark slots)",
+   "size_cm": [
+    100,
+    28,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 564,
+   "triangles_by_slot": {
+    "Glass": 44,
+    "MetalDark": 264,
+    "MetalLight": 212,
+    "MetalOrange": 44
+   },
+   "slots": [
+    "Glass",
+    "MetalDark",
+    "MetalLight",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     36.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     64.0,
+     100.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_rotor",
+   "file": "SM_Con_mech_rotor.gltf",
+   "family": "device",
+   "desc": "rotor base housing, cell pivot (0,0,0), head axis +X through (50,50,50)",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1528,
+   "triangles_by_slot": {
+    "MetalDark": 668,
+    "MetalLight": 168,
+    "MetalPanel": 376,
+    "MetalOrange": 224,
+    "DeviceMetal": 44,
+    "Rubber": 48
+   },
+   "slots": [
+    "MetalDark",
+    "MetalLight",
+    "MetalPanel",
+    "MetalOrange",
+    "DeviceMetal",
+    "Rubber"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     8.0,
+     0.0
+    ],
+    "max": [
+     54.0,
+     92.0,
+     92.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_rotor_head",
+   "file": "SM_Con_mech_rotor_head.gltf",
+   "family": "device",
+   "desc": "rotor head, pivot at (0,0,0) = cell centre, spin axis +X",
+   "size_cm": [
+    50,
+    70,
+    70
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1056,
+   "triangles_by_slot": {
+    "MetalDark": 252,
+    "MetalPanel": 112,
+    "MetalLight": 468,
+    "MetalOrange": 224
+   },
+   "slots": [
+    "MetalDark",
+    "MetalPanel",
+    "MetalLight",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     -14.0,
+     -33.0,
+     -33.0
+    ],
+    "max": [
+     35.0,
+     33.0,
+     33.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_piston",
+   "file": "SM_Con_mech_piston.gltf",
+   "family": "device",
+   "desc": "piston housing, rod port on +X face at (100,50,50)",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1184,
+   "triangles_by_slot": {
+    "MetalPanel": 44,
+    "MetalDark": 368,
+    "MetalLight": 616,
+    "MetalOrange": 156
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalDark",
+    "MetalLight",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     10.0,
+     24.0
+    ],
+    "max": [
+     100.0,
+     90.0,
+     79.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_rod",
+   "file": "SM_Con_mech_rod.gltf",
+   "family": "device",
+   "desc": "piston rod, pivot at base (0,0,0), along +X 0..100 cm, radius 12",
+   "size_cm": [
+    100,
+    36,
+    36
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 628,
+   "triangles_by_slot": {
+    "MetalDark": 308,
+    "MetalOrange": 176,
+    "MetalLight": 144
+   },
+   "slots": [
+    "MetalDark",
+    "MetalOrange",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     -18.4,
+     -18.213
+    ],
+    "max": [
+     100.0,
+     18.4,
+     18.213
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_hinge",
+   "file": "SM_Con_mech_hinge.gltf",
+   "family": "device",
+   "desc": "hinge base (plate + motor + clevis), pivot at (50,50,50), axis Y",
+   "size_cm": [
+    100,
+    100,
+    100
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 1148,
+   "triangles_by_slot": {
+    "MetalDark": 684,
+    "MetalLight": 376,
+    "MetalPanel": 44,
+    "MetalOrange": 44
+   },
+   "slots": [
+    "MetalDark",
+    "MetalLight",
+    "MetalPanel",
+    "MetalOrange"
+   ],
+   "bounds_cm": {
+    "min": [
+     0.0,
+     10.0,
+     10.0
+    ],
+    "max": [
+     68.5,
+     90.0,
+     90.0
+    ]
+   }
+  },
+  {
+   "asset": "SM_Con_mech_hinge_head",
+   "file": "SM_Con_mech_hinge_head.gltf",
+   "family": "device",
+   "desc": "hinge head, pivot at (0,0,0) = cell centre, tilt axis Y, arm +X",
+   "size_cm": [
+    80,
+    50,
+    50
+   ],
+   "collision": "box",
+   "nanite_requested": false,
+   "triangles": 972,
+   "triangles_by_slot": {
+    "MetalPanel": 148,
+    "MetalOrange": 460,
+    "MetalDark": 132,
+    "MetalLight": 232
+   },
+   "slots": [
+    "MetalPanel",
+    "MetalOrange",
+    "MetalDark",
+    "MetalLight"
+   ],
+   "bounds_cm": {
+    "min": [
+     -18.4,
+     -24.5,
+     -22.0
+    ],
+    "max": [
+     52.0,
+     24.5,
+     22.0
+    ]
+   }
+  }
+ ]
+}

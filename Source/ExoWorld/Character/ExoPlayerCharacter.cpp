@@ -3,6 +3,7 @@
 #include "Character/ExoCharacterMovement.h"
 #include "Character/ExoCharacterVisuals.h"
 #include "Character/ExoPlayerController.h"
+#include "Character/ExoSeatControl.h"
 #include "Construction/ExoConstructionSubsystem.h"
 #include "Core/ExoLog.h"
 #include "Core/ExoWorldSettings.h"
@@ -34,6 +35,7 @@
 #include "GameFramework/PhysicsVolume.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/GameUserSettings.h"
+#include "GameFramework/InputSettings.h"
 #include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -461,6 +463,25 @@ void AExoPlayerCharacter::SetSeatedViewFacing(bool bEnableSeatedFacing)
 	}
 }
 
+void AExoPlayerCharacter::ApplySeatedViewmodelHidden(bool bHide)
+{
+	// Stage 6.0 (SEAT-HUD): first-person viewmodel = owner-only FP arm skeletal mesh + held tool / item / block mesh.
+	// Both are attached to the camera and rendered only for the owner (SetOnlyOwnerSee(true)), so hiding them here has
+	// no effect on the third-person remote body other players see. Visibility is only written when it actually changes.
+	if (!bHide)
+	{
+		return; // stand-up: UpdateToolVisual -> UExoCharacterVisuals::UpdateHeldVisual restores visibility from held state
+	}
+	if (ToolMesh && ToolMesh->IsVisible())
+	{
+		ToolMesh->SetVisibility(false, true);
+	}
+	if (FpArmSkeletal && FpArmSkeletal->IsVisible())
+	{
+		FpArmSkeletal->SetVisibility(false, true);
+	}
+}
+
 void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 {
 	// Stage 5.4: seated in a pilot seat — like the dead state: input gated, movement disabled (MOVE_None), zero velocity,
@@ -488,6 +509,9 @@ void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 		ResetWaterState(false);
 		ResetMantleState(); // Stage 5.5: a mantle in progress is dropped when sitting down
 		PendingMoveInput = FVector::ZeroVector;
+		// Stage 6.0 (SEAT-HUD): no first-person hands / held tool / block in the pilot seat (Tick early-outs while
+		// seated, so UpdateToolVisual would otherwise leave the viewmodel frozen in front of the seat camera).
+		ApplySeatedViewmodelHidden(true);
 		if (Move)
 		{
 			if (UExoCharacterMovementComponent* ExoMove = Cast<UExoCharacterMovementComponent>(Move))
@@ -502,6 +526,8 @@ void AExoPlayerCharacter::SetSeatedState(bool bInSeated)
 	{
 		// Stage 5.8: safety net — leaving the seat always restores the walking body-facing mode (bUseControllerRotationYaw).
 		SetSeatedViewFacing(false);
+		// Stage 6.0 (SEAT-HUD): the normal Tick path (UpdateToolVisual -> UpdateHeldVisual) restores the viewmodel
+		// visibility from the current held state on the next frame; ResetHeld/ApplyToolMeshForMode only touch the mesh.
 		bRespawnPending = false;
 		ResetWaterState(true);
 		if (Move)
@@ -589,7 +615,13 @@ void AExoPlayerCharacter::TurnInput(float Value)
 		{
 			if (AExoPlayerController* PC = GetExoController())
 			{
-				PC->AddSeatedLookInput(Value * GetMouseSensitivityCached(), 0.0f);
+				// Stage 6.0 (SEAT-HUD): same sign + speed as the walking path (AddControllerYawInput / AddControllerPitchInput
+				// multiply by InputYawScale_DEPRECATED (+2.5) / InputPitchScale_DEPRECATED (-2.5) with legacy input scales).
+				const bool bLegacyScales = GetDefault<UInputSettings>() && GetDefault<UInputSettings>()->bEnableLegacyInputScales;
+				const float YawScale = bLegacyScales ? PC->InputYawScale_DEPRECATED : 1.0f;
+				const float PitchScale = bLegacyScales ? PC->InputPitchScale_DEPRECATED : 1.0f;
+				const ExoSeat::FLookOffset Delta = ExoSeat::ComposeMouseLookDelta(Value, 0.0f, GetMouseSensitivityCached(), YawScale, PitchScale);
+				PC->AddSeatedLookInput(Delta.YawDeg, Delta.PitchDeg);
 			}
 		}
 		return;
@@ -616,7 +648,14 @@ void AExoPlayerCharacter::LookUpInput(float Value)
 		{
 			if (AExoPlayerController* PC = GetExoController())
 			{
-				PC->AddSeatedLookInput(0.0f, Value * GetMouseSensitivityCached());
+				// Stage 6.0 (SEAT-HUD): on foot AddControllerPitchInput scales Value by InputPitchScale_DEPRECATED (-2.5 in
+				// BaseGame.ini), so the negative mouse-up LookUp value becomes +pitch (look up). The old seated path added
+				// Value directly -> mouse up lowered the camera (inverted) and the look was 2.5x slower than on foot.
+				const bool bLegacyScales = GetDefault<UInputSettings>() && GetDefault<UInputSettings>()->bEnableLegacyInputScales;
+				const float YawScale = bLegacyScales ? PC->InputYawScale_DEPRECATED : 1.0f;
+				const float PitchScale = bLegacyScales ? PC->InputPitchScale_DEPRECATED : 1.0f;
+				const ExoSeat::FLookOffset Delta = ExoSeat::ComposeMouseLookDelta(0.0f, Value, GetMouseSensitivityCached(), YawScale, PitchScale);
+				PC->AddSeatedLookInput(Delta.YawDeg, Delta.PitchDeg);
 			}
 		}
 		return;
@@ -1561,6 +1600,11 @@ void AExoPlayerCharacter::Tick(float DeltaSeconds)
 	// camera settles (seated: down to the crouched eye height at the seat).
 	if (bDeadState || bSeatedState)
 	{
+		if (bSeatedState)
+		{
+			// Stage 6.0 (SEAT-HUD): no first-person hands / tool in the seat. Visibility is only written when it changed.
+			ApplySeatedViewmodelHidden(true);
+		}
 		if (bMantling)
 		{
 			ResetMantleState();
@@ -3169,6 +3213,12 @@ void AExoPlayerCharacter::UpdateToolVisual(float DeltaSeconds)
 {
 	// Stage 5.1: first-person viewmodel (selected tool / item / block blueprint / bare hand) with swing, mining
 	// vibration, drill recoil and walk bob. Implemented by UExoCharacterVisuals::UpdateHeldVisual.
+	// Stage 6.0 (SEAT-HUD): never show the first-person viewmodel while seated in a pilot seat.
+	if (bSeatedState)
+	{
+		ApplySeatedViewmodelHidden(true);
+		return;
+	}
 	if (CharacterVisuals)
 	{
 		CharacterVisuals->UpdateHeldVisual(DeltaSeconds);

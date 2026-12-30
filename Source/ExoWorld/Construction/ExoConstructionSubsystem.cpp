@@ -759,6 +759,7 @@ void UExoConstructionSubsystem::HandleRequestServer(AExoPlayerController* PC, co
 	case EExoConRequestType::SitSeat:         HandleSitSeat(PC, Req); break;
 	case EExoConRequestType::SetVehicleSettings: HandleSetVehicleSettings(PC, Req); break; // Stage 5.6
 	case EExoConRequestType::VehicleInput:       HandleVehicleInput(PC, Req); break;        // Stage 5.6
+	case EExoConRequestType::SetJointField:      HandleSetJointField(PC, Req); break;      // Stage 6.0 mechanisms
 	default:
 		UE_LOG(LogExoWorld, Warning, TEXT("Con: unknown request type %d from player %d."), static_cast<int32>(Req.Type), PlayerIdOf(PC));
 		break;
@@ -1518,13 +1519,17 @@ bool UExoConstructionSubsystem::HandlePlaceBlock(AExoPlayerController* PC, const
 			// (tracks: below the aimed block bottom; 3x3/5x5 wheels: centred one/two cells lower), so the mount test accepts a
 			// non-vehicle block in the 26-cell neighbourhood of any footprint cell (face, edge or corner contact).
 			static const FIntVector SideOffsets[4] = { FIntVector(1, 0, 0), FIntVector(-1, 0, 0), FIntVector(0, 1, 0), FIntVector(0, -1, 0) };
-			for (int32 dz = 0; dz < SizeCells.Z && !bMounted; ++dz)
+			// Stage 5.9.4: iterate the block's real (rotated) footprint cells, not the unrotated base box: a yawed track's occupied
+			// cells sit around the centre-pivoted footprint (MakeBlockFootprint inverse of the mount cell).
+			const FIntVector FootMin = PlacementFootprint.MinCell;
+			const FIntVector FootSize = PlacementFootprint.SizeCells;
+			for (int32 dz = 0; dz < FootSize.Z && !bMounted; ++dz)
 			{
-				for (int32 dy = 0; dy < SizeCells.Y && !bMounted; ++dy)
+				for (int32 dy = 0; dy < FootSize.Y && !bMounted; ++dy)
 				{
-					for (int32 dx = 0; dx < SizeCells.X && !bMounted; ++dx)
+					for (int32 dx = 0; dx < FootSize.X && !bMounted; ++dx)
 					{
-						const FIntVector CellP(Cell.X + dx, Cell.Y + dy, Cell.Z + dz);
+						const FIntVector CellP(FootMin.X + dx, FootMin.Y + dy, FootMin.Z + dz);
 						for (int32 k = 0; k < 16 && !bMounted; ++k)
 						{
 							// 4 horizontal neighbours x 3 vertical layers (below / same / above) + directly above & below
@@ -2395,6 +2400,408 @@ void UExoConstructionSubsystem::QaVehicleInput(int32 StructureId, float Throttle
 	QaVehicleInputUntil.Add(StructureId, Now + static_cast<double>(ExoVeh::InputTimeoutSec) + 0.5); // QA bypasses the seated-driver check
 }
 
+// ============================================================================ Stage 6.0 mechanisms (rotors / pistons / hinges)
+bool UExoConstructionSubsystem::GetJointBlockState(int32 StructureId, int32 BlockIndex, FExoJointSettings& OutSettings, FExoJointState& OutState) const
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	ExoBlocks::EnsureInit();
+	const FExoBlockInstance& Block = S->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	if (!Def || !ExoJoints::IsJointFamily(Def->Family))
+	{
+		return false;
+	}
+	OutSettings = Block.Joint;
+	OutState = Block.JointState;
+	return true;
+}
+
+void UExoConstructionSubsystem::RequestSetJointField(int32 StructureId, int32 BlockIndex, EExoJointField Field, float Value)
+{
+	UWorld* World = GetWorld();
+	AExoPlayerController* PC = nullptr;
+	if (World)
+	{
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+		{
+			AExoPlayerController* C = Cast<AExoPlayerController>(It->Get());
+			if (C && C->IsLocalController())
+			{
+				PC = C;
+				break;
+			}
+		}
+	}
+	if (PC)
+	{
+		// Authority applies immediately; remote clients send Server_ConRequest(SetJointField).
+		FExoConRequest Req;
+		Req.Type = static_cast<uint8>(EExoConRequestType::SetJointField);
+		Req.A = StructureId;
+		Req.B = BlockIndex;
+		Req.C = static_cast<int32>(Field);
+		Req.FloatA = Value;
+		SendRequest(PC, Req);
+		return;
+	}
+	if (IsAuthority())
+	{
+		// No local controller (dedicated/server-side scripts, QA tools): apply directly on the authority.
+		ApplyJointFieldAuthoritative(StructureId, BlockIndex, Field, Value);
+	}
+}
+
+bool UExoConstructionSubsystem::ApplyJointFieldAuthoritative(int32 StructureId, int32 BlockIndex, EExoJointField Field, float Value)
+{
+	if (!IsAuthority())
+	{
+		return false;
+	}
+	ExoBlocks::EnsureInit();
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	FExoBlockInstance& Block = S->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(Block.DefId);
+	const EExoJointKind Kind = Def ? ExoJoints::KindForFamily(Def->Family) : EExoJointKind::None;
+	if (Kind == EExoJointKind::None || !Block.IsComplete())
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("JointSettings: rejected - structure %d block %d is not a complete rotor/piston/hinge."), StructureId, BlockIndex);
+		return false;
+	}
+	if (static_cast<uint8>(Field) >= static_cast<uint8>(ExoJoints::EExoJointField::Count) || !ExoJoints::IsFieldApplicable(Kind, Field))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("JointSettings: rejected - field %d is not applicable to '%s' (structure %d block %d)."), static_cast<int32>(Field), *Block.DefId.ToString(), StructureId, BlockIndex);
+		return false;
+	}
+	ExoJoints::ClampSettings(Kind, Block.Joint);
+	ExoJoints::SetField(Field, Value, Block.Joint);
+	// Axis / MaxExtension changes affect the cached graph: force a rebuild on the next joint tick.
+	JointGraphSignatures.Remove(StructureId);
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("JointSettings: structure %d block %d (%s) %s = %s"),
+		StructureId, BlockIndex, *Block.DefId.ToString(), ExoJoints::FieldLabel(Field, false), *ExoJoints::FormatValue(Field, Block.Joint, false));
+	BroadcastStructureSync(StructureId); // clients get the new settings in the snapshot (+ refreshed actor)
+	return true;
+}
+
+int32 UExoConstructionSubsystem::QaBlockBuildTest(const FString& Kind)
+{
+	if (!IsAuthority())
+	{
+		return 0;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	ExoBlocks::EnsureInit();
+	AExoPlayerController* LocalPC = nullptr;
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (PC && PC->IsLocalController())
+		{
+			LocalPC = PC;
+			break;
+		}
+	}
+	FVector BaseLoc(0.0, 0.0, 0.0);
+	bool bHaveLoc = false;
+	if (LocalPC && LocalPC->GetPawn())
+	{
+		const FRotator YawRot(0.0f, LocalPC->GetControlRotation().Yaw, 0.0f);
+		BaseLoc = LocalPC->GetPawn()->GetActorLocation() + YawRot.Vector() * 520.0 - FVector(0.0, 0.0, 60.0);
+		bHaveLoc = true;
+	}
+	if (!bHaveLoc)
+	{
+		BaseLoc = FVector(0.0, 0.0, 100.0);
+	}
+	double GroundZ = FMath::FloorToDouble(BaseLoc.Z / 100.0) * 100.0;
+	if (UExoChunkSubsystem* Chunks = World->GetSubsystem<UExoChunkSubsystem>())
+	{
+		if (Chunks->IsWorldInitialized())
+		{
+			const float H = Chunks->GetTerrainHeightCm(static_cast<float>(BaseLoc.X), static_cast<float>(BaseLoc.Y));
+			if (FMath::IsFinite(H))
+			{
+				GroundZ = static_cast<double>(H) - 5.0;
+			}
+		}
+	}
+	const FVector Origin(FMath::FloorToDouble(BaseLoc.X / 100.0) * 100.0 - 150.0, FMath::FloorToDouble(BaseLoc.Y / 100.0) * 100.0, GroundZ);
+	const TSharedPtr<FExoStructure> S = CreateStructureAuthoritative(Origin, FQuat::Identity, 0, LocalPC ? PlayerIdOf(LocalPC) : 0);
+	if (!S.IsValid())
+	{
+		return 0;
+	}
+	auto Put = [this, &S, &Origin](const TCHAR* DefId, int32 Cx, int32 Cy, int32 Cz) -> int32
+	{
+		const FVector WorldLoc = Origin + FVector(Cx * 100.0 + 50.0, Cy * 100.0 + 50.0, Cz * 100.0 + 50.0);
+		return AddBlockAuthoritative(*S, FName(DefId), WorldLoc, FQuat::Identity, 100);
+	};
+	// Back wall along X (y=0): stone row (z=0), wood row (z=1), plates/window on top (z=2); doors and garage.
+	for (int32 x = -4; x <= -1; ++x) { Put(TEXT("stone_wall"), x, 0, 0); Put(TEXT("wood_wall"), x, 0, 1); }
+	const int32 DoorWoodIdx = Put(TEXT("door_wood"), 0, 0, 0);
+	Put(TEXT("wood_wall"), 1, 0, 0); Put(TEXT("wood_wall"), 1, 0, 1);
+	const int32 DoorMetalIdx = Put(TEXT("door_metal"), 2, 0, 0);
+	Put(TEXT("stone_wall"), 3, 0, 0); Put(TEXT("stone_wall"), 3, 0, 1);
+	Put(TEXT("plate_metal"), -4, 0, 2); Put(TEXT("plate_metal"), -3, 0, 2);
+	Put(TEXT("glass_window"), -2, 0, 2); Put(TEXT("glass_window"), -1, 0, 2);
+	Put(TEXT("plate_wood"), 1, 0, 2); Put(TEXT("plate_stone"), 2, 0, 2); Put(TEXT("plate_stone"), 3, 0, 2);
+	// Garage door 3x1x3 to the right of the wall (x=5..7, z=0..2, y=0) with a stone jambs column.
+	const int32 GarageIdx = Put(TEXT("garage_door"), 5, 0, 0);
+	// Floor runs in front (y=1): wood floor + stone floor (merge along X), blocks row behind.
+	for (int32 x = -4; x <= -1; ++x) { Put(TEXT("wood_floor"), x, 1, 0); }
+	for (int32 x = 0; x <= 3; ++x) { Put(TEXT("stone_floor"), x, 1, 0); }
+	Put(TEXT("wood_block"), -4, 1, 1); Put(TEXT("wood_block"), -3, 1, 1);
+	Put(TEXT("stone_block"), -2, 1, 1); Put(TEXT("stone_block"), -1, 1, 1);
+	Put(TEXT("iron_sheathing"), 0, 1, 1); Put(TEXT("iron_sheathing"), 1, 1, 1);
+	// Row of wooden plates on the left side (y=2) -> seamless plate run.
+	for (int32 x = -4; x <= -2; ++x) { Put(TEXT("plate_wood"), x, 2, 1); }
+	JointGraphSignatures.Remove(S->Id);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoBlockBuildTest: spawned block demo structure=%d blocks=%d at (%.0f, %.0f, %.0f) doors wood=%d metal=%d garage=%d."), S->Id, S->Blocks.Num(), Origin.X, Origin.Y, Origin.Z, DoorWoodIdx, DoorMetalIdx, GarageIdx);
+	BroadcastStructureSync(S->Id);
+	return S->Id;
+}
+
+bool UExoConstructionSubsystem::QaToggleBlockEnabled(int32 StructureId, int32 BlockIndex)
+{
+	const TSharedPtr<FExoStructure> S = FindStructure(StructureId);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(BlockIndex))
+	{
+		return false;
+	}
+	FExoBlockInstance& B = S->Blocks[BlockIndex];
+	const FExoBlockDef* Def = ExoBlocks::Find(B.DefId);
+	if (!Def)
+	{
+		return false;
+	}
+	B.bEnabled = !B.bEnabled;
+	MarkDirty();
+	UE_LOG(LogExoWorld, Log, TEXT("Con: QAToggleBlock structure=%d block=%d '%s' enabled=%d."), StructureId, BlockIndex, *Def->Id.ToString(), B.bEnabled ? 1 : 0);
+	BroadcastStructureSync(StructureId);
+	return true;
+}
+
+int32 UExoConstructionSubsystem::QaJointBuildTest(const FString& Kind)
+{
+	if (!IsAuthority())
+	{
+		return 0;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return 0;
+	}
+	ExoBlocks::EnsureInit();
+	const FString Mode = Kind.IsEmpty() ? FString(TEXT("rotor")) : Kind.ToLower();
+	AExoPlayerController* LocalPC = nullptr;
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+		if (PC && PC->IsLocalController())
+		{
+			LocalPC = PC;
+			break;
+		}
+	}
+	FVector BaseLoc(0.0, 0.0, 0.0);
+	bool bHaveLoc = false;
+	if (LocalPC && LocalPC->GetPawn())
+	{
+		const FRotator YawRot(0.0f, LocalPC->GetControlRotation().Yaw, 0.0f);
+		BaseLoc = LocalPC->GetPawn()->GetActorLocation() + YawRot.Vector() * 450.0;
+		bHaveLoc = true;
+	}
+	if (!bHaveLoc)
+	{
+		BaseLoc = FVector(0.0, 0.0, 100.0);
+	}
+	const FVector Origin(FMath::FloorToDouble(BaseLoc.X / 100.0) * 100.0, FMath::FloorToDouble(BaseLoc.Y / 100.0) * 100.0, FMath::FloorToDouble(BaseLoc.Z / 100.0) * 100.0);
+	const TSharedPtr<FExoStructure> S = CreateStructureAuthoritative(Origin, FQuat::Identity, 0, LocalPC ? PlayerIdOf(LocalPC) : 0);
+	if (!S.IsValid())
+	{
+		return 0;
+	}
+	auto Put = [this, &S, &Origin](const TCHAR* DefId, int32 Cx, int32 Cy, int32 Cz) -> int32
+	{
+		const FVector WorldLoc = Origin + FVector(Cx * 100.0 + 50.0, Cy * 100.0 + 50.0, Cz * 100.0 + 50.0);
+		return AddBlockAuthoritative(*S, FName(DefId), WorldLoc, FQuat::Identity, 100);
+	};
+	const bool bRotor = Mode == TEXT("rotor");
+	const bool bHinge = Mode == TEXT("hinge");
+	const bool bPiston = Mode == TEXT("piston");
+	if (!bRotor && !bHinge && !bPiston)
+	{
+		return 0;
+	}
+	// heavy iron base arm on -X (stays), mechanism block at the origin cell, light wood arm on +X (moves)
+	Put(TEXT("iron_sheathing"), -3, 0, 0);
+	Put(TEXT("iron_sheathing"), -2, 0, 0);
+	Put(TEXT("iron_sheathing"), -1, 0, 0);
+	const int32 JointIdx = Put(bRotor ? TEXT("mech_rotor") : (bHinge ? TEXT("mech_hinge") : TEXT("mech_piston")), 0, 0, 0);
+	const int32 HeadLen = bRotor ? 2 : (bHinge ? 3 : 2);
+	for (int32 x = 1; x <= HeadLen; ++x)
+	{
+		Put(TEXT("wood_block"), x, 0, 0);
+	}
+	if (S->Blocks.IsValidIndex(JointIdx))
+	{
+		FExoBlockInstance& JB = S->Blocks[JointIdx];
+		if (bRotor)
+		{
+			JB.Joint.Mode = 0;
+			JB.Joint.TargetSpeedDegS = 90.0f;
+		}
+		else if (bHinge)
+		{
+			JB.Joint.Axis = 2; // vertical axis: horizontal swing
+			JB.Joint.TargetAngleDeg = 45.0f;
+			JB.Joint.SpeedDegS = 45.0f;
+		}
+		else
+		{
+			JB.Joint.MaxExtensionCm = 200.0f;
+			JB.Joint.TargetExtensionCm = 120.0f;
+			JB.Joint.ExtendSpeedCmS = 30.0f;
+		}
+	}
+	JointGraphSignatures.Remove(S->Id);
+	UE_LOG(LogExoWorld, Log, TEXT("ExoJointBuildTest: spawned '%s' rig structure=%d at (%.0f, %.0f, %.0f), joint block=%d."), *Mode, S->Id, Origin.X, Origin.Y, Origin.Z, JointIdx);
+	BroadcastStructureSync(S->Id);
+	return S->Id;
+}
+
+bool UExoConstructionSubsystem::HandleSetJointField(AExoPlayerController* PC, const FExoConRequest& Req)
+{
+	if (!PC)
+	{
+		return false;
+	}
+	const TSharedPtr<FExoStructure> S = FindStructure(Req.A);
+	if (!S.IsValid() || !S->Blocks.IsValidIndex(Req.B))
+	{
+		return false;
+	}
+	if (Req.C < 0 || Req.C >= static_cast<int32>(ExoJoints::EExoJointField::Count))
+	{
+		return false;
+	}
+	// Same access rule as vehicle settings: owner, public-use (AccessMode >= 1) or granted "use" players.
+	if (!CanUseStructure(*S, PC))
+	{
+		UE_LOG(LogExoWorld, Log, TEXT("JointSettings: rejected - use access denied (structure %d, player %d)."), Req.A, PlayerIdOf(PC));
+		return false;
+	}
+	return ApplyJointFieldAuthoritative(Req.A, Req.B, static_cast<ExoJoints::EExoJointField>(Req.C), Req.FloatA);
+}
+
+void UExoConstructionSubsystem::TickJoints(float Dt)
+{
+	UWorld* World = GetWorld();
+	if (!World || Dt <= 0.0f || Structures.Num() == 0)
+	{
+		return;
+	}
+	ExoBlocks::EnsureInit();
+	const double Now = FPlatformTime::Seconds();
+	const double SimTime = World->GetTimeSeconds();
+	for (const TPair<int32, TSharedPtr<FExoStructure>>& Pair : Structures)
+	{
+		FExoStructure* S = Pair.Value.Get();
+		if (!S || S->Blocks.Num() == 0)
+		{
+			continue;
+		}
+		// Cheap skip for structures without complete joints (most structures); drops stale caches.
+		if (!ExoJoints::StructureHasCompleteJoint(*S))
+		{
+			if (JointGraphs.Contains(Pair.Key) || JointGraphSignatures.Contains(Pair.Key) || JointWasMoving.Contains(Pair.Key))
+			{
+				JointGraphs.Remove(Pair.Key);
+				JointGraphSignatures.Remove(Pair.Key);
+				JointWasMoving.Remove(Pair.Key);
+			}
+			continue;
+		}
+		// Graph cache: rebuilt when the topology / joint Axis / inventory signature changes.
+		const uint32 Sig = ExoJoints::JointTopologySignature(*S);
+		ExoJoints::FExoJointGraph& Graph = JointGraphs.FindOrAdd(Pair.Key);
+		if (JointGraphSignatures.FindRef(Pair.Key) != Sig || Graph.BlockGroup.Num() != S->Blocks.Num())
+		{
+			ExoJoints::BuildGraph(*S, Graph);
+			JointGraphSignatures.Add(Pair.Key, Sig);
+		}
+		// Steering input for steering hinges: only a seated driver (or the QA input override) with vehicle parts present.
+		bool bDriverSteers = false;
+		if (S->Vehicle.UnitCount > 0)
+		{
+			for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			{
+				const AExoPlayerController* PC = Cast<AExoPlayerController>(It->Get());
+				if (PC && PC->IsSeated() && PC->GetSeatedStructureId() == Pair.Key)
+				{
+					bDriverSteers = true;
+					break;
+				}
+			}
+			if (!bDriverSteers && QaVehicleInputUntil.Contains(Pair.Key) && SimTime <= QaVehicleInputUntil.FindRef(Pair.Key))
+			{
+				bDriverSteers = true;
+			}
+		}
+		const bool bChanged = ExoJoints::TickStructure(*S, Dt, bDriverSteers, S->Vehicle.Steer, &Graph);
+		if (bChanged)
+		{
+			MarkDirty();
+		}
+		bool bAnyMoving = false;
+		for (const FExoBlockInstance& B : S->Blocks)
+		{
+			if (B.Progress < 100 || B.JointState.bMoving == 0)
+			{
+				continue;
+			}
+			const FExoBlockDef* D = ExoBlocks::Find(B.DefId);
+			if (D && ExoJoints::IsJointFamily(D->Family))
+			{
+				bAnyMoving = true;
+				break;
+			}
+		}
+		bool& bWasMoving = JointWasMoving.FindOrAdd(Pair.Key);
+		const double LastSync = LastJointSyncTime.FindRef(Pair.Key);
+		if (bAnyMoving)
+		{
+			// Moving: broadcast the joint pose (inside the StructureSync snapshot) at ~10 Hz.
+			if (Now - LastSync >= static_cast<double>(ExoJoints::JointSyncIntervalSec))
+			{
+				LastJointSyncTime.Add(Pair.Key, Now);
+				BroadcastStructureSync(Pair.Key);
+			}
+			bWasMoving = true;
+		}
+		else if (bWasMoving || bChanged)
+		{
+			// Final sync when everything stopped (or a single authoritative state refresh on e.g. a settings change).
+			LastJointSyncTime.Add(Pair.Key, Now);
+			BroadcastStructureSync(Pair.Key);
+			bWasMoving = false;
+		}
+	}
+}
+
 int32 UExoConstructionSubsystem::QaVehicleBuildTest(const FString& Kind)
 {
 	if (!IsAuthority())
@@ -2879,7 +3286,18 @@ void UExoConstructionSubsystem::UpdateSeatedRiders(const FExoStructure& S)
 				FrameRot = Actor->GetSmoothedRotation();
 			}
 		}
-		const FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(S, S.Blocks[Bidx], Def, FrameOrigin, FrameRot);
+		FVector SeatEye = ExoVeh::ComputeSeatEyeFromFrame(S, S.Blocks[Bidx], Def, FrameOrigin, FrameRot);
+		// Stage 6.0: a seat on a moving joint group (rotor / hinge / piston, incl. nested groups) follows the actor's
+		// extrapolated structure-local joint delta: world = Frame * Delta(restLocal).
+		if (const AExoStructureActor* JointActor = StructureActors.FindRef(S.Id).Get())
+		{
+			if (IsValid(JointActor) && JointActor->GetJointGroupCount() > 0)
+			{
+				const FTransform JointDelta = JointActor->GetJointBlockDelta(Bidx);
+				const FVector LocalEye = FrameRot.UnrotateVector(SeatEye - FrameOrigin);
+				SeatEye = FrameOrigin + FrameRot.RotateVector(JointDelta.TransformPosition(LocalEye));
+			}
+		}
 		const double CamZ = static_cast<double>(Char->GetCrouchedCameraZ());
 		const FVector Target(SeatEye.X, SeatEye.Y, SeatEye.Z - CamZ);
 		if (FVector::DistSquared(Char->GetActorLocation(), Target) > 0.0004) // > 0.02 cm (avoid redundant teleports while still tracking smoothly)
@@ -3768,6 +4186,12 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 		VehicleSyncDirtyStructures.Reset();
 		QaVehicleInputUntil.Reset();
 		ResetVehicleLoopCaches();
+		// Stage 6.0: forget per-structure joint caches of the old world.
+		JointGraphs.Reset();
+		JointGraphSignatures.Reset();
+		LastJointSyncTime.Reset();
+		JointWasMoving.Reset();
+		JointTickAccumulator = 0.0;
 		bDynamicsClassifyAll = true;
 		UE_LOG(LogExoWorld, Log, TEXT("Con: world key changed -> reloading structures for slot '%s'."), *Manager->GetSaveSlot());
 		LoadFromDisk();
@@ -3789,6 +4213,23 @@ void UExoConstructionSubsystem::TickAuthority(float DeltaTime, AExoWorldManager*
 
 	// ---- Stage 5.9: high-rate fixed-step (1/60 s) vehicle simulation every frame with the real frame DeltaTime
 	TickVehicles(static_cast<float>(DeltaTime));
+
+	// ---- Stage 6.0: mechanism simulation (rotors / pistons / hinges) at 20 Hz; StructureSync throttled while moving
+	{
+		JointTickAccumulator += static_cast<double>(DeltaTime);
+		const double JointFixed = 1.0 / static_cast<double>(ExoJoints::JointTickHz);
+		int32 JointSteps = 0;
+		while (JointTickAccumulator >= JointFixed && JointSteps < 4)
+		{
+			JointTickAccumulator -= JointFixed;
+			++JointSteps;
+			TickJoints(static_cast<float>(JointFixed));
+		}
+		if (JointSteps >= 4)
+		{
+			JointTickAccumulator = 0.0; // drop backlog instead of spiralling
+		}
+	}
 
 	// ---- 2 Hz state sync for structures with functional blocks (power / machine / inventory snapshots)
 	const double Now = FPlatformTime::Seconds();
@@ -3889,6 +4330,11 @@ void UExoConstructionSubsystem::TickClient(float DeltaTime, AExoWorldManager* Ma
 			LastMotionSyncRotation.Reset();
 			LastDynamicWaterNotifyOrigin.Reset();
 			ResetVehicleLoopCaches();
+			JointGraphs.Reset();
+			JointGraphSignatures.Reset();
+			LastJointSyncTime.Reset();
+			JointWasMoving.Reset();
+			JointTickAccumulator = 0.0;
 			bDynamicsClassifyAll = true;
 		}
 	}

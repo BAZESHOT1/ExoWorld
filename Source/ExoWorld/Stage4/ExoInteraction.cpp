@@ -170,6 +170,27 @@ FExoInteractionInfo ExoInteraction::Compute(AExoPlayerController* PC)
 	// merely owning a mallet in the inventory no longer shows the [ЛКМ] Построить hint while another tool / hands are in hand.
 	const bool bMalletInHand = !SelectedStack.IsEmpty() && SelectedStack.ItemId == FName(TEXT("tool_mallet"));
 
+	// ---------------------------------------------------------------- 0b) Stage 6.0: doors / garage doors -> [F] Открыть / Закрыть
+	// Server open state = Block.bEnabled (false = open), toggled through the existing ToggleBlock request (persisted).
+	if (TargetBlock.bValid && TargetBlock.Progress >= 100
+		&& (TargetBlock.Family == EExoBlockFamily::Door || TargetBlock.Family == EExoBlockFamily::GarageDoor))
+	{
+		Info.bValid = true;
+		Info.KeyLabel = TEXT("F");
+		Info.Kind = EExoInteractKind::UseBlock;
+		Info.Action = EXOLOC("Открыть / Закрыть", "Open / Close");
+		Info.Target = TargetBlock.Name;
+		if (bMalletInHand)
+		{
+			Info.SubTarget = EXOLOC("ПКМ разобрать", "RMB dismantle");
+		}
+		Info.WorldLocation = TargetBlock.CenterCm;
+		Info.StructureId = TargetBlock.StructureId;
+		Info.BlockIndex = TargetBlock.BlockIndex;
+		Info.Progress01 = 1.0f;
+		return Info;
+	}
+
 	// ---------------------------------------------------------------- 1) UseBlock / SitSeat: completed functional block
 	// Stage 5.2: the BasePanel block (Def.Family == BasePanel) opens the base control panel (overview / crafting / access / respawn).
 	// Stage 5.4: the PilotSeat block (Def.Family == PilotSeat) -> [F] Сесть (sit down, opens the pilot panel).
@@ -466,7 +487,22 @@ bool ExoInteraction::Execute(AExoPlayerController* PC, bool bAll)
 		// Stage 5.2: BasePanel blocks open the base control panel; all other functional blocks keep the machine control panel.
 		const FExoBlockInstance* TargetBlock = nullptr;
 		const FExoBlockDef* TargetDef = nullptr;
-		const UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(PC);
+		UExoConstructionSubsystem* Con = UExoConstructionSubsystem::Get(PC);
+		// Stage 6.0: doors / garage doors toggle through ToggleBlock (Block.bEnabled false = open) instead of opening a panel.
+		if (Con && Con->GetBlock(Info.StructureId, Info.BlockIndex, TargetBlock, TargetDef) && TargetDef
+			&& (TargetDef->Family == EExoBlockFamily::Door || TargetDef->Family == EExoBlockFamily::GarageDoor))
+		{
+			if (IsAnyControlPanelOpen(UI))
+			{
+				return false;
+			}
+			FExoConRequest Req;
+			Req.Type = static_cast<uint8>(EExoConRequestType::ToggleBlock);
+			Req.A = Info.StructureId;
+			Req.B = Info.BlockIndex;
+			Con->SendRequest(PC, Req);
+			return true;
+		}
 		const bool bBasePanel = Con && Con->GetBlock(Info.StructureId, Info.BlockIndex, TargetBlock, TargetDef) && TargetDef && TargetDef->Family == EExoBlockFamily::BasePanel;
 		if (bBasePanel)
 		{

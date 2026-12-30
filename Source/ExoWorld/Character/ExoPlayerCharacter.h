@@ -394,6 +394,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "ExoWorld|Player")
 	bool IsSeatedState() const { return bSeatedState; }
 	/**
+	 * Stage 6.0 (Agent SEAT-HUD): hides the first-person viewmodel (bare-hand FP arm + held tool / item / block mesh,
+	 * both owner-only camera-attached components) while the player sits in a pilot seat. Tick skips UpdateToolVisual
+	 * while seated, so without this the arms / tool stayed frozen in front of the seat camera. bHide == false only
+	 * clears the seated flag; the normal UpdateHeldVisual (next Tick) restores visibility from the held state.
+	 */
+	void ApplySeatedViewmodelHidden(bool bHide);
+	/**
 	 * Stage 5.8 (Agent SEAT-CTRL): while seated the body capsule must keep facing the seat forward even though the head
 	 * (control rotation) can look around freely. Enabling saves and disables bUseControllerRotationYaw so the controller's
 	 * FaceRotation(control yaw) no longer spins the actor; disabling restores the saved value (normally true) so the

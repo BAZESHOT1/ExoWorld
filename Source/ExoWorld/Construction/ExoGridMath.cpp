@@ -1186,6 +1186,57 @@ namespace ExoGrid
 		return VehicleSideMountCell(AimedBlockCell, AimedBlockSize, VehicleSizeCells, Axis, Sign, OutCell);
 	}
 
+	// ==================================================================================================== Stage 5.9.4 (yaw-aware side mounting)
+	bool VehicleSideMountCellYawed(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleBaseSizeCells,
+		int32 YawSteps, int32 FaceAxis, int32 FaceSign, FIntVector& OutCell)
+	{
+		OutCell = FIntVector::ZeroValue;
+		if (VehicleBaseSizeCells.X <= 0 || VehicleBaseSizeCells.Y <= 0 || VehicleBaseSizeCells.Z <= 0
+			|| AimedBlockSize.X <= 0 || AimedBlockSize.Y <= 0 || AimedBlockSize.Z <= 0
+			|| (FaceAxis != 0 && FaceAxis != 1) || (FaceSign != 1 && FaceSign != -1))
+		{
+			return false;
+		}
+		int32 Steps = YawSteps % 4;
+		if (Steps < 0)
+		{
+			Steps += 4;
+		}
+		// Quarter-turn yaw about Z: odd steps swap X/Y (track length follows the vehicle travel direction, width points outward).
+		const FIntVector RotSize = (Steps % 2 == 0) ? VehicleBaseSizeCells : FIntVector(VehicleBaseSizeCells.Y, VehicleBaseSizeCells.X, VehicleBaseSizeCells.Z);
+		FIntVector DesiredMin = FIntVector::ZeroValue;
+		if (!VehicleSideMountCell(AimedBlockCell, AimedBlockSize, RotSize, FaceAxis, FaceSign, DesiredMin))
+		{
+			return false;
+		}
+		// Exact inverse of ExoStructureOps::MakeBlockFootprint(Cell, Base, Yaw, bCentrePivot = true):
+		// MinCell = Cell + ( floor((Base.I - RotSize.I) / 2) ).
+		const FIntVector Offset(
+			FMath::FloorToInt(static_cast<double>(VehicleBaseSizeCells.X - RotSize.X) * 0.5),
+			FMath::FloorToInt(static_cast<double>(VehicleBaseSizeCells.Y - RotSize.Y) * 0.5),
+			FMath::FloorToInt(static_cast<double>(VehicleBaseSizeCells.Z - RotSize.Z) * 0.5));
+		OutCell = DesiredMin - Offset;
+		return true;
+	}
+
+	bool VehicleSideMountFromAimYawed(const FQuat& StructureRotation, const FVector& AimDirWorld, const FVector& HitNormalWorld,
+		const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleBaseSizeCells, int32 YawSteps,
+		FIntVector& OutCell, int32& OutFaceAxis, int32& OutFaceSign)
+	{
+		// Face selection is identical to VehicleSideMountFromAim (aim-based, in structure-local axes); only the cell mapping
+		// accounts for the vehicle's own yaw.
+		int32 DummyAxis = 0, DummySign = 0;
+		FIntVector DummyCell = FIntVector::ZeroValue;
+		if (!VehicleSideMountFromAim(StructureRotation, AimDirWorld, HitNormalWorld, AimedBlockCell, AimedBlockSize, VehicleBaseSizeCells,
+			DummyCell, DummyAxis, DummySign))
+		{
+			return false;
+		}
+		OutFaceAxis = DummyAxis;
+		OutFaceSign = DummySign;
+		return VehicleSideMountCellYawed(AimedBlockCell, AimedBlockSize, VehicleBaseSizeCells, YawSteps, DummyAxis, DummySign, OutCell);
+	}
+
 	// ==================================================================================================== Stage 5.6 hotfix #2 (BUILD-ROT vehicles yaw)
 	int32 NormalizeYawSteps(int32 Steps)
 	{
@@ -1972,6 +2023,74 @@ namespace ExoGrid
 				&& VehicleSideMountFromAim(Rot90, FVector(0, 1, 0), FVector(0, 1, 0), Aim, Aim1, FIntVector(1, 1, 1), C, FA, FS)
 					&& FA == 0 && FS == 1 && C == FIntVector(11, 20, 30); // world +Y normal = local +X after 90 deg structure yaw
 			Check(bAim, TEXT("Stage 5.8 vehicles: VehicleSideMountFromAim - horizontal hit normal selects that face, top hit derives the face toward the player from the horizontal aim direction, fully vertical aim falls back to +X, structure rotation transforms the normal to local axes"));
+
+			// ---- 25) Stage 5.9.4: yaw-aware side mounting (rotated footprint flush against the aimed face, no lateral gap)
+			{
+				const FIntVector AimBig(10, 20, 30);
+				struct FYawCase { FIntVector Size; };
+				const FYawCase Cases[] = { { FIntVector(1, 1, 1) }, { FIntVector(3, 3, 3) }, { FIntVector(5, 5, 5) }, { FIntVector(5, 1, 1) }, { FIntVector(9, 2, 1) }, { FIntVector(16, 3, 1) } };
+				bool bOk = true;
+				int32 Tested = 0;
+				for (const FYawCase& Cs : Cases)
+				{
+					for (int32 Yaw = 0; Yaw < 4; ++Yaw)
+					{
+						for (int32 Axis = 0; Axis < 2; ++Axis)
+						{
+							for (int32 Sign = -1; Sign <= 1; Sign += 2)
+							{
+								FIntVector Cell = FIntVector::ZeroValue;
+								if (!VehicleSideMountCellYawed(AimBig, Aim1, Cs.Size, Yaw, Axis, Sign, Cell))
+								{
+									bOk = false;
+									continue;
+								}
+								// The real occupied footprint (MakeBlockFootprint with the same LocalRot / centre pivot the server uses)
+								// must equal the side-mount geometry of the ROTATED size: flush (0 cells gap) and centred on the face.
+								const ExoStructureOps::FExoBlockFootprint Fp = ExoStructureOps::MakeBlockFootprint(Cell, Cs.Size, VehicleYawQuat(Yaw), true);
+								const FIntVector Rot = (Yaw % 2 == 0) ? Cs.Size : FIntVector(Cs.Size.Y, Cs.Size.X, Cs.Size.Z);
+								FIntVector Exp = FIntVector::ZeroValue;
+								bOk &= VehicleSideMountCell(AimBig, Aim1, Rot, Axis, Sign, Exp) && Fp.MinCell == Exp && Fp.SizeCells == Rot;
+								const bool bCube = (Rot.X == Rot.Y && Rot.Y == Rot.Z);
+								const int32 ExpZ = AimBig.Z + (bCube ? FMath::FloorToInt(static_cast<float>(1 - Rot.Z) * 0.5f) : -Rot.Z);
+								bOk &= Fp.MinCell.Z == ExpZ;
+								if (Axis == 0)
+								{
+									bOk &= (Sign > 0) ? (Fp.MinCell.X == AimBig.X + 1) : (Fp.MinCell.X + Fp.SizeCells.X == AimBig.X);
+									bOk &= Fp.MinCell.Y == Exp.Y;
+								}
+								else
+								{
+									bOk &= (Sign > 0) ? (Fp.MinCell.Y == AimBig.Y + 1) : (Fp.MinCell.Y + Fp.SizeCells.Y == AimBig.Y);
+									bOk &= Fp.MinCell.X == Exp.X;
+								}
+								++Tested;
+							}
+						}
+					}
+				}
+				// wheels are cubes: yaw never moves the mounted cell
+				FIntVector CW0, CW1, CW2, CW3;
+				const bool bWheelYaw = VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(1, 1, 1), 0, 0, 1, CW0) && VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(1, 1, 1), 1, 0, 1, CW1)
+					&& VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(1, 1, 1), 2, 0, 1, CW2) && VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(1, 1, 1), 3, 0, 1, CW3)
+					&& CW0 == CW1 && CW1 == CW2 && CW2 == CW3 && CW0 == FIntVector(11, 20, 30);
+				// 1x5 track yawed 90 deg on the +X face: belt runs along Y, flush at X = 11 (cell (9,20,29), footprint min (11,18,29), size (1,5,1))
+				FIntVector CT = FIntVector::ZeroValue;
+				const bool bTrackFlush = VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(5, 1, 1), 1, 0, +1, CT) && CT == FIntVector(9, 20, 29)
+					&& ExoStructureOps::MakeBlockFootprint(CT, FIntVector(5, 1, 1), VehicleYawQuat(1), true).MinCell == FIntVector(11, 18, 29);
+				// 1x5 track yawed 90 deg on the -Y face: footprint (10,15,29) size (1,5,1) -> max Y = 20 == aimed Y, centred in X
+				int32 YawFA = 0, YawFS = 0;
+				FIntVector CY = FIntVector::ZeroValue;
+				const bool bFromAimYaw = VehicleSideMountFromAimYawed(FQuat::Identity, FVector(0, -1, 0), FVector(0, -1, 0), AimBig, Aim1, FIntVector(5, 1, 1), 1, CY, YawFA, YawFS)
+					&& YawFA == 1 && YawFS == -1 && CY == FIntVector(8, 17, 29)
+					&& ExoStructureOps::MakeBlockFootprint(CY, FIntVector(5, 1, 1), VehicleYawQuat(1), true).MinCell == FIntVector(10, 15, 29);
+				// legacy unrotated helper unchanged: 1x5 track yaw 0 on -Y face -> cell (8,19,29)
+				FIntVector CL = FIntVector::ZeroValue;
+				const bool bLegacy = VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(5, 1, 1), 0, 1, -1, CL) && CL == FIntVector(8, 19, 29);
+				const bool bBadYaw = !VehicleSideMountCellYawed(AimBig, Aim1, FIntVector(5, 1, 1), 1, 2, 1, CT);
+				Check(bOk && Tested == 96 && bWheelYaw && bTrackFlush && bFromAimYaw && bLegacy && bBadYaw,
+					TEXT("Stage 5.9.4 vehicles: yaw-aware side mount (VehicleSideMountCellYawed / FromAimYawed) - 6 part sizes x 4 yaws x 4 faces (96 cases): MakeBlockFootprint(cell, base, yaw, centre) equals the side-mount geometry of the rotated size, flush against the aimed face (0 gap), centred, tracks one cell below / wheels centred; wheels ignore yaw; 1x5 track yaw 90 on +X -> cell (9,20,29) footprint (11,18,29) size (1,5,1); on -Y -> cell (8,17,29) footprint (10,15,29); invalid axis rejected"));
+			}
 		}
 	}
 }

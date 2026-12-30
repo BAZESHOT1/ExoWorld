@@ -178,6 +178,8 @@ namespace
 	{
 		bool bWet = false;
 		bool bWaterfall = false;
+		/** Stage 6.0 WATER-FX: column was just vacated by a moving construction / floating structure (refilling). */
+		bool bDisturbed = false;
 		/** Column body is Stream / River / Waterfall: selects the river material for this column's cells. */
 		bool bFlowingBody = false;
 		bool bLipFoam = false;
@@ -250,7 +252,7 @@ namespace
 	 */
 	bool ShouldEmitDrop(const FColInfo& A, const FColInfo& B)
 	{
-		if (!A.bWet || !A.bWaterfall)
+		if (!A.bWet || !A.bWaterfall || A.bDisturbed)
 		{
 			return false;
 		}
@@ -963,6 +965,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		{
 			Col.bWet = true;
 			Col.bWaterfall = Cell.bWaterfall;
+			Col.bDisturbed = Cell.bDisturbed;
 			Col.SurfaceZ = Cell.SurfaceZcm;
 			Col.DepthCm = FMath::Clamp(Cell.DepthCm, 0.0f, 5000.0f);
 			Col.Flow = FVector2D(Cell.Velocity.X, Cell.Velocity.Y);
@@ -1011,7 +1014,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 			const uint64 QD = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.DepthCm, 0.0f, 5000.0f))) + (1ll << 24));
 			const uint64 QVX = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.Velocity.X, -2000.0f, 2000.0f) * 0.5f)) + (1ll << 24));
 			const uint64 QVY = static_cast<uint64>(static_cast<int64>(FMath::RoundToInt(FMath::Clamp(Cell.Velocity.Y, -2000.0f, 2000.0f) * 0.5f)) + (1ll << 24));
-			const uint64 Flags = static_cast<uint64>(Cell.BodyType) | (Cell.bWaterfall ? 0x100ull : 0ull);
+			const uint64 Flags = static_cast<uint64>(Cell.BodyType) | (Cell.bWaterfall ? 0x100ull : 0ull) | (Cell.bDisturbed ? 0x200ull : 0ull);
 			// Stage 5.9: quantized sim aeration / lake wave energy (16 levels each) so whitewater + WPO amplitude follow them.
 			const uint64 QAer = static_cast<uint64>(FMath::RoundToInt(FMath::Clamp(FMath::IsFinite(Cell.Aeration01) ? Cell.Aeration01 : 0.0f, 0.0f, 1.0f) * 16.0f));
 			const uint64 QWave = static_cast<uint64>(FMath::RoundToInt(FMath::Clamp(FMath::IsFinite(Cell.WaveEnergy01) ? Cell.WaveEnergy01 : 0.0f, 0.0f, 1.0f) * 16.0f));
@@ -1040,7 +1043,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 		for (int32 GX = 1; GX <= GridCols - 2; ++GX)
 		{
 			FColInfo& A = Cols[GY * GridCols + GX];
-			if (!A.bWet || !A.bWaterfall)
+			if (!A.bWet || !A.bWaterfall || A.bDisturbed)
 			{
 				continue;
 			}
@@ -1963,7 +1966,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 				const int32 GX = I + Margin;
 				const int32 GY = J + Margin;
 				const FColInfo& A = Cols[GY * GridCols + GX];
-				if (!A.bWet || A.bWaterfall)
+				if (!A.bWet || A.bWaterfall || A.bDisturbed)
 				{
 					continue;
 				}
@@ -1972,7 +1975,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 					const int32 NX = GX + DXs[K];
 					const int32 NY = GY + DYs[K];
 					const FColInfo& B = Cols[NY * GridCols + NX];
-					if (!B.bWet)
+					if (!B.bWet || B.bDisturbed)
 					{
 						continue;
 					}
@@ -2099,7 +2102,7 @@ void AExoWaterWorldActor::RebuildChunk(const FIntPoint& ChunkCoord, UExoWaterSub
 				const int32 GX = I + Margin;
 				const int32 GY = J + Margin;
 				const FColInfo& A = Cols[GY * GridCols + GX];
-				if (!A.bWet || A.bWaterfall)
+				if (!A.bWet || A.bWaterfall || A.bDisturbed)
 				{
 					continue;
 				}

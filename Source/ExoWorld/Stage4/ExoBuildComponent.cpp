@@ -912,7 +912,9 @@ void UExoBuildComponent::RefreshPreview()
 			// trace (hit normal; top/bottom hit -> the side facing the player derived from the aim direction; vertical fallback +X).
 			const FVector AimDirW = Dir.GetSafeNormal();
 			const FVector AimNormalW = BlockPick.NormalCm.IsNearlyZero() ? FVector::ZeroVector : BlockPick.NormalCm.GetSafeNormal();
-			if (!ExoGrid::VehicleSideMountFromAim(TargetStructure->Rotation, AimDirW, AimNormalW, TargetBlock->Cell, AimedSize, SizeBase, MountCell, MountFaceAxis, MountFaceSign))
+			// Stage 5.9.4: yaw-aware side mount - the mounted cell is chosen so the ROTATED footprint (vehicle yaw = seat default +
+			// user quarter turns; odd yaw swaps track length/width) is flush against the aimed side face and centred on it.
+			if (!ExoGrid::VehicleSideMountFromAimYawed(TargetStructure->Rotation, AimDirW, AimNormalW, TargetBlock->Cell, AimedSize, SizeBase, TotalYawSteps, MountCell, MountFaceAxis, MountFaceSign))
 			{
 				InvalidReason = EXOLOC("Колёса и гусеницы крепятся к боковой грани блока постройки", "Wheels and tracks attach to a side face of a structure block");
 			}
@@ -935,7 +937,10 @@ void UExoBuildComponent::RefreshPreview()
 				{
 					SetInvalidReasonIfEmpty(EXOLOC("РЎР»РёС€РєРѕРј РґР°Р»РµРєРѕ", "Too far"));
 				}
-				if (!TargetStructure->IsCellFree(MountCell, SizeBase))
+				// Stage 5.9.4: occupancy check against the footprint the block will really occupy (rotated about the cell box centre by
+				// the vehicle yaw) - the same footprint the server validates (BlockFootprintForPlacement) and the actor renders.
+				const ExoStructureOps::FExoBlockFootprint VehFootprint = ExoStructureOps::MakeBlockFootprint(MountCell, SizeBase, LocalRotYaw, /*bCentrePivot*/ true);
+				if (!TargetStructure->IsCellFree(VehFootprint.MinCell, VehFootprint.SizeCells))
 				{
 					SetInvalidReasonIfEmpty(EXOLOC("Р—Р°РЅСЏС‚Рѕ", "Occupied"));
 				}

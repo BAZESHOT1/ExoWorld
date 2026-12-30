@@ -1635,6 +1635,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 		Out.Aeration01 = C.Aeration;
 		Out.ImpactSpeedCmS = C.ImpactSpeed;
 		Out.bRapids = (C.Flags & ExoWaterCore::CF_Rapids) != 0;
+		Out.bDisturbed = (C.Flags & ExoWaterCore::CF_ConRefill) != 0;
 		Out.WaveEnergy01 = (Out.BodyType == static_cast<uint8>(EExoWaterBody::Lake)) ? static_cast<float>(WaveEnergy) : 0.0f;
 		const FColumnWater CW = Sim.GetColumnWater(Cell.X, Cell.Y);
 		Out.DepthCm = CW.bHasWater ? static_cast<float>(FMath::Max(0.0, CW.SurfaceZ - CW.BedZ)) : 0.0f;
@@ -1819,6 +1820,7 @@ struct UExoWaterSubsystem::FImpl final : public ExoWaterCore::IWaterHost
 							V.Aeration01 = C.Aeration;
 							V.ImpactSpeedCmS = C.ImpactSpeed;
 							V.bRapids = (C.Flags & ExoWaterCore::CF_Rapids) != 0;
+							V.bDisturbed = (C.Flags & ExoWaterCore::CF_ConRefill) != 0;
 							V.WaveEnergy01 = (C.BodyType == static_cast<uint8>(EExoWaterBody::Lake)) ? static_cast<float>(WaveEnergy) : 0.0f;
 							OutCells.Add(V);
 						}

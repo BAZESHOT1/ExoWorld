@@ -17,9 +17,12 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
+#include "Rendering/ExoTimeSubsystem.h"
+#include "Rendering/ExoWorldEnvironment.h"
 #include "UObject/UnrealType.h"
 #include "Vegetation/ExoWindSubsystem.h"
 #include "Water/ExoHydrology.h"
+#include "Water/ExoWaterMist.h"
 #include "Water/ExoWaterRenderer.h"
 #include "Water/ExoWaterSimulation.h"
 #include "Water/ExoWaterTypes.h"
@@ -31,6 +34,7 @@ namespace
 	const TCHAR* MistMaterialPath = TEXT("/Game/Water/Mist/M_MistSoft.M_MistSoft");
 	const TCHAR* FallbackSpherePath = TEXT("/Engine/BasicShapes/Sphere.Sphere");
 	const TCHAR* SprayMaterialPath = TEXT("/Game/Water/Mist/M_Spray.M_Spray");
+	const TCHAR* LakeMistMaterialPath = TEXT("/Game/Water/Mist/M_LakeMist.M_LakeMist");
 	const int32 MaxMistSlots = 16;
 
 	// --- Stage 5.9 WATER-VIS: spray droplets + waterfall mist plumes + mist pool budget ---------------
@@ -53,6 +57,28 @@ namespace
 	TAutoConsoleVariable<int32> CVarWaterMistBudget(
 		TEXT("Exo.Water.MistBudget"), -1,
 		TEXT("Mist pool size (slots) for own mist (-1 = AUTO by Exo.Water.Quality: Low 8, Medium 8, High 8, Ultra 12; clamped 1..16)."),
+		ECVF_Default);
+
+	// --- Stage 6.0 WATER-FX: volumetric lake mist (pooled ISM puffs, HDR-bright time-of-day look) ------------
+	TAutoConsoleVariable<int32> CVarWaterLakeMist(
+		TEXT("Exo.Water.LakeMist"), -1,
+		TEXT("Volumetric lake mist puffs over lake water (0 = off, 1 = on, -1 = AUTO by Exo.Water.Quality: Low 0, Medium/High/Ultra 1). Also gated by master Exo.Water.Mist (0 = off) and Exo.Water.MistMode (0 = off)."),
+		ECVF_Default);
+	TAutoConsoleVariable<int32> CVarWaterLakeMistBudget(
+		TEXT("Exo.Water.LakeMistBudget"), -1,
+		TEXT("Max live lake mist puffs (pooled ISM, one draw call; -1 = AUTO by Exo.Water.Quality: 0 / 28 / 48 / 64; clamped 0..64)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterLakeMistDensity(
+		TEXT("Exo.Water.LakeMistDensity"), 1.25f,
+		TEXT("Lake mist density / opacity multiplier (default 1.25; clamped 0..3; 0 = invisible)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterLakeMistBrightness(
+		TEXT("Exo.Water.LakeMistBrightness"), 1.0f,
+		TEXT("Lake mist brightness multiplier on top of the time-of-day HDR look (default 1.0; clamped 0.2..3)."),
+		ECVF_Default);
+	TAutoConsoleVariable<float> CVarWaterLakeMistRange(
+		TEXT("Exo.Water.LakeMistRange"), 6500.0f,
+		TEXT("Lake mist draw / scan radius around the camera in cm (default 6500 = 65 m; clamped 1500..15000)."),
 		ECVF_Default);
 
 	TAutoConsoleVariable<int32> CVarWaterMist(
@@ -238,6 +264,10 @@ namespace
 			Atmo->GetActiveSprayCount(), Atmo->GetSprayBudget(), Atmo->GetSpraySourceCount(), static_cast<unsigned long long>(Atmo->GetSpraySpawnedTotal()),
 			CVarWaterSpray.GetValueOnGameThread(), CVarWaterSprayBudget.GetValueOnGameThread(), CVarWaterSprayRange.GetValueOnGameThread(),
 			CVarWaterFalls.GetValueOnGameThread(), CVarWaterMistBudget.GetValueOnGameThread());
+		UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphereStats: lakeMist active=%d/%d pool=%d (Exo.Water.LakeMist=%d Exo.Water.LakeMistBudget=%d Exo.Water.LakeMistDensity=%.2f Exo.Water.LakeMistBrightness=%.2f Exo.Water.LakeMistRange=%.0f cm)."),
+			Atmo->GetActiveLakeMistCount(), Atmo->GetLakeMistBudget(), Atmo->GetLakeMistPoolSize(),
+			CVarWaterLakeMist.GetValueOnGameThread(), CVarWaterLakeMistBudget.GetValueOnGameThread(), CVarWaterLakeMistDensity.GetValueOnGameThread(),
+			CVarWaterLakeMistBrightness.GetValueOnGameThread(), CVarWaterLakeMistRange.GetValueOnGameThread());
 		const TArray<FExoWaterMistSlot>& Slots = Atmo->GetSlots();
 		for (int32 i = 0; i < Slots.Num(); ++i)
 		{
@@ -247,6 +277,29 @@ namespace
 				S.CurrentAlpha, S.CurrentStrength, S.TargetStrength,
 				S.Location.X, S.Location.Y, S.Location.Z, S.CurrentScale3D.X, S.CurrentScale3D.Y, S.CurrentScale3D.Z);
 		}
+	}
+
+	/**
+	 * Stage 6.0: time-of-day look for the lake mist + waterfall plumes, derived from AExoWorldEnvironment's public
+	 * clock getters (sun elevation / night amount) and the user brightness / density cvars. Falls back to a bright
+	 * day look when no environment exists (tests / editor preview).
+	 */
+	FExoLakeMistLook ComputeLakeMistLookForWorld(UWorld* World)
+	{
+		float SunEl = 32.0f;
+		float Night01 = 0.0f;
+		if (World)
+		{
+			for (TActorIterator<AExoWorldEnvironment> It(World); It; ++It)
+			{
+				SunEl = It->GetSunElevationDegrees();
+				Night01 = It->GetNightAmount01();
+				break;
+			}
+		}
+		const float BrightScale = FMath::Clamp(CVarWaterLakeMistBrightness.GetValueOnGameThread(), 0.2f, 3.0f);
+		const float DensityScale = FMath::Clamp(CVarWaterLakeMistDensity.GetValueOnGameThread(), 0.0f, 3.0f);
+		return ExoWaterMist::ComputeLook(SunEl, Night01, BrightScale, DensityScale);
 	}
 
 	void LogPackSlotDiagnostics(const FExoWaterMistSlot& S)
@@ -399,6 +452,37 @@ void AExoWaterMistPuff::InitializeMistPuff(const FLinearColor& InColor, float In
 	LastBrightness = -1.0f;
 }
 
+void AExoWaterMistPuff::SetMistLook(const FLinearColor& InColor, float InBrightness, float InMinEmissive, float InMaxOpacity)
+{
+	BaseColor = InColor;
+	BaseBrightness = InBrightness;
+	BaseMaxOpacity = FMath::Clamp(InMaxOpacity, 0.05f, 1.0f);
+	BaseMinEmissive = FMath::Clamp(InMinEmissive, 0.0f, 8.0f);
+	const bool bSameColor = FMath::IsNearlyEqual(InColor.R, PushedLookColor.R, 0.004f) && FMath::IsNearlyEqual(InColor.G, PushedLookColor.G, 0.004f)
+		&& FMath::IsNearlyEqual(InColor.B, PushedLookColor.B, 0.004f);
+	if (bSameColor && FMath::IsNearlyEqual(BaseBrightness, PushedLookBrightness, 0.006f) && FMath::IsNearlyEqual(BaseMinEmissive, PushedLookMinEmissive, 0.004f)
+		&& FMath::IsNearlyEqual(BaseMaxOpacity, PushedLookMaxOpacity, 0.004f))
+	{
+		return;
+	}
+	PushedLookColor = InColor;
+	PushedLookBrightness = BaseBrightness;
+	PushedLookMinEmissive = BaseMinEmissive;
+	PushedLookMaxOpacity = BaseMaxOpacity;
+	LastBrightness = -1.0f;
+	for (UMaterialInstanceDynamic* MID : MIDs)
+	{
+		if (!MID)
+		{
+			continue;
+		}
+		MID->SetVectorParameterValue(FName(TEXT("MistColor")), BaseColor);
+		MID->SetScalarParameterValue(FName(TEXT("Brightness")), BaseBrightness);
+		MID->SetScalarParameterValue(FName(TEXT("MinEmissive")), BaseMinEmissive);
+		MID->SetScalarParameterValue(FName(TEXT("MaxOpacity")), BaseMaxOpacity);
+	}
+}
+
 void AExoWaterMistPuff::ApplyMistVisual(const FVector& WorldLocation, const FRotator& Rotation, const FVector& RadiiCm,
 	float InAlpha, float InStrength, float InDensity, float InDuration)
 {
@@ -484,6 +568,22 @@ AExoWaterAtmosphere::AExoWaterAtmosphere()
 	SprayISM->bDisallowNanite = true; // translucent material: plain static-mesh path (Nanite cannot draw translucency)
 	SprayISM->SetTranslucentSortPriority(3);
 	SprayISM->SetVisibility(false, true);
+
+	// Stage 6.0 WATER-FX: pooled volumetric lake mist puffs - one InstancedStaticMeshComponent (single draw call,
+	// <= 64 instances, SM_MistPuff + /Game/Water/Mist/M_LakeMist) attached lazily on the first lake scan.
+	LakeMistISM = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("LakeMistISM"));
+	LakeMistISM->SetupAttachment(Root);
+	LakeMistISM->SetMobility(EComponentMobility::Movable);
+	LakeMistISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	LakeMistISM->SetGenerateOverlapEvents(false);
+	LakeMistISM->SetCastShadow(false);
+	LakeMistISM->SetReceivesDecals(false);
+	LakeMistISM->SetCanEverAffectNavigation(false);
+	LakeMistISM->bUseAsOccluder = false;
+	LakeMistISM->bAffectDistanceFieldLighting = false;
+	LakeMistISM->bDisallowNanite = true;
+	LakeMistISM->SetTranslucentSortPriority(1);
+	LakeMistISM->SetVisibility(false, true);
 }
 
 AExoWaterAtmosphere* AExoWaterAtmosphere::FindForWorld(const UWorld* World)
@@ -539,6 +639,9 @@ void AExoWaterAtmosphere::BeginPlay()
 	}
 	// Fixed-size spray pools: reserve once, never allocate per frame.
 	SpraySources.Reserve(64);
+	// Stage 6.0: fixed-size lake mist pool (<= 64) + candidate scratch, reserve once.
+	LakeMistSlots.SetNum(MaxLakeMistInstances);
+	LakeMistCands.Reserve(512);
 	ActiveBackend = -1;
 	LastLogTime = FPlatformTime::Seconds();
 }
@@ -547,8 +650,10 @@ void AExoWaterAtmosphere::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	DestroyAllSlots();
 	HideAllSpray();
+	HideAllLakeMist();
 	SpraySources.Reset();
 	SprayParticles.Reset();
+	LakeMistCands.Reset();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -574,7 +679,21 @@ void AExoWaterAtmosphere::Tick(float DeltaSeconds)
 	if (HasActorBegunPlay())
 	{
 		UpdateSpray(Dt);
+		UpdateLakeMist(Dt);
 	}
+}
+
+int32 AExoWaterAtmosphere::GetActiveMistCount() const
+{
+	int32 Count = 0;
+	for (const FExoWaterMistSlot& S : Slots)
+	{
+		if (S.Actor && S.CurrentAlpha > 0.02f)
+		{
+			++Count;
+		}
+	}
+	return Count;
 }
 
 int32 AExoWaterAtmosphere::GetActiveSprayCount() const
@@ -923,17 +1042,387 @@ void AExoWaterAtmosphere::UpdateSpray(float DeltaSeconds)
 	SprayISM->MarkRenderStateDirty();
 }
 
-int32 AExoWaterAtmosphere::GetActiveMistCount() const
+int32 AExoWaterAtmosphere::GetActiveLakeMistCount() const
 {
-	int32 Count = 0;
-	for (const FExoWaterMistSlot& S : Slots)
+	return ActiveLakeMistCount;
+}
+
+// ===========================================================================
+// Stage 6.0 WATER-FX: volumetric lake mist (pooled ISM, HDR-bright time-of-day look)
+// ===========================================================================
+bool AExoWaterAtmosphere::IsLakeMistEnabled() const
+{
+	if (CVarWaterMist.GetValueOnGameThread() == 0)
 	{
-		if (S.Actor && S.CurrentAlpha > 0.02f)
+		return false;
+	}
+	if (ResolveRequestedBackend() == 0)
+	{
+		return false;
+	}
+	return ExoWaterMist::ResolveEnabled(GetWaterQualityLevel(), CVarWaterLakeMist.GetValueOnGameThread()) != 0;
+}
+
+int32 AExoWaterAtmosphere::ResolveLakeMistBudget() const
+{
+	if (!IsLakeMistEnabled())
+	{
+		return 0;
+	}
+	return ExoWaterMist::ResolveBudget(GetWaterQualityLevel(), CVarWaterLakeMistBudget.GetValueOnGameThread());
+}
+
+void AExoWaterAtmosphere::EnsureLakeMistInitialized()
+{
+	if (bLakeMistInitialized || bLakeMistAssetsMissing)
+	{
+		return;
+	}
+	bLakeMistInitialized = true;
+	if (!LakeMistISM)
+	{
+		bLakeMistAssetsMissing = true;
+		return;
+	}
+	LakeMistMeshAsset = LoadObject<UStaticMesh>(nullptr, MistMeshPath);
+	if (!LakeMistMeshAsset)
+	{
+		LakeMistMeshAsset = LoadObject<UStaticMesh>(nullptr, FallbackSpherePath);
+	}
+	LakeMistMaterialAsset = LoadObject<UMaterialInterface>(nullptr, LakeMistMaterialPath);
+	if (!LakeMistMeshAsset || !LakeMistMaterialAsset)
+	{
+		bLakeMistAssetsMissing = true;
+		UE_LOG(LogExoRender, Warning, TEXT("ExoWaterAtmosphere: lake mist assets missing (mesh %s, material %s); lake mist disabled (run Scripts/water/run_water_assets.ps1)."),
+			MistMeshPath, LakeMistMaterialPath);
+		return;
+	}
+	LakeMistMID = UMaterialInstanceDynamic::Create(LakeMistMaterialAsset, this);
+	LakeMistISM->SetStaticMesh(LakeMistMeshAsset);
+	UMaterialInterface* UseMat = LakeMistMaterialAsset.Get();
+	if (LakeMistMID)
+	{
+		UseMat = LakeMistMID.Get();
+	}
+	LakeMistISM->SetMaterial(0, UseMat);
+	LakeMistISM->SetNumCustomDataFloats(1);
+	if (LakeMistISM->GetInstanceCount() == 0)
+	{
+		TArray<FTransform> Init;
+		Init.Init(FTransform(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f)), MaxLakeMistInstances);
+		LakeMistISM->AddInstances(Init, false, true);
+	}
+	LakeMistInstanceCount = LakeMistISM->GetInstanceCount();
+	LakeMistISM->SetVisibility(false, true);
+	bLakeMistHidden = true;
+	UE_LOG(LogExoRender, Log, TEXT("ExoWaterAtmosphere: lake mist pool ready (%d instances, material %s, mesh %s)."),
+		LakeMistInstanceCount, *LakeMistMaterialAsset->GetName(), *LakeMistMeshAsset->GetName());
+}
+
+void AExoWaterAtmosphere::HideAllLakeMist()
+{
+	if (LakeMistISM && LakeMistInstanceCount > 0)
+	{
+		const FTransform Hidden(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f));
+		for (int32 i = 0; i < LakeMistInstanceCount; ++i)
 		{
-			++Count;
+			LakeMistISM->UpdateInstanceTransform(i, Hidden, true, false, true);
+			LakeMistISM->SetCustomDataValue(i, 0, 0.0f, false);
+		}
+		LakeMistISM->MarkRenderStateDirty();
+		LakeMistISM->SetVisibility(false, true);
+	}
+	for (FExoLakeMistSlot& S : LakeMistSlots)
+	{
+		S.CurrentAlpha = 0.0f;
+		S.bActive = false;
+	}
+	ActiveLakeMistCount = 0;
+	bLakeMistHidden = true;
+}
+
+void AExoWaterAtmosphere::RefreshLakeMist(UWorld* World, UExoWaterSubsystem* Water, const FVector& Camera)
+{
+	LakeMistCands.Reset();
+	for (FExoLakeMistSlot& S : LakeMistSlots)
+	{
+		S.bActive = false;
+	}
+	const int32 Budget = FMath::Min(ResolveLakeMistBudget(), FMath::Min(MaxLakeMistInstances, LakeMistInstanceCount > 0 ? LakeMistInstanceCount : MaxLakeMistInstances));
+	ActiveLakeMistBudget = Budget;
+	if (!Water || !Water->IsWorldInitialized() || Budget <= 0)
+	{
+		return;
+	}
+	LakeMistSeed = Water->GetSeed();
+	const float Range = FMath::Clamp(CVarWaterLakeMistRange.GetValueOnGameThread(), 1500.0f, 15000.0f);
+	const float Step = FMath::Clamp(Range / 9.0f, 320.0f, 760.0f);
+	LakeMistStepCm = Step;
+	const int32 N = FMath::Clamp(FMath::CeilToInt(Range / Step), 2, 12);
+	const float RangeSq = Range * Range;
+	const int32 BaseCX = FMath::FloorToInt(static_cast<float>(Camera.X) / Step);
+	const int32 BaseCY = FMath::FloorToInt(static_cast<float>(Camera.Y) / Step);
+	for (int32 IY = -N; IY <= N; ++IY)
+	{
+		for (int32 IX = -N; IX <= N; ++IX)
+		{
+			if (LakeMistCands.Num() >= 512)
+			{
+				break;
+			}
+			const int32 CX = BaseCX + IX;
+			const int32 CY = BaseCY + IY;
+			const float PX = (static_cast<float>(CX) + 0.5f) * Step;
+			const float PY = (static_cast<float>(CY) + 0.5f) * Step;
+			const float DX = PX - static_cast<float>(Camera.X);
+			const float DY = PY - static_cast<float>(Camera.Y);
+			const float D2 = DX * DX + DY * DY;
+			if (D2 > RangeSq)
+			{
+				continue;
+			}
+			float SurfZ = 0.0f;
+			uint8 BodyType = 0;
+			float Speed = 0.0f;
+			if (!Water->GetColumnSurface(PX, PY, SurfZ, BodyType, Speed) || !FMath::IsFinite(SurfZ))
+			{
+				continue;
+			}
+			if (BodyType != static_cast<uint8>(EExoWaterBody::Lake) || Speed > 30.0f)
+			{
+				continue; // lake mist only over lake water (no rivers / waterfalls / dry land)
+			}
+			FExoLakeMistCand C;
+			C.CellX = CX;
+			C.CellY = CY;
+			C.X = PX;
+			C.Y = PY;
+			C.SurfaceZ = SurfZ;
+			C.Dist = FMath::Sqrt(D2);
+			// Prefer near cells but jitter the priority so the set varies instead of forming a visible grid.
+			C.Score = C.Dist + (ExoWaterMist::Hash01(LakeMistSeed ^ static_cast<uint32>(CX), static_cast<uint32>(CY), 0x4C41u) - 0.5f) * Step * 0.85f;
+			LakeMistCands.Add(C);
 		}
 	}
-	return Count;
+	LakeMistCands.Sort([](const FExoLakeMistCand& A, const FExoLakeMistCand& B) { return A.Score < B.Score; });
+
+	uint64 ClaimedMask = 0;
+	int32 Placed = 0;
+	const float RangeFadeBand = FMath::Max(Range * 0.32f, 400.0f);
+	for (const FExoLakeMistCand& C : LakeMistCands)
+	{
+		if (Placed >= Budget)
+		{
+			break;
+		}
+		// Column depth near the surface (cm): shallow shore rim gets lighter lower mist, deep water fuller mist.
+		const FExoWaterQueryResult Q = Water->QueryWaterAt(FVector(C.X, C.Y, C.SurfaceZ - 25.0f));
+		const float DepthCm = Q.bInWater ? Q.ColumnDepthCm : 0.0f;
+		if (DepthCm < 14.0f)
+		{
+			continue; // puddle / shoreline rim too shallow for a mist body
+		}
+		const float Depth01 = FMath::Clamp((DepthCm - 14.0f) / 170.0f, 0.0f, 1.0f);
+		const float EdgeT = FMath::Clamp((Range - C.Dist) / RangeFadeBand, 0.0f, 1.0f);
+		const float DistFade = EdgeT * EdgeT * (3.0f - 2.0f * EdgeT);
+
+		int32 Slot = INDEX_NONE;
+		for (int32 i = 0; i < Budget; ++i)
+		{
+			if (((ClaimedMask >> i) & 1ull) == 0 && LakeMistSlots[i].bActive && LakeMistSlots[i].CellX == C.CellX && LakeMistSlots[i].CellY == C.CellY)
+			{
+				Slot = i; // same lake cell as before: keep it (smooth, no re-fade)
+				break;
+			}
+		}
+		if (Slot == INDEX_NONE)
+		{
+			float BestAlpha = 1.0e9f;
+			for (int32 i = 0; i < Budget; ++i)
+			{
+				if (((ClaimedMask >> i) & 1ull) != 0)
+				{
+					continue;
+				}
+				if (LakeMistSlots[i].CurrentAlpha < BestAlpha)
+				{
+					BestAlpha = LakeMistSlots[i].CurrentAlpha;
+					Slot = i;
+				}
+			}
+			if (Slot != INDEX_NONE && LakeMistSlots[Slot].bActive)
+			{
+				// Steal the most faded slot: restart its fade-in at the new cell.
+				LakeMistSlots[Slot].CurrentAlpha = FMath::Min(LakeMistSlots[Slot].CurrentAlpha, 0.12f);
+			}
+		}
+		if (Slot == INDEX_NONE)
+		{
+			break;
+		}
+		FExoLakeMistSlot& S = LakeMistSlots[Slot];
+		ClaimedMask |= (1ull << Slot);
+		S.Anchor = FVector(C.X, C.Y, C.SurfaceZ);
+		S.CellX = C.CellX;
+		S.CellY = C.CellY;
+		S.Depth01 = Depth01;
+		S.DistFade = DistFade;
+		S.bActive = true;
+		++Placed;
+	}
+}
+
+void AExoWaterAtmosphere::UpdateLakeMistLook(UWorld* World, bool bForce)
+{
+	const FExoLakeMistLook Look = ComputeLakeMistLookForWorld(World);
+	const float DensityScale = FMath::Clamp(CVarWaterLakeMistDensity.GetValueOnGameThread(), 0.0f, 3.0f);
+	FVector2D Wind2(0.94f, 0.342f);
+	if (UExoWindSubsystem* WindSys = World ? UExoWindSubsystem::Get(World) : nullptr)
+	{
+		const FExoWindState& WS = WindSys->GetWindState();
+		const FVector2D D2(WS.Direction.X, WS.Direction.Y);
+		if (!D2.IsNearlyZero())
+		{
+			Wind2 = D2.GetSafeNormal();
+		}
+	}
+	const bool bChanged = bForce
+		|| !FMath::IsNearlyEqual(Look.Color.R, LakeMistPushedColor.R, 0.004f) || !FMath::IsNearlyEqual(Look.Color.G, LakeMistPushedColor.G, 0.004f)
+		|| !FMath::IsNearlyEqual(Look.Color.B, LakeMistPushedColor.B, 0.004f)
+		|| !FMath::IsNearlyEqual(Look.Brightness, LakeMistPushedBrightness, 0.006f)
+		|| !FMath::IsNearlyEqual(Look.MinEmissive, LakeMistPushedMinEmissive, 0.004f)
+		|| !FMath::IsNearlyEqual(Look.MaxOpacity, LakeMistPushedMaxOpacity, 0.004f)
+		|| !FMath::IsNearlyEqual(DensityScale, LakeMistPushedDensity, 0.004f)
+		|| FVector2D::DistSquared(Wind2, LakeMistPushedWind) > 0.0004f;
+	if (!bChanged)
+	{
+		return;
+	}
+	LakeMistPushedColor = Look.Color;
+	LakeMistPushedBrightness = Look.Brightness;
+	LakeMistPushedMinEmissive = Look.MinEmissive;
+	LakeMistPushedMaxOpacity = Look.MaxOpacity;
+	LakeMistPushedDensity = DensityScale;
+	LakeMistPushedWind = Wind2;
+	if (LakeMistMID)
+	{
+		LakeMistMID->SetVectorParameterValue(FName(TEXT("MistColor")), Look.Color);
+		LakeMistMID->SetScalarParameterValue(FName(TEXT("Brightness")), Look.Brightness);
+		LakeMistMID->SetScalarParameterValue(FName(TEXT("MinEmissive")), Look.MinEmissive);
+		LakeMistMID->SetScalarParameterValue(FName(TEXT("MaxOpacity")), Look.MaxOpacity);
+		LakeMistMID->SetScalarParameterValue(FName(TEXT("Alpha")), DensityScale);
+		LakeMistMID->SetVectorParameterValue(FName(TEXT("WindDir")), FLinearColor(Wind2.X, Wind2.Y, 0.0f, 1.0f));
+	}
+	// Waterfall mist plumes share the same HDR-bright time-of-day look (slightly denser cap than lake wisps).
+	for (FExoWaterMistSlot& S : Slots)
+	{
+		if (S.Actor)
+		{
+			if (AExoWaterMistPuff* Puff = Cast<AExoWaterMistPuff>(S.Actor))
+			{
+				Puff->SetMistLook(Look.Color, Look.Brightness * 0.92f, Look.MinEmissive, FMath::Min(Look.MaxOpacity * 1.15f, 0.38f));
+			}
+		}
+	}
+}
+
+void AExoWaterAtmosphere::UpdateLakeMist(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	const int32 WantBudget = World ? ResolveLakeMistBudget() : 0;
+	if (WantBudget <= 0)
+	{
+		ActiveLakeMistBudget = 0;
+		if (!bLakeMistHidden)
+		{
+			HideAllLakeMist();
+		}
+		for (FExoLakeMistSlot& S : LakeMistSlots)
+		{
+			S.bActive = false;
+			S.CurrentAlpha = 0.0f;
+		}
+		return;
+	}
+	EnsureLakeMistInitialized();
+	if (bLakeMistAssetsMissing || !LakeMistISM || LakeMistInstanceCount <= 0)
+	{
+		return;
+	}
+	UExoWaterSubsystem* Water = UExoWaterSubsystem::Get(this);
+	FVector Camera = FVector::ZeroVector;
+	bool bHaveCam = GetCameraLocation(World, Camera);
+	if (!bHaveCam && World)
+	{
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			if (PC->GetPawn())
+			{
+				Camera = PC->GetPawn()->GetActorLocation();
+				bHaveCam = true;
+			}
+		}
+	}
+	if (!bHaveCam && Water)
+	{
+		Camera = Water->GetFocusCm();
+		bHaveCam = true;
+	}
+	const int32 Budget = FMath::Min(WantBudget, FMath::Min(MaxLakeMistInstances, LakeMistInstanceCount));
+	ActiveLakeMistBudget = Budget;
+
+	// Scan lake columns at ~2.8 Hz; time-of-day colour / wind at ~3.3 Hz; transforms every tick (<= 64 instances).
+	LakeMistScanAccumulator += DeltaSeconds;
+	LakeMistLookAccumulator += DeltaSeconds;
+	if (LakeMistScanAccumulator >= 0.35f)
+	{
+		LakeMistScanAccumulator = 0.0f;
+		RefreshLakeMist(World, Water, Camera);
+	}
+	if (LakeMistLookAccumulator >= 0.30f)
+	{
+		LakeMistLookAccumulator = 0.0f;
+		UpdateLakeMistLook(World, false);
+	}
+	LakeMistTime += FMath::Clamp(DeltaSeconds, 0.0f, 0.1f);
+
+	int32 ActiveCount = 0;
+	const FTransform HiddenXf(FRotator::ZeroRotator, FVector::ZeroVector, FVector(0.0001f));
+	for (int32 i = 0; i < LakeMistInstanceCount; ++i)
+	{
+		FTransform Xf = HiddenXf;
+		float InstAlpha = 0.0f;
+		if (i < Budget && i < MaxLakeMistInstances)
+		{
+			FExoLakeMistSlot& S = LakeMistSlots[i];
+			const float Target = (S.bActive && i < Budget) ? 1.0f : 0.0f;
+			S.CurrentAlpha = FMath::FInterpConstantTo(S.CurrentAlpha, Target, FMath::Clamp(DeltaSeconds, 0.0f, 0.1f), 1.0f / 1.4f);
+			if (S.CurrentAlpha > 0.015f)
+			{
+				const float TimeF = static_cast<float>(LakeMistTime);
+				const FExoLakeMistPlacement P = ExoWaterMist::ComputePlacement(LakeMistSeed, S.CellX, S.CellY, LakeMistStepCm, 0.0f, S.Depth01, S.DistFade, TimeF);
+				// Slow breathing / pulsing + smooth fade-in/out; visibility fade with distance is baked into P.Alpha.
+				const float Pulse = 0.84f + 0.16f * FMath::Sin(TimeF * 0.55f + P.Phase * 1.3f);
+				InstAlpha = FMath::Clamp(P.Alpha * S.CurrentAlpha * Pulse, 0.0f, 1.5f);
+				if (InstAlpha > 0.02f)
+				{
+					const FVector Pos(S.Anchor.X + P.OffsetCm.X, S.Anchor.Y + P.OffsetCm.Y, S.Anchor.Z + P.OffsetCm.Z);
+					const FVector Scale(P.RadiiCm.X / 50.0f, P.RadiiCm.Y / 50.0f, P.RadiiCm.Z / 50.0f);
+					Xf = FTransform(FRotator(0.0f, P.YawDeg, 0.0f), Pos, Scale);
+					++ActiveCount;
+				}
+			}
+		}
+		LakeMistISM->UpdateInstanceTransform(i, Xf, true, false, true);
+		LakeMistISM->SetCustomDataValue(i, 0, InstAlpha, false);
+	}
+	ActiveLakeMistCount = ActiveCount;
+	LakeMistISM->MarkRenderStateDirty();
+	if (ActiveCount > 0 || !bLakeMistHidden)
+	{
+		LakeMistISM->SetVisibility(ActiveCount > 0, true);
+	}
+	bLakeMistHidden = ActiveCount <= 0;
 }
 
 bool AExoWaterAtmosphere::GetCameraLocation(UWorld* World, FVector& OutLocation)
@@ -1104,7 +1593,13 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 	}
 	LastWaterfallTargets = WispCount;
 
-	// --- 2. Baseline lakes near the camera (subsystem list, hydrology fallback).
+	// --- 2. Baseline lakes near the camera - LEGACY PACK ONLY (MistMode 2).
+	// Stage 6.0 WATER-FX: the own backend no longer spawns one giant flat ellipsoid per lake (it covered the whole lake
+	// as a flat dark film). Lakes are covered by the pooled volumetric puff ISM (UpdateLakeMist: 20/36/56 small soft
+	// HDR-bright puffs over lake water). Only the legacy BP_FogArea pack still consumes lake targets here.
+	int32 LakeCount = 0;
+	if (bForPack)
+	{
 	TArray<ExoHydrology::FDebugLake> Lakes;
 	const FBox2D Box(FVector2D(Camera.X - Radius, Camera.Y - Radius), FVector2D(Camera.X + Radius, Camera.Y + Radius));
 	Water->CollectLakesInBox(Box, Lakes);
@@ -1137,7 +1632,6 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 	const float CoverageOverride = CVarWaterMistCoverage.GetValueOnGameThread();
 	const float Coverage = CoverageOverride > 0.0f ? CoverageOverride : LakeMistCoverage;
 	const int32 MaxLakes = FMath::Clamp(MaxLakePuffs, 0, FMath::Max(Budget - WispCount, 0));
-	int32 LakeCount = 0;
 	for (int32 i = 0; i < LakeCands.Num() && LakeCount < MaxLakes && OutTargets.Num() < Budget; ++i)
 	{
 		const ExoHydrology::FDebugLake& L = *LakeCands[i].Lake;
@@ -1172,6 +1666,7 @@ void AExoWaterAtmosphere::CollectTargets(UWorld* World, UExoWaterSubsystem* Wate
 		T.Id = HashTargetId(FMath::RoundToInt(L.CenterCm.X / 100.0), FMath::RoundToInt(L.CenterCm.Y / 100.0), 0x1A4E);
 		OutTargets.Add(T);
 		++LakeCount;
+	}
 	}
 	LastLakeTargets = LakeCount;
 
@@ -1951,6 +2446,9 @@ void AExoWaterAtmosphere::UpdateAtmosphere(UExoWaterSubsystem* Water, float Delt
 		Puff->ApplyMistVisual(S.Location + Drift, S.TargetRotation, S.CurrentScale3D, Fade, S.CurrentStrength, Density, Dt);
 		Puff->SetMistHidden(false);
 	}
+
+	// Stage 6.0: keep waterfall plume + lake mist MIDs on the time-of-day HDR look (no-op when unchanged).
+	UpdateLakeMistLook(World, false);
 
 	LastUpdateMs = (FPlatformTime::Seconds() - Start) * 1000.0;
 

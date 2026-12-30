@@ -44,11 +44,11 @@ using System.Windows.Forms;
 [assembly: ComVisible(false)]
 [assembly: Guid("7c1f3a52-9a4e-4f0e-9a57-6f0e2b1d8c11")]
 #if TEST_FAKE_VERSION
-[assembly: AssemblyVersion("0.10.5")]
-[assembly: AssemblyFileVersion("0.10.5")]
+[assembly: AssemblyVersion("0.11.1")]
+[assembly: AssemblyFileVersion("0.11.1")]
 #else
-[assembly: AssemblyVersion("0.10.4")]
-[assembly: AssemblyFileVersion("0.10.4")]
+[assembly: AssemblyVersion("0.11.0")]
+[assembly: AssemblyFileVersion("0.11.0")]
 #endif
 
 namespace ExoWorldLauncher
@@ -60,9 +60,9 @@ namespace ExoWorldLauncher
         // Single source of truth for the launcher version (keep in sync with AssemblyFileVersion above).
         public const string Version =
 #if TEST_FAKE_VERSION
-            "0.10.5";
+            "0.11.1";
 #else
-            "0.10.4";
+            "0.11.0";
 #endif
     }
 

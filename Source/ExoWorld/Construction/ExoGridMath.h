@@ -188,6 +188,23 @@ namespace ExoGrid
 		const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleSizeCells,
 		FIntVector& OutCell, int32& OutFaceAxis, int32& OutFaceSign);
 
+	/**
+	 * Stage 5.9.4 (yaw-aware side mounting): vehicle parts are drawn / occupied rotated about their cell-box centre by their
+	 * quarter-turn yaw `YawSteps` (0..3, VehicleYawQuat: pilot-seat default yaw + user rotation). The mounted cell must be chosen so the
+	 * ROTATED footprint (X/Y swapped for odd yaw steps: track length stays along the vehicle travel direction) is flush against the
+	 * chosen side face of the aimed block and centred along it: with RotSize = (odd ? (Base.Y, Base.X) : (Base.X, Base.Y)):
+	 *   desired visual footprint min = side-mount cell computed for RotSize;
+	 *   OutCell = desiredMin - floor((Base - RotSize) / 2)   (inverse of ExoStructureOps::MakeBlockFootprint's centre pivot).
+	 * For cubes (wheels) and yaw 0/180 this equals VehicleSideMountCell. No lateral gap: MakeBlockFootprint(OutCell, BaseSize,
+	 * VehicleYawQuat(YawSteps), true) has its inner face exactly on the aimed block face.
+	 */
+	EXOWORLD_API bool VehicleSideMountCellYawed(const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleBaseSizeCells,
+		int32 YawSteps, int32 FaceAxis, int32 FaceSign, FIntVector& OutCell);
+	/** Stage 5.9.4: VehicleSideMountFromAim with the vehicle's local quarter-turn yaw applied to the mounted footprint. */
+	EXOWORLD_API bool VehicleSideMountFromAimYawed(const FQuat& StructureRotation, const FVector& AimDirWorld, const FVector& HitNormalWorld,
+		const FIntVector& AimedBlockCell, const FIntVector& AimedBlockSize, const FIntVector& VehicleBaseSizeCells, int32 YawSteps,
+		FIntVector& OutCell, int32& OutFaceAxis, int32& OutFaceSign);
+
 	// ============================================================================================ Stage 5.6 hotfix #2 (BUILD-ROT vehicles yaw)
 	// Vehicles are yaw-rotatable (0/90/180/270 about structure up) and their visuals / track physics pivot about the
 	// cell footprint centre, not the min corner.

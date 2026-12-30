@@ -126,6 +126,25 @@ namespace ExoSeat
 		return ClampLookOffset(Next, PitchLimitDeg);
 	}
 
+	/**
+	 * Stage 6.0 (SEAT-HUD): seated mouse look delta (deg) from the raw "Turn" / "LookUp" axis values, computed EXACTLY
+	 * like the walking path: on foot AExoPlayerCharacter calls AddControllerYawInput(Value * Sens) /
+	 * AddControllerPitchInput(Value * Sens), and APlayerController scales those by InputYawScale_DEPRECATED /
+	 * InputPitchScale_DEPRECATED when UInputSettings::bEnableLegacyInputScales is on (DefaultInput.ini: true;
+	 * BaseGame.ini: InputYawScale=+2.5, InputPitchScale=-2.5). "LookUp" is mapped to MouseY with Scale=-1, so mouse-up
+	 * yields a NEGATIVE axis value and the negative pitch scale turns it into a POSITIVE (look up) pitch delta; mouse-right
+	 * yields Turn > 0 -> positive yaw (look right). The old seated path fed the raw axis value straight into the pitch
+	 * offset, which both inverted the pitch (mouse up looked down) and made the look 2.5x slower than on foot.
+	 */
+	inline FLookOffset ComposeMouseLookDelta(float TurnAxisValue, float LookUpAxisValue, float Sensitivity, float YawScale, float PitchScale)
+	{
+		auto San = [](float V) { return FMath::IsFinite(V) ? V : 0.0f; };
+		FLookOffset Out;
+		Out.YawDeg = San(TurnAxisValue) * San(Sensitivity) * San(YawScale);
+		Out.PitchDeg = San(LookUpAxisValue) * San(Sensitivity) * San(PitchScale);
+		return Out;
+	}
+
 	/** View on sitting down: seat forward, level (pitch 0), no roll. */
 	inline FRotator ResolveSitView(float SeatWorldYawDeg)
 	{
@@ -478,6 +497,52 @@ namespace ExoSeat
 			const FDriveInput Neutral = NeutralDriveInput();
 			Check(Cancel == FDriveInput{ 0.0f, 0.0f, 0.0f } && Cancel.IsNeutral() && CancelBrake == FDriveInput{ 0.0f, 0.0f, 1.0f } && Empty.IsNeutral() && Neutral.IsNeutral() && Neutral == Empty,
 				TEXT("ExoSeat: opposite keys cancel throttle/steer to 0 (brake still applies); no keys and stand-up neutralization give (0,0,0)"));
+		}
+
+		// 14) Stage 6.0: seated mouse look sign matches the walking path with the legacy look scales (BaseGame.ini:
+		//     InputYawScale=+2.5, InputPitchScale=-2.5, DefaultInput.ini bEnableLegacyInputScales=True, LookUp=MouseY*-1).
+		//     Mouse up -> LookUp axis value -1 -> positive (up) pitch delta; mouse right -> Turn +1 -> positive (right) yaw.
+		{
+			const float Sens = 0.5f;
+			const float YawScale = 2.5f;
+			const float PitchScale = -2.5f;
+			const FLookOffset MouseUp = ComposeMouseLookDelta(0.0f, -1.0f, Sens, YawScale, PitchScale);
+			const FLookOffset MouseDown = ComposeMouseLookDelta(0.0f, 1.0f, Sens, YawScale, PitchScale);
+			const FLookOffset MouseRight = ComposeMouseLookDelta(1.0f, 0.0f, Sens, YawScale, PitchScale);
+			const FLookOffset MouseLeft = ComposeMouseLookDelta(-1.0f, 0.0f, Sens, YawScale, PitchScale);
+			// On-foot deltas as applied by AddControllerYawInput / AddControllerPitchInput: Value * Sens * Scale.
+			const float OnFootYawRight = 1.0f * Sens * YawScale;
+			const float OnFootPitchUp = (-1.0f) * Sens * PitchScale;
+			const FLookOffset UpOff = ApplyLookDelta(FLookOffset(), MouseUp.YawDeg, MouseUp.PitchDeg);
+			const FRotator UpView = ComposeSeatedView(30.0f, UpOff);
+			const FLookOffset RightOff = ApplyLookDelta(FLookOffset(), MouseRight.YawDeg, MouseRight.PitchDeg);
+			const FRotator RightView = ComposeSeatedView(30.0f, RightOff);
+			Check(Near(MouseUp.PitchDeg, OnFootPitchUp) && MouseUp.PitchDeg > 0.0f && Near(MouseDown.PitchDeg, -OnFootPitchUp)
+				&& Near(MouseRight.YawDeg, OnFootYawRight) && MouseRight.YawDeg > 0.0f && Near(MouseLeft.YawDeg, -OnFootYawRight)
+				&& UpView.Pitch > 0.0f && Near(UpView.Pitch, 1.25f) && NearYaw(RightView.Yaw, 30.0f + 1.25f) && Near(UpView.Roll, 0.0f),
+				TEXT("ExoSeat: seated mouse look matches on-foot sign & speed (mouse up -> +pitch up, mouse right -> +yaw right, same legacy scales)"));
+		}
+
+		// 15) Stage 6.0: accumulated seated mouse pitch clamps to +/-85 deg, yaw wraps, non-finite axis values are ignored.
+		{
+			FLookOffset Off;
+			for (int32 i = 0; i < 100; ++i)
+			{
+				const FLookOffset D = ComposeMouseLookDelta(0.0f, -1.0f, 1.0f, 2.5f, -2.5f);
+				Off = ApplyLookDelta(Off, D.YawDeg, D.PitchDeg);
+			}
+			const float PitchTop = ComposeSeatedView(0.0f, Off).Pitch;
+			for (int32 i = 0; i < 200; ++i)
+			{
+				const FLookOffset D = ComposeMouseLookDelta(1.0f, 1.0f, 1.0f, 2.5f, -2.5f);
+				Off = ApplyLookDelta(Off, D.YawDeg, D.PitchDeg);
+			}
+			const float PitchBottom = Off.PitchDeg;
+			const FLookOffset Bad = ComposeMouseLookDelta(FMath::Sqrt(-1.0f), FMath::Sqrt(-1.0f), 1.0f, 2.5f, -2.5f);
+			const FRotator View = ComposeSeatedView(10.0f, Off, 85.0f);
+			Check(Near(PitchTop, 85.0f) && Near(PitchBottom, -85.0f) && Near(View.Roll, 0.0f)
+				&& Near(Bad.YawDeg, 0.0f) && Near(Bad.PitchDeg, 0.0f),
+				TEXT("ExoSeat: accumulated seated mouse look clamps pitch to +/-85 deg, keeps roll 0, ignores non-finite axis values"));
 		}
 	}
 }

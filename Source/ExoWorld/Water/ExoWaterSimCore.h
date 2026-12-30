@@ -546,7 +546,12 @@ namespace ExoWaterCore
 		CF_Channel = 1u << 8,      // Stage 5.2: baseline river/stream/waterfall footprint cell (bank-confined donor)
 		CF_ConSolid = 1u << 9,     // Stage 5.3: construction-solid cell (>= 32/64 sub-voxels occupied): wall, holds no water
 		CF_EventPending = 1u << 10,// Stage 5.9: cell key is queued in PendingEventCells (dedup without a hash set)
-		CF_Rapids = 1u << 11       // Stage 5.9: derived rapids state (Aeration >= RapidsAerationThreshold; exported, not persisted)
+		CF_Rapids = 1u << 11,      // Stage 5.9: derived rapids state (Aeration >= RapidsAerationThreshold; exported, not persisted)
+		// Stage 6.0 WATER-FX: cell was just reopened by a moving construction / floating structure (was CF_ConSolid).
+		// While it refills, do NOT classify the inflow as a waterfall / plunge (no CF_Waterfall, aeration or impact
+		// spike): otherwise every moving raft / vehicle in a lake spawned false waterfall faces + mist plumes around
+		// itself. Cleared when the cell fills, becomes solid again or its column settles (SleepColumn).
+		CF_ConRefill = 1u << 12
 	};
 
 	// One active cell. Only Volume is double (mass conservation); the rest is single precision.
@@ -1700,7 +1705,7 @@ namespace ExoWaterCore
 			FCell& C = Cells[ci];
 			C.OutFlux[0] = C.OutFlux[1] = C.OutFlux[2] = 0.0f;
 			C.AbsFlux = 0.0f;
-			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext));
+			C.Flags &= static_cast<uint16_t>(~(CF_Changed | CF_WaterfallNext | CF_ConRefill));
 			if (C.Flags & CF_Waterfall)
 			{
 				C.Flags &= static_cast<uint16_t>(~CF_Waterfall);
@@ -1770,6 +1775,7 @@ namespace ExoWaterCore
 			// it becomes a wall. Water in it is displaced and booked like a barrier edit (outflow +
 			// debug removed), so the mass ledger stays exact.
 			C.Flags |= CF_ConSolid;
+			C.Flags &= static_cast<uint16_t>(~CF_ConRefill);
 			if (C.Volume > 0.0)
 			{
 				const double V = C.Volume;
@@ -1815,6 +1821,9 @@ namespace ExoWaterCore
 			C.Flags &= static_cast<uint16_t>(~CF_ConSolid);
 			C.Flags &= static_cast<uint16_t>(~CF_WaterfallNext);
 			C.Flags &= static_cast<uint16_t>(~CF_Channel);
+			// Stage 6.0 WATER-FX: mark the reopened cell as construction-refilled so its refill is never classified as
+			// a waterfall / plunge (no false mist plumes / spray around floating or moving structures).
+			C.Flags |= CF_ConRefill;
 			const FCellTerrain T = Host->QueryTerrain(C.Key.X, C.Key.Y, C.Key.Z);
 			if (T.bLoaded && !T.bSolid)
 			{
@@ -2037,8 +2046,12 @@ namespace ExoWaterCore
 			R.RegionId = D.RegionId;
 		}
 
-		// Waterfall classification (scratch flags committed at the end of the step).
-		if (Dv >= Tuning.WaterfallMinFluxCm3)
+			// Waterfall classification (scratch flags committed at the end of the step).
+		// Stage 6.0 WATER-FX: a cell that was just reopened by a moving construction (CF_ConRefill) is refilling from
+		// its neighbours - that head difference is NOT a waterfall / plunge. Suppress the classification and the
+		// impact-speed / plunge-aeration spike for it (no false waterfall faces, no mist plume cloud around boats,
+		// rafts and floating buildings).
+		if (Dv >= Tuning.WaterfallMinFluxCm3 && !(R.Flags & CF_ConRefill))
 		{
 			if (bVertical)
 			{
@@ -2745,6 +2758,7 @@ namespace ExoWaterCore
 			}
 			if ((C.Flags & CF_Waterfall) != 0) Target = std::max(Target, 1.0);
 		}
+		if ((C.Flags & CF_ConRefill) && C.Volume >= CellVolumeCm3 - 0.5) C.Flags &= static_cast<uint16_t>(~CF_ConRefill);
 		double A = std::max(Target, static_cast<double>(C.Aeration) * Decay);
 		if (A < 0.002) A = 0.0;
 		C.Aeration = static_cast<float>(std::clamp(A, 0.0, 1.0));

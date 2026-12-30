@@ -1,0 +1,1243 @@
+{
+ "material": {
+  "path": "/Game/Construction/Materials/M_Con_Merge",
+  "kind": "triplanar_merge",
+  "tile_m": 1.0,
+  "compile": {
+   "compile_errors": [],
+   "compiled": true,
+   "stats": {
+    "vertex_instructions": 147,
+    "pixel_instructions": 236,
+    "samplers": 3
+   }
+  }
+ },
+ "instances": {
+  "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks": {
+   "parent": "M_Con_Merge",
+   "tex_set": "WoodPlanks",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_Merge_StoneBrick": {
+   "parent": "M_Con_Merge",
+   "tex_set": "StoneBrick",
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_Merge_MetalPanel": {
+   "parent": "M_Con_Merge",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.86,
+    0.89,
+    0.94
+   ]
+  },
+  "/Game/Construction/Materials/MI_Con_Merge_MetalDark": {
+   "parent": "M_Con_Merge",
+   "tex_set": "MetalPanel",
+   "tint": [
+    0.34,
+    0.37,
+    0.42
+   ]
+  }
+ },
+ "meshes": {
+  "SM_Con_merge_cube": {
+   "asset": "SM_Con_merge_cube",
+   "path": "/Game/Construction/Meshes/SM_Con_merge_cube.SM_Con_merge_cube",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Merge",
+     "material": "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 12
+  },
+  "SM_Con_merge_wall": {
+   "asset": "SM_Con_merge_wall",
+   "path": "/Game/Construction/Meshes/SM_Con_merge_wall.SM_Con_merge_wall",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     41.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     59.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     18.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Merge",
+     "material": "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     18.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 12
+  },
+  "SM_Con_merge_plate": {
+   "asset": "SM_Con_merge_plate",
+   "path": "/Game/Construction/Meshes/SM_Con_merge_plate.SM_Con_merge_plate",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     12.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Merge",
+     "material": "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     12.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 12
+  },
+  "SM_Con_merge_floor": {
+   "asset": "SM_Con_merge_floor",
+   "path": "/Game/Construction/Meshes/SM_Con_merge_floor.SM_Con_merge_floor",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Merge",
+     "material": "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     8.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 12
+  },
+  "SM_Con_merge_ceiling": {
+   "asset": "SM_Con_merge_ceiling",
+   "path": "/Game/Construction/Meshes/SM_Con_merge_ceiling.SM_Con_merge_ceiling",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     0.0,
+     84.0
+    ],
+    "max": [
+     100.0,
+     100.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     100.0,
+     16.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Merge",
+     "material": "/Game/Construction/Materials/MI_Con_Merge_WoodPlanks"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     100.0,
+     16.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     92.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 12
+  },
+  "SM_Con_plate_wood": {
+   "asset": "SM_Con_plate_wood",
+   "path": "/Game/Construction/Meshes/SM_Con_plate_wood.SM_Con_plate_wood",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     12.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "material": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "material": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     12.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 440
+  },
+  "SM_Con_plate_stone": {
+   "asset": "SM_Con_plate_stone",
+   "path": "/Game/Construction/Meshes/SM_Con_plate_stone.SM_Con_plate_stone",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     44.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     56.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     12.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "StoneBrick",
+     "material": "/Game/Construction/Materials/MI_Con_StoneBrick"
+    }
+   ],
+   "slot_count": 1,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     12.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 308
+  },
+  "SM_Con_plate_metal": {
+   "asset": "SM_Con_plate_metal",
+   "path": "/Game/Construction/Meshes/SM_Con_plate_metal.SM_Con_plate_metal",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     43.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     57.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     14.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    }
+   ],
+   "slot_count": 2,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     14.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 936
+  },
+  "SM_Con_door_wood": {
+   "asset": "SM_Con_door_wood",
+   "path": "/Game/Construction/Meshes/SM_Con_door_wood.SM_Con_door_wood",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     37.2,
+     0.0
+    ],
+    "max": [
+     100.0,
+     62.0,
+     200.0
+    ],
+    "size": [
+     100.0,
+     24.8,
+     200.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodFrame",
+     "material": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "WoodPlanks",
+     "material": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 396
+  },
+  "SM_Con_door_metal": {
+   "asset": "SM_Con_door_metal",
+   "path": "/Game/Construction/Meshes/SM_Con_door_metal.SM_Con_door_metal",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     35.2,
+     0.0
+    ],
+    "max": [
+     100.0,
+     62.0,
+     200.0
+    ],
+    "size": [
+     100.0,
+     26.8,
+     200.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 608
+  },
+  "SM_Con_door_wood_leaf": {
+   "asset": "SM_Con_door_wood_leaf",
+   "path": "/Game/Construction/Meshes/SM_Con_door_wood_leaf.SM_Con_door_wood_leaf",
+   "bounds_cm": {
+    "min": [
+     -0.1,
+     -6.0,
+     0.0
+    ],
+    "max": [
+     82.0,
+     6.0,
+     186.0
+    ],
+    "size": [
+     82.1,
+     12.0,
+     186.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "WoodPlanks",
+     "material": "/Game/Construction/Materials/MI_Con_WoodPlanks"
+    },
+    {
+     "slot": "WoodFrame",
+     "material": "/Game/Construction/Materials/MI_Con_WoodFrame"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     82.1,
+     12.0,
+     186.0
+    ],
+    "box_center_cm": [
+     40.95,
+     0.0,
+     93.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 648
+  },
+  "SM_Con_door_metal_leaf": {
+   "asset": "SM_Con_door_metal_leaf",
+   "path": "/Game/Construction/Meshes/SM_Con_door_metal_leaf.SM_Con_door_metal_leaf",
+   "bounds_cm": {
+    "min": [
+     -0.3,
+     -6.0,
+     0.0
+    ],
+    "max": [
+     82.0,
+     6.0,
+     186.0
+    ],
+    "size": [
+     82.3,
+     12.0,
+     186.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     82.3,
+     12.0,
+     186.0
+    ],
+    "box_center_cm": [
+     40.85,
+     0.0,
+     93.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1488
+  },
+  "SM_Con_garage_door": {
+   "asset": "SM_Con_garage_door",
+   "path": "/Game/Construction/Meshes/SM_Con_garage_door.SM_Con_garage_door",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     31.2,
+     0.0
+    ],
+    "max": [
+     300.0,
+     66.6,
+     300.0
+    ],
+    "size": [
+     300.0,
+     35.4,
+     300.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "DeviceMetal",
+     "material": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 5,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "none",
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 0,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 962
+  },
+  "SM_Con_garage_door_leaf": {
+   "asset": "SM_Con_garage_door_leaf",
+   "path": "/Game/Construction/Meshes/SM_Con_garage_door_leaf.SM_Con_garage_door_leaf",
+   "bounds_cm": {
+    "min": [
+     15.0,
+     39.6,
+     0.0
+    ],
+    "max": [
+     285.0,
+     58.5,
+     280.0
+    ],
+    "size": [
+     270.0,
+     18.9,
+     280.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "Rubber",
+     "material": "/Game/Construction/Materials/MI_Con_Rubber"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "Glass",
+     "material": "/Game/Construction/Materials/M_Con_Glass"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     270.0,
+     18.9,
+     280.0
+    ],
+    "box_center_cm": [
+     150.0,
+     49.05,
+     140.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1540
+  },
+  "SM_Con_glass_window": {
+   "asset": "SM_Con_glass_window",
+   "path": "/Game/Construction/Meshes/SM_Con_glass_window.SM_Con_glass_window",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     36.0,
+     0.0
+    ],
+    "max": [
+     100.0,
+     64.0,
+     100.0
+    ],
+    "size": [
+     100.0,
+     28.0,
+     100.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "Glass",
+     "material": "/Game/Construction/Materials/M_Con_Glass"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     28.0,
+     100.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 564
+  },
+  "SM_Con_mech_rotor": {
+   "asset": "SM_Con_mech_rotor",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_rotor.SM_Con_mech_rotor",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     8.0,
+     0.0
+    ],
+    "max": [
+     54.0,
+     92.0,
+     92.0
+    ],
+    "size": [
+     54.0,
+     84.0,
+     92.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "DeviceMetal",
+     "material": "/Game/Construction/Materials/MI_Con_DeviceMetal"
+    },
+    {
+     "slot": "Rubber",
+     "material": "/Game/Construction/Materials/MI_Con_Rubber"
+    }
+   ],
+   "slot_count": 6,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     54.0,
+     84.0,
+     92.0
+    ],
+    "box_center_cm": [
+     27.0,
+     50.0,
+     46.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1528
+  },
+  "SM_Con_mech_rotor_head": {
+   "asset": "SM_Con_mech_rotor_head",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_rotor_head.SM_Con_mech_rotor_head",
+   "bounds_cm": {
+    "min": [
+     -14.0,
+     -33.0,
+     -33.0
+    ],
+    "max": [
+     35.0,
+     33.0,
+     33.0
+    ],
+    "size": [
+     49.0,
+     66.0,
+     66.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     49.0,
+     66.0,
+     66.0
+    ],
+    "box_center_cm": [
+     10.5,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1056
+  },
+  "SM_Con_mech_piston": {
+   "asset": "SM_Con_mech_piston",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_piston.SM_Con_mech_piston",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     10.0,
+     24.0
+    ],
+    "max": [
+     100.0,
+     90.0,
+     79.0
+    ],
+    "size": [
+     100.0,
+     80.0,
+     55.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     80.0,
+     55.0
+    ],
+    "box_center_cm": [
+     50.0,
+     50.0,
+     51.5
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1184
+  },
+  "SM_Con_mech_rod": {
+   "asset": "SM_Con_mech_rod",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_rod.SM_Con_mech_rod",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     -18.4,
+     -18.21
+    ],
+    "max": [
+     100.0,
+     18.4,
+     18.21
+    ],
+    "size": [
+     100.0,
+     36.8,
+     36.43
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 3,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     100.0,
+     36.8,
+     36.43
+    ],
+    "box_center_cm": [
+     50.0,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 628
+  },
+  "SM_Con_mech_hinge": {
+   "asset": "SM_Con_mech_hinge",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_hinge.SM_Con_mech_hinge",
+   "bounds_cm": {
+    "min": [
+     0.0,
+     10.0,
+     10.0
+    ],
+    "max": [
+     68.5,
+     90.0,
+     90.0
+    ],
+    "size": [
+     68.5,
+     80.0,
+     80.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    },
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     68.5,
+     80.0,
+     80.0
+    ],
+    "box_center_cm": [
+     34.25,
+     50.0,
+     50.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 1148
+  },
+  "SM_Con_mech_hinge_head": {
+   "asset": "SM_Con_mech_hinge_head",
+   "path": "/Game/Construction/Meshes/SM_Con_mech_hinge_head.SM_Con_mech_hinge_head",
+   "bounds_cm": {
+    "min": [
+     -18.4,
+     -24.5,
+     -22.0
+    ],
+    "max": [
+     52.0,
+     24.5,
+     22.0
+    ],
+    "size": [
+     70.4,
+     49.0,
+     44.0
+    ]
+   },
+   "slots": [
+    {
+     "slot": "MetalPanel",
+     "material": "/Game/Construction/Materials/MI_Con_MetalPanel"
+    },
+    {
+     "slot": "MetalOrange",
+     "material": "/Game/Construction/Materials/MI_Con_MetalOrange"
+    },
+    {
+     "slot": "MetalDark",
+     "material": "/Game/Construction/Materials/MI_Con_MetalDark"
+    },
+    {
+     "slot": "MetalLight",
+     "material": "/Game/Construction/Materials/MI_Con_MetalLight"
+    }
+   ],
+   "slot_count": 4,
+   "nanite_mode": "set_editor_property(nanite_settings)",
+   "collision": {
+    "mode": "box",
+    "box_cm": [
+     70.4,
+     49.0,
+     44.0
+    ],
+    "box_center_cm": [
+     16.8,
+     0.0,
+     0.0
+    ],
+    "complexity": "CTF_UseDefault",
+    "complexity_readback": "<CollisionTraceFlag.CTF_USE_DEFAULT: 0>",
+    "box": 1,
+    "convex": 0,
+    "sphere": 0,
+    "sphyl": 0
+   },
+   "source_tris": 972
+  }
+ },
+ "warnings": [],
+ "errors": [],
+ "ok": true,
+ "seconds": 49.1
+}

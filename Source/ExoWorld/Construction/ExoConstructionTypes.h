@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Stage4/ExoStage4Types.h"
 #include "Construction/ExoVehicleTypes.h"
+#include "Construction/ExoJoints.h"
 #include "ExoConstructionTypes.generated.h"
 
 // ------------------------------------------------------------------------------------------------ enums
@@ -24,7 +25,15 @@ enum class EExoBlockFamily : uint8
 	Track,             // Stage 5.6: caterpillar unit (1x5 / 2x9 / 3x16 blocks; drivable, animated)
 	Glass,             // Stage 5.8: translucent glass construction blocks (glass_block, glass_wall; own M_Con_Glass mesh material, no shadow)
 	Light,             // Stage 5.8 (Agent LIGHTS): mains-powered light blocks (lamp 60 W point light, spotlight 400 W spot light); dim proportionally to supplied power
-	HydroTurbine       // Stage 5.8 (Agent POWER-GEN): big-grid-only hydro generator (hydro_generator 5x3x3 m); output from water head between opposite faces + river current
+	HydroTurbine,      // Stage 5.8 (Agent POWER-GEN): big-grid-only hydro generator (hydro_generator 5x3x3 m); output from water head between opposite faces + river current
+	// Stage 6.0 (Agent MECH-JOINTS / BLOCK-GEN): construction variants + mechanism blocks (appended; keep order stable)
+	Plate,             // flat plate panels (wall/floor/deck plates)
+	Door,              // hinged door (toggle open/close)
+	GarageDoor,        // sectional garage door (toggle open/close)
+	Window,            // window / glazing panel
+	Rotor,             // mechanism: rotor (spins the lighter side of the structure)
+	Piston,            // mechanism: piston (extends by a given length at a given speed)
+	Hinge              // mechanism: hinge (rotates the lighter side +-90 deg about a configurable axis; optional steering actuator)
 };
 
 /** Stage 5.3: build-menu categories by block role (replaces the old material-based Wood/Stone/Functional/Metal split). */
@@ -71,7 +80,8 @@ enum class EExoConRequestType : uint8
 	RequestPlayerList = 18, // server answers with Client_ReceivePlayerList (online players for the base access page)
 	SitSeat = 19,         // Stage 5.4 pilot seat: A=StructureId, B=BlockIndex, C=1 sit down / 0 stand up (server validates access/reach)
 	SetVehicleSettings = 20, // Stage 5.6: A=StructureId, B=BlockIndex, C=EExoVehicleField, FloatA=value (server validates block/field/access)
-	VehicleInput = 21     // Stage 5.6 driving: A=StructureId, FloatA=throttle (-1..1), FloatB=steer (-1..1), FloatC=brake (0..1); server requires seated driver
+	VehicleInput = 21,    // Stage 5.6 driving: A=StructureId, FloatA=throttle (-1..1), FloatB=steer (-1..1), FloatC=brake (0..1); server requires seated driver
+	SetJointField = 22    // Stage 6.0 mechanisms: A=StructureId, B=BlockIndex, C=EExoJointField, FloatA=value (server validates joint block / field / use access, clamps)
 };
 
 UENUM()
@@ -234,6 +244,10 @@ struct FExoBlockInstance
 	// ---- Stage 5.6 vehicle parts: per-block settings (persisted/replicated in snapshot) + runtime telemetry
 	FExoVehicleSettings Vehicle;
 	FExoVehicleBlockState VehicleState;
+	// ---- Stage 6.0 mechanisms (rotor / piston / hinge): per-block settings + runtime state (persisted / replicated; defaults
+	// for non-joint blocks; the derived fields bFlip / bHasHead / masses are refreshed by ExoJoints::TickStructure)
+	FExoJointSettings Joint;
+	FExoJointState JointState;
 
 	bool IsComplete() const { return Progress >= 100; }
 };

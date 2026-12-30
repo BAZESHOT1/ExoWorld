@@ -14,6 +14,7 @@
 #include "Stage4/ExoItemRegistry.h"
 #include "Stage4/ExoProfileComponent.h"
 #include "Construction/ExoBlockRegistry.h"
+#include "Construction/ExoBlockMerge.h"
 #include "Construction/ExoGridMath.h"
 #include "Construction/ExoStructureOps.h"
 #include "Construction/ExoPowerNetwork.h"
@@ -36,6 +37,7 @@
 #include "Construction/ExoVehiclePhysics.h"
 #include "World/ExoFarTerrainSubsystem.h"
 #include "UI/ExoLocalization.h"
+#include "UI/ExoSeatedHudModel.h"
 #include "UI/ExoUISubsystem.h"
 #include "Vegetation/ExoVegetationGenerator.h"
 #include "Vegetation/ExoVegetationRenderLibrary.h"
@@ -51,6 +53,7 @@
 #include "Water/ExoHydrology.h"
 #include "Water/ExoHydrologyInternal.h"
 #include "Water/ExoRiverSources.h"
+#include "Water/ExoWaterMist.h"
 #include "Water/ExoWaterSimulation.h"
 #include "WorldGen/ExoWorldGenerator.h"
 #include "WorldGen/ExoTurfField.h"
@@ -2477,6 +2480,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			UE_LOG(LogExoWorld, Display, TEXT("Stage 5 %s selftests: %d passed, %d failed"), Suite, SuitePass.Num(), SuiteFail.Num());
 		};
 		RunAgentSuite(TEXT("blocks"), &ExoBlocks::SelfTests);
+		RunAgentSuite(TEXT("blockmerge"), &ExoBlockMerge::SelfTests);
 		RunAgentSuite(TEXT("grid"), &ExoGrid::SelfTests);
 		RunAgentSuite(TEXT("structures"), &ExoStructureOps::SelfTests); // Stage 5.8 STRUCT-CONNECT
 		RunAgentSuite(TEXT("power"), &ExoPower::SelfTests);
@@ -3261,7 +3265,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 
 		// ---- blocks: 41 definitions (23 + 9 Stage 5.2 + pilot_seat + 6 vehicle + 2 glass Stage 5.8), new families/costs/ports/rotor
 		const TArray<FExoBlockDef>& AllBlocks52 = ExoBlocks::All();
-		Check(AllBlocks52.Num() == 44, FString::Printf(TEXT("Stage 5.2/5.4/5.6/5.8 data: block registry = 44 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle blocks Stage 5.6 + 2 glass blocks + 2 light blocks (lamp, spotlight) + hydro_generator Stage 5.8; %d actual)"), AllBlocks52.Num()));
+		Check(AllBlocks52.Num() == 54, FString::Printf(TEXT("Stage 5.2/5.4/5.6/5.8/6.0 data: block registry = 54 definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle blocks Stage 5.6 + 2 glass blocks + 2 light blocks (lamp, spotlight) + hydro_generator Stage 5.8 + 3 plates + 2 doors + garage_door + glass_window + 3 mech blocks Stage 6.0; %d actual)"), AllBlocks52.Num()));
 
 		auto CostIs52 = [](const TCHAR* Id, int32 Grid, std::initializer_list<TPair<const TCHAR*, int32>> Expected) -> bool
 		{
@@ -3325,6 +3329,13 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			{ TEXT("iron_sheathing"), EExoBlockCategory::Construction }, { TEXT("iron_frame"), EExoBlockCategory::Construction },
 			// Stage 5.8 glass: glass_block + glass_wall (Construction)
 			{ TEXT("glass_block"), EExoBlockCategory::Construction }, { TEXT("glass_wall"), EExoBlockCategory::Construction },
+			// Stage 6.0: plates, doors, garage door, window (Construction) + mech devices (Control)
+			{ TEXT("plate_wood"), EExoBlockCategory::Construction }, { TEXT("plate_stone"), EExoBlockCategory::Construction },
+			{ TEXT("plate_metal"), EExoBlockCategory::Construction }, { TEXT("door_wood"), EExoBlockCategory::Construction },
+			{ TEXT("door_metal"), EExoBlockCategory::Construction }, { TEXT("garage_door"), EExoBlockCategory::Construction },
+			{ TEXT("glass_window"), EExoBlockCategory::Construction },
+			{ TEXT("mech_rotor"), EExoBlockCategory::Control }, { TEXT("mech_piston"), EExoBlockCategory::Control },
+			{ TEXT("mech_hinge"), EExoBlockCategory::Control },
 			// Storage (6): container, conveyor, 4 connecting pipes
 			{ TEXT("conveyor"), EExoBlockCategory::Storage }, { TEXT("container"), EExoBlockCategory::Storage },
 			{ TEXT("pipe_corner"), EExoBlockCategory::Storage }, { TEXT("pipe_t"), EExoBlockCategory::Storage },
@@ -3359,9 +3370,9 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 				++CatCount53[static_cast<int32>(D->Category)];
 			}
 		}
-		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 44 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 44
-			&& CatCount53[0] == 20 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 7 && CatCount53[4] == 2 && CatCount53[5] == 6,
-			FString::Printf(TEXT("Stage 5.3/5.6/5.8 categories: all 44 block defs map to the role table — Construction 20 (wood/stone 16 + iron_sheathing + iron_frame + glass_block + glass_wall), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 7 (solar_panel, battery_large, battery_small, wind_turbine_small, lamp, spotlight, hydro_generator), Control 2 (base_panel, pilot_seat), Movement 6 (wheel_1x1/3x3/5x5, track_1x5/2x9/3x16) (%d bad)"), BadCat53));
+		Check(BadCat53 == 0 && ExoBlocks::All().Num() == 54 && static_cast<int32>(UE_ARRAY_COUNT(BlockCats53)) == 54
+			&& CatCount53[0] == 27 && CatCount53[1] == 6 && CatCount53[2] == 3 && CatCount53[3] == 7 && CatCount53[4] == 5 && CatCount53[5] == 6,
+			FString::Printf(TEXT("Stage 5.3/5.6/5.8/6.0 categories: all 54 block defs map to the role table — Construction 27 (wood/stone 16 + iron_sheathing + iron_frame + glass_block + glass_wall + 3 plates + door_wood + door_metal + garage_door + glass_window), Storage 6 (container, conveyor, 4 pipes), Production 3 (refiner, assembler, assembler_advanced), Energy 7 (solar_panel, battery_large, battery_small, wind_turbine_small, lamp, spotlight, hydro_generator), Control 5 (base_panel, pilot_seat, mech_rotor, mech_piston, mech_hinge), Movement 6 (wheel_1x1/3x3/5x5, track_1x5/2x9/3x16) (%d bad)"), BadCat53));
 
 		// ---- Stage 5.4: pilot_seat definition + physical mass/buoyancy data for all 33 blocks
 		{
@@ -3396,7 +3407,7 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 			const FExoBlockDef* Wind54 = ExoBlocks::Find(FName(TEXT("wind_turbine_small")));
 			const FExoBlockDef* FrameIron54 = ExoBlocks::Find(FName(TEXT("iron_frame")));
 			const FExoBlockDef* Hydro54 = ExoBlocks::Find(FName(TEXT("hydro_generator")));
-			const bool bPhysOk54 = BadPhys54 == 0 && ExoBlocks::All().Num() == 44
+			const bool bPhysOk54 = BadPhys54 == 0 && ExoBlocks::All().Num() >= 44
 				&& Hydro54 && FMath::IsNearlyEqual(Hydro54->MassKg, 3200.0f, 0.01f) && FMath::IsNearlyEqual(Hydro54->BuoyancyVolumeCm3, 2400000.0f, 1.0f)
 				&& Hydro54->MassKg * 1000.0f > Hydro54->BuoyancyVolumeCm3
 				&& Hydro54->bBigGridOnly && !ExoBlocks::IsAllowedOnGrid(*Hydro54, 1) && ExoBlocks::IsAllowedOnGrid(*Hydro54, 0)
@@ -4023,6 +4034,26 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		}
 	}
 
+	// ================================================================ Stage 6.0: lake mist (colour / budget / placement)
+	{
+		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 6.0: water mist (HDR look day/golden/night, budgets, placement) ---"));
+		TArray<FString> MistPass;
+		TArray<FString> MistFail;
+		ExoWaterMist::SelfTests(MistPass, MistFail);
+		for (const FString& Label : MistPass)
+		{
+			Check(true, Label);
+		}
+		for (const FString& Label : MistFail)
+		{
+			Check(false, Label);
+		}
+		if (MistPass.Num() + MistFail.Num() == 0)
+		{
+			Check(false, TEXT("Stage 6.0 water mist: ExoWaterMist::SelfTests produced no checks"));
+		}
+	}
+
 	// ================================================================ Stage 5.2: base systems (Agent BACKEND)
 	{
 		UE_LOG(LogExoWorld, Display, TEXT("--- Stage 5.2: base systems (permissions, respawn, queue, transfer, summary, rotor, refund) ---"));
@@ -4506,10 +4537,12 @@ int32 UExoSelfTestCommandlet::Main(const FString& Params)
 		ExoPickups::SelfTests(P55, F55);
 		ExoSky::SelfTests(P55, F55);
 		ExoVeh::SelfTests(P55, F55); // Stage 5.6 vehicle physics (wheels / tracks)
+		ExoJoints::SelfTests(P55, F55); // Stage 6.0 mechanisms: rotors, pistons, hinges (topology, solver, vehicle steering hinge)
 		ExoFar::SelfTests(P55, F55); // Stage 5.6 far-terrain chunk coverage (no far geometry over loaded chunks)
 		ExoInterior::SelfTests(P55, F55); // Stage 5.8 interior lighting: sky-visibility probe + exposure cap
 		ExoCine::SelfTests(P55, F55); // Stage 5.8 cinematic look: HDR backdrop, lens/fisheye, grade, camera feel
 		ExoSeat::SelfTests(P55, F55); // Stage 5.8 pilot seat controls: seated look/snap, K panel toggle, WASD input
+		ExoSeatedHud::SelfTests(P55, F55); // Stage 6.0 pilot-seat cockpit HUD model: charge / energy / diagnostics
 		for (const FString& Label : P55)
 		{
 			Check(true, Label);

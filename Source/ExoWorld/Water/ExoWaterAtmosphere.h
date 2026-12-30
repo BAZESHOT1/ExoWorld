@@ -115,6 +115,12 @@ public:
 	/** Loads /Game/Water/Mist assets (engine sphere fallback), creates MIDs and configures the 3 puff components. */
 	void InitializeMistPuff(const FLinearColor& InColor, float InBrightness, float InMaxOpacity);
 
+	/**
+	 * Stage 6.0 WATER-FX: time-of-day HDR look pushed from AExoWaterAtmosphere (day bright white-blue, golden hour
+	 * warm, night readable blue-grey with an emissive floor) so waterfall plumes never read as dark / black smoke.
+	 */
+	void SetMistLook(const FLinearColor& InColor, float InBrightness, float InMinEmissive, float InMaxOpacity);
+
 	/** Applies world transform, per-axis scale (cm radii -> actor scale) and alpha/density to the MIDs. */
 	void ApplyMistVisual(const FVector& WorldLocation, const FRotator& Rotation, const FVector& RadiiCm,
 		float InAlpha, float InStrength, float InDensity, float InDuration);
@@ -149,6 +155,11 @@ private:
 	FLinearColor BaseColor = FLinearColor(0.79f, 0.81f, 0.83f, 1.0f);
 	float BaseBrightness = 2.0f;
 	float BaseMaxOpacity = 0.40f;
+	float BaseMinEmissive = 1.25f;
+	FLinearColor PushedLookColor = FLinearColor(-1.0f, -1.0f, -1.0f, 1.0f);
+	float PushedLookBrightness = -1.0f;
+	float PushedLookMinEmissive = -1.0f;
+	float PushedLookMaxOpacity = -1.0f;
 };
 
 UCLASS()
@@ -181,6 +192,11 @@ public:
 	int32 GetSpraySourceCount() const { return SpraySources.Num(); }
 	/** Stage 5.9: total spray droplets spawned since BeginPlay (diagnostics). */
 	uint64 GetSpraySpawnedTotal() const { return SpraySpawnedTotal; }
+
+	/** Stage 6.0: live volumetric lake mist puffs (ISM instances with alpha > 0.02) and the resolved budget. */
+	int32 GetActiveLakeMistCount() const;
+	int32 GetLakeMistBudget() const { return ActiveLakeMistBudget; }
+	int32 GetLakeMistPoolSize() const { return LakeMistInstanceCount; }
 
 	// Diagnostics (ExoWaterAtmosphereStats).
 	int32 GetBackendMode() const { return ActiveBackend; }
@@ -407,6 +423,72 @@ private:
 	void RefreshSpraySources(UWorld* World, const FVector& Camera);
 	void UpdateSpray(float DeltaSeconds);
 	void HideAllSpray();
+
+	// --- Stage 6.0 WATER-FX: volumetric lake mist (pooled ISM, one draw call, <= 64 puffs) ----------------
+	/** One pooled lake mist puff slot (deterministic anchor from the candidate lake column). */
+	struct FExoLakeMistSlot
+	{
+		FVector Anchor = FVector::ZeroVector; // XY anchor, Z = water surface Z (cm)
+		int32 CellX = 0;
+		int32 CellY = 0;
+		float Depth01 = 0.5f;
+		float DistFade = 1.0f;
+		float CurrentAlpha = 0.0f;
+		bool bActive = false;
+	};
+	/** One lake-mist candidate grid cell found by the 3 Hz scan. */
+	struct FExoLakeMistCand
+	{
+		int32 CellX = 0;
+		int32 CellY = 0;
+		float X = 0.0f;
+		float Y = 0.0f;
+		float SurfaceZ = 0.0f;
+		float Dist = 0.0f;
+		float Score = 0.0f;
+	};
+
+	void EnsureLakeMistInitialized();
+	void RefreshLakeMist(UWorld* World, UExoWaterSubsystem* Water, const FVector& Camera);
+	void UpdateLakeMist(float DeltaSeconds);
+	void UpdateLakeMistLook(UWorld* World, bool bForce);
+	void HideAllLakeMist();
+	int32 ResolveLakeMistBudget() const;
+	bool IsLakeMistEnabled() const;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> LakeMistISM;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInterface> LakeMistMaterialAsset;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> LakeMistMID;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> LakeMistMeshAsset;
+
+	static constexpr int32 MaxLakeMistInstances = 64;
+	TArray<FExoLakeMistSlot> LakeMistSlots;
+	TArray<FExoLakeMistCand> LakeMistCands;
+	int32 LakeMistInstanceCount = 0;
+	int32 ActiveLakeMistBudget = 0;
+	int32 ActiveLakeMistCount = 0;
+	float LakeMistStepCm = 600.0f;
+	uint32 LakeMistSeed = 0;
+	float LakeMistScanAccumulator = 0.0f;
+	float LakeMistLookAccumulator = 0.0f;
+	double LakeMistTime = 0.0;
+	FVector LakeMistLastCamera = FVector(1.0e9f);
+	FLinearColor LakeMistPushedColor = FLinearColor(-1.0f, -1.0f, -1.0f, 1.0f);
+	float LakeMistPushedBrightness = -1.0f;
+	float LakeMistPushedMinEmissive = -1.0f;
+	float LakeMistPushedMaxOpacity = -1.0f;
+	float LakeMistPushedDensity = -1.0f;
+	FVector2D LakeMistPushedWind = FVector2D(-9.0, -9.0);
+	bool bLakeMistInitialized = false;
+	bool bLakeMistHidden = true;
+	bool bLakeMistAssetsMissing = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInstancedStaticMeshComponent> SprayISM;

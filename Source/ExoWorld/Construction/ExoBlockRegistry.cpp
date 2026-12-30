@@ -783,6 +783,182 @@ namespace
 			Def.PowerUseW = ExoLights::SpotlightPowerW; // 400 W continuously while enabled and powered
 			AddDef(MoveTemp(Def));
 		}
+
+		// ------------------------------------------------------------------ Stage 6.0 building blocks (Agent BLOCK-GEN)
+		// Plates: thin vertical panels (100 x 12 x 100 cm, thickness along Y, centred in the cell). Construction scaling:
+		// Big grid 1x1x1 cell (1 m), Small grid 4x4x4 cells (0.25 m panels). Mergeable in XZ wall runs (ExoBlockMerge).
+		{
+			const FLinearColor PlateWoodTint(0.62f, 0.45f, 0.27f);
+			FExoBlockDef Def = MakeBase(TEXT("plate_wood"), TEXT("Деревянная плита"), TEXT("Wood Plate"),
+				TEXT("Тонкая деревянная плита 1×1 м (12 см) из шпунтованных досок. Ставится в одной плоскости с другими плитами и стенами и сливается с ними в бесшовную стену."),
+				TEXT("Thin 1×1 m wooden plate (12 cm) made of tongue-and-groove planks. Aligns with neighbouring plates and walls and merges with them into a seamless wall."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Plate, TEXT("SM_Con_plate_wood"), TEXT("block_plate_wood"), PlateWoodTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 26.0f;                  // 100 x 12 x 100 cm plank panel (~0.12 m^3, floats)
+			Def.BuoyancyVolumeCm3 = 120000.0f;
+			SetCost(Def.CostBig, { { TEXT("plank"), 2 } });
+			SetCost(Def.CostSmall, { { TEXT("plank"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+		{
+			const FLinearColor PlateStoneTint(0.55f, 0.55f, 0.57f);
+			FExoBlockDef Def = MakeBase(TEXT("plate_stone"), TEXT("Каменная плита"), TEXT("Stone Plate"),
+				TEXT("Тонкая каменная плита 1×1 м (12 см) из тёсаного камня. Ставится в одной плоскости с другими плитами и стенами и сливается с ними в бесшовную стену."),
+				TEXT("Thin 1×1 m stone plate (12 cm) of dressed masonry. Aligns with neighbouring plates and walls and merges with them into a seamless wall."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Plate, TEXT("SM_Con_plate_stone"), TEXT("block_plate_stone"), PlateStoneTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 265.0f;                 // 0.12 m^3 masonry -> sinks
+			Def.BuoyancyVolumeCm3 = 120000.0f;
+			SetCost(Def.CostBig, { { TEXT("stone"), 4 } });
+			SetCost(Def.CostSmall, { { TEXT("stone"), 2 } });
+			AddDef(MoveTemp(Def));
+		}
+		{
+			const FLinearColor PlateMetalTint(0.60f, 0.64f, 0.70f);
+			FExoBlockDef Def = MakeBase(TEXT("plate_metal"), TEXT("Металлическая плита"), TEXT("Metal Plate"),
+				TEXT("Тонкая стальная плита 1×1 м (12 см) с рёбрами жёсткости и заклёпками. Ставится в одной плоскости с другими плитами и стенами и сливается с ними в бесшовную стену."),
+				TEXT("Thin 1×1 m steel plate (12 cm) with stiffening ribs and rivets. Aligns with neighbouring plates and walls and merges with them into a seamless wall."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Plate, TEXT("SM_Con_plate_metal"), TEXT("block_plate_metal"), PlateMetalTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 190.0f;                 // steel sandwich panel -> sinks
+			Def.BuoyancyVolumeCm3 = 120000.0f;
+			SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 } });
+			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+
+		// Doors: 1x1x2 cells on Big (1 x 1 x 2 m), 4x4x8 on Small (0.25 m cell scaling). Complete mesh = static frame,
+		// <mesh>_leaf = hinged leaf (pivot at hinge edge). Server open state = Block.bEnabled (false = open, ToggleBlock).
+		{
+			const FLinearColor DoorWoodTint(0.58f, 0.41f, 0.24f);
+			FExoBlockDef Def = MakeBase(TEXT("door_wood"), TEXT("Деревянная дверь"), TEXT("Wood Door"),
+				TEXT("Деревянная дверь 1×2 м в бревенчатой коробке. [F] — открыть / закрыть; открытая дверь поворачивается на 100° и не мешает проходу."),
+				TEXT("Wooden 1×2 m door in a timber frame. [F] to open / close; the open leaf swings 100° aside and lets you walk through."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Door, TEXT("SM_Con_door_wood"), TEXT("block_door_wood"), DoorWoodTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 2);
+			Def.SizeCellsSmall = FIntVector(4, 4, 8);
+			Def.MassKg = 55.0f;                  // frame + leaf (2 m^3 envelope -> floats)
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
+			SetCost(Def.CostBig, { { TEXT("plank"), 4 }, { TEXT("stick"), 1 }, { TEXT("fasteners"), 1 } });
+			SetCost(Def.CostSmall, { { TEXT("plank"), 2 }, { TEXT("stick"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+		{
+			const FLinearColor DoorMetalTint(0.62f, 0.66f, 0.72f);
+			FExoBlockDef Def = MakeBase(TEXT("door_metal"), TEXT("Металлическая дверь"), TEXT("Metal Door"),
+				TEXT("Стальная дверь 1×2 м в усиленной коробке с рёбрами и оранжевой полосой. [F] — открыть / закрыть; открытая дверь поворачивается на 100° и не мешает проходу."),
+				TEXT("Steel 1×2 m door in a reinforced frame with ribs and an orange stripe. [F] to open / close; the open leaf swings 100° aside and lets you walk through."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Door, TEXT("SM_Con_door_metal"), TEXT("block_door_metal"), DoorMetalTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 2);
+			Def.SizeCellsSmall = FIntVector(4, 4, 8);
+			Def.MassKg = 130.0f;
+			Def.BuoyancyVolumeCm3 = 2000000.0f;
+			SetCost(Def.CostBig, { { TEXT("steel_plate"), 3 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } });
+			SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("fasteners"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+
+		// Garage door: 3x1x3 cells on Big only (3 m wide x 1 m deep x 3 m tall); sectional roll-up leaf (SM_Con_garage_door_leaf).
+		{
+			const FLinearColor GarageTint(0.48f, 0.53f, 0.60f);
+			FExoBlockDef Def = MakeBase(TEXT("garage_door"), TEXT("Гаражные ворота"), TEXT("Garage Door"),
+				TEXT("Секционные гаражные ворота 3×3 м в направляющих с приводом и барабаном. Только большая сетка. [F] — поднять / опустить; полотно сворачивается вверх, проём освобождается для прохода."),
+				TEXT("3×3 m sectional garage door on tracks with a drive motor and drum. Big grid only. [F] to raise / lower; the leaf rolls up and frees the opening."),
+				EExoBlockCategory::Construction, EExoBlockFamily::GarageDoor, TEXT("SM_Con_garage_door"), TEXT("block_garage_door"), GarageTint);
+			Def.SizeCellsBig = FIntVector(3, 1, 3);
+			Def.SizeCellsSmall = FIntVector(1, 1, 1);
+			Def.bBigGridOnly = true;
+			Def.MassKg = 420.0f;                 // 3 x 3 m steel sectional door + tracks + motor (9 m^3 envelope -> floats)
+			Def.BuoyancyVolumeCm3 = 9000000.0f;
+			SetCost(Def.CostBig, { { TEXT("steel_plate"), 8 }, { TEXT("metal_grid"), 4 }, { TEXT("motor"), 1 }, { TEXT("wire"), 2 }, { TEXT("fasteners"), 6 } });
+			AddDef(MoveTemp(Def));
+		}
+
+		// Window: 1x1x1 framed glazed window (1 m on Big, 0.25 m on Small). Own translucent materials (Glass + MetalDark),
+		// no shadow casting; id contains "glass" so the interior lighting probe treats it as sky-transparent.
+		{
+			const FLinearColor WindowTint(0.62f, 0.88f, 0.90f);
+			FExoBlockDef Def = MakeBase(TEXT("glass_window"), TEXT("Окно"), TEXT("Window"),
+				TEXT("Окно 1×1 м в стальной раме с переплётом и стеклопакетом. Пропускает свет, не отбрасывает тень, твёрдое для столкновений и герметично для воды."),
+				TEXT("1×1 m window in a steel frame with mullions and a glazed pane. Lets light through, casts no shadow, stays solid and watertight."),
+				EExoBlockCategory::Construction, EExoBlockFamily::Window, TEXT("SM_Con_glass_window"), TEXT("block_window"), WindowTint);
+			Def.SizeCellsBig = FIntVector(1, 1, 1);
+			Def.SizeCellsSmall = FIntVector(4, 4, 4);
+			Def.MassKg = 95.0f;                  // steel frame + glazing (100 x 20 x 100 cm envelope -> floats)
+			Def.BuoyancyVolumeCm3 = 200000.0f;
+			SetCost(Def.CostBig, { { TEXT("glass"), 1 }, { TEXT("steel_plate"), 1 } });
+			SetCost(Def.CostSmall, { { TEXT("glass"), 1 } });
+			AddDef(MoveTemp(Def));
+		}
+
+		// Mech devices (Stage 6.0): definitions + meshes only; joint logic/render groups are owned by Agent MECH-JOINTS.
+		// Physical 1 m devices on both grids (1x1x1 big cells / 4x4x4 small, mesh scale 1), category Control, conductive.
+		{
+			const FLinearColor MechTint(0.95f, 0.48f, 0.12f);
+			// Rotor: base housing SM_Con_mech_rotor + spinning head SM_Con_mech_rotor_head.
+			// Head pivot = cell centre (50,50,50) cm, spin axis = structure/block local +X through the block centre.
+			{
+				FExoBlockDef Def = MakeBase(TEXT("mech_rotor"), TEXT("Ротор"), TEXT("Rotor"),
+					TEXT("Механический ротор (мотор-редуктор) 1×1×1 м: корпус со статором и вращающаяся головка-фланец. Ось вращения — локальная +X через центр блока. Управляется механической логикой (шарниры/поршни/роторы)."),
+					TEXT("Mechanical rotor (gear motor) 1×1×1 m: stator housing with a rotating flange head. Spin axis = block-local +X through the block centre. Driven by the mechanical logic (joints/pistons/rotors)."),
+					EExoBlockCategory::Control, EExoBlockFamily::Rotor, TEXT("SM_Con_mech_rotor"), TEXT("block_rotor"), MechTint);
+				Def.SizeCellsBig = FIntVector(1, 1, 1);
+				Def.SizeCellsSmall = FIntVector(4, 4, 4);
+				Def.MassKg = 48.0f;
+				Def.BuoyancyVolumeCm3 = 1000000.0f;
+				SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("circuit"), 1 }, { TEXT("wire"), 2 } });
+				SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("circuit"), 1 }, { TEXT("wire"), 1 } });
+				Def.bFunctional = true;
+				Def.bConductive = true;
+				Def.RotorMeshPath = MeshAssetPath(TEXT("SM_Con_mech_rotor_head"));
+				Def.RotorOffsetCm = FVector(50.0, 50.0, 50.0);
+				Def.RotorAxis = FVector(1.0, 0.0, 0.0);
+				AddDef(MoveTemp(Def));
+			}
+			// Piston: actuator housing SM_Con_mech_piston (rod port on the +X face at cell-space (100,50,50)) +
+			// rod SM_Con_mech_rod (pivot at rod base (0,0,0), cylinder along +X 0..100 cm, scale X = extension/100).
+			{
+				FExoBlockDef Def = MakeBase(TEXT("mech_piston"), TEXT("Поршень"), TEXT("Piston"),
+					TEXT("Линейный привод-поршень 1×1×1 м: корпус с направляющей втулкой на грани +X (порт штока в точке 100, 50, 50 см) и выдвижной шток. Шток выдвигается вдоль локальной +X. Управляется механической логикой."),
+					TEXT("Linear piston actuator 1×1×1 m: housing with a guide collar on the +X face (rod port at cell-space 100, 50, 50 cm) and an extending rod. The rod extends along block-local +X. Driven by the mechanical logic."),
+					EExoBlockCategory::Control, EExoBlockFamily::Piston, TEXT("SM_Con_mech_piston"), TEXT("block_piston"), MechTint);
+				Def.SizeCellsBig = FIntVector(1, 1, 1);
+				Def.SizeCellsSmall = FIntVector(4, 4, 4);
+				Def.MassKg = 42.0f;
+				Def.BuoyancyVolumeCm3 = 1000000.0f;
+				SetCost(Def.CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("motor"), 1 }, { TEXT("wire"), 1 }, { TEXT("fasteners"), 2 } });
+				SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
+				Def.bFunctional = true;
+				Def.bConductive = true;
+				Def.RotorMeshPath = MeshAssetPath(TEXT("SM_Con_mech_rod"));
+				Def.RotorOffsetCm = FVector(100.0, 50.0, 50.0);
+				Def.RotorAxis = FVector(1.0, 0.0, 0.0);
+				AddDef(MoveTemp(Def));
+			}
+			// Hinge: clevis bracket + motor housing SM_Con_mech_hinge + tilting head SM_Con_mech_hinge_head.
+			// Head pivot = cell centre (50,50,50) cm, default tilt axis = block-local +Y through the pivot; head face along +X.
+			{
+				FExoBlockDef Def = MakeBase(TEXT("mech_hinge"), TEXT("Шарнир"), TEXT("Hinge"),
+					TEXT("Мотор-шарнир 1×1×1 м: кронштейн-вилка с приводом и поворотная головка-фланец. Ось наклона по умолчанию — локальная +Y через центр блока, головка направлена вдоль +X (наклон вверх/вниз). Управляется механической логикой."),
+					TEXT("Motor hinge 1×1×1 m: motorised clevis bracket with a tilting flange head. Default tilt axis = block-local +Y through the block centre, head face along +X (tilts up/down). Driven by the mechanical logic."),
+					EExoBlockCategory::Control, EExoBlockFamily::Hinge, TEXT("SM_Con_mech_hinge"), TEXT("block_hinge"), MechTint);
+				Def.SizeCellsBig = FIntVector(1, 1, 1);
+				Def.SizeCellsSmall = FIntVector(4, 4, 4);
+				Def.MassKg = 38.0f;
+				Def.BuoyancyVolumeCm3 = 1000000.0f;
+				SetCost(Def.CostBig, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 2 }, { TEXT("wire"), 1 } });
+				SetCost(Def.CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
+				Def.bFunctional = true;
+				Def.bConductive = true;
+				Def.RotorMeshPath = MeshAssetPath(TEXT("SM_Con_mech_hinge_head"));
+				Def.RotorOffsetCm = FVector(50.0, 50.0, 50.0);
+				Def.RotorAxis = FVector(0.0, 1.0, 0.0);
+				AddDef(MoveTemp(Def));
+			}
+		}
 	}
 
 	FString PickLoc(const FString& Ru, const FString& En)
@@ -951,9 +1127,9 @@ namespace ExoBlocks
 				}
 			}
 			const bool bUnknown = Find(FName(TEXT("does_not_exist_block"))) == nullptr && Find(NAME_None) == nullptr;
-			// Stage 5.2 adds 9 defs, Stage 5.4 adds pilot_seat, Stage 5.6 adds 6 vehicle parts, Stage 5.8 adds 2 glass blocks + 2 light blocks + hydro_generator: 23 + 9 + 1 + 6 + 2 + 2 + 1 = 44 definitions.
-			Report(List.Num() == 44 && Unique == 44 && FindOk == 44 && bUnknown,
-				FString::Printf(TEXT("blocks: 44 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6 + 2 glass + 2 light blocks + hydro_generator Stage 5.8) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
+			// Stage 5.8 ends at 44; Stage 6.0 adds 3 plates + 2 doors + garage_door + glass_window + 3 mech blocks = 54 definitions.
+			Report(List.Num() == 54 && Unique == 54 && FindOk == 54 && bUnknown,
+				FString::Printf(TEXT("blocks: 54 unique block definitions (23 Stage 5 + 9 Stage 5.2 + pilot_seat Stage 5.4 + 6 vehicle Stage 5.6 + 2 glass + 2 light blocks + hydro_generator Stage 5.8 + 3 plates + 2 doors + garage_door + glass_window + 3 mech blocks Stage 6.0) resolve via Find() and unknown ids return nullptr (%d defs, %d unique, %d resolved)"), List.Num(), Unique, FindOk));
 			Report(EmptyNames == 0, FString::Printf(TEXT("blocks: every definition has non-empty RU/EN names and descriptions (%d bad)"), EmptyNames));
 		}
 
@@ -1129,10 +1305,12 @@ namespace ExoBlocks
 				case EExoBlockFamily::Light: case EExoBlockFamily::HydroTurbine:
 					return EExoBlockCategory::Energy;
 				case EExoBlockFamily::BasePanel: case EExoBlockFamily::PilotSeat:
+				case EExoBlockFamily::Rotor: case EExoBlockFamily::Piston: case EExoBlockFamily::Hinge:
 					return EExoBlockCategory::Control;
 				case EExoBlockFamily::Wheel: case EExoBlockFamily::Track:
 					return EExoBlockCategory::Movement;
 				case EExoBlockFamily::Glass:
+				case EExoBlockFamily::Plate: case EExoBlockFamily::Door: case EExoBlockFamily::GarageDoor: case EExoBlockFamily::Window:
 					return EExoBlockCategory::Construction;
 				default:
 					return EExoBlockCategory::Construction;
@@ -1278,9 +1456,9 @@ namespace ExoBlocks
 			}
 			const FExoBlockDef* Cont = Find(FName(TEXT("container")));
 			const bool bContainerFilterDefault = Cont && Cont->DefaultFilter == EExoItemFilter::All && Cont->InputSlots == 27 && Cont->OutputSlots == 0;
-			Report(FunctionalCount == 24 && BadFunc == 0 && bContainerFilterDefault
-				&& CatCounts[0] == 20 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 7 && CatCounts[4] == 2 && CatCounts[5] == 6,
-				FString::Printf(TEXT("blocks: role categories cover all 44 defs (Construction %d = 16 wood/stone + iron block/frame + 2 glass; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind + hydro generator + lamp/spotlight lights; Control %d = base panel + pilot seat; Movement %d = 3 wheels + 3 tracks) and 24 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, hydro 3000 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, lights 60/400 W consume power no storage/ports, slots 27/0, 6/4, 8/4, 12/6, vehicle parts consume power 0 W no storage/ports; %d bad)"),
+			Report(FunctionalCount == 27 && BadFunc == 0 && bContainerFilterDefault
+				&& CatCounts[0] == 27 && CatCounts[1] == 6 && CatCounts[2] == 3 && CatCounts[3] == 7 && CatCounts[4] == 5 && CatCounts[5] == 6,
+				FString::Printf(TEXT("blocks: role categories cover all 54 defs (Construction %d = 16 wood/stone + iron block/frame + 2 glass + 3 plates + 2 doors + garage_door + glass_window; Storage %d = container/conveyor/4 pipes; Production %d = refiner/assembler/advanced; Energy %d = solar/batteries/wind + hydro generator + lamp/spotlight lights; Control %d = base panel + pilot seat + 3 mech blocks; Movement %d = 3 wheels + 3 tracks) and 27 functional defs match the contract table (sizes, flags, solar 500 W, wind 450 W, hydro 3000 W, batteries 2000/500/500 + 250/80/80, machines 40/60/120 W, lights 60/400 W consume power no storage/ports, slots 27/0, 6/4, 8/4, 12/6, vehicle parts consume power 0 W no storage/ports; %d bad)"),
 					CatCounts[0], CatCounts[1], CatCounts[2], CatCounts[3], CatCounts[4], CatCounts[5], BadFunc));
 		}
 
@@ -1470,7 +1648,7 @@ namespace ExoBlocks
 				&& CostEquals(Seat->CostBig, { { TEXT("steel_plate"), 2 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("metal_grid"), 1 }, { TEXT("fasteners"), 2 } })
 				&& CostEquals(Seat->CostSmall, { { TEXT("steel_plate"), 1 }, { TEXT("circuit"), 1 }, { TEXT("motor"), 1 }, { TEXT("fasteners"), 1 } });
 			Report(BadPhysical == 0 && bWoodFloats && bStoneSinks,
-				FString::Printf(TEXT("blocks: all 44 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
+				FString::Printf(TEXT("blocks: all 54 defs have MassKg > 0 and BuoyancyVolumeCm3 > 0 (%d bad); wood_block %.0f kg / %.0f cm3 floats, stone_block %.0f kg / %.0f cm3 sinks"),
 					BadPhysical, WoodBlock ? WoodBlock->MassKg : 0.0f, WoodBlock ? WoodBlock->BuoyancyVolumeCm3 : 0.0f, StoneBlock ? StoneBlock->MassKg : 0.0f, StoneBlock ? StoneBlock->BuoyancyVolumeCm3 : 0.0f));
 			Report(bSeat, TEXT("blocks: pilot_seat — PilotSeat / Control, 1x1x1 / 4x4x4, functional conductive 0 W no storage/ports, mesh SM_Con_pilot_seat, icon block_pilot_seat, costs steel_plate+circuit+motor+metal_grid+fasteners, 85 kg / 1,000,000 cm3"));
 		}
@@ -1536,7 +1714,7 @@ namespace ExoBlocks
 					VehFailInfo += FString::Printf(TEXT(" %s:0x%x"), E.Id, Mask);
 				}
 			}
-			const bool bThreeFamilies = PartCounts[1] == 3 && PartCounts[2] == 3 && PartCounts[0] == 38; // 38 non-vehicle defs (incl. 2 glass + 2 lights + hydro) + 3 wheels + 3 tracks
+			const bool bThreeFamilies = PartCounts[1] == 3 && PartCounts[2] == 3 && PartCounts[0] == 48; // 48 non-vehicle defs (incl. 10 Stage 6.0 blocks) + 3 wheels + 3 tracks
 			const bool bMovementLabel = CategoryLabel(EExoBlockCategory::Movement) == ExoLoc::Tr(TEXT("Движение"), TEXT("Movement"));
 			Report(BadVeh == 0 && bThreeFamilies && bMovementLabel,
 				FString::Printf(TEXT("blocks: Stage 5.6 vehicle parts — 6 defs in category Movement (RU «Движение»), Wheel x3 (wheel_1x1/3x3/5x5) + Track x3 (track_1x5/2x9/3x16), sizes Big->Small x4 cells, VehiclePart/SizeBlocks/WidthBlocks, complete + mount meshes SM_Con_wheel_*/wheelsusp_*, SM_Con_track_*/trackframe_*, icons block_*, mass/buoyancy (60..5200 kg / 1..48 M cm3), functional conductive consumers 0 W no storage/ports, costs Big > Small; EExoVehiclePart counts None %d / Wheel %d / Track %d (%d bad%s)"),
@@ -1570,6 +1748,11 @@ namespace ExoBlocks
 				{ TEXT("glass_block"), TEXT("block_glass") }, { TEXT("glass_wall"), TEXT("wall_glass") },
 				{ TEXT("lamp"), TEXT("block_lamp") }, { TEXT("spotlight"), TEXT("block_spotlight") },
 				{ TEXT("hydro_generator"), TEXT("block_hydro") },
+				// Stage 6.0
+				{ TEXT("plate_wood"), TEXT("block_plate_wood") }, { TEXT("plate_stone"), TEXT("block_plate_stone") }, { TEXT("plate_metal"), TEXT("block_plate_metal") },
+				{ TEXT("door_wood"), TEXT("block_door_wood") }, { TEXT("door_metal"), TEXT("block_door_metal") }, { TEXT("garage_door"), TEXT("block_garage_door") },
+				{ TEXT("glass_window"), TEXT("block_window") },
+				{ TEXT("mech_rotor"), TEXT("block_rotor") }, { TEXT("mech_piston"), TEXT("block_piston") }, { TEXT("mech_hinge"), TEXT("block_hinge") },
 			};
 			int32 BadIcons = 0;
 			int32 BadPaths = 0;
@@ -1608,8 +1791,8 @@ namespace ExoBlocks
 					++BadPaths;
 				}
 			}
-			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 44,
-				FString::Printf(TEXT("blocks: exact icon ids for all 44 blocks (incl. block_lamp / block_spotlight / block_hydro), FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
+			Report(BadIcons == 0 && BadPaths == 0 && UE_ARRAY_COUNT(Icons) == 54,
+				FString::Printf(TEXT("blocks: exact icon ids for all 54 blocks (incl. block_plate_* / block_door_* / block_garage_door / block_window / block_rotor / block_piston / block_hinge), FrameGhost/GreyClay material paths, complete meshes under /Game/Construction/Meshes/SM_Con_* (%d bad icons, %d bad paths)"), BadIcons, BadPaths));
 		}
 
 		// ---- 6b) Stage 5.8 glass blocks: family/category, translucent material contract (mesh-own material on complete stage),
@@ -1639,6 +1822,63 @@ namespace ExoBlocks
 				}
 			}
 			Report(BadGlass == 0, FString::Printf(TEXT("blocks: Stage 5.8 glass — glass_block (Стеклянный блок / Glass Block, 2 glass big / 1 small, 1300 kg / 1,000,000 cm3) and glass_wall (Стеклянная стена / Glass Wall, 1 glass, 420 kg / 180,000 cm3): family Glass, category Construction, 1x1x1 cells on both grids, solid non-functional conductive blocks without power/storage/ports, meshes SM_Con_glass_block / SM_Con_glass_wall (own M_Con_Glass material), icons block_glass / wall_glass, both sink (%d bad)"), BadGlass));
+		}
+
+		// ---- 6c) Stage 6.0 building blocks (plates, doors, garage door, window) + mech defs (meshes by MECH-JOINTS)
+		{
+			struct FNewSpec { const TCHAR* Id; EExoBlockFamily Family; EExoBlockCategory Cat; FIntVector Big; FIntVector Small; const TCHAR* Mesh; bool bBigOnly; bool bFunctional; };
+			const FNewSpec NewDefs[] = {
+				{ TEXT("plate_wood"), EExoBlockFamily::Plate, EExoBlockCategory::Construction, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_plate_wood"), false, false },
+				{ TEXT("plate_stone"), EExoBlockFamily::Plate, EExoBlockCategory::Construction, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_plate_stone"), false, false },
+				{ TEXT("plate_metal"), EExoBlockFamily::Plate, EExoBlockCategory::Construction, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_plate_metal"), false, false },
+				{ TEXT("door_wood"), EExoBlockFamily::Door, EExoBlockCategory::Construction, FIntVector(1, 1, 2), FIntVector(4, 4, 8), TEXT("SM_Con_door_wood"), false, false },
+				{ TEXT("door_metal"), EExoBlockFamily::Door, EExoBlockCategory::Construction, FIntVector(1, 1, 2), FIntVector(4, 4, 8), TEXT("SM_Con_door_metal"), false, false },
+				{ TEXT("garage_door"), EExoBlockFamily::GarageDoor, EExoBlockCategory::Construction, FIntVector(3, 1, 3), FIntVector(1, 1, 1), TEXT("SM_Con_garage_door"), true, false },
+				{ TEXT("glass_window"), EExoBlockFamily::Window, EExoBlockCategory::Construction, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_glass_window"), false, false },
+				{ TEXT("mech_rotor"), EExoBlockFamily::Rotor, EExoBlockCategory::Control, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_mech_rotor"), false, true },
+				{ TEXT("mech_piston"), EExoBlockFamily::Piston, EExoBlockCategory::Control, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_mech_piston"), false, true },
+				{ TEXT("mech_hinge"), EExoBlockFamily::Hinge, EExoBlockCategory::Control, FIntVector(1, 1, 1), FIntVector(4, 4, 4), TEXT("SM_Con_mech_hinge"), false, true },
+			};
+			int32 BadNew = 0;
+			for (const FNewSpec& N : NewDefs)
+			{
+				const FExoBlockDef* D = Find(FName(N.Id));
+				const FString WantMesh = FString::Printf(TEXT("/Game/Construction/Meshes/%s.%s"), N.Mesh, N.Mesh);
+				if (!D || D->Family != N.Family || D->Category != N.Cat || D->SizeCellsBig != N.Big || D->SizeCellsSmall != N.Small
+					|| D->MeshCompletePath != WantMesh || D->bBigGridOnly != N.bBigOnly || D->bFunctional != N.bFunctional
+					|| !D->bConductive || D->MassKg <= 0.0f || D->BuoyancyVolumeCm3 <= 0.0f
+					|| (N.bBigOnly ? (D->CostSmall.Num() != 0 || IsAllowedOnGrid(*D, 1)) : (D->CostBig.Num() == 0 || D->CostSmall.Num() == 0)))
+				{
+					++BadNew;
+				}
+			}
+			const FExoBlockDef* RotorD = Find(FName(TEXT("mech_rotor")));
+			const FExoBlockDef* PistonD = Find(FName(TEXT("mech_piston")));
+			const FExoBlockDef* HingeD = Find(FName(TEXT("mech_hinge")));
+			const FString HeadPath = TEXT("/Game/Construction/Meshes/SM_Con_mech_rotor_head.SM_Con_mech_rotor_head");
+			const FString RodPath = TEXT("/Game/Construction/Meshes/SM_Con_mech_rod.SM_Con_mech_rod");
+			const FString HingeHeadPath = TEXT("/Game/Construction/Meshes/SM_Con_mech_hinge_head.SM_Con_mech_hinge_head");
+			const bool bMechFields = RotorD && RotorD->RotorMeshPath == HeadPath && RotorD->RotorOffsetCm.Equals(FVector(50.0, 50.0, 50.0), 0.01) && RotorD->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.01)
+				&& PistonD && PistonD->RotorMeshPath == RodPath && PistonD->RotorOffsetCm.Equals(FVector(100.0, 50.0, 50.0), 0.01) && PistonD->RotorAxis.Equals(FVector(1.0, 0.0, 0.0), 0.01)
+				&& HingeD && HingeD->RotorMeshPath == HingeHeadPath && HingeD->RotorOffsetCm.Equals(FVector(50.0, 50.0, 50.0), 0.01) && HingeD->RotorAxis.Equals(FVector(0.0, 1.0, 0.0), 0.01);
+			const FExoBlockDef* WinD = Find(FName(TEXT("glass_window")));
+			const FExoBlockDef* DoorW = Find(FName(TEXT("door_wood")));
+			const FExoBlockDef* DoorM = Find(FName(TEXT("door_metal")));
+			const FExoBlockDef* PlateW = Find(FName(TEXT("plate_wood")));
+			const FExoBlockDef* PlateS = Find(FName(TEXT("plate_stone")));
+			const FExoBlockDef* PlateM = Find(FName(TEXT("plate_metal")));
+			const bool bStage6Checks = WinD && WinD->Id.ToString().Contains(TEXT("glass"))
+				&& DoorW && DoorW->NameRu == TEXT("Деревянная дверь") && DoorW->NameEn == TEXT("Wood Door") && DoorW->DescRu.Contains(TEXT("[F]"))
+				&& DoorM && DoorM->NameRu == TEXT("Металлическая дверь") && DoorM->NameEn == TEXT("Metal Door")
+				&& PlateW && PlateW->NameRu == TEXT("Деревянная плита") && PlateW->NameEn == TEXT("Wood Plate")
+				&& PlateS && PlateS->NameRu == TEXT("Каменная плита") && PlateS->NameEn == TEXT("Stone Plate")
+				&& PlateM && PlateM->NameRu == TEXT("Металлическая плита") && PlateM->NameEn == TEXT("Metal Plate")
+				&& CostEquals(PlateW->CostBig, { { TEXT("plank"), 2 } }) && CostEquals(PlateS->CostBig, { { TEXT("stone"), 4 } })
+				&& CostEquals(PlateM->CostBig, { { TEXT("steel_plate"), 2 } });
+			const FExoBlockDef* GarD = Find(FName(TEXT("garage_door")));
+			const bool bGarageName = GarD && GarD->NameRu == TEXT("Гаражные ворота") && GarD->NameEn == TEXT("Garage Door");
+			Report(BadNew == 0 && bMechFields && bStage6Checks && bGarageName,
+				FString::Printf(TEXT("blocks: Stage 6.0 — 3 plates (Plate, Construction, 1x1x1/4x4x4), 2 doors 1x1x2/4x4x8 (Door), garage_door 3x1x3 big-grid-only (GarageDoor), glass_window (Window, id contains 'glass'), mech_rotor/mech_piston/mech_hinge (Rotor/Piston/Hinge, Control, functional, 1x1x1/4x4x4) with rotor/rod/head mesh conventions (%d bad, mech fields %d)"), BadNew, bMechFields ? 1 : 0));
 		}
 
 		// ---- 7) lookup helpers: DisplayName / Description / CategoryLabel, grid-kind dispatch
